@@ -125,8 +125,8 @@ TELEGRAM_BOT_API_MEMORY_AUDIT=1 <build dir>/heap-sampler-test [test]...
 | `api` | Results and `errno` of every function on errors, all forms of `operator new` and `delete`, zeroing on every reuse path, all `realloc` transitions, the size of the cache of freed runs |
 | `limits` | 65535 owners, a full table of contexts, 200000 context changes, 4200 threads |
 | `drift` | After 20 million operations and freeing of everything the estimate is exactly 0 and the exact counter has no drift |
-| `bias` | 200 independent heaps for each of 5 distributions of sizes: mean z = (estimate - exact) / σ within ±3/√200, standard deviation of z between 0.8 and 1.2, mean `V̂` within 10% of the theoretical variance, coverage of 1σ, 2σ, 3σ at least 58%, 90%, 98%; exact owner memory in the audit mode |
-| `accuracy` | Owners of 20 MB to 2 GB with 6 distributions of sizes under continuous allocation and freeing in 4 threads, frees in contexts of other owners and `realloc` growth: mean z over 30 snapshots within ±4/√(number of owners), which holds however correlated snapshots of an owner are, and exactly 0 after everything is freed. z of a heap of a few big blocks has heavy tails, because a missed block with a high probability of sampling gives z below -10, so the distribution of z is checked only by `bias` |
+| `bias` | 200 independent heaps, made by `malloc` and `free` in one thread and one context, for each of 5 configurations (4 distributions of sizes, the mixed one also with the interval of 256 KiB): mean z = (estimate - exact) / σ within ±3/√200, standard deviation of z between 0.8 and 1.2, mean `V̂` within 10% of the theoretical variance, coverage of 1σ, 2σ, 3σ at least 58%, 90%, 98%; exact owner memory in the audit mode |
+| `accuracy` | Owners of 20 MB to 2 GB in 6 configurations (4 distributions of sizes, the mixed one also with the interval of 256 KiB and with `realloc` growth) under continuous allocation and freeing in 4 threads and frees in contexts of other owners: mean z over 30 snapshots within ±4/√(number of owners), which holds however correlated snapshots of an owner are, and exactly 0 after everything is freed. z of a heap of a few big blocks has heavy tails, because a missed block with a high probability of sampling gives z below -10, so the spread of z isn't checked here; `bias` checks it only for `malloc` and `free` in one thread and one context |
 | `overhead` | Cost of a pair of `malloc` and `free` with and without sampling |
 
 Results of `bias` with glibc:
@@ -144,7 +144,7 @@ sizes 0-200 KiB around interval    interval   64 KiB, 200 heaps of 200 MB: mean 
                                    reported sigma: variance / theoretical 1.002, exact value within 1/2/3 sigma: 70.5%/95.5%/100.0%
 ```
 
-All tests pass with glibc and jemalloc, in the normal and audit modes. Over these 20 combinations of a distribution and
+All tests pass with glibc and jemalloc, in the normal and audit modes. Over these 20 combinations of a configuration and
 a mode mean z is between -0.12 and +0.09, the standard deviation of z is between 0.91 and 1.10, the mean reported
 variance is 0.993-1.005 of the theoretical one, and the exact value is within 1σ, 2σ, 3σ of the estimate in
 61.5-72.5%, 92-98% and 98.5-100% of heaps.
