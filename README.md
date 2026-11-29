@@ -106,7 +106,8 @@ and continue sending requests to the new server as usual.
 * **CPU and memory accounting by bots.** CPU time of each bot is estimated by sampling with `SIGPROF`; memory of each
   bot is estimated by sampling of memory allocations with a reported standard deviation. See [METRICS.md](METRICS.md).
 * **Access token of the statistics port.** The statistics page and `/metrics` are accessible only with the token
-  `--http-stat-token`; without it all requests are denied. See [Security](#security).
+  `--http-stat-token`; without it all requests are denied. After an update from a version without the token, set it
+  on the server and pass it to Prometheus and to scripts, which use the port. See [Security](#security).
 * **Verification.** [VERIFICATION.md](VERIFICATION.md) lists the claims about the changes, how they are proven and
   tested, and how to repeat the checks; `test/run_all.sh <build dir>` runs all tests.
 
@@ -122,7 +123,7 @@ and continue sending requests to the new server as usual.
 | `--message-unload-delay-seconds=<seconds>` | TDLib default | Delay after which unused messages are unloaded from memory of TDLib instances |
 | `--cpu-sampling-rate-hz=<Hz>` | 100 | Samples per second of CPU time of a thread; 0 disables CPU accounting |
 | `--memory-sampling-interval-kib=<KiB>` | 64 | Mean size of allocated memory between samples; 0 disables memory accounting |
-| `--http-stat-token=<token>` | `TELEGRAM_HTTP_STAT_TOKEN` or empty | Access token of the statistics port, at least 16 characters; all requests are denied if it is empty |
+| `--http-stat-token=<token>` | `TELEGRAM_HTTP_STAT_TOKEN` or empty | Access token of the statistics port, at least 16 printable ASCII characters without spaces; whitespace around it is ignored; all requests are denied if it is empty |
 
 The name of every option with a quantity ends with its unit: `-seconds`, `-mib` (1 MiB = 1048576 bytes), `-kib`
 (1 KiB = 1024 bytes) or `-hz` (samples per second). The same holds for environment variables of the Docker image and
@@ -146,8 +147,9 @@ other secrets, and an opened port or directory leaks them. Open only the API por
   and URLs of their webhooks, `/metrics` shows identifiers and usernames of bots and their load, `/?v=<level>` changes
   the verbosity level of the log and `/?restart=` restarts TDLib instances. Every request must have the header
   `Authorization: Bearer <token>` with the token `--http-stat-token` (environment variable `TELEGRAM_HTTP_STAT_TOKEN`).
-  The token is empty by default, so all requests are denied with 403 until it is set; generate it, for example, with
-  `openssl rand -hex 32`. Wrong or missing tokens are rejected with 401. The token is sent in plain text, so it doesn't
+  The token is empty by default, so all requests are denied with 403 until it is set, and the server writes a warning
+  about it to the log at any verbosity level; generate it, for example, with `openssl rand -hex 32`. Wrong or missing
+  tokens are rejected with 401. The token is sent in plain text, so it doesn't
   replace network isolation: publish the port only to the internal network, for example, to `127.0.0.1` or to the
   network of Prometheus.
 * **The API port** (`--http-port`) accepts plain HTTP, so tokens of bots and contents of requests must reach it only
@@ -158,7 +160,9 @@ other secrets, and an opened port or directory leaks them. Open only the API por
   to the internet.
 * **The log** contains tokens: log lines of a bot have its token in the name of its actor; at the verbosity level 3
   and higher requests and answers are logged with their contents, and on a crash the server writes the last 1 MiB of
-  messages of the level `--memory-verbosity` (3 by default) to the log. Store and ship the log as a secret.
+  messages of the level `--memory-verbosity` (3 by default) to the log. The access token of the statistics port gets
+  there too: requests with a method other than `GET` and `POST` are logged with all their headers at the level 3, and
+  headers of all requests are logged at the level 4. Store and ship the log as a secret.
 * **The working directory** (`--dir`) contains directories named by tokens of bots, databases of TDLib instances with
   messages and files, and `webhooks_db.binlog` with webhook URLs and secret tokens. Never serve it or `--temp-dir` by
   an HTTP server, and keep them readable only by the server.
@@ -220,7 +224,8 @@ volumes:
   everyone who has access to the Docker daemon.
 * The server runs as the user `telegram-bot-api`, so a mounted host directory must be writable by it.
 * The server needs time to close TDLib instances on stop, hence `--stop-timeout 60` and `stop_grace_period: 60s`.
-* The log is written to the standard error stream, which `docker logs` shows. By default it contains only errors;
+* The log is written to the standard error stream, which `docker logs` shows. By default it contains only fatal errors
+  and the warning that the statistics port is denied without the token; `TELEGRAM_VERBOSITY=1` adds errors and
   `TELEGRAM_VERBOSITY=2` adds warnings, including messages about restarts of TDLib instances.
 * Building of the image takes about 20 minutes on 4 cores and needs up to 3 GB of memory per compilation job;
   `--build-arg BUILD_JOBS=2` decreases the number of jobs from 4.

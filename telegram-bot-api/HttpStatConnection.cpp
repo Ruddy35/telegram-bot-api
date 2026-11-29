@@ -18,15 +18,24 @@ bool HttpStatConnection::is_authorized(const td::HttpQuery &http_query) const {
   if (access_token_.empty()) {
     return false;
   }
+  // credentials = "Bearer" 1*SP token; the scheme is case-insensitive (RFC 6750, RFC 7235)
   td::Slice authorization = http_query.get_header("authorization");
-  td::Slice prefix("Bearer ");
-  if (!td::begins_with(authorization, prefix) || authorization.size() != prefix.size() + access_token_.size()) {
+  td::Slice scheme("bearer");
+  if (authorization.size() <= scheme.size() || td::to_lower(authorization.substr(0, scheme.size())) != scheme ||
+      authorization[scheme.size()] != ' ') {
+    return false;
+  }
+  td::Slice credentials = authorization.substr(scheme.size());
+  while (!credentials.empty() && credentials[0] == ' ') {
+    credentials.remove_prefix(1);
+  }
+  if (credentials.size() != access_token_.size()) {
     return false;
   }
   // the comparison takes the same time for all tokens of the right size
   unsigned char difference = 0;
   for (std::size_t i = 0; i < access_token_.size(); i++) {
-    difference |= static_cast<unsigned char>(authorization[prefix.size() + i] ^ access_token_[i]);
+    difference |= static_cast<unsigned char>(credentials[i] ^ access_token_[i]);
   }
   return difference == 0;
 }

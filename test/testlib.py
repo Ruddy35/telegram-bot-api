@@ -214,12 +214,15 @@ class Server:
         """Calls an API method with the parameters; http_timeout is the time to wait for the answer."""
         return http_request(self.api_port, token, method, params, http_timeout)
 
-    def stat_request(self, path, token=None):
-        """Requests a page of the statistics port with the token, stat_token by default; returns (HTTP status code,
-        headers, text). Raises OSError if the server doesn't answer."""
+    def stat_request(self, path, token=None, authorization=None):
+        """Requests a page of the statistics port with the token, stat_token by default, or with the whole value of the
+        header "Authorization"; returns (HTTP status code, headers, text). Raises OSError if the server doesn't
+        answer."""
         token = self.stat_token if token is None else token
+        if authorization is None and token:
+            authorization = 'Bearer ' + token
         request = urllib.request.Request('http://127.0.0.1:%d/%s' % (self.stat_port, path),
-                                         headers={'Authorization': 'Bearer ' + token} if token else {})
+                                         headers={'Authorization': authorization} if authorization else {})
         try:
             with urllib.request.urlopen(request, timeout=30) as r:
                 return r.status, r.headers, r.read().decode()
