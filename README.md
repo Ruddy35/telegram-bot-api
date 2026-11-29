@@ -149,9 +149,8 @@ other secrets, and an opened port or directory leaks them. Open only the API por
   `Authorization: Bearer <token>` with the token `--http-stat-token` (environment variable `TELEGRAM_HTTP_STAT_TOKEN`).
   The token is empty by default, so all requests are denied with 403 until it is set, and the server writes a warning
   about it to the log at any verbosity level; generate it, for example, with `openssl rand -hex 32`. Wrong or missing
-  tokens are rejected with 401. The token is sent in plain text, so it doesn't
-  replace network isolation: publish the port only to the internal network, for example, to `127.0.0.1` or to the
-  network of Prometheus.
+  tokens are rejected with 401. The token is sent in plain text, so it doesn't replace network isolation: publish the
+  port only to the internal network, for example, to `127.0.0.1` or to the network of Prometheus.
 * **The API port** (`--http-port`) accepts plain HTTP, so tokens of bots and contents of requests must reach it only
   through a TLS termination proxy or the internal network. The server works with any valid bot token sent to it, and
   in the local mode (`--local`) a request with any bot token, for example, of a just created bot, can send to Telegram
@@ -224,9 +223,10 @@ volumes:
   everyone who has access to the Docker daemon.
 * The server runs as the user `telegram-bot-api`, so a mounted host directory must be writable by it.
 * The server needs time to close TDLib instances on stop, hence `--stop-timeout 60` and `stop_grace_period: 60s`.
-* The log is written to the standard error stream, which `docker logs` shows. By default it contains only fatal errors
-  and the warning that the statistics port is denied without the token; `TELEGRAM_VERBOSITY=1` adds errors and
-  `TELEGRAM_VERBOSITY=2` adds warnings, including messages about restarts of TDLib instances.
+* The log is written to the standard error stream, which `docker logs` shows. By default it contains only fatal errors,
+  the warning that the statistics port is denied without the token and, on a crash, the last messages of the memory log
+  (see [Security](#security)); `TELEGRAM_VERBOSITY=1` adds errors and `TELEGRAM_VERBOSITY=2` adds warnings, including
+  messages about restarts of TDLib instances.
 * Building of the image takes about 20 minutes on 4 cores and needs up to 3 GB of memory per compilation job;
   `--build-arg BUILD_JOBS=2` decreases the number of jobs from 4.
 

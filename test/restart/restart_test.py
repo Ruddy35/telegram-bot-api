@@ -508,11 +508,16 @@ def scenario_options():
                                  '-p', str(testlib.free_port()), '-s', str(testlib.free_port()), '-d', work, option],
                                 capture_output=True, timeout=30)
         assert result.returncode != 0, option
-    # the access token of the statistics port is checked in the option and in the environment variable
-    for option, env_token, message in [('--http-stat-token=short-token-15c', None, b'at least 16 characters'),
-                                       (None, ' short-token-15c\n', b'at least 16 characters'),
-                                       ('--http-stat-token=token-with a-space', None, b'printable ASCII'),
-                                       (None, 'token-with-я-letter', b'printable ASCII')]:
+    # the access token of the statistics port is checked in the option and in the environment variable; the messages
+    # are matched with the beginning of the error, because the usage text, which follows it, describes the rules too
+    too_short = b': HTTP statistics token must contain at least 16 characters'
+    not_printable = b': HTTP statistics token must consist of printable ASCII characters without spaces'
+    for option, env_token, message in [('--http-stat-token=short-token-15c', None, too_short),
+                                       (None, ' short-token-15c\n', too_short),
+                                       ('--http-stat-token=token-with a-space', None, not_printable),
+                                       (None, 'token-with a-space', not_printable),
+                                       ('--http-stat-token=token-with-я-letter', None, not_printable),
+                                       (None, 'token-with-я-letter', not_printable)]:
         env = dict(os.environ)
         env.pop('TELEGRAM_HTTP_STAT_TOKEN', None)
         if env_token is not None:
@@ -569,12 +574,14 @@ def scenario_stat_access():
         # by the HTTP server
         for authorization in ['Bearer ' + token, 'bearer ' + token, 'BEARER   ' + token, 'Bearer ' + token + '  ']:
             check_authorized(server, authorization)
-        # other schemes and malformed credentials are rejected
+        # other schemes and malformed credentials are rejected on every page; the token itself is case-sensitive
         for authorization in ['Basic ' + token, 'Bearer' + token, 'Bearer\t' + token, 'Bearers ' + token, 'Bearer',
-                              'Bearer ' + token + ' x', 'Bearer x' + token]:
-            code, headers, text = server.stat_request('metrics', authorization=authorization)
-            assert code == 401 and headers['WWW-Authenticate'] == 'Bearer', (authorization, code, text)
-            assert str(BOT_ID) not in text, text
+                              'Bearer ' + token + ' x', 'Bearer x' + token, 'Bearer ' + token.upper(),
+                              'bearer ' + token[:-1] + token[-1].upper()]:
+            for path in paths:
+                code, headers, text = server.stat_request(path, authorization=authorization)
+                assert code == 401 and headers['WWW-Authenticate'] == 'Bearer', (path, authorization, code, text)
+                assert TOKEN not in text and str(BOT_ID) not in text, text
         assert server.stats()['bot_count'] == '1'
         assert ('tgbotapi_bots', frozenset({('state', 'authorized')})) in server.metrics()
 

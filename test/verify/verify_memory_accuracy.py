@@ -149,7 +149,7 @@ def watch(options):
     deadline = time.time() + options.duration_seconds
     scrape = 0
     request = urllib.request.Request(
-        options.url, headers={'Authorization': 'Bearer ' + os.environ.get('TELEGRAM_HTTP_STAT_TOKEN', '')})
+        options.url, headers={'Authorization': 'Bearer ' + os.environ.get('TELEGRAM_HTTP_STAT_TOKEN', '').strip()})
     while True:
         with urllib.request.urlopen(request, timeout=30) as r:
             observations, skipped, heap = get_observations(testlib.parse_metrics(r.read().decode()),

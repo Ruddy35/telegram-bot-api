@@ -10,9 +10,9 @@ curl -H "Authorization: Bearer <token>" http://127.0.0.1:<stat port>/metrics?bot
 
 `<token>` is the access token of the statistics port `--http-stat-token` (environment variable
 `TELEGRAM_HTTP_STAT_TOKEN`); while it isn't set, all requests to the port are denied, so after an update from a version
-without the token scrapes fail with 403 until the token is set on the server and in the scrape configuration. The
-statistics port (`--http-stat-port`) must be accessible only from the internal network; see the section "Security" in
-[README.md](README.md#security).
+without the token scrapes fail with 403 until the token is set on the server and with 401 until it is set in the scrape
+configuration. The statistics port (`--http-stat-port`) must be accessible only from the internal network; see the
+section "Security" in [README.md](README.md#security).
 
 Example of a scrape configuration, where the file contains the token:
 

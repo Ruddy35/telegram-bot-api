@@ -423,8 +423,9 @@ void run_accuracy(const char *name, double interval, const std::vector<double> &
   // of z over all snapshots has a standard deviation of at most 1 / sqrt(owners) however correlated snapshots of the
   // same owner are. Only the mean is checked: z of a heap of a few big blocks has heavy tails, because missing a block
   // with a high probability of sampling gives z below -10. The spread of z is checked by test_bias on independent
-  // heaps, but only for malloc and free in one thread and one context, so it isn't checked for concurrent sampling,
-  // frees in contexts of other owners, realloc growth and sizes of 32 KiB - 4 MiB.
+  // heaps, but only for heaps made by malloc in one thread and one context, so it isn't checked for concurrent
+  // sampling, frees of live blocks, including frees in contexts of other owners, realloc growth and heaps made only of
+  // large blocks, as in the configuration of sizes 32 KiB - 4 MiB.
   double max_mean = 4 / std::sqrt(static_cast<double>(owners.size()));
   CHECK_TEST(std::fabs(mean) < max_mean, "%s: biased estimate, mean z %.2f", name, mean);
 
