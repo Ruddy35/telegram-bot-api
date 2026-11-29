@@ -3,9 +3,11 @@
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 //
 // Verification of HeapSampler: correctness of all allocation functions under concurrent use, unbiasedness and
-// variance of estimates for different size distributions, attribution to owners, absence of drift, overhead.
+// variance of estimates for different size distributions, sampling of first allocations of threads, attribution to
+// owners, absence of drift, overhead.
 //
-// Usage: heap-sampler-test [stress] [exact] [attribution] [edge] [api] [limits] [drift] [bias] [accuracy] [overhead]
+// Usage: heap-sampler-test [stress] [exact] [attribution] [edge] [api] [limits] [drift] [bias] [first] [accuracy]
+//                          [overhead]
 //
 #include "telegram-bot-api/HeapSampler.h"
 
@@ -570,6 +572,83 @@ void test_bias() {
   run_bias("mixed sizes", 262144, 5e7, mixed);
   run_bias("heavy-tailed sizes (Pareto 1.1)", 65536, 5e7, pareto);
   run_bias("sizes 0-200 KiB around interval", 65536, 2e8, around_interval);
+}
+
+// 2c. the first allocation of a new thread is sampled with the same probability as any other allocation, and the next
+// allocation is sampled independently of it
+void test_first() {
+  std::printf("== first allocations of new threads, sampling interval 4 KiB\n");
+  constexpr td::int64 INTERVAL = 4096;
+  HeapSampler::set_sampling_interval(INTERVAL);
+  auto first_owner = HeapSampler::create_owner();
+  auto second_owner = HeapSampler::create_owner();
+  HeapSampler::set_context_owner(0xD000, first_owner, 0);
+  HeapSampler::set_context_owner(0xD100, second_owner, 0);
+
+  // a block of 1 MiB is sampled with the probability 1 - exp(-256), i.e. always, and has the weight of its chunk
+  constexpr int BIG_THREADS = 100;
+  constexpr std::size_t BIG_SIZE = 1 << 20;
+  std::vector<void *> big_blocks(BIG_THREADS);
+  for (auto &block : big_blocks) {
+    std::thread([&block] {
+      set_context(0xD000);
+      block = escape(malloc(BIG_SIZE));
+      set_context(0);
+    }).join();
+  }
+  auto stats = HeapSampler::get_owner_stats(first_owner);
+  std::printf("first blocks of 1 MiB: %lld of %d are sampled\n", static_cast<long long>(stats.sample_count),
+              BIG_THREADS);
+  CHECK_TEST(stats.sample_count == BIG_THREADS, "%lld of %d first blocks of 1 MiB are sampled",
+             static_cast<long long>(stats.sample_count), BIG_THREADS);
+  CHECK_TEST(static_cast<double>(stats.bytes[0]) == BIG_THREADS * chunk_size(BIG_SIZE),
+             "estimate of first blocks of 1 MiB is %lld instead of %.0f", static_cast<long long>(stats.bytes[0]),
+             BIG_THREADS * chunk_size(BIG_SIZE));
+  for (auto p : big_blocks) {
+    free(p);
+  }
+
+  // two blocks of n bytes with n + 16 == interval in every thread are sampled with the probability 1 - 1/e each
+  constexpr int THREADS = 4000;
+  constexpr std::size_t SIZE = static_cast<std::size_t>(INTERVAL) - 16;
+  int counts[2][2] = {};  // by whether the first and the second block are sampled
+  for (int i = 0; i < THREADS; i++) {
+    void *blocks[2] = {};
+    std::thread([&blocks] {
+      set_context(0xD000);
+      blocks[0] = escape(malloc(SIZE));
+      set_context(0xD100);
+      blocks[1] = escape(malloc(SIZE));
+      set_context(0);
+    }).join();
+    // all blocks of the previous threads are freed, so each owner has at most one sample
+    auto first = HeapSampler::get_owner_stats(first_owner).sample_count;
+    auto second = HeapSampler::get_owner_stats(second_owner).sample_count;
+    CHECK_TEST(first <= 1 && second <= 1, "%lld and %lld samples of one thread", static_cast<long long>(first),
+               static_cast<long long>(second));
+    counts[first != 0][second != 0]++;
+    free(blocks[0]);
+    free(blocks[1]);
+  }
+  double p = -std::expm1(-static_cast<double>(SIZE + 16) / static_cast<double>(INTERVAL));
+  // z-score of the observed frequency of sampled blocks among `total` blocks, each sampled with the probability p
+  auto check_frequency = [p](const char *what, int sampled, int total) {
+    double frequency = total == 0 ? 0.0 : sampled / static_cast<double>(total);
+    double z = total == 0 ? HUGE_VAL : (frequency - p) / std::sqrt(p * (1 - p) / total);
+    std::printf("%-46s %5.1f%% of %4d, expected %.1f%%, z %+.2f\n", (std::string(what) + ":").c_str(), frequency * 100,
+                total, p * 100, z);
+    CHECK_TEST(std::fabs(z) < 5, "%s: sampled with the frequency %.3f instead of %.3f, z %.2f", what, frequency, p, z);
+  };
+  check_frequency("sampled first blocks", counts[1][0] + counts[1][1], THREADS);
+  check_frequency("sampled second blocks", counts[0][1] + counts[1][1], THREADS);
+  check_frequency("sampled second blocks after sampled first", counts[1][1], counts[1][0] + counts[1][1]);
+  check_frequency("sampled second blocks after not sampled first", counts[0][1], counts[0][0] + counts[0][1]);
+
+  HeapSampler::remove_context(0xD000, first_owner);
+  HeapSampler::remove_context(0xD100, second_owner);
+  HeapSampler::destroy_owner(first_owner);
+  HeapSampler::destroy_owner(second_owner);
+  HeapSampler::set_sampling_interval(0);
 }
 
 // 3. attribution: owners, contexts, cross-thread frees, destroyed owners
@@ -1183,10 +1262,10 @@ int main(int argc, char *argv[]) {
     return 1;
   }
   const std::vector<std::pair<std::string, void (*)()>> all_tests = {
-      {"stress", test_stress},    {"exact", test_exact}, {"attribution", test_attribution},
-      {"edge", test_edge},        {"api", test_api},     {"limits", test_limits},
-      {"drift", test_drift},      {"bias", test_bias},   {"accuracy", test_accuracy},
-      {"overhead", test_overhead}};
+      {"stress", test_stress},     {"exact", test_exact},      {"attribution", test_attribution},
+      {"edge", test_edge},         {"api", test_api},          {"limits", test_limits},
+      {"drift", test_drift},       {"bias", test_bias},        {"first", test_first},
+      {"accuracy", test_accuracy}, {"overhead", test_overhead}};
   std::vector<std::string> names(argv + 1, argv + argc);
   if (names.empty()) {
     for (auto &test : all_tests) {

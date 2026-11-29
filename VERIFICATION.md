@@ -13,7 +13,7 @@ test/run_all.sh <build dir>   # all tests below except the long experiments; pri
 | A graceful restart doesn't fail requests, lose or duplicate updates, or change the webhook | Integration scenarios with a real server | `test/restart/restart_test.py` | All outcomes below pass |
 | Every answered request of a bot is counted exactly once, and the metrics page is valid | Scenarios compare the counted requests with the requests answered to the test; every page read by the tests is validated | `test/restart/restart_test.py` | Pass |
 | The total heap size is counted exactly | Comparison with statistics of glibc and jemalloc | `heap-sampler-test exact stress drift limits` | Equal to the byte |
-| The memory estimate of a bot is unbiased and its reported standard deviation σ is right | A proof below; 1000 independent model heaps; 200 independent real servers | `heap-sampler-test bias`, `verify_memory_accuracy.py offline` | Mean z within ±0.12 and coverage of 2σ 92-98% on model heaps; 93.8-95.2% on real servers |
+| The memory estimate of a bot is unbiased and its reported standard deviation σ is right | A proof below; 1000 independent model heaps; 200 independent real servers | `heap-sampler-test bias first`, `verify_memory_accuracy.py offline` | Mean z within ±0.12 and coverage of 2σ 92-98% on model heaps; 93.8-95.2% on real servers |
 | Memory accounting doesn't break allocations | Concurrent stress of all allocation functions with pattern checks; all results and errors of each function | `heap-sampler-test stress api edge limits` | 0 errors with glibc and jemalloc, in the normal and audit modes |
 | Memory accounting doesn't add latency or stalls | Concurrent A/B test of the server with and without memory accounting | `latency_ab.py` | No failures of 1080120 requests; an increase of p50, p99 and p99.9 latency is rejected; +0.9% CPU time per request |
 | The Docker image passes options from environment variables and works | The entrypoint with a fake server; the real server started by the entrypoint; a container of the image | `test/test_docker.py` | Pass |
@@ -58,9 +58,9 @@ delayed requests and a restart lasting longer than the drain timeout plus 120 se
 
 **Sampling.** Each thread counts allocated bytes. Sampling is a Poisson process with the rate `1/T` on the axis of
 allocated bytes, where `T` is `--memory-sampling-interval-kib`: the number of bytes until the next sample is exponentially
-distributed. An allocation of `n` bytes takes `n + 16` bytes of the axis and is sampled if a sample point falls into
-it. Numbers of points of a Poisson process in disjoint segments are independent, so allocations are sampled
-**independently** with the probability
+distributed. The axis of a thread starts at the beginning of its first allocation. An allocation of `n` bytes takes
+`n + 16` bytes of the axis and is sampled if a sample point falls into it. Numbers of points of a Poisson process in
+disjoint segments are independent, so allocations are sampled **independently** with the probability
 
     p = 1 - exp(-(n + 16) / T)
 
@@ -124,6 +124,7 @@ TELEGRAM_BOT_API_MEMORY_AUDIT=1 <build dir>/heap-sampler-test [test]...
 | `limits` | 65535 owners, a full table of contexts, 200000 context changes, 4200 threads |
 | `drift` | After 20 million operations and freeing of everything the estimate is exactly 0 and the exact counter has no drift |
 | `bias` | 200 independent heaps for each of 5 distributions of sizes: mean z = (estimate - exact) / σ within ±3/√200, standard deviation of z between 0.8 and 1.2, mean `V̂` within 10% of the theoretical variance, coverage of 1σ, 2σ, 3σ at least 58%, 90%, 98%; exact owner memory in the audit mode |
+| `first` | The first allocation of a new thread is sampled like any other: 100 first blocks of 1 MiB with sampling every 4 KiB are all sampled with their chunk as the weight; in 4000 threads the first and the second block of `T - 16` bytes are each sampled with the frequency `1 - 1/e`, and the second independently of the first (all within 5σ) |
 | `accuracy` | The same with continuous allocation and freeing in 4 threads |
 | `overhead` | Cost of a pair of `malloc` and `free` with and without sampling |
 

@@ -313,6 +313,14 @@ double next_random() {
 // thread. The distance to the next point is exponentially distributed, i.e. P(distance > k) = exp(-k / interval)
 // regardless of the past, so an allocation, which covers k = n + SAMPLING_EXTRA_BYTES bytes, contains a point with the
 // probability 1 - exp(-k / interval) independently of all other allocations.
+// The countdown is floor(E * interval) + 1 for E exponential with the mean 1, so P(countdown > k) == exp(-k / interval)
+// for integer k without a rounding error, and the rest of a countdown after an allocation without a point is
+// distributed as a new one.
+// A new countdown is drawn only at positions, which don't depend on the points after them: at the beginning of the
+// first allocation of the thread and of the allocation, which rechecks disabled sampling, before it is checked; at the
+// end of an allocation, which contains a point, because other points in it don't matter; between allocations in
+// set_sampling_interval. So every allocation, including the one, which triggers the drawing, contains a point with the
+// probability 1 - exp(-k / interval) independently of all other allocations.
 void reset_countdown() {
   auto interval = sampling_interval.load(std::memory_order_relaxed);
   if (interval > 0) {
@@ -324,17 +332,36 @@ void reset_countdown() {
   }
 }
 
-td::int64 need_sample_slow(std::size_t size) {
+// returns true if an allocation of the given size doesn't contain the next point of the sampling process and subtracts
+// the bytes covered by the allocation from the countdown; returns false and doesn't change the countdown otherwise
+inline bool skip_allocation(std::size_t size) {
+  auto left = countdown;
+  if (__builtin_expect(static_cast<td::uint64>(left) > static_cast<td::uint64>(size) + SAMPLING_EXTRA_BYTES, 1)) {
+    countdown = left - static_cast<td::int64>(size) - SAMPLING_EXTRA_BYTES;
+    return true;
+  }
+  return false;
+}
+
+// isn't inlined, so the fast path of allocation functions doesn't save more registers
+__attribute__((noinline)) td::int64 need_sample_slow(std::size_t size) {
   auto interval = countdown_interval;  // 0 if the countdown wasn't drawn from the distribution
   reset_countdown();
+  if (interval == 0) {
+    // the countdown is the initial 0 of a new thread or the recheck of disabled sampling; if the sampling is enabled,
+    // then the process starts at the beginning of this allocation, which is checked against the new countdown
+    interval = countdown_interval;
+    if (interval == 0 || skip_allocation(size)) {
+      return 0;
+    }
+    reset_countdown();  // the allocation contains a point; the next countdown starts after it
+  }
   return size <= MAX_SAMPLED_SIZE ? interval : 0;
 }
 
 // returns the sampling interval if the allocation must be sampled or 0 otherwise
 inline td::int64 need_sample(std::size_t size) {
-  auto left = countdown;
-  if (__builtin_expect(static_cast<td::uint64>(left) > static_cast<td::uint64>(size) + SAMPLING_EXTRA_BYTES, 1)) {
-    countdown = left - static_cast<td::int64>(size) - SAMPLING_EXTRA_BYTES;
+  if (__builtin_expect(skip_allocation(size), 1)) {
     return 0;
   }
   return need_sample_slow(size);
