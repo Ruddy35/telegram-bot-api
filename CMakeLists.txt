@@ -42,7 +42,7 @@ if (TELEGRAM_BOT_API_APPLY_TD_PATCHES)
 endif()
 
 # without td-patches/0002-container-retired-slots.patch the server compiles, but graceful restarts and webhooks of
-# long-running bots stop working, so every part of the patch is checked whether patches are applied by CMake or manually
+# long-running bots stop working, so a changed line of each function is checked, also when patches are applied manually
 if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/td-patches/0002-container-retired-slots.patch")
   set(TD_CONTAINER_HEADER "${CMAKE_CURRENT_SOURCE_DIR}/td/tdutils/td/utils/Container.h")
   if (NOT EXISTS "${TD_CONTAINER_HEADER}")

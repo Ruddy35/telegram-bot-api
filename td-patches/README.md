@@ -40,9 +40,9 @@ done
 ```
 
 The patches are applied only when CMake runs. Then CMake also checks, whether patches are applied by it or manually,
-that `td/tdutils/td/utils/Container.h` contains every part of the patch `0002`, because without it the server compiles,
-but graceful restarts and webhooks of long-running bots stop working; otherwise the configuration fails with
-"TDLib sources don't contain td-patches/0002-container-retired-slots.patch". If changes in `td/` are reverted after
+that `td/tdutils/td/utils/Container.h` contains the changes of every function changed by the patch `0002`, because
+without it the server compiles, but graceful restarts and webhooks of long-running bots stop working; otherwise the
+configuration fails with "TDLib sources don't contain td-patches/0002-container-retired-slots.patch". If changes in `td/` are reverted after
 the configuration, run CMake again; otherwise the build fails because of the missing `getMemoryObjectCounts`, or, for
 the patch `0002`, the build succeeds, but `container-test` fails; `test/run_all.sh` runs it.
 

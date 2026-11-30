@@ -227,7 +227,7 @@ cmake configure
   │    for each: `git apply --reverse --check` in td/  -> already applied: skip
   │              else `git apply --whitespace=nowarn`  -> failure: FATAL_ERROR
   ├─ (ON or OFF, while td-patches/0002-container-retired-slots.patch exists) td/tdutils/td/utils/Container.h
-  │    must contain a line of every hunk of 0002 -> else FATAL_ERROR; no td/ -> FATAL_ERROR "run git submodule update"
+  │    must contain a changed line of each function changed by 0002 -> else FATAL_ERROR; no td/ -> FATAL_ERROR
   ├─ add_subdirectory(td EXCLUDE_FROM_ALL)
   ├─ telegram-bot-api  (sources listed explicitly; links memprof tdactor tdcore tddb tdnet tdutils; rt if needed)
   │    + TELEGRAM_BOT_API_HEAP_SAMPLING (ON) && Linux && !MEMPROF && no " -static " in flags
@@ -261,7 +261,7 @@ cmake configure
 | Layer | Entry | Needs | What it proves |
 |---|---|---|---|
 | Allocator | `heap-sampler-test [stress exact attribution edge api limits drift bias first accuracy overhead]` | build target; re-execs itself with `GLIBC_TUNABLES=...tcache_count=0:arena_max=1` (glibc) or `MALLOC_CONF=tcache:false` (jemalloc) for exact comparisons; contexts are faked by writing `td::Scheduler::context()` directly (`set_context`) | Exact counter, unbiasedness/variance, API edge cases, attribution, fork safety |
-| Container | `container-test` | build target; about 1 s | td-patch 0002: after 16,777,215 releases of a slot it is not reused, counted, listed or reachable by an id (including 0); `reset_id` never makes a live slot look retired. Fails with stock TDLib |
+| Container | `container-test` | build target; about 1 s | td-patch 0002: after 16,777,215 releases of a slot it is not reused, counted, listed or reachable by an id (including 0); `reset_id` never makes a live slot look retired; a moved-from container is empty. Fails with stock TDLib |
 | Tool self-tests | `test/verify/test_tools.py` | Python only | `testlib` parsing/checking, statistics of `latency_ab.py`, `verify_memory_accuracy.py` |
 | Docs | `test/test_docs.py` | Python only | Declared metric names == names in `METRICS.md`; every `--option`/`TELEGRAM_X` in docs exists |
 | Server | `test/restart/restart_test.py <build> [scenario...]` | `telegram-bot-api`, both fake tools; no network | Restarts, policies, options, stat token, metrics, CPU/memory attribution (18 scenarios, about 4-5 min) |

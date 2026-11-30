@@ -587,8 +587,9 @@ Runtime behaviour
   `do_send_message`.
 * (Fixed by `td-patches/0002-container-retired-slots.patch`) `td::Container` generation overflow: after 16,777,215
   releases of one `handlers_` slot, stock `handlers_.empty()` is never true again, so that instance can never be
-  gracefully restarted (reproduced in the server, VERIFICATION.md); a retired slot of `WebhookActor::connections_`
-  counts as a webhook connection forever (code). `container-test` fails if the patch is missing.
+  gracefully restarted; a retired slot of `WebhookActor::connections_` counts as a webhook connection forever, so a
+  webhook, which needs one connection, stops silently (both reproduced in the server, VERIFICATION.md).
+  `container-test` fails if the patch is missing.
 * `deleteWebhook` as the first request of a bot closed with `close` may leave its `webhooks_db` entry, so the webhook
   returns at the next start (code, not reproduced).
 * Long webhook URL (request header > 4096 bytes): accepted, then delivery stalls silently (probe). Restored HTTPS
