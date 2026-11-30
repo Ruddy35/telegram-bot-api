@@ -150,7 +150,8 @@ other secrets, and an opened port or directory leaks them. Open only the API por
   The token is empty by default, so all requests are denied with 403 until it is set, and the server writes a warning
   about it to the log at any verbosity level; generate it, for example, with `openssl rand -hex 32`. Wrong or missing
   tokens are rejected with 401. The token is sent in plain text, so it doesn't replace network isolation: publish the
-  port only to the internal network, for example, to `127.0.0.1` or to the network of Prometheus.
+  port only to the internal network, for example, to `127.0.0.1` or to the network of Prometheus. See also
+  [Known limitations](#known-limitations).
 * **The API port** (`--http-port`) accepts plain HTTP, so tokens of bots and contents of requests must reach it only
   through a TLS termination proxy or the internal network. The server works with any valid bot token sent to it, and
   in the local mode (`--local`) a request with any bot token, for example, of a just created bot, can send to Telegram
@@ -165,6 +166,28 @@ other secrets, and an opened port or directory leaks them. Open only the API por
 * **The working directory** (`--dir`) contains directories named by tokens of bots, databases of TDLib instances with
   messages and files, and `webhooks_db.binlog` with webhook URLs and secret tokens. Never serve it or `--temp-dir` by
   an HTTP server, and keep them readable only by the server.
+
+<a name="known-limitations"></a>
+### Known limitations
+
+Limitations of the access token of the statistics port, which may be removed later:
+
+* **Failed attempts aren't logged or limited.** A request with a wrong or missing token gets 401 without a message in
+  the log, the connection stays open, and the number of attempts isn't limited. Use a random token, for example, from
+  `openssl rand -hex 32`, rather than a password, which can be guessed.
+* **One token gives full access.** The same token opens `/metrics`, the page `/` with tokens of all bots, `/?restart=`
+  and `/?v=`, so the token in the configuration of Prometheus must be protected as tokens of the bots.
+* **Only `Authorization: Bearer` is accepted.** A browser can't add the header to a typed URL and doesn't ask for the
+  token, so open the pages with `curl` or another HTTP client.
+* **The token isn't removed from the log.** Headers of requests, including the token, are logged at the verbosity
+  level 3 for methods other than `GET` and `POST` and at the level 4 for all requests, also to the memory log, which is
+  written to the log on a crash; see "The log" in [Security](#security).
+* **The option `--http-stat-token` is visible to all local users** in the command line of the process, for example, in
+  `ps`. Pass the token in the environment variable `TELEGRAM_HTTP_STAT_TOKEN` instead, for example, with
+  `EnvironmentFile=` of systemd or `docker run --env-file`.
+* **Bodies of requests are received before the token is checked.** The server writes the whole body of a request to
+  the statistics port to temporary files in `--temp-dir` and checks the token only then, so a client without the token
+  can use disk space and CPU time of the server until it gets 401.
 
 ### Docker
 
