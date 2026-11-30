@@ -13,9 +13,9 @@ This section covers everything between the OS and `ClientManager`:
 * The TDLib pieces they stand on, at the level needed to change them safely: `td/tdnet/td/net/{TcpListener,
   HttpInboundConnection, HttpConnectionBase, HttpReader, HttpQuery, HttpFile, HttpHeaderCreator}`,
   `td/tdactor/td/actor/ConcurrentScheduler.*`, `td/tdutils/td/utils/port/ServerSocketFd.cpp`, `AsyncFileLog.cpp`
-  (paths relative to the `td/` submodule, TDLib bc9c263 + fork td-patches). The only td-patch
-  (`td-patches/0001-memory-object-counts.patch`) touches `td/telegram/*` and `td_api.tl` only, so tdnet, tdactor and
-  tdutils are stock TDLib bc9c263.
+  (paths relative to the `td/` submodule, TDLib bc9c263 + fork td-patches). `td-patches/0001-memory-object-counts.patch`
+  touches `td/telegram/*` and `td_api.tl` only, and `0002-container-retired-slots.patch` only
+  `tdutils/td/utils/Container.h`, so tdnet, tdactor and the rest of tdutils are stock TDLib bc9c263.
 
 Out of scope (other sections): what `ClientManager::send` does after token checks, `Client`, `WebhookActor`,
 metrics/samplers, restarts. Fork docs: README.md "Changes of this fork" / "Security" / "Docker", METRICS.md,
