@@ -580,9 +580,10 @@ void test_bias() {
 }
 
 // 2c. the first allocation of a new thread is sampled with the same probability as any other allocation, and the next
-// allocation is sampled independently of it; so is the allocation, which rechecks disabled sampling. Counters of
-// threads aren't reused, so the test creates fewer than 4096 threads together with the main thread, and threads of
-// tests run after it in the same process still get their own counters
+// allocation is sampled independently of it; the allocation, which rechecks disabled sampling, is checked against a new
+// countdown, which is tested only with a block, whose probability of sampling is 1. Counters of threads aren't reused,
+// so the test itself creates fewer than 4096 threads together with the main thread and doesn't use them up when it runs
+// without `limits`
 void test_first() {
   std::printf("== first allocations of new threads and the recheck of disabled sampling, sampling interval 4 KiB\n");
   constexpr td::int64 INTERVAL = 4096;

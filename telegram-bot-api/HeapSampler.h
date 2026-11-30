@@ -35,7 +35,7 @@ class HeapSampler {
 
   // sets the mean number of allocated bytes between samples; 0 disables the sampling. The current thread uses the new
   // interval immediately, other threads use it after allocating the number of bytes left until their next sample, or,
-  // if the sampling was disabled, until they recheck the interval, which they do after allocating at most 1 MB.
+  // if they wait for the recheck of disabled sampling, until the recheck, which they do after allocating at most 1 MB.
   // The sampling is enabled from the start of the process with the interval of 64 KB, unless memory pages aren't 4 KB.
   static void set_sampling_interval(td::int64 interval);
 
