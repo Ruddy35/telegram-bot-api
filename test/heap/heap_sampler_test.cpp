@@ -580,9 +580,11 @@ void test_bias() {
 }
 
 // 2c. the first allocation of a new thread is sampled with the same probability as any other allocation, and the next
-// allocation is sampled independently of it
+// allocation is sampled independently of it; so is the allocation, which rechecks disabled sampling. Counters of
+// threads aren't reused, so the test creates fewer than 4096 threads together with the main thread, and threads of
+// tests run after it in the same process still get their own counters
 void test_first() {
-  std::printf("== first allocations of new threads, sampling interval 4 KiB\n");
+  std::printf("== first allocations of new threads and the recheck of disabled sampling, sampling interval 4 KiB\n");
   constexpr td::int64 INTERVAL = 4096;
   HeapSampler::set_sampling_interval(INTERVAL);
   auto first_owner = HeapSampler::create_owner();
@@ -591,7 +593,7 @@ void test_first() {
   HeapSampler::set_context_owner(0xD100, second_owner, 0);
 
   // a block of 1 MiB is sampled with the probability 1 - exp(-256), i.e. always, and has the weight of its chunk
-  constexpr int BIG_THREADS = 100;
+  constexpr int BIG_THREADS = 90;
   constexpr std::size_t BIG_SIZE = 1 << 20;
   std::vector<void *> big_blocks(BIG_THREADS);
   for (auto &block : big_blocks) {
@@ -614,7 +616,7 @@ void test_first() {
   }
 
   // two blocks of n bytes with n + 16 == interval in every thread are sampled with the probability 1 - 1/e each
-  constexpr int THREADS = 4000;
+  constexpr int THREADS = 3900;
   constexpr std::size_t SIZE = static_cast<std::size_t>(INTERVAL) - 16;
   int counts[2][2] = {};  // by whether the first and the second block are sampled
   for (int i = 0; i < THREADS; i++) {
@@ -648,6 +650,45 @@ void test_first() {
   check_frequency("sampled second blocks", counts[0][1] + counts[1][1], THREADS);
   check_frequency("sampled second blocks after sampled first", counts[1][1], counts[1][0] + counts[1][1]);
   check_frequency("sampled second blocks after not sampled first", counts[0][1], counts[0][0] + counts[0][1]);
+
+  // a thread with disabled sampling rechecks the interval after allocating 1 MiB; if the sampling was enabled by
+  // another thread meanwhile, then a small block before the recheck isn't checked, and the block, which rechecks the
+  // interval, is checked against a new countdown: a block of 1 MiB is sampled with the probability 1 - exp(-256)
+  HeapSampler::set_sampling_interval(0);
+  std::atomic<int> stage{0};
+  void *recheck_blocks[2] = {};
+  std::thread waiting_thread([&] {
+    free(escape(malloc(100)));  // the first allocation starts the countdown until the recheck of disabled sampling
+    stage = 1;
+    while (stage.load() != 2) {
+      std::this_thread::yield();
+    }
+    set_context(0xD000);
+    recheck_blocks[0] = escape(malloc(1000));
+    set_context(0xD100);
+    recheck_blocks[1] = escape(malloc(BIG_SIZE));
+    set_context(0);
+  });
+  while (stage.load() != 1) {
+    std::this_thread::yield();
+  }
+  HeapSampler::set_sampling_interval(INTERVAL);
+  stage = 2;
+  waiting_thread.join();
+  auto small_stats = HeapSampler::get_owner_stats(first_owner);
+  auto recheck_stats = HeapSampler::get_owner_stats(second_owner);
+  std::printf(
+      "after the sampling is enabled by another thread: %lld samples of a small block, %lld of the block of 1 MiB, "
+      "which rechecks the interval\n",
+      static_cast<long long>(small_stats.sample_count), static_cast<long long>(recheck_stats.sample_count));
+  CHECK_TEST(small_stats.sample_count == 0, "a block before the recheck of disabled sampling is sampled");
+  CHECK_TEST(
+      recheck_stats.sample_count == 1 && static_cast<double>(recheck_stats.bytes[0]) == chunk_size(BIG_SIZE),
+      "the block of 1 MiB, which rechecks disabled sampling, has %lld samples and the estimate %lld instead of %.0f",
+      static_cast<long long>(recheck_stats.sample_count), static_cast<long long>(recheck_stats.bytes[0]),
+      chunk_size(BIG_SIZE));
+  free(recheck_blocks[0]);
+  free(recheck_blocks[1]);
 
   HeapSampler::remove_context(0xD000, first_owner);
   HeapSampler::remove_context(0xD100, second_owner);

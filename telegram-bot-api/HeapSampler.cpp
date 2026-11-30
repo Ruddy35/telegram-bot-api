@@ -319,8 +319,11 @@ double next_random() {
 // A new countdown is drawn only at positions, which don't depend on the points after them: at the beginning of the
 // first allocation of the thread and of the allocation, which rechecks disabled sampling, before it is checked; at the
 // end of an allocation, which contains a point, because other points in it don't matter; between allocations in
-// set_sampling_interval. So every allocation, including the one, which triggers the drawing, contains a point with the
-// probability 1 - exp(-k / interval) independently of all other allocations.
+// set_sampling_interval. So every allocation, which is checked against a drawn countdown, including the one, which
+// triggers the drawing, contains a point with the probability 1 - exp(-k / interval) independently of all other
+// allocations. Allocations of a thread, which waits for the recheck of disabled sampling, aren't checked: if the
+// sampling is enabled by another thread, then the process of this thread starts at the allocation, which rechecks it,
+// after at most DISABLED_RECHECK_BYTES bytes.
 void reset_countdown() {
   auto interval = sampling_interval.load(std::memory_order_relaxed);
   if (interval > 0) {
@@ -343,8 +346,8 @@ inline bool skip_allocation(std::size_t size) {
   return false;
 }
 
-// isn't inlined, so the fast path of allocation functions doesn't save more registers
-__attribute__((noinline)) td::int64 need_sample_slow(std::size_t size) {
+// isn't inlined and is cold, so the fast paths of allocation functions don't save more registers than without it
+__attribute__((noinline, cold)) td::int64 need_sample_slow(std::size_t size) {
   auto interval = countdown_interval;  // 0 if the countdown wasn't drawn from the distribution
   reset_countdown();
   if (interval == 0) {
