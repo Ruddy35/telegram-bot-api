@@ -110,6 +110,9 @@ and continue sending requests to the new server as usual.
   on the server and pass it to Prometheus and to scripts, which use the port. See [Security](#security).
 * **Verification.** [VERIFICATION.md](VERIFICATION.md) lists the claims about the changes, how they are proven and
   tested, and how to repeat the checks; `test/run_all.sh <build dir>` runs all tests.
+* **Architecture.** [docs/architecture](docs/architecture/README.md) describes the source code of the server for
+  developers: threads, the path of a request and of an update, webhooks, persistence, the changes of this fork, recipes
+  for common modifications and merging with the upstream repository.
 
 | Option | Default | Meaning |
 |---|---|---|
