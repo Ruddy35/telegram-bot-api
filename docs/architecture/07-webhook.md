@@ -622,8 +622,11 @@ returning after `queues_.erase`.
   `need`; it is exact only with td-patch 0002. With stock TDLib a slot retired after 16,777,215 connections (weeks for
   a busy bot whose webhook server closes every connection, at most 20 new connections/s) counts as a connection
   forever: one connection fewer is opened, none when `need` is 1 (pending mode, `max_connections` 1, one loaded
-  queue), so delivery stops silently until the `WebhookActor` is recreated, and `tear_down` subtracts it from
-  `total_connection_count_` (from the code and a replica of the loop, not reproduced with a server).
+  queue), so delivery stops silently until the `WebhookActor` is recreated. `tear_down` subtracts it from
+  `total_connection_count_` a second time (it was subtracted when the connection was erased), so
+  `active_webhook_connections` and `tgbotapi_webhook_connections` become one too low per retired slot and the unsigned
+  counter wraps below 0. Reproduced with a slot that overflows after 255 releases (VERIFICATION.md): 255 of 300 updates
+  were delivered without an error, and the metric was -1 after `deleteWebhook`.
 * `on_connection_error` only records the error; the retry happens on `hangup_shared` -> `handle(nullptr)`.
   `handle` is also called with a null response, so every new branch must handle `response == nullptr`.
 * `handle` destroys the response on scheduler 2 and moves containers into the reply `Query`; temp files of a reply

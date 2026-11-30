@@ -42,12 +42,21 @@ if (TELEGRAM_BOT_API_APPLY_TD_PATCHES)
 endif()
 
 # without td-patches/0002-container-retired-slots.patch the server compiles, but graceful restarts and webhooks of
-# long-running bots stop working
-file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/td/tdutils/td/utils/Container.h" TD_CONTAINER_RETIRED_SLOTS
-     REGEX "retired_slots_")
-if (NOT TD_CONTAINER_RETIRED_SLOTS)
-  message(FATAL_ERROR "TDLib sources don't contain td-patches/0002-container-retired-slots.patch; "
-                      "see td-patches/README.md")
+# long-running bots stop working, so every part of the patch is checked whether patches are applied by CMake or manually
+if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/td-patches/0002-container-retired-slots.patch")
+  set(TD_CONTAINER_HEADER "${CMAKE_CURRENT_SOURCE_DIR}/td/tdutils/td/utils/Container.h")
+  if (NOT EXISTS "${TD_CONTAINER_HEADER}")
+    message(FATAL_ERROR "TDLib sources aren't found in td; run git submodule update --init --recursive")
+  endif()
+  file(READ "${TD_CONTAINER_HEADER}" TD_CONTAINER_SOURCE)
+  foreach (TD_CONTAINER_PATCH_PART "if (is_retired(slots_[slot_id].generation))" "!is_retired(slots_[i].generation)"
+           "empty_slots_.size() - retired_slots_.size()" "|| is_retired(generation)" "retired_slots_.push_back(id)")
+    string(FIND "${TD_CONTAINER_SOURCE}" "${TD_CONTAINER_PATCH_PART}" TD_CONTAINER_PATCH_POSITION)
+    if (TD_CONTAINER_PATCH_POSITION EQUAL -1)
+      message(FATAL_ERROR "TDLib sources don't contain td-patches/0002-container-retired-slots.patch; "
+                          "see td-patches/README.md")
+    endif()
+  endforeach()
 endif()
 
 add_subdirectory(td EXCLUDE_FROM_ALL)

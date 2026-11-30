@@ -183,6 +183,7 @@ void test_reset_id() {
 }  // namespace
 
 int main() {
+  std::setvbuf(stdout, nullptr, _IOLBF, 0);  // keep the output if a check of td::Container aborts the test
   test_identifiers();
   test_overflow(0);
   test_overflow(1);

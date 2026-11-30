@@ -16,8 +16,8 @@ it is closed, and the file managers, which wait until their containers are empty
 It isn't specific to the server and can be proposed to TDLib; delete it when TDLib contains an equivalent fix.
 
 `Container.h` is included by more than half of the sources of `tdcore`, so the first build after the patch `0002` is
-applied to an existing build directory recompiles 207 of 382 files of `tdcore` and 8 files of the server: about 34
-minutes of CPU time in a Release build with GCC 13, or 10 minutes with 4 jobs.
+applied to an existing build directory recompiles most of TDLib: with TDLib 1.8.67 (bc9c263) 207 files of `tdcore` and
+8 files of the server, about 30 minutes of CPU time in a Release build with GCC 13.
 
 ## How the patches are applied
 
@@ -34,19 +34,26 @@ example, after `COPY .` in Docker.
 Without `git` apply the patches manually and pass `-DTELEGRAM_BOT_API_APPLY_TD_PATCHES=OFF` to CMake:
 
 ```
-cd td && for p in ../td-patches/*.patch; do patch -p1 < "$p"; done
+cd td && for p in ../td-patches/*.patch; do
+  patch -p1 --dry-run < "$p" && patch -p1 < "$p" || { echo "Failed to apply $p"; break; }
+done
 ```
 
-The patches are checked only when CMake runs. If changes in `td/` are reverted, run CMake again; otherwise the build
-fails because of the missing `getMemoryObjectCounts`. Without the patch `0002` the build succeeds, but
-`container-test` fails; `test/run_all.sh` runs it.
+The patches are applied only when CMake runs. Then CMake also checks, whether patches are applied by it or manually,
+that `td/tdutils/td/utils/Container.h` contains every part of the patch `0002`, because without it the server compiles,
+but graceful restarts and webhooks of long-running bots stop working; otherwise the configuration fails with
+"TDLib sources don't contain td-patches/0002-container-retired-slots.patch". If changes in `td/` are reverted after
+the configuration, run CMake again; otherwise the build fails because of the missing `getMemoryObjectCounts`, or, for
+the patch `0002`, the build succeeds, but `container-test` fails; `test/run_all.sh` runs it.
 
 ## Updating TDLib
 
 1. Revert the patches: `git -C td checkout .`
 2. Update the submodule as usual.
 3. Run CMake. If a patch can't be applied, change `td/` manually and recreate the patch from the changes of its files,
-   keeping the description at its beginning; the patches change different files:
+   keeping the description at its beginning. This works only because the patches change different files, so a new
+   change of a file, which is changed by a patch, for example, a new method in `td_api.tl` or `Requests.cpp`, must be
+   added to that patch:
 
    ```
    p=td-patches/0001-memory-object-counts.patch
@@ -56,6 +63,9 @@ fails because of the missing `getMemoryObjectCounts`. Without the patch `0002` t
    ```
 
    If `0002-container-retired-slots.patch` can't be applied because TDLib changed `Container.h`, check first whether
-   TDLib fixed the error itself: delete the patch, run CMake, build and run `container-test`. If the test passes, the
-   patch isn't needed anymore.
+   TDLib fixed the error itself: delete the patch, which also disables the check of `Container.h` by CMake, run CMake,
+   build and run `container-test`. If the test passes, the patch isn't needed anymore. The test also checks details of
+   this patch, for example, that a new object takes a new slot after an overflow, so if a fix of TDLib fails it, check
+   what matters: after 16777215 releases of a slot `size()`, `empty()`, `ids()` and `for_each` must not count or list
+   it, and its identifiers must find nothing.
 4. Run `test/run_all.sh <build dir>`.

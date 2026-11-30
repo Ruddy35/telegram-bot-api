@@ -630,9 +630,11 @@ argument errors (converted by `on_cmd` through `fail_query_with_error`).
 * During Draining, `add_update_impl` -> `long_poll_wakeup(false)` sends `setBotUpdatesStatus` (via `send_request`,
   i.e. a `handlers_` entry) for long-polling bots with >= 200 pending updates once per `BOT_UPDATES_WARNING_DELAY`
   (30 s), briefly extending the drain (code path confirmed; impact harmless).
-* (Resolved by simulation; fixed by td-patch 0002) The `handlers_` slot retirement is reachable: with overlapping
-  requests the hottest slot takes about 0.01-0.4 of all creations, so a bot with 100-3000 TDLib requests/s overflows a
-  slot after roughly 1-30 days of instance uptime (order of magnitude; the latency mix was assumed, not measured).
+* (Estimated by a simulation with assumed latencies; fixed by td-patch 0002) The `handlers_` slot retirement is
+  reachable. A discrete-event model of `handlers_` (Poisson arrivals, one create per TDLib request, erase after the
+  result handler, LIFO reuse, 30-99% of requests answered locally in 0.2-2 ms, the rest with a median of 80 ms; not in
+  the repository) gives the hottest slot about 0.4 of all creations at 1-5 requests/s and less at higher rates, so a
+  bot with 100-3000 TDLib requests/s overflows a slot after roughly 1-30 days of instance uptime (order of magnitude).
 * Should `on_closed` also fail `yet_unsent_stories_` with the closing error like pending message sends (today they
   are answered `429 retry after 5` by `PromiseDeleter` at `~Client`, unless TDLib sends `updateStoryPostFailed`
   before closing - unverified)? Upstream behaviour, not changed by the fork.

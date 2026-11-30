@@ -11,7 +11,7 @@ test/run_all.sh <build dir>   # all tests below except the long experiments; pri
 | Claim | Evidence | Command | Result |
 |---|---|---|---|
 | A graceful restart doesn't fail requests, lose or duplicate updates, or change the webhook | Integration scenarios with a real server | `test/restart/restart_test.py` | All outcomes below pass |
-| An instance, which sent millions of TDLib requests, can still be restarted: a slot of `td::Container`, which isn't reused after an overflow of its generation, isn't counted as an active request | A test of `td::Container` with the real generation step; servers, whose slots overflow after 255 releases or were aged by 16777215 releases | `container-test` | Pass; with the original `Container.h` the test fails, every restart after an overflow is cancelled, and a webhook stops opening connections |
+| An instance, which sent millions of TDLib requests, can still be restarted, and a webhook keeps opening connections: a slot of `td::Container`, which isn't reused after an overflow of its generation, isn't counted | A test of `td::Container` with the real generation step; servers, whose slots overflow after 255 releases or whose request slot was reused 16777215 times | `container-test`; `test/verify/container_overflow.py` with the modified servers described below | Pass; with the original `Container.h` the test fails, every restart after an overflow is cancelled, and a webhook stops after 255 of 300 updates |
 | Every answered request of a bot is counted exactly once, and the metrics page is valid | Scenarios compare the counted requests with the requests answered to the test; every page read by the tests is validated | `test/restart/restart_test.py` | Pass |
 | The total heap size is counted exactly | Comparison with statistics of glibc and jemalloc | `heap-sampler-test exact stress drift limits` | Equal to the byte |
 | The memory estimate of a bot is unbiased and its reported standard deviation σ is right | A proof below; 1000 independent model heaps; first allocations of 3990 new threads; 200 independent real servers | `heap-sampler-test bias first`, `verify_memory_accuracy.py offline` | Mean z within ±0.12 and coverage of 2σ 92-98% on model heaps; 93.8-95.2% on real servers; first allocations of new threads are sampled with the frequency `1 - 1/e` (within 5σ), and the allocation, which rechecks disabled sampling, is checked against a new countdown (a block with `p = 1` is sampled with its chunk as the weight) |
@@ -64,9 +64,10 @@ and `empty()` and listed by `ids()` and `for_each` forever. The TDLib requests o
 `Client::handlers_`, and a restart waits for `handlers_.empty()`, so after an overflow every restart of the instance is
 cancelled after `--tdlib-restart-drain-timeout-seconds` seconds, and the requests of the bot wait during each attempt.
 The most recently freed slot is reused first, so a bot, whose requests seldom overlap, reuses one slot for a large part
-of them; a simulation with assumed durations of requests gives 1-30 days of uptime of an instance with 100-3000 TDLib
-requests per second. In `WebhookActor::connections_` such a slot is counted as an open connection, so a webhook opens
-one connection less than needed, and none when one is needed.
+of them; a simulation with assumed durations of requests, which isn't in the repository, gives roughly 1-30 days of
+uptime of an instance with 100-3000 TDLib requests per second. In `WebhookActor::connections_` such a slot is counted as
+an open connection, so a webhook opens one connection less than needed, and none when one is needed, for example, with
+`max_connections=1` or when no update was delivered for 10 seconds.
 
 `container-test` creates and erases 16777225 objects one at a time while another object exists, for two types of
 objects, and checks that identifiers are non-zero and never repeat, that `size()`, `empty()`, `ids()` and `for_each`
@@ -80,8 +81,22 @@ which include `Container.h` (`Client`, `ClientManager`, `ClientManagerMetrics`, 
 `HttpStatConnection`, `BotMetrics` and `telegram-bot-api.cpp`), were compiled with the commands from
 `compile_commands.json` and a copy of `Container.h` with `GENERATION_STEP = 1u << 24` first on the include path, and
 linked with the TDLib libraries of a build without the patch for the original `Container.h` and of a build with the
-patch for the patched one. Two more servers have the real `GENERATION_STEP`, but test-only code in `Client::start_up`
-creates and erases 16777215 requests in `handlers_` before the instance is started.
+patch for the patched one. Two more servers have the real `GENERATION_STEP`, but test-only code at the beginning of
+`Client::start_up` reuses a slot of `handlers_` 16777215 times before the instance is started:
+
+```
+if (const char *reuses = std::getenv("TELEGRAM_BOT_API_TEST_REQUEST_SLOT_REUSES")) {
+  for (td::uint64 i = td::to_integer<td::uint64>(td::Slice(reuses)); i > 0; i--) {
+    handlers_.erase(handlers_.create(td::unique_ptr<TdQueryCallback>()));
+  }
+}
+```
+
+These changes aren't in the repository. The experiments are run with
+`test/verify/container_overflow.py <build dir> <server> restart 300` (the servers with the real step: `restart 10
+TELEGRAM_BOT_API_TEST_REQUEST_SLOT_REUSES=16777215`) and `test/verify/container_overflow.py <build dir> <server> webhook
+300`. CMake refuses TDLib sources without the patch, so `container-test` is compiled with the original `Container.h`
+by hand.
 
 A test bot was started as in `restart_test.py` with `--tdlib-restart-drain-timeout-seconds=3
 --tdlib-restart-cooldown-seconds=1`; a restart was requested, then sequential `getFile` requests with an invalid

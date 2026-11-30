@@ -2,10 +2,12 @@ Patch of TDLib sources, which fixes counting of slots of td::Container after an 
 
 - td::Container never reuses a slot after 2^24 - 1 releases of it, because its 32-bit generation overflowed, but
   size() and empty() counted such a slot as occupied forever, ids() and for_each() returned it with a default object,
-  and get() returned the default object for the identifier (slot << 32) | type, which is 0 for the slot 0.
-  Now a retired slot is counted separately, isn't listed, and no identifier refers to it. Slots are still never reused
-  after an overflow of their generation.
-- reset_id skips generations of retired slots, so a slot with an object never looks retired.
+  and get() returned the default object for the identifier (slot << 32) | type, which is equal to the type for the
+  slot 0 (0 for containers of objects of the type 0, such as Client::handlers_ of the server).
+  Now a retired slot is kept in a separate list, isn't counted or listed, and no identifier refers to it. Slots are
+  still never reused after 2^24 - 1 releases of them.
+- reset_id skips generations of retired slots, so a slot with an object never looks retired. As before, identifiers
+  returned by reset_id repeat after 2^24 - 1 calls for the same object; neither TDLib nor the server calls it.
 
 The server waits for Client::handlers_.empty() before closing an instance for a graceful restart, and opens webhook
 connections while WebhookActor::connections_.size() is below the needed number. In TDLib, NetQueryDelayer::tear_down
@@ -15,7 +17,7 @@ only when their containers are empty.
 The patch is applied automatically by CMake. See td-patches/README.md.
 
 diff --git a/tdutils/td/utils/Container.h b/tdutils/td/utils/Container.h
-index 6a4bef7..1e74ab4 100644
+index 6a4bef7..dab9583 100644
 --- a/tdutils/td/utils/Container.h
 +++ b/tdutils/td/utils/Container.h
 @@ -61,6 +61,9 @@ class Container {
@@ -48,21 +50,22 @@ index 6a4bef7..1e74ab4 100644
    }
  
    bool empty() const {
-@@ -120,6 +123,13 @@ class Container {
+@@ -120,6 +123,14 @@ class Container {
    };
    vector<Slot> slots_;
    vector<int32> empty_slots_;
 +  vector<int32> retired_slots_;
 +
-+  // a slot is retired when its generation overflows: it is never reused, so that old identifiers can't refer to new
-+  // objects, and it isn't counted or listed, because it contains no object
++  // a slot is retired when its generation overflows after a release: it is never reused, so that old identifiers can't
++  // refer to new objects, and it isn't counted or listed, because it contains no object; reset_id only skips the
++  // generation of a retired slot, so as before identifiers returned by it repeat after 2^24 - 1 calls for one object
 +  static bool is_retired(uint32 generation) {
 +    return (generation & ~TYPE_MASK) == 0;
 +  }
  
    Id encode_id(int32 id) const {
      return (static_cast<uint64>(id) << 32) | slots_[id].generation;
-@@ -131,7 +141,7 @@ class Container {
+@@ -131,7 +142,7 @@ class Container {
      if (slot_id < 0 || slot_id >= static_cast<int32>(slots_.size())) {
        return -1;
      }
@@ -71,7 +74,7 @@ index 6a4bef7..1e74ab4 100644
        return -1;
      }
      return slot_id;
-@@ -155,7 +165,9 @@ class Container {
+@@ -155,7 +166,9 @@ class Container {
    void release(int32 id) {
      inc_generation(id);
      slots_[id].data = DataT();

@@ -34,7 +34,7 @@ update pipeline and `TQueue` semantics (6).
 | `telegram-bot-api/telegram-bot-api.cpp` | `main`: `HeapSampler::set_sampling_interval` before `td::ConcurrentScheduler` (~L626) | Sampling interval is set before scheduler threads exist |
 | `td-patches/0001-memory-object-counts.patch`, `td-patches/README.md` | `td_api::getMemoryObjectCounts`, `memoryObjectCount(s)`, `Requests::on_request(getMemoryObjectCounts)` (+5 `#include`s at the top of `Requests.cpp`), `MessagesManager::loaded_message_count_` (3 update sites in `MessagesManager.cpp`), `friend class Requests` in 15 classes (`Animations/Audios/Chat/Documents/FileReference/Messages/Poll/Stickers/Story/User/VideoNotes/Videos/VoiceNotes/WebPages` managers + `files/FileManager`); removes `CHECK_IS_USER()` from `getStorageStatisticsFast`; 19 file diffs | TDLib source change for metrics |
 | `td-patches/0002-container-retired-slots.patch` | `td::Container` in `tdutils/td/utils/Container.h`: `retired_slots_`, `is_retired`, changed `size`, `ids`, `decode_id`, `release`, `reset_id`; 1 file diff | Retired slots (generation overflow after 16,777,215 releases) aren't counted, listed or reachable; restarts wait for `handlers_.empty()` |
-| `CMakeLists.txt` | patch loop, targets `telegram-bot-api`, `heap-sampler-test`, `container-test`, `restart-test-fake-auth`, `restart-test-fake-updates`; options `TELEGRAM_BOT_API_APPLY_TD_PATCHES`, `TELEGRAM_BOT_API_HEAP_SAMPLING`, (upstream, plain cache variables, no `option()`) `TELEGRAM_BOT_API_ENABLE_LTO`, `MEMPROF` | Build |
+| `CMakeLists.txt` | patch loop, configure check of td-patch 0002 in `Container.h`, targets `telegram-bot-api`, `heap-sampler-test`, `container-test`, `restart-test-fake-auth`, `restart-test-fake-updates`; options `TELEGRAM_BOT_API_APPLY_TD_PATCHES`, `TELEGRAM_BOT_API_HEAP_SAMPLING`, (upstream, plain cache variables, no `option()`) `TELEGRAM_BOT_API_ENABLE_LTO`, `MEMPROF` | Build |
 | `Dockerfile`, `docker/entrypoint.sh`, `.dockerignore`, `.github/workflows/docker.yml`, `.gitmodules` (`ignore = dirty`) | | Image, env -> options mapping, CI image build/publish |
 | `test/testlib.py` | `BOT_ID/TOKEN`, `BOT2_ID/TOKEN2`, `STAT_TOKEN`, `parse_metrics`, `check_metrics_page`, `metric_sum`, `prepare_work_dir`, `http_request`, `Server`, `wait_for` | Shared helpers for all Python tests/tools |
 | `test/restart/restart_test.py` | `TestServer`, `Load`, `Hook`, `scenario_*` (18), `SCENARIOS`, `main` | Offline integration tests of the server |
@@ -226,6 +226,8 @@ cmake configure
   │    glob td-patches/*.patch (sorted); bare git dir <build>/td-patches-git;
   │    for each: `git apply --reverse --check` in td/  -> already applied: skip
   │              else `git apply --whitespace=nowarn`  -> failure: FATAL_ERROR
+  ├─ (ON or OFF, while td-patches/0002-container-retired-slots.patch exists) td/tdutils/td/utils/Container.h
+  │    must contain a line of every hunk of 0002 -> else FATAL_ERROR; no td/ -> FATAL_ERROR "run git submodule update"
   ├─ add_subdirectory(td EXCLUDE_FROM_ALL)
   ├─ telegram-bot-api  (sources listed explicitly; links memprof tdactor tdcore tddb tdnet tdutils; rt if needed)
   │    + TELEGRAM_BOT_API_HEAP_SAMPLING (ON) && Linux && !MEMPROF && no " -static " in flags
@@ -466,8 +468,11 @@ declare and implement `Requests::on_request(uint64 id, const td_api::<fn> &reque
 `td/td/telegram/Requests.{h,cpp}` - mandatory, see 8.2; answer with `send_closure(td_actor_, &Td::send_result, id,
 ...)` or `CREATE_REQUEST_PROMISE()`; private manager fields need a `friend class Requests;`), then save it as
 `td-patches/0003-<name>.patch` with a description header before the first `diff --git` (`git -C td diff -- <its
-files>`, as in `td-patches/README.md`; patches must change different files; new files in `td/` appear in `git diff`
-only after `git -C td add -N <file>` - standard git behaviour, not tested here), list it in the README table,
+files>`, as in `td-patches/README.md`; new files in `td/` appear in `git diff` only after `git -C td add -N <file>` -
+standard git behaviour, not tested here), list it in the README table. Patches must change different files, because
+each one is recreated from `git diff` of its files: `0001` already changes `td_api.tl` and `Requests.{h,cpp}`, so a
+new TDLib method is added to `0001` (recreate it with the README command, adding new files to its file list) unless
+the new patch changes only files no other patch touches. Then
 **re-run cmake** (`file(GLOB)` has no `CONFIGURE_DEPENDS`; patches are checked only at configure; patches apply in
 name order, so `0003` sees `0001` and `0002` applied). In `Client`:
 declare `class TdOn<X>Callback;` in `Client.h`, define `class Client::TdOn<X>Callback final : public TdQueryCallback`
@@ -559,8 +564,8 @@ mention it in `VERIFICATION.md` if it backs a claim. Run with glibc, audit mode 
 * Patches: applied only at configure; CMake's `git apply` is strict (good); GNU `patch -F3` can misplace hunks (seen on
   `AudiosManager.h`). `ignore = dirty` hides patched files from `git status`, but `git submodule update` still needs the
   revert first. Generated `td_api.h` lives in `td/td/generate/auto` and is rebuilt from the patched `td_api.tl`.
-  `0002` changes `Container.h`, which 207 of 382 `tdcore` sources and 8 server sources include: an existing build
-  directory recompiles them once after the patch is applied (about 34 CPU-minutes, measured from the ninja log).
+  `0002` changes `Container.h`, which 207 `tdcore` sources and 8 server sources include at bc9c263e: an existing
+  build directory recompiles them once after the patch is applied (about 30 CPU-minutes with GCC 13, Release).
 * `--dir` must already exist (`Realpath failed` otherwise) - tests and Docker create it.
 * Upstream-merge hotspots: `Client.cpp` (466 lines changed by the fork: restart phases, metrics hooks, `set_fail_reason`
   calls next to upstream error paths), `Client.h`, `ClientManager.{cpp,h}` (418/137 changed lines), TDLib API shifts (`SleepActor`,
