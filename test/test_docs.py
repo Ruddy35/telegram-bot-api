@@ -39,7 +39,7 @@ class DocsTest(unittest.TestCase):
         for tool in ['verify/latency_ab.py', 'verify/verify_memory_accuracy.py', 'test_docker.py']:
             options |= set(re.findall(r"'--([a-z][a-z0-9-]+)'", read(os.path.join('test', tool))))
         options |= {'recursive', 'build', 'target', 'git'}  # 'diff --git' is a header of patches
-        options |= {'name', 'stop-timeout', 'build-arg'}  # options of docker
+        options |= {'name', 'stop-timeout', 'build-arg', 'env-file'}  # options of docker
         for doc in DOCS:
             for option in re.findall(r'(?<![\w-])--([a-z][a-z0-9-]+)', read(doc)):
                 self.assertIn(option, options, '%s mentions unknown option --%s' % (doc, option))
