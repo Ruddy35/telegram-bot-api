@@ -24,6 +24,7 @@ import tempfile
 import threading
 import time
 import traceback
+import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -43,13 +44,14 @@ def log(*args):
 class TestServer(testlib.Server):
     """A server with test bots, which counts answered requests of the first bot and checks its exit code and log."""
 
-    def __init__(self, name, args=(), update_count=0, second_bot=False, extra_bots=(), expected_errors=()):
+    def __init__(self, name, args=(), update_count=0, second_bot=False, extra_bots=(), expected_errors=(),
+                 stat_token=testlib.STAT_TOKEN, env=None):
         self.name = name
         work = os.path.join(WORK_ROOT, name)
         shutil.rmtree(work, ignore_errors=True)
         bots = (testlib.BOTS if second_bot else testlib.BOTS[:1]) + list(extra_bots)
         testlib.prepare_work_dir(BUILD_DIR, work, bots, update_count)
-        super().__init__(os.path.join(BUILD_DIR, 'telegram-bot-api'), work, args)
+        super().__init__(os.path.join(BUILD_DIR, 'telegram-bot-api'), work, args, env=env, stat_token=stat_token)
         self.expected_errors = expected_errors
         self.calls = collections.Counter()  # answered requests of the first bot by (method, HTTP status code)
         self.lock = threading.Lock()
@@ -498,13 +500,102 @@ def scenario_options():
     os.makedirs(work, exist_ok=True)
     for option in ['--tdlib-restart-drain-timeout-seconds=0', '--tdlib-restart-drain-timeout-seconds=3601',
                    '--tdlib-restart-interval-seconds=-1', '--tdlib-restart-memory-limit-mib=-1',
-                   '--tdlib-restart-bot-memory-limit-mib=-1', '--tdlib-restart-min-uptime-seconds=-1', '--tdlib-restart-cooldown-seconds=-1',
-                   '--cpu-sampling-rate-hz=-1', '--cpu-sampling-rate-hz=1001', '--memory-sampling-interval-kib=-1',
-                   '--memory-sampling-interval-kib=1048577', '--message-unload-delay-seconds=59']:
+                   '--tdlib-restart-bot-memory-limit-mib=-1', '--tdlib-restart-min-uptime-seconds=-1',
+                   '--tdlib-restart-cooldown-seconds=-1', '--cpu-sampling-rate-hz=-1', '--cpu-sampling-rate-hz=1001',
+                   '--memory-sampling-interval-kib=-1', '--memory-sampling-interval-kib=1048577',
+                   '--message-unload-delay-seconds=59']:
         result = subprocess.run([os.path.join(BUILD_DIR, 'telegram-bot-api'), '--api-id=1', '--api-hash=test', '--local',
                                  '-p', str(testlib.free_port()), '-s', str(testlib.free_port()), '-d', work, option],
                                 capture_output=True, timeout=30)
         assert result.returncode != 0, option
+    # the access token of the statistics port is checked in the option and in the environment variable; the messages
+    # are matched with the beginning of the error, because the usage text, which follows it, describes the rules too
+    too_short = b': HTTP statistics token must contain at least 16 characters'
+    not_printable = b': HTTP statistics token must consist of printable ASCII characters without spaces'
+    for option, env_token, message in [('--http-stat-token=short-token-15c', None, too_short),
+                                       (None, ' short-token-15c\n', too_short),
+                                       ('--http-stat-token=token-with a-space', None, not_printable),
+                                       (None, 'token-with a-space', not_printable),
+                                       ('--http-stat-token=token-with-я-letter', None, not_printable),
+                                       (None, 'token-with-я-letter', not_printable)]:
+        env = dict(os.environ)
+        env.pop('TELEGRAM_HTTP_STAT_TOKEN', None)
+        if env_token is not None:
+            env['TELEGRAM_HTTP_STAT_TOKEN'] = env_token
+        result = subprocess.run([os.path.join(BUILD_DIR, 'telegram-bot-api'), '--api-id=1', '--api-hash=test', '--local',
+                                 '-p', str(testlib.free_port()), '-s', str(testlib.free_port()), '-d', work] +
+                                ([option] if option else []), capture_output=True, timeout=30, env=env)
+        assert result.returncode != 0 and message in result.stdout + result.stderr, (option, env_token, result)
+
+
+def scenario_stat_access():
+    """The statistics port requires the access token in the header "Authorization: Bearer <token>" for all pages and
+    actions; without a configured token all requests are denied."""
+    paths = ['', 'metrics', 'metrics?bot=%d' % BOT_ID, '?id=%d' % BOT_ID, '?restart=all', '?v=5']
+
+    def check_denied(server, token, status):
+        for path in paths:
+            code, headers, text = server.stat_request(path, token=token)
+            assert code == status, (path, token, code, text)
+            assert TOKEN not in text and str(BOT_ID) not in text, text
+            if status == 401:
+                assert headers['WWW-Authenticate'] == 'Bearer', headers
+        assert server.api('getMe')[0]['ok']  # the bot works, and nothing was restarted or logged more verbosely
+        time.sleep(1)
+        lines = server.log_lines()
+        assert not [line for line in lines if 'restart' in line.lower() and 'TDLib' in line], 'restart was requested'
+        assert not [line for line in lines if line.startswith(('[ 4]', '[ 5]'))], 'verbosity was changed'
+
+    def check_authorized(server, authorization):
+        # the right token opens every page; the restart is requested for a bot, which doesn't exist, and the verbosity
+        # level is set to the current one
+        assert server.api('getMe')[0]['ok']  # the bot is loaded by its first request
+        for path, expected in [('', TOKEN), ('metrics', str(BOT_ID)), ('metrics?bot=%d' % BOT_ID, str(BOT_ID)),
+                               ('?id=%d' % BOT_ID, TOKEN), ('?restart=1', 'tdlib_restart_requested\t0'),
+                               ('?v=2', 'bot_count')]:
+            code, _, text = server.stat_request(path, authorization=authorization)
+            assert code == 200 and expected in text, (path, authorization, code, text)
+
+    with TestServer('stat_access_disabled', stat_token='') as server:
+        check_denied(server, None, 403)
+        check_denied(server, testlib.STAT_TOKEN, 403)
+        assert any('access token isn\'t set' in line for line in server.log_lines())
+
+    # the warning about the denied port is written at the default verbosity level, which doesn't include warnings
+    with TestServer('stat_access_default_log', args=['-v', '0'], stat_token='') as server:
+        assert server.stat_request('')[0] == 403
+        assert any('access token isn\'t set' in line for line in server.log_lines()), server.log_lines()
+
+    token = testlib.STAT_TOKEN
+    with TestServer('stat_access') as server:
+        for wrong_token in ['', token[:-1] + 'x', token + 'x', token[:-1]]:
+            check_denied(server, wrong_token, 401)
+        # the scheme is case-insensitive and is followed by one or more spaces; whitespace after the token is ignored
+        # by the HTTP server
+        for authorization in ['Bearer ' + token, 'bearer ' + token, 'BEARER   ' + token, 'Bearer ' + token + '  ']:
+            check_authorized(server, authorization)
+        # other schemes and malformed credentials are rejected on every page; the token itself is case-sensitive
+        for authorization in ['Basic ' + token, 'Bearer' + token, 'Bearer\t' + token, 'Bearers ' + token, 'Bearer',
+                              'Bearer ' + token + ' x', 'Bearer x' + token, 'Bearer ' + token.upper(),
+                              'bearer ' + token[:-1] + token[-1].upper()]:
+            for path in paths:
+                code, headers, text = server.stat_request(path, authorization=authorization)
+                assert code == 401 and headers['WWW-Authenticate'] == 'Bearer', (path, authorization, code, text)
+                assert TOKEN not in text and str(BOT_ID) not in text, text
+        assert server.stats()['bot_count'] == '1'
+        assert ('tgbotapi_bots', frozenset({('state', 'authorized')})) in server.metrics()
+
+    # whitespace around the configured token is ignored, because files with secrets often end with a newline
+    with TestServer('stat_access_trimmed', env={'TELEGRAM_HTTP_STAT_TOKEN': ' \t' + token + '\n'}) as server:
+        check_authorized(server, 'Bearer ' + token)
+
+    # the option overrides the environment variable, and a token of 16 characters is enough
+    option_token = 'option-token-16c'
+    assert len(option_token) == 16
+    with TestServer('stat_access_option', args=['--http-stat-token=' + option_token], stat_token=option_token,
+                    env={'TELEGRAM_HTTP_STAT_TOKEN': token}) as server:
+        check_authorized(server, 'Bearer ' + option_token)
+        check_denied(server, token, 401)
 
 
 def upload(server, method, field, content, http_timeout, **params):
@@ -782,7 +873,7 @@ def scenario_memory():
 
 SCENARIOS = ['webhook', 'polling', 'polling_pending', 'drain_timeout', 'cancel_with_getupdates', 'webhook_change',
              'close_during_restart', 'shutdown_during_restart', 'restart_all', 'policy', 'policy_limits',
-             'malloc_trim', 'options', 'metrics', 'metrics_disabled', 'resources', 'memory']
+             'malloc_trim', 'options', 'stat_access', 'metrics', 'metrics_disabled', 'resources', 'memory']
 
 
 def main():

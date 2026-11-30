@@ -16,6 +16,7 @@ test/run_all.sh <build dir>   # all tests below except the long experiments; pri
 | The memory estimate of a bot is unbiased and its reported standard deviation σ is right | A proof below; 1000 independent model heaps; 200 independent real servers | `heap-sampler-test bias`, `verify_memory_accuracy.py offline` | Mean z within ±0.12 and coverage of 2σ 92-98% on model heaps; 93.8-95.2% on real servers |
 | Memory accounting doesn't break allocations | Concurrent stress of all allocation functions with pattern checks; all results and errors of each function | `heap-sampler-test stress api edge limits` | 0 errors with glibc and jemalloc, in the normal and audit modes |
 | Memory accounting doesn't add latency or stalls | Concurrent A/B test of the server with and without memory accounting | `latency_ab.py` | No failures of 1080120 requests; an increase of p50, p99 and p99.9 latency is rejected; +0.9% CPU time per request |
+| The statistics port answers only requests with its access token and denies all requests while the token isn't set | Requests to every page with no, wrong, longer, shorter, differently cased and right tokens, other schemes and malformed credentials; the token in the option and in the environment variable | `test/restart/restart_test.py <build dir> stat_access options` | Pass |
 | The Docker image passes options from environment variables and works | The entrypoint with a fake server; the real server started by the entrypoint; a container of the image | `test/test_docker.py` | Pass |
 | Documentation describes the code | All declared metrics are documented; all documented options and environment variables exist | `test/test_docs.py` | Pass |
 
@@ -41,7 +42,8 @@ for example, 80460 requests during 10 restarts in `policy`.
 | `policy` | Restarts because of the memory limit and the uptime; the heap after 10 restarts is within 10% of the heap after 2 |
 | `policy_limits` | The minimum uptime and the cooldown are respected |
 | `malloc_trim` | Free memory is returned to the OS once after restarts |
-| `options` | Invalid values of all new options are rejected |
+| `options` | Invalid values of all new options are rejected; a token of the statistics port, which is shorter than 16 characters or contains spaces or non-ASCII characters, is rejected with its error message in the option and in the environment variable |
+| `stat_access` | Without `--http-stat-token` all pages of the statistics port, including `?restart=` and `?v=`, are denied with 403, and the warning about it is logged at the default verbosity level; with it every request without the right token in `Authorization: Bearer` is denied with 401, including other schemes, malformed credentials and the token in another case; denied requests show no data and change nothing; the right token opens every page with the scheme in any case and with several spaces before the token; whitespace around the configured token is ignored; the option overrides the environment variable; a token of 16 characters is accepted |
 | `metrics` | Requests by status code and reason, request durations except `getUpdates`, all types of input files, abandoned requests, rejected requests, webhook deliveries by result, filtering by bot, removal of a closed bot, a single series for several tokens of a bot |
 | `metrics_disabled` | Without CPU and memory sampling their metrics aren't exported, and the bot memory limit is ignored with an error |
 | `resources` | CPU time of bots and threads adds up to the CPU time of the process and continues after restarts; disk usage, disk I/O and TDLib object counts are exported |
@@ -123,8 +125,8 @@ TELEGRAM_BOT_API_MEMORY_AUDIT=1 <build dir>/heap-sampler-test [test]...
 | `api` | Results and `errno` of every function on errors, all forms of `operator new` and `delete`, zeroing on every reuse path, all `realloc` transitions, the size of the cache of freed runs |
 | `limits` | 65535 owners, a full table of contexts, 200000 context changes, 4200 threads |
 | `drift` | After 20 million operations and freeing of everything the estimate is exactly 0 and the exact counter has no drift |
-| `bias` | 200 independent heaps for each of 5 distributions of sizes: mean z = (estimate - exact) / σ within ±3/√200, standard deviation of z between 0.8 and 1.2, mean `V̂` within 10% of the theoretical variance, coverage of 1σ, 2σ, 3σ at least 58%, 90%, 98%; exact owner memory in the audit mode |
-| `accuracy` | The same with continuous allocation and freeing in 4 threads |
+| `bias` | 200 independent heaps, made by `malloc` in one thread and one context and freed entirely after each measurement, for each of 5 configurations (4 distributions of sizes, the mixed one also with the interval of 256 KiB): mean z = (estimate - exact) / σ within ±3/√200, standard deviation of z between 0.8 and 1.2, mean `V̂` within 10% of the theoretical variance, coverage of 1σ, 2σ, 3σ at least 58%, 90%, 98%; exact owner memory in the audit mode |
+| `accuracy` | Owners of 20 MB to 2 GB in 6 configurations (4 distributions of sizes, the mixed one also with the interval of 256 KiB and with `realloc` growth) under continuous allocation and freeing in 4 threads and frees in contexts of other owners: mean z over 30 snapshots within ±4/√(number of owners), which holds however correlated snapshots of an owner are, and exactly 0 after everything is freed. z of a heap of a few big blocks has heavy tails, because a missed block with a high probability of sampling gives z below -10, so the spread of z isn't checked here; `bias` checks it only for heaps made by `malloc` in one thread and one context, not for frees of live blocks, `realloc` and heaps made only of large blocks |
 | `overhead` | Cost of a pair of `malloc` and `free` with and without sampling |
 
 Results of `bias` with glibc:
@@ -142,7 +144,7 @@ sizes 0-200 KiB around interval    interval   64 KiB, 200 heaps of 200 MB: mean 
                                    reported sigma: variance / theoretical 1.002, exact value within 1/2/3 sigma: 70.5%/95.5%/100.0%
 ```
 
-All tests pass with glibc and jemalloc, in the normal and audit modes. Over these 20 combinations of a distribution and
+All tests pass with glibc and jemalloc, in the normal and audit modes. Over these 20 combinations of a configuration and
 a mode mean z is between -0.12 and +0.09, the standard deviation of z is between 0.91 and 1.10, the mean reported
 variance is 0.993-1.005 of the theoretical one, and the exact value is within 1σ, 2σ, 3σ of the estimate in
 61.5-72.5%, 92-98% and 98.5-100% of heaps.
@@ -182,7 +184,7 @@ beyond 3σ (-3.09σ). For the bot memory limit an underestimate is the safe side
 2. Run the check, for example, for an hour:
 
    ```
-   python3 test/verify/verify_memory_accuracy.py watch http://<stat address>:<stat port>/metrics --duration-seconds=3600 --period-seconds=60
+   TELEGRAM_HTTP_STAT_TOKEN=<token> python3 test/verify/verify_memory_accuracy.py watch http://<stat address>:<stat port>/metrics --duration-seconds=3600 --period-seconds=60
    ```
 
 The tool computes z for every bot with enough samples in every scrape and prints `ALL CHECKS PASSED` or the failed
@@ -256,7 +258,7 @@ python3 test/test_docker.py <build dir> --image telegram-bot-api
 
 The test checks that `docker/entrypoint.sh` converts every `TELEGRAM_<NAME>` variable by the rules of the README
 (values with spaces and `=`, options without a value, omitted options, arguments of the container after the options)
-and doesn't put the API hash into the command line; that the real server started by the entrypoint uses the options
+and doesn't put the API hash and the access token of the statistics port into the command line; that the real server started by the entrypoint uses the options
 from the environment, exits with the code 0 on `SIGTERM` and rejects an invalid option; and with `--image` that a
 container of the image answers an API request of a test bot from the mounted volume, exports memory metrics, which
 need dynamically linked glibc, runs as the user `telegram-bot-api` and exits with the code 0 on `docker stop`.

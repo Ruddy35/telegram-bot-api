@@ -92,12 +92,18 @@ restart, is restarted once in `--tdlib-restart-min-uptime-seconds` seconds; such
 ## Manual restarts and monitoring
 
 The statistics port (`--http-stat-port`) must be accessible only from the internal network; this is already required by
-the original server, because the port allows to change the verbosity level.
+the original server, because the port allows to change the verbosity level. Every request to the port must have the
+access token `--http-stat-token`; see the section "Security" in [README.md](README.md#security). After an update from a
+version without the token, requests are denied with 403 until the token is set on the server and with 401 until it is
+set in the scripts.
 
 ```
-curl 'http://127.0.0.1:<stat port>/?restart=<bot_id>'   # restart the instance of the bot
-curl 'http://127.0.0.1:<stat port>/?restart=all'        # restart all instances one by one
+curl -f -H "Authorization: Bearer <token>" 'http://127.0.0.1:<stat port>/?restart=<bot_id>'  # restart one bot
+curl -f -H "Authorization: Bearer <token>" 'http://127.0.0.1:<stat port>/?restart=all'       # restart all bots in turn
 ```
+
+`-f` makes `curl` exit with an error if the request is denied, so a script or a timer notices a missing or a wrong
+token.
 
 `<bot_id>` is the part of the token before the colon. The answer contains `tdlib_restart_requested` with the number of
 requested restarts. Requested restarts are started before other restarts.
