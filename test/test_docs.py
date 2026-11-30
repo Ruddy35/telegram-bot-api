@@ -34,11 +34,11 @@ class DocsTest(unittest.TestCase):
         self.assertEqual(documented - declared, set(), 'documented metrics, which do not exist')
 
     def test_documented_options_exist(self):
-        # options of the server and of the verification tools, and words used in instructions for git and cmake
+        # options of the server and of the verification tools, and words used in instructions for git, cmake and patch
         options = set(re.findall(r'"([a-z][a-z0-9-]+)"', read(os.path.join('telegram-bot-api', 'telegram-bot-api.cpp'))))
         for tool in ['verify/latency_ab.py', 'verify/verify_memory_accuracy.py', 'test_docker.py']:
             options |= set(re.findall(r"'--([a-z][a-z0-9-]+)'", read(os.path.join('test', tool))))
-        options |= {'recursive', 'build', 'target', 'git'}  # 'diff --git' is a header of patches
+        options |= {'recursive', 'build', 'target', 'git', 'dry-run'}  # 'diff --git' is a header of patches
         options |= {'name', 'stop-timeout', 'build-arg', 'env-file'}  # options of docker
         for doc in DOCS:
             for option in re.findall(r'(?<![\w-])--([a-z][a-z0-9-]+)', read(doc)):

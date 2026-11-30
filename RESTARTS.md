@@ -149,6 +149,10 @@ cmake --build <build dir> --target telegram-bot-api restart-test-fake-auth resta
 python3 test/restart/restart_test.py <build dir> [scenario]...
 ```
 
+Restarts wait until no TDLib request of the bot is active. Without a patch of TDLib, an instance, which has sent
+millions of requests, could never be restarted again; `container-test` checks the patch, see
+[VERIFICATION.md](VERIFICATION.md#overflow-of-generations-of-tdcontainer).
+
 The offline tests can't reproduce receiving of updates from Telegram, downloading and sending of files and
 `getDifference` after reopening of an instance; check them on test bots with a real load before using restarts in
 production.

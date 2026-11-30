@@ -24,7 +24,7 @@ User-facing fork docs (accurate, not repeated here): [README.md](../../README.md
 (restart policy and phases); [VERIFICATION.md](../../VERIFICATION.md) (proofs, experiments);
 [td-patches/README.md](../../td-patches/README.md) (TDLib patch workflow).
 
-Conventions: paths are repository-relative; TDLib paths are inside `td/` (TDLib sources with the td-patch applied are
+Conventions: paths are repository-relative; TDLib paths are inside `td/` (TDLib sources with the td-patches applied are
 in the `td/` submodule after CMake configuration). "(~L1234)" means a line at cbd8511, which matters most in the
 20k-line `telegram-bot-api/Client.cpp`; the code is unchanged up to ce14225. "(probe)" means the claim was observed on
 the Release build of cbd8511. "(unverified)" means the claim was inferred and not confirmed. Fork changes are listed
@@ -502,7 +502,8 @@ paths complete; network-bound requests hang until the client times out. `testlib
 4. TDLib: `git -C td checkout .`, `git submodule update --init` (-> f10611ee). Rebase
    `td-patches/0001-memory-object-counts.patch` with default-fuzz `patch` and fix `AudiosManager.h` by hand (never
    `-F3`). Regenerate the patch as described in td-patches/README.md, revert, and re-run cmake ("Applied ...").
-5. Bump `version_` and the CMake `project(VERSION)`. Build all four targets, then run `test/run_all.sh`, `docker
+   `td-patches/0002-container-retired-slots.patch` applies unchanged (`Container.h` is the same in 1.8.71).
+5. Bump `version_` and the CMake `project(VERSION)`. Build all five targets, then run `test/run_all.sh`, `docker
    build` and `test/test_docker.py --image`. CI runs no tests and pushes `:latest` on every `master` push.
 
 ## Fork vs upstream: boundaries and merge hotspots
@@ -525,8 +526,8 @@ paths complete; network-bound requests hang until the client times out. `testlib
 | `ClientManager.{h,cpp}` (+418/+137) | `ClientInfo` constructor and fields, `create_client_actor`, the restart family (`check_restarts` .. `fail_restart_queries`, routing branch in `send`, `Closing` branch in `hangup_shared`), periodic tasks, `rejected_queries_`, `?restart=` and restart lines on the stats page | upstream rewrote the new-bot IP block (`5de5374` `get_ip_address`, `8370821` `ExpiringFlatHashMap`, which needs the new TDLib); the two `SimpleAction` sites; the `Client` constructor signature |
 | `Client.h` (+112) / `Client.cpp` (+466) | constructor args (`metrics`, `first_start_time`); `send`/`send_delayed`/`do_send`; restart state machine (`restart` .. `cancel_restart`, `can_close_for_restart`); `TdCallback::check_context`, `on_tdlib_context`; `message_unload_delay`; metric hooks in `get_input_file`, `do_get_file`, `on_file_download`, `add_update_impl` (+`PartGuard`), `do_get_updates`; `init_methods` stat ids; `get_cache_stats`; `QueryFailReason` at every 429/closing path; `first_start_time_` in the `close` flood check | `init_methods` (keep the stat-id block last); `UpdateType` tail (bits 29/30 taken upstream); `on_update` head and update cases; `on_update_authorization_state`; `SleepActor`/`run_on_scheduler` bodies in `fail_query_flood_limit_exceeded`, `on_cmd`, `on_closed`, `webhook_closed`; c1bba70 turns every `check_*`/`resolve_*` template into `td::Action` typedefs (any fork code that calls or adds helpers conflicts); `add_user` becomes non-static (`my_bot_type_`); `process_get_me_query`; `fail_query_with_error` 400 chain; `can_close_for_restart`/`get_cache_stats` must list new upstream queues |
 | `WebhookActor.*` (+57/+16) | metrics argument and calls; `pause`/`resume`/`check_paused`; `loop` skips sending while paused | `run_on_scheduler` lambda in `start_up`; `JsonWebhookInfo` -> `json_store_bytes` upstream; queue tag 16 |
-| `CMakeLists.txt` (+76) | td-patch loop, new sources, `rt`/`dl`, `TELEGRAM_BOT_API_HEAP_SAMPLING`, test targets | `project(VERSION)` |
-| `td/` (submodule + `td-patches/0001`) | `getMemoryObjectCounts`, `getStorageStatisticsFast` for bots, `friend class Requests` in 15 classes | patch must be rebased at every TDLib bump (3 hunks fail strictly on 1.8.71) |
+| `CMakeLists.txt` (+76) | td-patch loop, configure check of td-patch 0002, new sources, `rt`/`dl`, `TELEGRAM_BOT_API_HEAP_SAMPLING`, test targets | `project(VERSION)` |
+| `td/` (submodule + `td-patches/0001`, `0002`) | `getMemoryObjectCounts`, `getStorageStatisticsFast` for bots, `friend class Requests` in 15 classes (0001); retired slots of `td::Container` in `Container.h` (0002) | 0001 must be rebased at every TDLib bump (3 hunks fail strictly on 1.8.71); 0002 applies unchanged to 1.8.71 and TDLib master, and configure fails without it |
 
 Behaviour change to expect after the TDLib 1.8.71 sync: a `SleepActor` destroyed before its timeout no longer calls
 its action, so captured queries are answered `429/5 dropped` instead of by the old lost-promise path.
@@ -584,9 +585,11 @@ Runtime behaviour
   `unresolved_bot_usernames_` when `copyMessage`/`forwardMessage` reaches `do_send_message` from a TDLib callback
   after a failed handler (code, upstream too, needs network to reproduce). Defensive fix: clear the set in
   `do_send_message`.
-* `td::Container` generation overflow: after about 16.7M reuses of one `handlers_` slot, `handlers_.empty()` is never
-  true again, so that instance can never be gracefully restarted (verified on `td::Container`, effect on real bots
-  inferred). The fix is an explicit in-flight counter.
+* (Fixed by `td-patches/0002-container-retired-slots.patch`) `td::Container` generation overflow: after 16,777,215
+  releases of one `handlers_` slot, stock `handlers_.empty()` is never true again, so that instance can never be
+  gracefully restarted; a retired slot of `WebhookActor::connections_` counts as a webhook connection forever, so a
+  webhook, which needs one connection, stops silently (both reproduced in the server, VERIFICATION.md).
+  `container-test` fails if the patch is missing.
 * `deleteWebhook` as the first request of a bot closed with `close` may leave its `webhooks_db` entry, so the webhook
   returns at the next start (code, not reproduced).
 * Long webhook URL (request header > 4096 bytes): accepted, then delivery stalls silently (probe). Restored HTTPS
