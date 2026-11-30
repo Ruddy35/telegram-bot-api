@@ -24,7 +24,7 @@ update pipeline and `TQueue` semantics (6).
 
 | File | Types / functions | Role |
 |---|---|---|
-| `telegram-bot-api/HeapSampler.h` | `HeapSampler` (all static): `is_supported`, `is_audit_enabled`, `set_sampling_interval`/`get_sampling_interval`, `create_owner`/`destroy_owner`, `set_context_owner`/`remove_context`, `PartGuard`, `OwnerStats get_owner_stats(owner)`, `Stats get_stats()`, `PART_COUNT = 3` | Public API of memory accounting |
+| `telegram-bot-api/HeapSampler.h` | `HeapSampler` (all static): `is_supported`, `is_audit_enabled`, `set_sampling_interval`/`get_sampling_interval`, `set_random_seed`, `create_owner`/`destroy_owner`, `set_context_owner`/`remove_context`, `PartGuard`, `OwnerStats get_owner_stats(owner)`, `Stats get_stats()`, `PART_COUNT = 3` | Public API of memory accounting |
 | `telegram-bot-api/HeapSampler.cpp` (1532 lines) | anon. namespace: `RealAllocator real`, `ensure_initialized` (~L159), `bootstrap_allocate`, `add_live_bytes`, `reset_countdown`/`skip_allocation`/`need_sample_slow`/`need_sample` (~L327-371), `SampleInfo`, `RunInfo`, `OwnerInfo owners[]`, `ContextEntry context_table[]`, `SamplerLock`, `OperationTimer`, `add_owner_sample`, `sample_allocate`/`sample_reallocate_in_place`/`sample_free` (~L740-862), `reserve_region` (~L873), `audit_allocate`/`audit_free`, `do_allocate`/`do_free`/`do_reallocate` (~L1011-1116); `extern "C"` `malloc`, `free`, `calloc`, `realloc`, `reallocarray`, `memalign`, `posix_memalign`, `aligned_alloc`, `valloc`, `pvalloc`, `malloc_usable_size` and all `operator new`/`delete` (~L1356-1532) (all at cbd8511) | Malloc interposition + sampling + owner bookkeeping; a no-op stub when not enabled |
 | `telegram-bot-api/CpuSampler.h/.cpp` | `CpuSampler` (actor), `CpuSampler::ThreadState` (two 1024-slot tables), `cpu_sampler_signal_handler`, `init`, `get_io_stat`, `start_up`/`tear_down`/`timeout_expired`/`flush`, `Samples`, `LAG_BUCKETS` | Per-thread `SIGPROF` CPU-time sampler and scheduler-lag probe |
 | `telegram-bot-api/BotMetrics.h/.cpp` | `BotMetrics`, `QueryFailReason`, enums `InputFileType`, `UpdateResult`, `DownloadResult`, `WebhookResult`, `CpuPart`, `MemoryPart`; `register_context`/`unregister_context`/`add_cpu_samples` (static map `get_cpu_contexts()`), `declare_metrics`, `write_metrics`, `get_memory_stats`, `get_restartable_memory` | Cumulative per-bot counters; context -> bot map for CPU; owner of a `HeapSampler` owner id |
@@ -145,7 +145,9 @@ whose pointer differs from the last one seen by that callback object and whose `
    `set_sampling_interval`); `pthread_atfork` keeps the mutex consistent.
 3. **Fast path** (`do_allocate`): `need_sample(size)` subtracts `size + 16` from the thread-local `countdown`; if not
    crossed, forward to the real allocator and add the real chunk size to the thread's exact counter
-   (`add_live_bytes`, one of 4096 cache-line-padded per-thread counters, then a shared atomic). No locks.
+   (`add_live_bytes`, one of 4096 cache-line-padded per-thread counters, then a shared atomic). No locks. A new
+   countdown is `floor(E * T) + 1` for exponential `E` from a thread-local xorshift64* generator, which is seeded from
+   the clock and its address on the first draw, or by `set_random_seed` (used by `heap-sampler-test bias`).
 4. **Slow path** (countdown crossed, about once per interval bytes): `sample_allocate` places the block in the
    reserved region - small blocks (<= 2016 B, align <= 16) in 16-byte-class slots of slab pages (never freed); the
    32-byte `SampleInfo` is at the start of the slot and the returned pointer is `slot + 32` (never page-aligned, which

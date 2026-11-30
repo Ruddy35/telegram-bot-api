@@ -319,11 +319,11 @@ double next_random() {
 // A new countdown is drawn only at positions, which don't depend on the points after them: at the beginning of the
 // first allocation of the thread and of the allocation, which rechecks disabled sampling, before it is checked; at the
 // end of an allocation, which contains a point, because other points in it don't matter; between allocations in
-// set_sampling_interval. So every allocation, which is checked against a drawn countdown, including the one, which
-// triggers the drawing, contains a point with the probability 1 - exp(-k / interval) independently of all other
-// allocations. Allocations of a thread, which waits for the recheck of disabled sampling, aren't checked: if the
-// sampling is enabled by another thread, then the process of this thread starts at the allocation, which rechecks it,
-// after at most DISABLED_RECHECK_BYTES bytes.
+// set_sampling_interval and set_random_seed. So every allocation, which is checked against a drawn countdown, including
+// the one, which triggers the drawing, contains a point with the probability 1 - exp(-k / interval) independently of
+// all other allocations. Allocations of a thread, which waits for the recheck of disabled sampling, aren't checked: if
+// the sampling is enabled by another thread, then the process of this thread starts at the allocation, which rechecks
+// it, after at most DISABLED_RECHECK_BYTES bytes.
 void reset_countdown() {
   auto interval = sampling_interval.load(std::memory_order_relaxed);
   if (interval > 0) {
@@ -1159,6 +1159,16 @@ td::int64 HeapSampler::get_sampling_interval() {
   return sampling_interval.load(std::memory_order_relaxed);
 }
 
+void HeapSampler::set_random_seed(td::uint64 seed) {
+  // splitmix64 spreads small seeds over all bits; xorshift64* needs a non-zero state, and 0 means that it isn't seeded
+  auto state = seed + 0x9E3779B97F4A7C15ULL;
+  state = (state ^ (state >> 30)) * 0xBF58476D1CE4E5B9ULL;
+  state = (state ^ (state >> 27)) * 0x94D049BB133111EBULL;
+  state ^= state >> 31;
+  random_state = state != 0 ? state : 1;
+  reset_countdown();
+}
+
 HeapSampler::PartGuard::PartGuard(td::int32 part) : old_part_(part_override) {
   part_override = part >= 0 && part < PART_COUNT ? part : -1;
 }
@@ -1319,6 +1329,9 @@ void HeapSampler::set_sampling_interval(td::int64 interval) {
 
 td::int64 HeapSampler::get_sampling_interval() {
   return 0;
+}
+
+void HeapSampler::set_random_seed(td::uint64 seed) {
 }
 
 td::int32 HeapSampler::create_owner() {

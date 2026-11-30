@@ -8,6 +8,7 @@
 //
 // Usage: heap-sampler-test [stress] [exact] [attribution] [edge] [api] [limits] [drift] [bias] [first] [accuracy]
 //                          [overhead]
+// HEAP_SAMPLER_TEST_SEED=<number>|random sets the seed of the sampler in `bias`; it is 1 by default.
 //
 #include "telegram-bot-api/HeapSampler.h"
 
@@ -482,10 +483,15 @@ void test_accuracy() {
   run_accuracy("mixed sizes with realloc growth", 65536, targets, mixed, true);
 }
 
+std::uint64_t bias_seed = 0;  // seed of the sampler for the next configuration of `bias`; see test_bias
+
 // 2b. bias over independent runs: z-scores of independent heaps must have mean 0 and standard deviation 1
 void run_bias(const char *name, double interval, double heap_size,
               const std::function<std::size_t(std::mt19937_64 &)> &random_size) {
   HeapSampler::set_sampling_interval(static_cast<td::int64>(interval));
+  // until the end of the loop the main thread makes only allocations of fixed sizes, so the samples of all heaps depend
+  // only on the seed; each configuration has its own seed
+  HeapSampler::set_random_seed(bias_seed++);
   const int RUNS = 200;
   auto owner = HeapSampler::create_owner();
   HeapSampler::set_context_owner(0xF000, owner, 0);
@@ -496,6 +502,7 @@ void run_bias(const char *name, double interval, double heap_size,
   // coverage of the exact value by the intervals estimate +- k * sigma, where sigma is reported by HeapSampler itself
   int covered[4] = {};
   double sum_reported_variance = 0, sum_variance = 0;
+  int not_freed = 0;
   for (int run = 0; run < RUNS; run++) {
     double exact = 0, variance = 0;
     while (exact < heap_size) {
@@ -531,7 +538,12 @@ void run_bias(const char *name, double interval, double heap_size,
     }
     set_context(0);
     blocks.clear();
+    // heaps are independent, because they are made of disjoint segments of the sampling process of the thread, and
+    // nothing of a heap remains in the estimate of the next one
+    auto freed = HeapSampler::get_owner_stats(owner);
+    not_freed += freed.bytes[0] != 0 || freed.sample_count != 0 || freed.variance != 0;
   }
+  CHECK_TEST(not_freed == 0, "%s: estimate isn't zero after %d of %d heaps are freed", name, not_freed, RUNS);
   double mean = sum_z / RUNS;
   double stddev = std::sqrt(sum_z2 / RUNS - mean * mean);
   std::printf(
@@ -555,8 +567,28 @@ void run_bias(const char *name, double interval, double heap_size,
   HeapSampler::set_sampling_interval(0);
 }
 
+// Every check of run_bias has a bound of about 3 standard deviations of its statistic, so with new samples in each run
+// about 2% of runs of `bias` would fail without any bias (see VERIFICATION.md). The sampler is seeded with a fixed seed
+// by default, so the test checks the same samples in every run and doesn't fail randomly.
+// HEAP_SAMPLER_TEST_SEED=<number> checks other samples, HEAP_SAMPLER_TEST_SEED=random new samples in each run; the seed
+// is printed to repeat a run.
 void test_bias() {
-  std::printf("== bias over independent heaps\n");
+  const char *seed = std::getenv("HEAP_SAMPLER_TEST_SEED");
+  if (seed == nullptr) {
+    bias_seed = 1;
+  } else if (std::strcmp(seed, "random") == 0) {
+    std::random_device device;
+    bias_seed = (static_cast<std::uint64_t>(device()) << 32) ^ device();
+  } else {
+    char *end = nullptr;
+    bias_seed = std::strtoull(seed, &end, 10);
+    bool is_valid = *seed != '\0' && *end == '\0';
+    CHECK_TEST(is_valid, "HEAP_SAMPLER_TEST_SEED is %s instead of a number or random", seed);
+    if (!is_valid) {
+      return;
+    }
+  }
+  std::printf("== bias over independent heaps, seed of the sampler %llu\n", static_cast<unsigned long long>(bias_seed));
   auto tiny = [](std::mt19937_64 &rng) {
     return static_cast<std::size_t>(rng() % 64);
   };

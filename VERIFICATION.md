@@ -13,7 +13,7 @@ test/run_all.sh <build dir>   # all tests below except the long experiments; pri
 | A graceful restart doesn't fail requests, lose or duplicate updates, or change the webhook | Integration scenarios with a real server | `test/restart/restart_test.py` | All outcomes below pass |
 | Every answered request of a bot is counted exactly once, and the metrics page is valid | Scenarios compare the counted requests with the requests answered to the test; every page read by the tests is validated | `test/restart/restart_test.py` | Pass |
 | The total heap size is counted exactly | Comparison with statistics of glibc and jemalloc | `heap-sampler-test exact stress drift limits` | Equal to the byte |
-| The memory estimate of a bot is unbiased and its reported standard deviation σ is right | A proof below; 1000 independent model heaps; first allocations of 3990 new threads; 200 independent real servers | `heap-sampler-test bias first`, `verify_memory_accuracy.py offline` | Mean z within ±0.12 and coverage of 2σ 92-98% on model heaps; 93.8-95.2% on real servers; first allocations of new threads are sampled with the frequency `1 - 1/e` (within 5σ), and the allocation, which rechecks disabled sampling, is checked against a new countdown (a block with `p = 1` is sampled with its chunk as the weight) |
+| The memory estimate of a bot is unbiased and its reported standard deviation σ is right | A proof below; 1000 independent model heaps, the same in every run because of a fixed seed of the sampler, and 500000 with new samples; first allocations of 3990 new threads; 200 independent real servers | `heap-sampler-test bias first`, `verify_memory_accuracy.py offline` | Mean z within ±0.15 and coverage of 2σ 94.5-99% on model heaps; with new samples in each of 500 runs mean z of 200 heaps has the standard deviation 1/√200 and the mean within ±0.005 in every configuration (see [reliability of `bias`](#reliability-of-bias)); 93.8-95.2% on real servers; first allocations of new threads are sampled with the frequency `1 - 1/e` (within 5σ), and the allocation, which rechecks disabled sampling, is checked against a new countdown (a block with `p = 1` is sampled with its chunk as the weight) |
 | Memory accounting doesn't break allocations | Concurrent stress of all allocation functions with pattern checks; all results and errors of each function | `heap-sampler-test stress api edge limits` | 0 errors with glibc and jemalloc, in the normal and audit modes |
 | Memory accounting doesn't add latency or stalls | Concurrent A/B test of the server with and without memory accounting | `latency_ab.py` | No failures of 1080120 requests; an increase of p50, p99 and p99.9 latency is rejected; +0.9% CPU time per request |
 | The statistics port answers only requests with its access token and denies all requests while the token isn't set | Requests to every page with no, wrong, longer, shorter, differently cased and right tokens, other schemes and malformed credentials; the token in the option and in the environment variable | `test/restart/restart_test.py <build dir> stat_access options` | Pass |
@@ -127,30 +127,87 @@ TELEGRAM_BOT_API_MEMORY_AUDIT=1 <build dir>/heap-sampler-test [test]...
 | `api` | Results and `errno` of every function on errors, all forms of `operator new` and `delete`, zeroing on every reuse path, all `realloc` transitions, the size of the cache of freed runs |
 | `limits` | 65535 owners, a full table of contexts, 200000 context changes, 4200 threads |
 | `drift` | After 20 million operations and freeing of everything the estimate is exactly 0 and the exact counter has no drift |
-| `bias` | 200 independent heaps, made by `malloc` in one thread and one context and freed entirely after each measurement, for each of 5 configurations (4 distributions of sizes, the mixed one also with the interval of 256 KiB): mean z = (estimate - exact) / σ within ±3/√200, standard deviation of z between 0.8 and 1.2, mean `V̂` within 10% of the theoretical variance, coverage of 1σ, 2σ, 3σ at least 58%, 90%, 98%; exact owner memory in the audit mode |
+| `bias` | 200 independent heaps, made by `malloc` in one thread and one context and freed entirely after each measurement, for each of 5 configurations (4 distributions of sizes, the mixed one also with the interval of 256 KiB): mean z = (estimate - exact) / σ within ±3/√200, standard deviation of z between 0.8 and 1.2, mean `V̂` within 10% of the theoretical variance, coverage of 1σ, 2σ, 3σ at least 58%, 90%, 98%; the estimate is exactly 0 after each heap is freed; exact owner memory in the audit mode. The sampler is seeded with a fixed seed, so every run checks the same samples; see [reliability of `bias`](#reliability-of-bias) |
 | `first` | The first allocation of a new thread is sampled like any other: 90 first blocks of 1 MiB with sampling every 4 KiB are all sampled with their chunk as the weight; in 3900 threads the first and the second block of `T - 16` bytes are each sampled with the frequency `1 - 1/e`, and the second independently of the first (all within 5σ). After a thread with disabled sampling waits while another thread enables it, a small block isn't sampled before the recheck, and the block of 1 MiB, which rechecks the interval, is sampled with its chunk as the weight (`p = 1`, so the probability itself isn't checked for the recheck). With the main thread the test itself creates fewer than 4096 threads, so it doesn't use up the thread counters, which aren't reused, when it runs without `limits` |
 | `accuracy` | Owners of 20 MB to 2 GB in 6 configurations (4 distributions of sizes, the mixed one also with the interval of 256 KiB and with `realloc` growth) under continuous allocation and freeing in 4 threads and frees in contexts of other owners: mean z over 30 snapshots within ±4/√(number of owners), which holds however correlated snapshots of an owner are, and exactly 0 after everything is freed. z of a heap of a few big blocks has heavy tails, because a missed block with a high probability of sampling gives z below -10, so the spread of z isn't checked here; `bias` checks it only for heaps made by `malloc` in one thread and one context, not for frees of live blocks, `realloc` and heaps made only of large blocks |
 | `overhead` | Cost of a pair of `malloc` and `free` with and without sampling |
 
-Results of `bias` with glibc:
+Results of `bias` with glibc; they are the same in every run:
 
 ```
-tiny sizes 0-63                    interval   64 KiB, 200 heaps of 20 MB: mean error -0.445%, z mean -0.075 (must be within +-0.21), z stddev 1.01
-                                   reported sigma: variance / theoretical 0.995, exact value within 1/2/3 sigma: 67.5%/94.5%/100.0%
-mixed sizes                        interval   64 KiB, 200 heaps of 50 MB: mean error +0.102%, z mean +0.028 (must be within +-0.21), z stddev 1.05
-                                   reported sigma: variance / theoretical 1.001, exact value within 1/2/3 sigma: 64.5%/94.0%/99.5%
-mixed sizes                        interval  256 KiB, 200 heaps of 50 MB: mean error -0.706%, z mean -0.098 (must be within +-0.21), z stddev 1.02
-                                   reported sigma: variance / theoretical 0.993, exact value within 1/2/3 sigma: 64.0%/95.0%/100.0%
-heavy-tailed sizes (Pareto 1.1)    interval   64 KiB, 200 heaps of 50 MB: mean error -0.041%, z mean -0.007 (must be within +-0.21), z stddev 1.01
-                                   reported sigma: variance / theoretical 0.999, exact value within 1/2/3 sigma: 63.0%/96.5%/99.0%
-sizes 0-200 KiB around interval    interval   64 KiB, 200 heaps of 200 MB: mean error +0.094%, z mean +0.091 (must be within +-0.21), z stddev 1.02
-                                   reported sigma: variance / theoretical 1.002, exact value within 1/2/3 sigma: 70.5%/95.5%/100.0%
+tiny sizes 0-63                    interval   64 KiB, 200 heaps of 20 MB: mean error +0.375%, z mean +0.064 (must be within +-0.21), z stddev 1.01
+                                   reported sigma: variance / theoretical 1.005, exact value within 1/2/3 sigma: 62.0%/99.0%/100.0%
+mixed sizes                        interval   64 KiB, 200 heaps of 50 MB: mean error +0.319%, z mean +0.089 (must be within +-0.21), z stddev 1.00
+                                   reported sigma: variance / theoretical 1.003, exact value within 1/2/3 sigma: 65.5%/97.0%/100.0%
+mixed sizes                        interval  256 KiB, 200 heaps of 50 MB: mean error -0.128%, z mean -0.018 (must be within +-0.21), z stddev 1.00
+                                   reported sigma: variance / theoretical 0.999, exact value within 1/2/3 sigma: 72.5%/94.5%/99.5%
+heavy-tailed sizes (Pareto 1.1)    interval   64 KiB, 200 heaps of 50 MB: mean error -0.283%, z mean -0.088 (must be within +-0.21), z stddev 0.99
+                                   reported sigma: variance / theoretical 0.997, exact value within 1/2/3 sigma: 67.0%/97.0%/99.5%
+sizes 0-200 KiB around interval    interval   64 KiB, 200 heaps of 200 MB: mean error -0.151%, z mean -0.145 (must be within +-0.21), z stddev 0.91
+                                   reported sigma: variance / theoretical 0.997, exact value within 1/2/3 sigma: 72.5%/95.5%/100.0%
 ```
 
-All tests pass with glibc and jemalloc, in the normal and audit modes. Over these 20 combinations of a configuration and
-a mode mean z is between -0.12 and +0.09, the standard deviation of z is between 0.91 and 1.10, the mean reported
-variance is 0.993-1.005 of the theoretical one, and the exact value is within 1σ, 2σ, 3σ of the estimate in
-61.5-72.5%, 92-98% and 98.5-100% of heaps.
+All tests pass with glibc and jemalloc, in the normal and audit modes. The audit mode samples the same allocations and
+gives the same results; jemalloc samples the same allocations too, but its chunks are different, and so are the
+estimates and z. Over these 10 combinations of a configuration and an allocator mean z is between -0.15 and +0.11, the
+standard deviation of z is between 0.91 and 1.03, the mean reported variance is 0.996-1.005 of the theoretical one, and
+the exact value is within 1σ, 2σ, 3σ of the estimate in 62-73.5%, 94.5-99% and 98.5-100% of heaps.
+
+### Reliability of `bias`
+
+Every check of `bias` has a bound of about 3 standard deviations of its statistic. Without any bias a configuration
+fails the check of mean z with the probability 0.27%, one of the checks of coverage with 0.15% and the check of the
+standard deviation of z with 0.006% (normal and binomial tails for 200 heaps). If every run checked new samples, 2.1% of
+runs of `bias` and 8.1% of runs of `test/run_all.sh`, which runs `bias` in 4 modes, would fail. Such a failure was seen
+before the seed was fixed: `test/run_all.sh` with a binary built from master reported mean z of -0.313 for the mixed
+sizes with the interval of 256 KiB.
+
+To find out whether the heaps aren't independent, which would make the bound too tight, or the estimate is sometimes
+biased, `bias` was run 500 times with new samples in each run, as before the seed was fixed: 200 runs with glibc and 100
+runs in each other mode.
+
+| Configuration | Mean z, mean over runs | Standard deviation of mean z over runs × √200 | Standard deviation of z in a run, mean | Runs with mean z beyond ±3/√200 |
+|---|---|---|---|---|
+| tiny sizes 0-63, 64 KiB | -0.0018 | 1.011 | 0.994 | 0 |
+| mixed sizes, 64 KiB | +0.0042 | 1.024 | 0.993 | 3 |
+| mixed sizes, 256 KiB | -0.0025 | 0.998 | 0.996 | 2 |
+| heavy-tailed sizes (Pareto 1.1), 64 KiB | +0.0019 | 0.995 | 0.998 | 1 |
+| sizes 0-200 KiB around interval, 64 KiB | -0.0012 | 0.961 | 0.996 | 2 |
+
+- 13 of 500 runs failed (2.6%; 10.5 ± 3.2 are expected without a bias): 8 of 2500 checks of mean z (0.32%, 0.27%
+  expected) and 5 checks of coverage (about 4 expected). The measured coverage of 1σ, 2σ, 3σ is 67.8-68.3%, 95.3-95.5%
+  and 99.66-99.73%, as for the normal distribution.
+- The estimate isn't biased: in each configuration the mean of 500 values of mean z is within ±0.0042 of 0, and its
+  standard error is 0.0032.
+- The heaps are independent: the standard deviation of mean z is the standard deviation of z divided by √200 (0.96-1.02
+  of it), while correlated heaps would make it bigger. A heap is a segment of the sampling process of the thread, which
+  is disjoint with the segments of other heaps; the distance to the next sample at the end of a heap is distributed as a
+  new one, and frees don't change it. `bias` checks that the estimate is exactly 0 after each heap is freed, so nothing
+  of a heap remains in the next one. The tests, which run before `bias` in `test/run_all.sh`, don't change this: in 40
+  more runs after them, 10 in each mode, no check failed, the estimate was exactly 0 after each of 40000 heaps, and the
+  standard deviation of mean z was 0.996 of 1/√200.
+
+The largest |mean z| of the 2500 checks was 0.264, 3.7 standard deviations of mean z. The failed value -0.313 is 4.4
+standard deviations from 0, which has the probability of about 10^-5 per check and 2·10^-4 per run of `test/run_all.sh`.
+Neither a dependence nor a bias, which could make it more likely, is visible, so it was a false failure, although an
+unusually far one.
+
+Therefore `bias` seeds the sampler of the main thread with `HeapSampler::set_random_seed`: the 5 configurations get the
+seeds 1-5 (`HEAP_SAMPLER_TEST_SEED`, 1 by default, which was chosen before its results were known). Every run checks the
+same samples and prints the same results, which are listed above for glibc, so the test doesn't fail randomly, and the
+checks keep their bounds: a run with the fixed seed is one draw of the samples like a run with new samples. A change of
+the sampler, which changes its random numbers, checks other samples, and then the test can fail without a bias with the
+probability of 2.1%. To tell a bias from chance, run `bias` with new samples many times; 500 runs take about 2 hours:
+
+```
+for i in $(seq 500); do HEAP_SAMPLER_TEST_SEED=random <build dir>/heap-sampler-test bias; done > bias.log
+awk '/ z mean .* z stddev / { k = substr($0, 1, 52); m = $0; sub(/.* z mean /, "", m); d = $0; sub(/.* z stddev /, "", d);
+  n[k]++; s[k] += m; q[k] += m * m; w[k] += d } /^FAILED/ { f++ }
+  END { for (k in n) printf "%s: %d runs, mean z %+.4f, its standard deviation * sqrt(200) %.3f, z stddev %.3f\n",
+    k, n[k], s[k] / n[k], sqrt((q[k] - s[k] * s[k] / n[k]) / (n[k] - 1) * 200), w[k] / n[k]; printf "%d failed checks\n", f }' bias.log
+```
+
+A run with new samples prints its seed; `HEAP_SAMPLER_TEST_SEED=<seed>` repeats it.
 
 ### Real servers: `verify_memory_accuracy.py offline`
 

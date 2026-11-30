@@ -41,6 +41,11 @@ class HeapSampler {
 
   static td::int64 get_sampling_interval();
 
+  // sets the state of the random number generator of the current thread and draws the distance to its next sample from
+  // it, so which of the following allocations of the thread are sampled depends only on the seed and their sizes. Each
+  // thread seeds its generator from the clock by default; a fixed seed makes tests deterministic
+  static void set_random_seed(td::uint64 seed);
+
   // creates a new owner; returns 0 if there are too many owners
   static td::int32 create_owner();
 
