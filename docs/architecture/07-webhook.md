@@ -618,6 +618,12 @@ returning after `queues_.erase`.
 * At-least-once delivery: anything aborted by `close`/`hangup`/shutdown is re-sent from `TQueue::get_head`; only
   graceful restarts pause first. Plain server shutdown can duplicate in-flight updates.
 * The loaded cap counts queues, so one chat with a deep backlog loads all its updates into memory.
+* `connections_` and `pending_sockets_` are `td::Container`s whose `size()` `create_new_connections` compares with
+  `need`; it is exact only with td-patch 0002. With stock TDLib a slot retired after 16,777,215 connections (weeks for
+  a busy bot whose webhook server closes every connection, at most 20 new connections/s) counts as a connection
+  forever: one connection fewer is opened, none when `need` is 1 (pending mode, `max_connections` 1, one loaded
+  queue), so delivery stops silently until the `WebhookActor` is recreated, and `tear_down` subtracts it from
+  `total_connection_count_` (from the code and a replica of the loop, not reproduced with a server).
 * `on_connection_error` only records the error; the retry happens on `hangup_shared` -> `handle(nullptr)`.
   `handle` is also called with a null response, so every new branch must handle `response == nullptr`.
 * `handle` destroys the response on scheduler 2 and moves containers into the reply `Query`; temp files of a reply

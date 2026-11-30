@@ -24,7 +24,7 @@ User-facing fork docs (accurate, not repeated here): [README.md](../../README.md
 (restart policy and phases); [VERIFICATION.md](../../VERIFICATION.md) (proofs, experiments);
 [td-patches/README.md](../../td-patches/README.md) (TDLib patch workflow).
 
-Conventions: paths are repository-relative; TDLib paths are inside `td/` (TDLib sources with the td-patch applied are
+Conventions: paths are repository-relative; TDLib paths are inside `td/` (TDLib sources with the td-patches applied are
 in the `td/` submodule after CMake configuration). "(~L1234)" means a line at cbd8511, which matters most in the
 20k-line `telegram-bot-api/Client.cpp`; the code is unchanged up to ce14225. "(probe)" means the claim was observed on
 the Release build of cbd8511. "(unverified)" means the claim was inferred and not confirmed. Fork changes are listed
@@ -502,7 +502,8 @@ paths complete; network-bound requests hang until the client times out. `testlib
 4. TDLib: `git -C td checkout .`, `git submodule update --init` (-> f10611ee). Rebase
    `td-patches/0001-memory-object-counts.patch` with default-fuzz `patch` and fix `AudiosManager.h` by hand (never
    `-F3`). Regenerate the patch as described in td-patches/README.md, revert, and re-run cmake ("Applied ...").
-5. Bump `version_` and the CMake `project(VERSION)`. Build all four targets, then run `test/run_all.sh`, `docker
+   `td-patches/0002-container-retired-slots.patch` applies unchanged (`Container.h` is the same in 1.8.71).
+5. Bump `version_` and the CMake `project(VERSION)`. Build all five targets, then run `test/run_all.sh`, `docker
    build` and `test/test_docker.py --image`. CI runs no tests and pushes `:latest` on every `master` push.
 
 ## Fork vs upstream: boundaries and merge hotspots
@@ -584,9 +585,10 @@ Runtime behaviour
   `unresolved_bot_usernames_` when `copyMessage`/`forwardMessage` reaches `do_send_message` from a TDLib callback
   after a failed handler (code, upstream too, needs network to reproduce). Defensive fix: clear the set in
   `do_send_message`.
-* `td::Container` generation overflow: after about 16.7M reuses of one `handlers_` slot, `handlers_.empty()` is never
-  true again, so that instance can never be gracefully restarted (verified on `td::Container`, effect on real bots
-  inferred). The fix is an explicit in-flight counter.
+* (Fixed by `td-patches/0002-container-retired-slots.patch`) `td::Container` generation overflow: after 16,777,215
+  releases of one `handlers_` slot, stock `handlers_.empty()` is never true again, so that instance can never be
+  gracefully restarted (reproduced in the server, VERIFICATION.md); a retired slot of `WebhookActor::connections_`
+  counts as a webhook connection forever (code). `container-test` fails if the patch is missing.
 * `deleteWebhook` as the first request of a bot closed with `close` may leave its `webhooks_db` entry, so the webhook
   returns at the next start (code, not reproduced).
 * Long webhook URL (request header > 4096 bytes): accepted, then delivery stalls silently (probe). Restored HTTPS

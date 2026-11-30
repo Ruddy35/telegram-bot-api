@@ -15,7 +15,11 @@ fi
 build=$(cd "$1" && pwd)
 cd "$(dirname "$0")/.."
 
-cmake --build "$build" --target telegram-bot-api heap-sampler-test restart-test-fake-auth restart-test-fake-updates
+cmake --build "$build" --target telegram-bot-api heap-sampler-test container-test restart-test-fake-auth \
+  restart-test-fake-updates
+
+echo "=== td::Container after an overflow of the generation of a slot"
+"$build/container-test"
 
 echo "=== memory accounting with glibc"
 "$build/heap-sampler-test"

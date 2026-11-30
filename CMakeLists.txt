@@ -41,6 +41,15 @@ if (TELEGRAM_BOT_API_APPLY_TD_PATCHES)
   endforeach()
 endif()
 
+# without td-patches/0002-container-retired-slots.patch the server compiles, but graceful restarts and webhooks of
+# long-running bots stop working
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/td/tdutils/td/utils/Container.h" TD_CONTAINER_RETIRED_SLOTS
+     REGEX "retired_slots_")
+if (NOT TD_CONTAINER_RETIRED_SLOTS)
+  message(FATAL_ERROR "TDLib sources don't contain td-patches/0002-container-retired-slots.patch; "
+                      "see td-patches/README.md")
+endif()
+
 add_subdirectory(td EXCLUDE_FROM_ALL)
 
 if (NOT DEFINED CMAKE_MODULE_PATH)
@@ -162,6 +171,10 @@ add_executable(heap-sampler-test EXCLUDE_FROM_ALL test/heap/heap_sampler_test.cp
 target_include_directories(heap-sampler-test PRIVATE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>)
 target_compile_definitions(heap-sampler-test PRIVATE TELEGRAM_BOT_API_HEAP_SAMPLING)
 target_link_libraries(heap-sampler-test PRIVATE tdactor tdutils ${CMAKE_DL_LIBS})
+
+# verification of td-patches/0002-container-retired-slots.patch: test/container/container_test.cpp
+add_executable(container-test EXCLUDE_FROM_ALL test/container/container_test.cpp)
+target_link_libraries(container-test PRIVATE tdutils)
 
 install(TARGETS telegram-bot-api RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 if (MSVC AND VCPKG_TOOLCHAIN)

@@ -6,9 +6,18 @@ and the patches are applied to it when the build is configured.
 | Patch | Changes |
 |---|---|
 | `0001-memory-object-counts.patch` | Adds the method `getMemoryObjectCounts`, which returns the numbers of files, chats, messages, users, media and other objects in memory of an instance, and allows bots to use `getStorageStatisticsFast`. Needed for the metrics `tgbotapi_bot_tdlib_objects`, `tgbotapi_bot_storage_bytes` and `tgbotapi_bot_storage_files` |
+| `0002-container-retired-slots.patch` | Fixes `td::Container`: a slot, which isn't reused anymore because its 32-bit generation overflowed after 16777215 releases, was counted by `size()` and `empty()` and listed by `ids()` and `for_each` forever. Needed for graceful restarts, which wait for `Client::handlers_.empty()`, and for webhook connections, which are opened while `WebhookActor::connections_.size()` is below the needed number |
 
-The patch only reads sizes of containers and maintains a counter of loaded messages. Except for allowing
-`getStorageStatisticsFast` for bots, it doesn't change behavior of TDLib.
+The patch `0001` only reads sizes of containers and maintains a counter of loaded messages. Except for allowing
+`getStorageStatisticsFast` for bots, it doesn't change behavior of TDLib. The patch `0002` changes only
+`tdutils/td/utils/Container.h`: retired slots are still never reused, but they are no longer counted or listed, and no
+identifier refers to them. It also fixes the same error in TDLib: after an overflow `NetQueryDelayer` would crash when
+it is closed, and the file managers, which wait until their containers are empty, would never let the instance close.
+It isn't specific to the server and can be proposed to TDLib; delete it when TDLib contains an equivalent fix.
+
+`Container.h` is included by more than half of the sources of `tdcore`, so the first build after the patch `0002` is
+applied to an existing build directory recompiles 207 of 382 files of `tdcore` and 8 files of the server: about 34
+minutes of CPU time in a Release build with GCC 13, or 10 minutes with 4 jobs.
 
 ## How the patches are applied
 
@@ -29,16 +38,24 @@ cd td && for p in ../td-patches/*.patch; do patch -p1 < "$p"; done
 ```
 
 The patches are checked only when CMake runs. If changes in `td/` are reverted, run CMake again; otherwise the build
-fails because of the missing `getMemoryObjectCounts`.
+fails because of the missing `getMemoryObjectCounts`. Without the patch `0002` the build succeeds, but
+`container-test` fails; `test/run_all.sh` runs it.
 
 ## Updating TDLib
 
 1. Revert the patches: `git -C td checkout .`
 2. Update the submodule as usual.
-3. Run CMake. If a patch can't be applied, change `td/` manually and recreate the patch, keeping the description at
-   its beginning:
+3. Run CMake. If a patch can't be applied, change `td/` manually and recreate the patch from the changes of its files,
+   keeping the description at its beginning; the patches change different files:
 
    ```
-   git -C td diff > /tmp/diff && { sed '/^diff --git/,$d' td-patches/0001-memory-object-counts.patch; cat /tmp/diff; } > /tmp/patch \
-     && mv /tmp/patch td-patches/0001-memory-object-counts.patch
+   p=td-patches/0001-memory-object-counts.patch
+   files=$(sed -n 's|^diff --git a/\([^ ]*\) .*|\1|p' $p)
+   git -C td diff -- $files > /tmp/diff && { sed '/^diff --git/,$d' $p; cat /tmp/diff; } > /tmp/patch \
+     && mv /tmp/patch $p
    ```
+
+   If `0002-container-retired-slots.patch` can't be applied because TDLib changed `Container.h`, check first whether
+   TDLib fixed the error itself: delete the patch, run CMake, build and run `container-test`. If the test passes, the
+   patch isn't needed anymore.
+4. Run `test/run_all.sh <build dir>`.

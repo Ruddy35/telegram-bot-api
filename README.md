@@ -137,8 +137,9 @@ for lines added to the statistics page; metrics have their units in their names 
 
 Memory accounting replaces memory allocation functions and works only on Linux with dynamically linked glibc; build with
 `-DTELEGRAM_BOT_API_HEAP_SAMPLING=OFF` to keep the original functions. CPU accounting works only on Linux. Numbers of
-objects in memory of TDLib instances require a small patch of TDLib from [td-patches](td-patches/README.md), which is
-applied by CMake automatically, so `git` is needed for the build.
+objects in memory of TDLib instances and graceful restarts of instances, which sent millions of requests, require small
+patches of TDLib from [td-patches](td-patches/README.md), which are applied by CMake automatically, so `git` is needed
+for the build.
 
 <a name="security"></a>
 ### Security

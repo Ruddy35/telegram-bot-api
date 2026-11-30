@@ -102,15 +102,17 @@ TdOnXCallback::on_result: error -> fail_query_with_error(query, error[, default]
 Request ids: `td::Container` ids are `(slot << 32) | generation` with the generation starting at 256 and growing by
 256 per reuse of the slot (td/tdutils/td/utils/Container.h), so an id is never 0; 0 is reserved by TDLib for updates.
 The handler stays in `handlers_` (as a moved-from slot) while its `on_result` runs and is erased afterwards.
-The fork's restart logic uses `handlers_.empty()` as "no TDLib request in flight", but this is **not exact**: when a
-slot's 32-bit generation overflows (after 2^24-1 = 16,777,215 reuses of the same slot) `Container::release` retires
-the slot without returning it to `empty_slots_`, and `size()`/`empty()` count it as occupied forever. Verified with a
-standalone experiment against the built `libtdutils.a` (sequential create/erase: `empty()` becomes false after
-16,777,215 pairs); free slots are reused LIFO, so a bot issuing mostly sequential TDLib requests concentrates reuses
-on one slot. Consequence (inferred, not reproduced in the server): once any slot of a `Client` instance has been
-reused 16.7M times (so after at least that many TDLib requests of the instance), `can_close_for_restart()` can never
-be true and every graceful restart of that instance is cancelled with "active requests weren't finished in time".
-Request routing itself is unaffected (the retired slot is simply never reused). See Pitfalls.
+The fork's restart logic uses `handlers_.empty()` as "no TDLib request in flight". This is exact only with
+`td-patches/0002-container-retired-slots.patch`: when a slot's 32-bit generation overflows (after 2^24-1 =
+16,777,215 releases of the same slot) `Container::release` retires the slot without returning it to `empty_slots_`,
+and stock `size()`/`empty()` count it as occupied forever (`ids()`/`for_each` list it with a default object). The
+patch counts retired slots separately (`retired_slots_`), skips them in `ids()` and rejects their ids in
+`decode_id`; slots are still never reused. Free slots are reused LIFO, so a bot issuing mostly sequential TDLib
+requests concentrates reuses on one slot (simulated: first overflow after roughly 1-30 days of uptime at 100-3000
+TDLib requests/s, assumed latencies). Without the patch, once any slot of a `Client` instance has been released 16.7M
+times, `can_close_for_restart()` can never be true and every graceful restart of that instance is cancelled with
+"active requests weren't finished in time" (reproduced in the server, VERIFICATION.md "Overflow of generations of
+td::Container"; `container-test` fails without the patch). Request routing is unaffected either way. See Pitfalls.
 
 `execute` (static) wraps `td::ClientActor::execute` for synchronous TDLib functions (used for `parseTextEntities`).
 
@@ -346,8 +348,8 @@ learns it from `continue_restart` failing with `400 "Restart was cancelled"`.
   deliveries answered), `BotStatActor::get_active_request_count() == 0`.
 * `can_close_for_restart()`: additionally empty `cmd_queue_`, `handlers_`, `pending_updates_`,
   `pending_send_message_queries_`, `yet_unsent_messages_`, `yet_unsent_stories_`, `file_download_listeners_`,
-  `pending_bot_resolve_queries_` and all five `new_*_queues_`. Note the `handlers_.empty()` caveat (slot retirement
-  after 2^24-1 reuses) in "Request/response path".
+  `pending_bot_resolve_queries_` and all five `new_*_queues_`. `handlers_.empty()` relies on td-patch 0002 (slot
+  retirement after 2^24-1 releases), see "Request/response path".
 * During Pausing the ClientManager still forwards every query except `getUpdates` to the Client (only Draining and
   Closing hold all queries in `restart_queries_`), and `WebhookActor` sends methods returned in webhook responses
   directly to `Client::send`; both are counted by `BotStatActor` and therefore delay the pause.
@@ -551,8 +553,8 @@ already skipped while unauthorized/closing/restarting) and a `TdOn*Callback` tha
 
 **F. Change restart conditions**: preconditions in `can_restart`; pause condition in `can_finish_restart_pause`;
 close condition in `can_close_for_restart`; transitions/timeouts in `check_restart`; every path that closes or logs out
-must call `cancel_restart` while `is_restart_in_progress()`. A robust replacement for `handlers_.empty()` would be an
-explicit in-flight counter incremented in `do_send_request` and decremented in `on_result` (see the overflow caveat).
+must call `cancel_restart` while `is_restart_in_progress()`. `handlers_.empty()` and the `empty()` of any new
+`td::Container` are exact only with td-patch 0002 (see the overflow note in "Request/response path").
 
 **G. Add a new Bot API method** (wiring only): declare `process_x_query` in Client.h, add
 `methods_.emplace("lowercasename", &Client::process_x_query)` in `init_methods` (the metric id is derived
@@ -587,11 +589,12 @@ argument errors (converted by `on_cmd` through `fail_query_with_error`).
 * Big containers must be destroyed on scheduler 2 (`destroy_on_scheduler`) to avoid stalling scheduler 4.
 * Restart correctness depends on `can_close_for_restart` listing every structure that waits for TDLib or holds
   partially handled updates; a new one omitted there can be lost when the instance closes.
-* Restart liveness depends on `handlers_.empty()` becoming true, which `td::Container` does not guarantee: a slot
-  whose generation overflows after 16,777,215 reuses is retired and keeps `size() > 0` forever (verified with a
-  standalone experiment on `td::Container`; the effect on a real long-lived busy `Client` is inferred). Such an
-  instance can never be gracefully restarted (every attempt is cancelled after `drain_timeout`; ClientManager retries
-  with backoff). Upstream does not use `handlers_.empty()`, so this is a fork-only issue.
+* Restart liveness depends on `handlers_.empty()` becoming true, which stock `td::Container` does not guarantee: a
+  slot whose generation overflows after 16,777,215 releases is retired and keeps `size() > 0` forever. Such an
+  instance could never be gracefully restarted (every attempt is cancelled after `drain_timeout` while the bot's
+  queries wait; ClientManager retries with backoff). `td-patches/0002-container-retired-slots.patch` fixes it; keep it
+  on every TDLib bump until TDLib has an equivalent fix (`container-test` checks it). Upstream does not use
+  `handlers_.empty()`, but upstream's `WebhookActor` relies on `connections_.size()` the same way (07-webhook.md).
 * `delete_message` on an uncached id leaves a `nullptr` entry in `messages_` (`operator[]`), see Message cache; do not
   copy the `std::move(map[key])` idiom into new code that may see unknown keys - use `get_pointer` + `erase`.
 * Invariant of `yet_unsent_message_count_` (not in `can_close_for_restart`): it is incremented immediately before the
@@ -627,8 +630,9 @@ argument errors (converted by `on_cmd` through `fail_query_with_error`).
 * During Draining, `add_update_impl` -> `long_poll_wakeup(false)` sends `setBotUpdatesStatus` (via `send_request`,
   i.e. a `handlers_` entry) for long-polling bots with >= 200 pending updates once per `BOT_UPDATES_WARNING_DELAY`
   (30 s), briefly extending the drain (code path confirmed; impact harmless).
-* Is the `handlers_` slot retirement (generation overflow) reachable in production for the fork's restart logic, and
-  how many requests a typical busy bot concentrates on one slot (LIFO reuse)? Not measured.
+* (Resolved by simulation; fixed by td-patch 0002) The `handlers_` slot retirement is reachable: with overlapping
+  requests the hottest slot takes about 0.01-0.4 of all creations, so a bot with 100-3000 TDLib requests/s overflows a
+  slot after roughly 1-30 days of instance uptime (order of magnitude; the latency mix was assumed, not measured).
 * Should `on_closed` also fail `yet_unsent_stories_` with the closing error like pending message sends (today they
   are answered `429 retry after 5` by `PromiseDeleter` at `~Client`, unless TDLib sends `updateStoryPostFailed`
   before closing - unverified)? Upstream behaviour, not changed by the fork.
