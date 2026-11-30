@@ -75,26 +75,36 @@ doesn't make the slot reusable, and that new objects take a new slot. It also ch
 during 16777225 calls of `reset_id`, and that a moved-from container is empty. It takes 1 second in a Release build
 and fails with the original `Container.h`.
 
-The effect on restarts was checked with servers, whose 8 sources, which include `Container.h` (`Client`,
-`ClientManager`, `ClientManagerMetrics`, `WebhookActor`, `HttpConnection`, `HttpStatConnection`, `BotMetrics` and
-`telegram-bot-api.cpp`), were compiled with the commands from `compile_commands.json` and a modified copy of
-`Container.h` first on the include path, and linked with the TDLib libraries of the build. TDLib wasn't recompiled:
-the containers of the server are members of classes of the server, which TDLib doesn't access. A test bot was started
-as in `restart_test.py` with `--tdlib-restart-drain-timeout-seconds=3 --tdlib-restart-cooldown-seconds=1`; a restart
-was requested, then sequential `getFile` requests with an invalid `file_id` were sent, each of which is one TDLib
-request answered at once, and a restart was requested again:
+The effects were reproduced with servers, in which a slot overflows after 255 releases: the 8 sources of the server,
+which include `Container.h` (`Client`, `ClientManager`, `ClientManagerMetrics`, `WebhookActor`, `HttpConnection`,
+`HttpStatConnection`, `BotMetrics` and `telegram-bot-api.cpp`), were compiled with the commands from
+`compile_commands.json` and a copy of `Container.h` with `GENERATION_STEP = 1u << 24` first on the include path, and
+linked with the TDLib libraries of a build without the patch for the original `Container.h` and of a build with the
+patch for the patched one. Two more servers have the real `GENERATION_STEP`, but test-only code in `Client::start_up`
+creates and erases 16777215 requests in `handlers_` before the instance is started.
+
+A test bot was started as in `restart_test.py` with `--tdlib-restart-drain-timeout-seconds=3
+--tdlib-restart-cooldown-seconds=1`; a restart was requested, then sequential `getFile` requests with an invalid
+`file_id` were sent, each of which is one TDLib request answered at once, and a restart was requested again:
 
 | `Container.h` | Slot overflow | Restart after the start | Restart after the requests |
 |---|---|---|---|
-| Original | After 255 releases (`GENERATION_STEP = 1u << 24`); 300 requests | Done | Cancelled after 3.5 seconds: "active requests weren't finished in time" |
-| Patched | After 255 releases; 300 requests | Done | Done in 0.9 seconds |
-| Patched | After 255 releases; 3000 requests | Done | Done in 1.3 seconds |
-| Original | After 16777215 releases; test-only code in `Client::start_up` creates and erases 16777215 requests; 10 requests | Cancelled | Cancelled |
+| Original | After 255 releases; 300 requests | Done | Cancelled after 3.4 seconds: "active requests weren't finished in time" |
+| Patched | After 255 releases; 300 requests | Done | Done in 1.0 seconds |
+| Patched | After 255 releases; 3000 requests | Done | Done in 1.2 seconds |
+| Original | After 16777215 releases, the real step; 10 requests | Cancelled | Cancelled |
 | Patched | The same | Done | Done |
 
-All scenarios of `restart_test.py` pass with the server compiled with the patched `Container.h`. The 12 sources of
-TDLib, which implement all classes with a `Container`, compile without warnings with it, and the TDLib test
-`tdutils/test/ChainScheduler.cpp` prints the same with both versions except for timings.
+A webhook with `max_connections=1`, which closes the connection after every answer, so that every update is sent
+through a new connection, received 300 pending updates of a test bot:
+
+| `Container.h` | Slot overflow | Delivered updates | `tgbotapi_webhook_connections` after `deleteWebhook` |
+|---|---|---|---|
+| Original | After 255 releases | 255 of 300; then no new connections are opened, and `getWebhookInfo` reports no error | -1 |
+| Patched | After 255 releases | 300 of 300 in 14.5 seconds, without duplicates | 0 |
+
+The first build of an existing build directory after the patch recompiles 207 sources of `tdcore` and 8 sources of the
+server without warnings (TDLib bc9c263, GCC 13, Release), and all tests of `test/run_all.sh` pass with it.
 
 ## Memory accounting
 
