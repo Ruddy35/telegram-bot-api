@@ -577,12 +577,15 @@ void test_bias() {
   if (seed == nullptr) {
     bias_seed = 1;
   } else if (std::strcmp(seed, "random") == 0) {
-    std::random_device device;
-    bias_seed = (static_cast<std::uint64_t>(device()) << 32) ^ device();
+    // not std::random_device: without exceptions it aborts the test if it has no source of entropy
+    auto now = std::chrono::system_clock::now().time_since_epoch().count();
+    bias_seed = static_cast<std::uint64_t>(now) ^ (static_cast<std::uint64_t>(getpid()) << 40);
   } else {
+    // strtoull also accepts a sign, which wraps negative numbers, and leading spaces
     char *end = nullptr;
+    errno = 0;
     bias_seed = std::strtoull(seed, &end, 10);
-    bool is_valid = *seed != '\0' && *end == '\0';
+    bool is_valid = *seed >= '0' && *seed <= '9' && *end == '\0' && errno == 0;
     CHECK_TEST(is_valid, "HEAP_SAMPLER_TEST_SEED is %s instead of a number or random", seed);
     if (!is_valid) {
       return;

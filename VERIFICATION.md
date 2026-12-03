@@ -199,7 +199,8 @@ TELEGRAM_BOT_API_MEMORY_AUDIT=1 <build dir>/heap-sampler-test [test]...
 | `accuracy` | Owners of 20 MB to 2 GB in 6 configurations (4 distributions of sizes, the mixed one also with the interval of 256 KiB and with `realloc` growth) under continuous allocation and freeing in 4 threads and frees in contexts of other owners: mean z over 30 snapshots within ±4/√(number of owners), which holds however correlated snapshots of an owner are, and exactly 0 after everything is freed. z of a heap of a few big blocks has heavy tails, because a missed block with a high probability of sampling gives z below -10, so the spread of z isn't checked here; `bias` checks it only for heaps made by `malloc` in one thread and one context, not for frees of live blocks, `realloc` and heaps made only of large blocks |
 | `overhead` | Cost of a pair of `malloc` and `free` with and without sampling |
 
-Results of `bias` with glibc; they are the same in every run:
+Results of `bias` with glibc; they are the same in every run of the same build, and other versions of glibc or of the
+math library can give other numbers, which must pass the checks too:
 
 ```
 tiny sizes 0-63                    interval   64 KiB, 200 heaps of 20 MB: mean error +0.375%, z mean +0.064 (must be within +-0.21), z stddev 1.01
@@ -225,9 +226,9 @@ the exact value is within 1σ, 2σ, 3σ of the estimate in 62-73.5%, 94.5-99% an
 Every check of `bias` has a bound of about 3 standard deviations of its statistic. Without any bias a configuration
 fails the check of mean z with the probability 0.27%, one of the checks of coverage with 0.15% and the check of the
 standard deviation of z with 0.006% (normal and binomial tails for 200 heaps). If every run checked new samples, 2.1% of
-runs of `bias` and 8.1% of runs of `test/run_all.sh`, which runs `bias` in 4 modes, would fail. Such a failure was seen
-before the seed was fixed: `test/run_all.sh` with a binary built from master reported mean z of -0.313 for the mixed
-sizes with the interval of 256 KiB.
+runs of `bias` and 8.1% of runs of `test/run_all.sh`, which runs `bias` in 4 modes with jemalloc (4.1% in 2 modes
+without it), would fail. Such a failure was seen before the seed was fixed: `test/run_all.sh` with a binary built from
+master reported mean z of -0.313 for the mixed sizes with the interval of 256 KiB.
 
 To find out whether the heaps aren't independent, which would make the bound too tight, or the estimate is sometimes
 biased, `bias` was run 500 times with new samples in each run, as before the seed was fixed: 200 runs with glibc and 100
@@ -264,12 +265,13 @@ seeds 1-5 (`HEAP_SAMPLER_TEST_SEED`, 1 by default, which was chosen before its r
 same samples and prints the same results, which are listed above for glibc, so the test doesn't fail randomly, and the
 checks keep their bounds: a run with the fixed seed is one draw of the samples like a run with new samples. A change of
 the sampler, which changes its random numbers, checks other samples, and then the test can fail without a bias with the
-probability of 2.1%. To tell a bias from chance, run `bias` with new samples many times; 500 runs take about 2 hours:
+probability of 2.1%. To tell a bias from chance, run `bias` with new samples many times; 500 runs take about 2.5 hours,
+about 18 seconds each:
 
 ```
 for i in $(seq 500); do HEAP_SAMPLER_TEST_SEED=random <build dir>/heap-sampler-test bias; done > bias.log
-awk '/ z mean .* z stddev / { k = substr($0, 1, 52); m = $0; sub(/.* z mean /, "", m); d = $0; sub(/.* z stddev /, "", d);
-  n[k]++; s[k] += m; q[k] += m * m; w[k] += d } /^FAILED/ { f++ }
+awk '/ z mean .* z stddev / { k = $0; sub(/: mean error.*/, "", k); m = $0; sub(/.* z mean /, "", m);
+  d = $0; sub(/.* z stddev /, "", d); n[k]++; s[k] += m; q[k] += m * m; w[k] += d } /^FAILED/ { f++ }
   END { for (k in n) printf "%s: %d runs, mean z %+.4f, its standard deviation * sqrt(200) %.3f, z stddev %.3f\n",
     k, n[k], s[k] / n[k], sqrt((q[k] - s[k] * s[k] / n[k]) / (n[k] - 1) * 200), w[k] / n[k]; printf "%d failed checks\n", f }' bias.log
 ```
