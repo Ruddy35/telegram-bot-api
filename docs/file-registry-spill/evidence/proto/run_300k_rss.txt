@@ -1,0 +1,4 @@
+spill took 0.512 s; heap -148.2 MiB vs registered (518.0 B per file freed)
+RSS: before spill 555.3 MiB, after spill 579.4 MiB, after malloc_trim(0) 567.4 MiB
+getFile of 300000 spilled files took 2.148 s, mismatches 0; heap +5.4 MiB vs registered
+final getFile of all 300000 files: mismatches 0

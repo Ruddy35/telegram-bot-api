@@ -1,0 +1,12 @@
+siphash64(len 0) = 726fdb47dd0e0e31 (expect 726fdb47dd0e0e31); siphash64(len 15) = a129ca6149be45e5 (expect a129ca6149be45e5); siphash128(len 0) = e6a825ba047f81a3 930255c71472f66d (expect e6a825ba047f81a3 930255c71472f66d)
+remote   pool 3000: pairs 4501500, map-equivalent 21466, fp mismatches 0, (operator== vs map-equivalence mismatches 0); ops 2000000 finds / 786 inserts / 664456 assigns, size 786=786, mismatches 0
+local    pool 1500: pairs 1125750, map-equivalent 20068, fp mismatches 0, (operator== vs map-equivalence mismatches 0); ops 300000 finds / 60 inserts / 100008 assigns, size 60=60, mismatches 0
+generate pool 1500: pairs 1125750, map-equivalent 20345, fp mismatches 0, (operator== vs map-equivalence mismatches 0); ops 300000 finds / 60 inserts / 100134 assigns, size 60=60, mismatches 0
+remote   pool 3000: pairs 4501500, map-equivalent 23318, fp mismatches 0, (operator== vs map-equivalence mismatches 0); ops 2000000 finds / 771 inserts / 666153 assigns, size 771=771, mismatches 0
+local    pool 1500: pairs 1125750, map-equivalent 20171, fp mismatches 0, (operator== vs map-equivalence mismatches 0); ops 300000 finds / 60 inserts / 100060 assigns, size 60=60, mismatches 0
+generate pool 1500: pairs 1125750, map-equivalent 20262, fp mismatches 0, (operator== vs map-equivalence mismatches 0); ops 300000 finds / 60 inserts / 100061 assigns, size 60=60, mismatches 0
+remote   pool 3000: pairs 4501500, map-equivalent 23330, fp mismatches 0, (operator== vs map-equivalence mismatches 0); ops 2000000 finds / 775 inserts / 666193 assigns, size 775=775, mismatches 0
+local    pool 1500: pairs 1125750, map-equivalent 20206, fp mismatches 0, (operator== vs map-equivalence mismatches 0); ops 300000 finds / 60 inserts / 99661 assigns, size 60=60, mismatches 0
+generate pool 1500: pairs 1125750, map-equivalent 20267, fp mismatches 0, (operator== vs map-equivalence mismatches 0); ops 300000 finds / 60 inserts / 99922 assigns, size 60=60, mismatches 0
+remote kinds generated: 765 725 787 770 763 769 749 742 734 750 673 773
+ALL EXACT

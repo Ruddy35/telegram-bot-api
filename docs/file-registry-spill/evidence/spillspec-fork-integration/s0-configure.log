@@ -1,0 +1,103 @@
+-- The CXX compiler identification is GNU 13.3.0
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Found Git: /usr/bin/git (found version "2.43.0") 
+-- Applied $SCRATCH/spillspec/fork-integration/s0tree/td-patches/0001-memory-object-counts.patch to TDLib sources
+-- Applied $SCRATCH/spillspec/fork-integration/s0tree/td-patches/0002-container-retired-slots.patch to TDLib sources
+-- Applied $SCRATCH/spillspec/fork-integration/s0tree/td-patches/0003-file-registry.patch to TDLib sources
+-- The C compiler identification is GNU 13.3.0
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Could NOT find ccache (this is NOT an error)
+-- Found OpenSSL: /usr/lib/x86_64-linux-gnu/libcrypto.so (found version "3.0.13")  
+-- Found OpenSSL: /usr/include /usr/lib/x86_64-linux-gnu/libssl.so;/usr/lib/x86_64-linux-gnu/libcrypto.so
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Success
+-- Found Threads: TRUE  
+-- Performing Test HAVE_STD17
+-- Performing Test HAVE_STD17 - Success
+-- Performing Test HAVE_CXX_FLAG_WALL
+-- Performing Test HAVE_CXX_FLAG_WALL - Success
+-- Performing Test HAVE_CXX_FLAG_WEXTRA
+-- Performing Test HAVE_CXX_FLAG_WEXTRA - Success
+-- Performing Test HAVE_CXX_FLAG_FLTO_ODR_TYPE_MERGING
+-- Performing Test HAVE_CXX_FLAG_FLTO_ODR_TYPE_MERGING - Success
+-- Performing Test HAVE_CXX_FLAG_QUNUSED_ARGUMENTS
+-- Performing Test HAVE_CXX_FLAG_QUNUSED_ARGUMENTS - Failed
+-- Performing Test HAVE_CXX_FLAG_WALLOC_ZERO
+-- Performing Test HAVE_CXX_FLAG_WALLOC_ZERO - Success
+-- Performing Test HAVE_CXX_FLAG_WCXX17_COMPAT_PEDANTIC
+-- Performing Test HAVE_CXX_FLAG_WCXX17_COMPAT_PEDANTIC - Failed
+-- Performing Test HAVE_CXX_FLAG_WCAST_QUAL
+-- Performing Test HAVE_CXX_FLAG_WCAST_QUAL - Success
+-- Performing Test HAVE_CXX_FLAG_WCONVERSION
+-- Performing Test HAVE_CXX_FLAG_WCONVERSION - Success
+-- Performing Test HAVE_CXX_FLAG_WDEPRECATED
+-- Performing Test HAVE_CXX_FLAG_WDEPRECATED - Success
+-- Performing Test HAVE_CXX_FLAG_WDUPLICATED_BRANCHES
+-- Performing Test HAVE_CXX_FLAG_WDUPLICATED_BRANCHES - Success
+-- Performing Test HAVE_CXX_FLAG_WDUPLICATED_COND
+-- Performing Test HAVE_CXX_FLAG_WDUPLICATED_COND - Success
+-- Performing Test HAVE_CXX_FLAG_WIMPLICIT_FALLTHROUGH_2
+-- Performing Test HAVE_CXX_FLAG_WIMPLICIT_FALLTHROUGH_2 - Success
+-- Performing Test HAVE_CXX_FLAG_WLOGICAL_OP
+-- Performing Test HAVE_CXX_FLAG_WLOGICAL_OP - Success
+-- Performing Test HAVE_CXX_FLAG_WPSABI
+-- Performing Test HAVE_CXX_FLAG_WPSABI - Success
+-- Performing Test HAVE_CXX_FLAG_WSIGN_CONVERSION
+-- Performing Test HAVE_CXX_FLAG_WSIGN_CONVERSION - Success
+-- Performing Test HAVE_CXX_FLAG_WTAUTOLOGICAL_COMPARE
+-- Performing Test HAVE_CXX_FLAG_WTAUTOLOGICAL_COMPARE - Success
+-- Performing Test HAVE_CXX_FLAG_WUNKNOWN_WARNING_OPTION
+-- Performing Test HAVE_CXX_FLAG_WUNKNOWN_WARNING_OPTION - Failed
+-- Performing Test HAVE_CXX_FLAG_WUNUSED_COMMAND_LINE_ARGUMENT
+-- Performing Test HAVE_CXX_FLAG_WUNUSED_COMMAND_LINE_ARGUMENT - Failed
+-- Performing Test HAVE_CXX_FLAG_WUNUSED_PARAMETER
+-- Performing Test HAVE_CXX_FLAG_WUNUSED_PARAMETER - Success
+-- Performing Test HAVE_CXX_FLAG_WNON_VIRTUAL_DTOR
+-- Performing Test HAVE_CXX_FLAG_WNON_VIRTUAL_DTOR - Success
+-- Performing Test HAVE_CXX_FLAG_WODR
+-- Performing Test HAVE_CXX_FLAG_WODR - Success
+-- Performing Test HAVE_CXX_FLAG_WPOINTER_ARITH
+-- Performing Test HAVE_CXX_FLAG_WPOINTER_ARITH - Success
+-- Performing Test HAVE_CXX_FLAG_WSIGN_COMPARE
+-- Performing Test HAVE_CXX_FLAG_WSIGN_COMPARE - Success
+-- Performing Test HAVE_CXX_FLAG_WUNUSED_MEMBER_FUNCTION
+-- Performing Test HAVE_CXX_FLAG_WUNUSED_MEMBER_FUNCTION - Failed
+-- Performing Test HAVE_CXX_FLAG_WUNUSED_PRIVATE_FIELD
+-- Performing Test HAVE_CXX_FLAG_WUNUSED_PRIVATE_FIELD - Failed
+-- Performing Test HAVE_CXX_FLAG_WVLA
+-- Performing Test HAVE_CXX_FLAG_WVLA - Success
+-- Performing Test HAVE_CXX_FLAG_WMAYBE_UNINITIALIZED
+-- Performing Test HAVE_CXX_FLAG_WMAYBE_UNINITIALIZED - Success
+-- Performing Test HAVE_CXX_FLAG_WREDUNDANT_MOVE
+-- Performing Test HAVE_CXX_FLAG_WREDUNDANT_MOVE - Success
+-- Performing Test HAVE_CXX_FLAG_WSTRINGOP_OVERFLOW
+-- Performing Test HAVE_CXX_FLAG_WSTRINGOP_OVERFLOW - Success
+-- Git state: GITDIR-NOTFOUND
+-- Found ZLIB: /usr/lib/x86_64-linux-gnu/libz.so (found version "1.3")  
+-- Found ZLIB: /usr/include /usr/lib/x86_64-linux-gnu/libz.so
+-- Performing Test ATOMICS_FOUND
+-- Performing Test ATOMICS_FOUND - Success
+-- Performing Test COMPILER_HAS_HIDDEN_VISIBILITY
+-- Performing Test COMPILER_HAS_HIDDEN_VISIBILITY - Success
+-- Performing Test COMPILER_HAS_HIDDEN_INLINE_VISIBILITY
+-- Performing Test COMPILER_HAS_HIDDEN_INLINE_VISIBILITY - Success
+-- Performing Test COMPILER_HAS_DEPRECATED_ATTR
+-- Performing Test COMPILER_HAS_DEPRECATED_ATTR - Success
+-- Performing Test GNU_READLINE_FOUND
+-- Performing Test GNU_READLINE_FOUND - Success
+-- Found Readline: /usr/include /usr/lib/x86_64-linux-gnu/libreadline.so
+-- Performing Test USABLE_READLINE_FOUND
+-- Performing Test USABLE_READLINE_FOUND - Success
+-- Looking for timer_create in rt
+-- Looking for timer_create in rt - found
+-- Configuring done (3.9s)
+-- Generating done (0.1s)
+-- Build files have been written to: $SCRATCH/spillspec/fork-integration/s0build

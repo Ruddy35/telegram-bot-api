@@ -1,0 +1,68 @@
+round 1 base             requests  16201, failures 0, cpu 87.6 us/request, client p50 0.75 p99 1.65 max 5.1 ms, tdlib p50 1.71 p99 3.17 max 7.5 ms
+round 1 sticker_nvme_b400_r1 requests  16201, failures 0, cpu 89.5 us/request, client p50 0.73 p99 1.44 max 5.9 ms, tdlib p50 1.69 p99 17.23 max 23.2 ms
+round 2 sticker_nvme_b400_r1 requests  16201, failures 0, cpu 80.2 us/request, client p50 0.72 p99 1.44 max 4.7 ms, tdlib p50 1.76 p99 138.92 max 195.3 ms
+round 2 base             requests  16201, failures 0, cpu 79.6 us/request, client p50 0.73 p99 1.33 max 5.6 ms, tdlib p50 1.70 p99 2.60 max 4.9 ms
+round 3 base             requests  16201, failures 0, cpu 82.7 us/request, client p50 0.74 p99 1.40 max 4.0 ms, tdlib p50 1.74 p99 2.70 max 4.1 ms
+round 3 sticker_nvme_b400_r1 requests  16201, failures 0, cpu 84.6 us/request, client p50 0.74 p99 1.40 max 4.0 ms, tdlib p50 1.70 p99 16.17 max 36.0 ms
+round 4 sticker_nvme_b400_r1 requests  16201, failures 0, cpu 84.6 us/request, client p50 0.73 p99 1.66 max 8.9 ms, tdlib p50 1.73 p99 18.92 max 48.8 ms
+round 4 base             requests  16201, failures 0, cpu 83.9 us/request, client p50 0.73 p99 1.49 max 3.5 ms, tdlib p50 1.74 p99 3.24 max 10.9 ms
+round 5 base             requests  16201, failures 0, cpu 83.3 us/request, client p50 0.72 p99 1.51 max 4.8 ms, tdlib p50 1.75 p99 2.76 max 5.8 ms
+round 5 sticker_nvme_b400_r1 requests  16201, failures 0, cpu 85.8 us/request, client p50 0.73 p99 1.32 max 4.0 ms, tdlib p50 1.75 p99 16.71 max 40.6 ms
+round 6 sticker_nvme_b400_r1 requests  16201, failures 0, cpu 83.3 us/request, client p50 0.72 p99 1.31 max 4.0 ms, tdlib p50 1.75 p99 2.57 max 18.5 ms
+round 6 base             requests  16201, failures 0, cpu 83.3 us/request, client p50 0.73 p99 1.32 max 2.4 ms, tdlib p50 1.70 p99 2.54 max 4.4 ms
+
+== failures
+  [PASS] base             0 failed of 97206 requests
+  [PASS] sticker_nvme_b400_r1 0 failed of 97206 requests
+
+== client probes: getMe every 2 ms, latency from the scheduled time
+  p50
+    base             median     0.730 ms
+    sticker_nvme_b400_r1 median     0.728 ms, difference -0.006 ms, 95% CI [-0.019, +0.007], allowed +0.200: PASS
+  p99
+    base             median     1.445 ms
+    sticker_nvme_b400_r1 median     1.421 ms, difference -0.014 ms, 95% CI [-0.211, +0.169], allowed +0.500: PASS
+  p99.9
+    base             median     3.406 ms
+    sticker_nvme_b400_r1 median     3.793 ms, difference +0.146 ms, 95% CI [-0.424, +2.315], allowed +1.000: INCONCLUSIVE
+  max
+    base             median     4.408 ms
+    sticker_nvme_b400_r1 median     4.378 ms
+  share of probes delayed by more than 10 ms
+    base             median     0.000 %
+    sticker_nvme_b400_r1 median     0.000 %, difference +0.000 %, 95% CI [+0.000, +0.000], allowed +0.100: PASS
+  the same, when no probe of another server was delayed
+    base             median     0.000 %
+    sticker_nvme_b400_r1 median     0.000 %, difference +0.000 %, 95% CI [+0.000, +0.000], allowed +0.100: PASS
+
+== tdlib probes: getChatMember every 5 ms, latency from the scheduled time
+  p50
+    base             median     1.721 ms
+    sticker_nvme_b400_r1 median     1.740 ms, difference +0.009 ms, 95% CI [-0.037, +0.056], allowed +0.200: PASS
+  p99
+    base             median     2.727 ms
+    sticker_nvme_b400_r1 median    16.968 ms, difference +14.060 ms, 95% CI [+0.027, +136.323], allowed +0.500: INCONCLUSIVE
+  p99.9
+    base             median     4.443 ms
+    sticker_nvme_b400_r1 median    33.439 ms, difference +29.265 ms, 95% CI [+10.610, +186.117], allowed +1.111: FAIL
+  max
+    base             median     5.357 ms
+    sticker_nvme_b400_r1 median    38.283 ms
+  share of probes delayed by more than 10 ms
+    base             median     0.000 %
+    sticker_nvme_b400_r1 median     1.873 %, difference +1.832 %, 95% CI [+0.167, +4.330], allowed +0.100: FAIL
+  the same, when no probe of another server was delayed
+    base             median     0.000 %
+    sticker_nvme_b400_r1 median     1.832 %, difference +1.832 %, 95% CI [+0.167, +4.330], allowed +0.100: FAIL
+
+== server
+  CPU time per request
+    base             median    83.328 us
+    sticker_nvme_b400_r1 median    84.563 us, difference +1.234 us, 95% CI [-0.000, +2.469], allowed +4.166: PASS
+  peak RSS
+    base             median    43.676 MB
+    sticker_nvme_b400_r1 median    43.440 MB
+  base             sampled allocation operations 33970, longer than 0.1/1 ms: 1/0; max lock wait 19 us; scheduler timer delays longer than 10/100 ms: 6/0
+  sticker_nvme_b400_r1 sampled allocation operations 34215, longer than 0.1/1 ms: 1/1; max lock wait 3 us; scheduler timer delays longer than 10/100 ms: 14/1
+
+SOME CHECKS DID NOT PASS

@@ -1,0 +1,68 @@
+round 1 base             requests  16201, failures 0, cpu 81.5 us/request, client p50 0.76 p99 1.51 max 6.6 ms, tdlib p50 1.77 p99 2.80 max 5.1 ms
+round 1 nvme_r100        requests  16201, failures 0, cpu 85.2 us/request, client p50 0.77 p99 1.51 max 3.9 ms, tdlib p50 1.69 p99 3.10 max 7.0 ms
+round 2 nvme_r100        requests  16201, failures 0, cpu 82.7 us/request, client p50 0.73 p99 1.53 max 3.9 ms, tdlib p50 1.71 p99 2.84 max 8.4 ms
+round 2 base             requests  16201, failures 0, cpu 79.6 us/request, client p50 0.73 p99 1.41 max 3.7 ms, tdlib p50 1.73 p99 2.65 max 4.9 ms
+round 3 base             requests  16201, failures 0, cpu 84.6 us/request, client p50 0.74 p99 1.53 max 6.3 ms, tdlib p50 1.78 p99 2.91 max 5.7 ms
+round 3 nvme_r100        requests  16201, failures 0, cpu 77.8 us/request, client p50 0.77 p99 1.59 max 16.9 ms, tdlib p50 1.95 p99 1706.90 max 1763.3 ms
+round 4 nvme_r100        requests  16201, failures 0, cpu 85.2 us/request, client p50 0.76 p99 1.44 max 3.9 ms, tdlib p50 1.71 p99 2.73 max 3.7 ms
+round 4 base             requests  16201, failures 0, cpu 80.2 us/request, client p50 0.74 p99 1.42 max 2.4 ms, tdlib p50 1.77 p99 2.74 max 3.2 ms
+round 5 base             requests  16201, failures 0, cpu 79.6 us/request, client p50 0.77 p99 1.54 max 4.4 ms, tdlib p50 1.76 p99 2.71 max 6.0 ms
+round 5 nvme_r100        requests  16201, failures 0, cpu 83.9 us/request, client p50 0.72 p99 1.46 max 6.2 ms, tdlib p50 1.75 p99 2.84 max 5.3 ms
+round 6 nvme_r100        requests  16201, failures 0, cpu 83.9 us/request, client p50 0.74 p99 1.49 max 2.9 ms, tdlib p50 1.74 p99 2.63 max 4.0 ms
+round 6 base             requests  16201, failures 0, cpu 80.9 us/request, client p50 0.76 p99 1.41 max 5.1 ms, tdlib p50 1.77 p99 2.80 max 6.0 ms
+
+== failures
+  [PASS] base             0 failed of 97206 requests
+  [PASS] nvme_r100        0 failed of 97206 requests
+
+== client probes: getMe every 2 ms, latency from the scheduled time
+  p50
+    base             median     0.750 ms
+    nvme_r100        median     0.748 ms, difference +0.001 ms, 95% CI [-0.048, +0.022], allowed +0.200: PASS
+  p99
+    base             median     1.466 ms
+    nvme_r100        median     1.502 ms, difference +0.036 ms, 95% CI [-0.077, +0.119], allowed +0.500: PASS
+  p99.9
+    base             median     3.580 ms
+    nvme_r100        median     3.043 ms, difference +0.344 ms, 95% CI [-2.005, +8.503], allowed +1.000: INCONCLUSIVE
+  max
+    base             median     4.751 ms
+    nvme_r100        median     3.906 ms
+  share of probes delayed by more than 10 ms
+    base             median     0.000 %
+    nvme_r100        median     0.000 %, difference +0.000 %, 95% CI [+0.000, +0.133], allowed +0.100: INCONCLUSIVE
+  the same, when no probe of another server was delayed
+    base             median     0.000 %
+    nvme_r100        median     0.000 %, difference +0.000 %, 95% CI [+0.000, +0.133], allowed +0.100: INCONCLUSIVE
+
+== tdlib probes: getChatMember every 5 ms, latency from the scheduled time
+  p50
+    base             median     1.768 ms
+    nvme_r100        median     1.727 ms, difference -0.028 ms, 95% CI [-0.071, +0.176], allowed +0.200: PASS
+  p99
+    base             median     2.768 ms
+    nvme_r100        median     2.839 ms, difference +0.161 ms, 95% CI [-0.172, +1703.996], allowed +0.500: INCONCLUSIVE
+  p99.9
+    base             median     4.059 ms
+    nvme_r100        median     4.726 ms, difference +0.819 ms, 95% CI [-2.648, +1754.116], allowed +1.015: INCONCLUSIVE
+  max
+    base             median     5.396 ms
+    nvme_r100        median     6.134 ms
+  share of probes delayed by more than 10 ms
+    base             median     0.000 %
+    nvme_r100        median     0.000 %, difference +0.000 %, 95% CI [+0.000, +25.146], allowed +0.100: INCONCLUSIVE
+  the same, when no probe of another server was delayed
+    base             median     0.000 %
+    nvme_r100        median     0.000 %, difference +0.000 %, 95% CI [+0.000, +25.146], allowed +0.100: INCONCLUSIVE
+
+== server
+  CPU time per request
+    base             median    80.551 us
+    nvme_r100        median    83.945 us, difference +3.395 us, 95% CI [-6.790, +4.938], allowed +4.028: INCONCLUSIVE
+  peak RSS
+    base             median    43.418 MB
+    nvme_r100        median    43.215 MB
+  base             sampled allocation operations 33966, longer than 0.1/1 ms: 2/0; max lock wait 3 us; scheduler timer delays longer than 10/100 ms: 6/0
+  nvme_r100        sampled allocation operations 33785, longer than 0.1/1 ms: 2/0; max lock wait 94 us; scheduler timer delays longer than 10/100 ms: 6/0
+
+SOME CHECKS DID NOT PASS

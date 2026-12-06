@@ -1,0 +1,15 @@
+MUTATE=1
+remote   pool 3000: pairs 4501500, map-equivalent 25006, fp mismatches 1754, (operator== vs map-equivalence mismatches 0); ops 2000000 finds / 754 inserts / 666128 assigns, size 754=651, mismatches 233494
+MISMATCH
+MUTATE=2
+remote   pool 3000: pairs 4501500, map-equivalent 23122, fp mismatches 6014, (operator== vs map-equivalence mismatches 0); ops 2000000 finds / 754 inserts / 666794 assigns, size 754=730, mismatches 132145
+MISMATCH
+MUTATE=3
+remote   pool 3000: pairs 4501500, map-equivalent 23828, fp mismatches 630, (operator== vs map-equivalence mismatches 0); ops 2000000 finds / 768 inserts / 666015 assigns, size 768=768, mismatches 182136
+MISMATCH
+MUTATE=4
+remote   pool 3000: pairs 4501500, map-equivalent 24262, fp mismatches 2403, (operator== vs map-equivalence mismatches 0); ops 2000000 finds / 749 inserts / 665702 assigns, size 749=749, mismatches 781043
+MISMATCH
+MUTATE=5
+remote   pool 3000: pairs 4501500, map-equivalent 23715, fp mismatches 1051, (operator== vs map-equivalence mismatches 0); ops 2000000 finds / 744 inserts / 665963 assigns, size 744=705, mismatches 103912
+MISMATCH

@@ -1,0 +1,142 @@
+{
+ "full_report": "Critique of the design (\"many bots on many cores\"), performance lens. Label: critique-performance.\nEvidence directory: $SCRATCH/arch/critique-performance/ (called C below). Nothing in /home/user/telegram-bot-api was changed. \"(est.)\" marks an estimate.\n\n## 0. Verdict\n\nMost of the arithmetic is right. The code references hold, and the disk payoff numbers are right. The research numbers I re-ran reproduce: stock pinned to 1 core gave 64.1-67.6k rps (the research had 63.0k), and stock on 3 unpinned cores gave 40.5-41.8k (the research had 38.8k).\n\nTwo new measurements, both run under the bench lock, change the Stage 0/1 plan:\n\n1. **Q and pinning act as substitutes, not as complements.** The design says \"pinning is needed\" and \"one pinned core per shard was best\". Both statements come from runs of the stock binary. In those runs the penalty for an unpinned process came mostly from the per-request wake-up of scheduler 2, which Q removes. With Q, one process on 3 unpinned cores is as fast as, or faster than, the same process pinned to 1 core:\n   - getChatMember: 83.0k vs 77.6k (1.07x);\n   - getMe: 104.2k vs 107.1k (0.97x).\n   Stock gives 0.62x and 0.68x. Measured at saturation, Q doubles an unpinned 3-core process (41.1k → 83.0k and 54.6k → 104.2k). When the process is pinned, Q adds only +18% and +33%. The design's \"+35-45%\" and its estimates of 68-77k (getMe) and 44k (TDLib) are therefore wrong in both directions, depending on the layout.\n2. **W (kick the watchdog only when due) makes the tail latency worse at high TDLib-bound load, even when Q is applied.** On aged servers, quick and qonly differ only by W, because L acts only in the first 600 s. In 3 of 3 repeats:\n   - at 35k: p99 15.5 / 14.0 / 7.6 ms for quick vs 0.42 / 0.44 / 0.41 ms for qonly;\n   - at 30k: 3.39 / 1.09 / 1.10 ms vs 0.76 / 0.33 / 0.32 ms.\n   The design's own runs show the same pattern: 38.4 vs 0.58 ms and 6.72 vs 0.84 ms. Meanwhile Q alone raises scheduler 0's cost per TDLib-bound request by 25-59%. So neither \"Q first\" nor \"Q+W\" is a clean win as planned.\n\n## 1. New measurements (both under `flock -w 7200 .../arch/bench.lock`)\n\n### M1: Q with and without pinning (C/pinq.py)\n\nSetup:\n- Stock build-pr3 binary vs design/bin-qonly.\n- 12 offline TDLib instances per server (6 tokens of each of 2 bot ids), aged more than 620 s.\n- Closed-loop busy-poll loadgen from arch/multiprocess: 4 connections per token, 48 in total, on CPU 3. This is the same method as multiprocess/aged_scale.py.\n- `taskset -a -p` re-pins all threads before each step, to '0' or to '0-2'.\n- 2 rounds, 15 s windows with 3 s of warm-up.\n- Scheduler CPU comes from tgbotapi_thread_cpu_seconds_total.\n\nMedians of the 2 rounds:\n\n| Request | Cores | Stock | qonly | qonly vs stock |\n|---|---|---|---|---|\n| getChatMember | 1 | 65.9k rps (15.1 µs/req; s4 10.43, s0 2.26 µs) | 77.6k (12.7 µs; s4 9.64, s0 2.41) | x1.18 |\n| getChatMember | 3 | 41.1k (34.8 µs; s4 23.30, s0 5.71) | 83.0k (17.6 µs; s4 11.78, s0 5.08) | x2.02 |\n| getMe | 1 | 80.7k (12.3 µs) | 107.1k (9.1 µs) | x1.33 |\n| getMe | 3 | 54.6k (21.8 µs) | 104.2k (9.5 µs) | x1.91 |\n\nNotes:\n- In the 3-core rows, s4 was at about 0.96-0.98 of a core for both binaries, so these are saturation numbers.\n- The busy-poll client always shows about 100% CPU, so its CPU cannot show whether it was a limit. The 3-core qonly getMe result (0.99 server core at 104k) shows that the client can drive at least 107k.\n\nFiles: C/pinq.jsonl, C/measure.log, C/pinq_summary.txt. Time: 22:41:06-22:45:56 UTC.\n\n### M2: open-loop repeats, stock vs qonly vs quick (C/bench/run_rep.sh)\n\nSetup:\n- Copies of the design's bench2.py and lg.\n- 8 bots, aged 647-921 s.\n- TDLib-bound mix at 30k and 35k req/s.\n- 3 rounds, with the server order rotated each round.\n- Server on CPUs 0-2, lg on CPU 3. lg used at most 66% of its core.\n\nResults (median µs per request where shown):\n\n| Rate | Binary | p99 per round (ms) | s4 | s0 | Total |\n|---|---|---|---|---|---|\n| 30k | stock | 18.4, 51.2, 41.0 | 30.69 | 11.32 | 49.8 |\n| 30k | qonly | 0.76, 0.33, 0.32 | 23.95 | 14.18 | 42.5 |\n| 30k | quick | 3.39, 1.09, 1.10 | 25.44 | 9.20 | 35.3 |\n| 35k | stock | 104, 107, 172 | 27.85 | 7.91 | 42.7 |\n| 35k | qonly | 0.42, 0.44, 0.41 | 22.69 | 12.51 | 39.4 |\n| 35k | quick | 15.5, 14.0, 7.6 | 23.11 | 7.98 | 32.1 |\n\nScheduler 0 utilization: stock 26-35%, qonly 42-45%, quick 27-28%.\n\nFiles: C/bench/rep.jsonl, C/bench/run_rep.log, C/rep_summary.txt. Time: 22:46:18-22:51:09 UTC.\n\n### Arithmetic re-check (no lock)\n\n`python3 C/recompute.py` → C/recompute.out. It recomputes every derived number of design §1.6, the router per-core figures and the payoff tables from the raw jsonl files.\n\n### Peak RSS\n\nRead from /proc (VmHWM), not a timing measurement, not under the lock. See C/rss_notes.txt.\n\n## 2. Defects\n\nSee the structured list. In order:\n1. The pinning conclusions were measured without Q.\n2. The Q gain is mis-sized (+19 to +52% from the design's own data, ~2x unpinned, +18-33% pinned).\n3. W makes p99 worse at high load.\n4. Q alone raises scheduler 0's cost.\n5. The \"before\" sustained rates are inconsistent between §0 and §1.2.\n6. The HAProxy headline uses router-less scaling numbers.\n7. The capacity rule is wrong for 1-core shards.\n8. The cost of the wake-up is overstated and also depends on the regime.\n9. \"1.42 cores max\" contradicts the design's own 1.495.\n10. The quick-vs-qonly s4 range is understated.\n11. The 68-77k estimate is a peak number and is close to the generator's ceiling.\n12. latency_ab results are under-reported (exit code 1, an INCONCLUSIVE, +2.5-3.0 MB peak RSS).\n13. Emulated disk stalls are labelled \"measured\".\n14. RSS is used instead of PSS for the per-process overhead.\n15. The capacity loss of option C is mis-stated.\n16. K=3 ran near the load generator's limit.\n17. The restart and downtime timings are generalized from tiny shards.\n18. \"Break-even\" is really a 1 GiB policy threshold.\n19. Single-run p99 values are used for the \"sustained\" claims.\n20. The spill CPU estimate omits the sweep budget.\n\n## 3. Verified as correct\n\nSee the structured list.\n\n## 4. Generator and pinning honesty\n\n- **Design runs.** lg peaked at 82.4% of its core at 60k (qonly getMe). That is 13.7 µs per request, so its ceiling is about 73k (est.). The design's \"lower bound\" wording is right, but no single-lg number above about 65k is reliable.\n- **K=3 in the multiprocess runs.** The fresh K=3 run was limited by the client: the shards were at only 0.81-0.89 of a core, at 140.7k. In the aged K=3 run the shards were at 0.94-0.96, against 0.98 for K=1. So 2.87x is a lower bound.\n- **Pinning.** Servers were always on CPUs 0-2 and the generator on CPU 3. K=3 used all 4 vCPUs. That setup is honest. However, every Q figure in the design came from unpinned 3-core runs, and every pinning figure came from the stock binary. M1 shows that the two effects interact strongly.\n\n## 5. Cleanup\n\n- All 5 servers I started were stopped, and their work directories were deleted. No telegram-bot-api process of mine is running.\n- C is 196 KB.\n- No build was needed. I used the design's existing binaries.",
+ "defects": [
+  {
+   "claim": "§1.3, §1.4, Stage 0.4, Stage 1: 'Pinning is needed', 'One pinned core per shard was best on the VM', 'unpinned on 3 cores 38.8k vs pinned to ONE core 63.0k', and --cpu-affinity to one core per shard.",
+   "problem": "All of these come from stock-binary runs. Most of the penalty for an unpinned process was the per-request wake-up of scheduler 2 (Query.h:139), which Q removes. With Q, the unpinned 3-core process is as fast as or faster than the pinned 1-core one. The layout and pinning advice of Stage 1 rests on a regime that Stage 0 removes.",
+   "evidence": "Measured under the lock (M1, C/pinq.jsonl): closed-loop busy-poll loadgen, 12 instances, aged, medians of 2 rounds. getChatMember: stock 1 core 65.9k vs 3 cores 41.1k (0.62x); qonly 77.6k vs 83.0k (1.07x). getMe: stock 80.7k vs 54.6k (0.68x); qonly 107.1k vs 104.2k (0.97x). Command: python3 C/pinq.py start; then flock -w 7200 .../arch/bench.lock sh -c 'python3 pinq.py measure 2' (22:41-22:46 UTC).",
+   "fix": "Before fixing the shard layout, re-run the multiprocess scaling matrix with the Q binary: K=1..3, pinned vs floating, 1 vs 2 cores per shard. Present pinning as a stock-only workaround until that data exists. Put Stage 0.4's pinning A/B after Q."
+  },
+  {
+   "claim": "§0 and §2 table A: 'Q raises that by 35-45%'; §1.6: s4 per request cut by 16-33%; with Q, per-process capacity of getMe about 68-77k and TDLib-bound about 44k (est.).",
+   "problem": "The 35-45% range matches none of the design's own data. The s4 cost ratios give +19% to +52%. The comparison also mixes regimes: qonly ran at 65-80% s4 utilization and stock at 92-98%. Measured at saturation, the gain depends strongly on pinning: about 2x unpinned, +18-33% pinned. The capacity estimates are too low for the unpinned layout.",
+   "evidence": "recompute.out from aged2.jsonl: stock/qonly s4 ratio 1.47 / 1.52 / 1.48 (getMe), 1.20 / 1.32 / 1.19 (TDLib), 1.33 / 1.19 (real). M1 (under the lock): unpinned 41.1k → 83.0k (getChatMember) and 54.6k → 104.2k (getMe); s4 per request 23.30 → 11.78 µs. Pinned: x1.18 and x1.33.",
+   "fix": "Report saturated closed-loop capacity for both layouts: roughly 2x unpinned and +18-33% pinned on this VM. Replace '35-45%' with the measured range and state its regime. Drop the 68-77k and 44k estimates, or label them as unpinned open-loop lower bounds."
+  },
+  {
+   "claim": "§1.6: 'Together with Q (quick vs qonly), scheduler 4's cost did not change measurably.' Stage 0.2 lands W+L, and its expected effect lists only gains (s0 -32-38%, s5 ~0).",
+   "problem": "W makes p99 worse at high TDLib-bound load even with Q. On aged servers quick and qonly differ only by W, because L acts only in the first 600 s. The fork's gate is p99-based, and latency_ab runs at 2000 req/s on fresh servers, so it cannot catch this.",
+   "evidence": "M2, under the lock, 3 rotated rounds. At 35k: quick p99 15.5 / 14.0 / 7.6 ms vs qonly 0.42 / 0.44 / 0.41 ms. At 30k: 3.39 / 1.09 / 1.10 vs 0.76 / 0.33 / 0.32. The design's own runs agree: aged2 38.4 vs 0.58 and 6.72 vs 0.84; aged.jsonl quick 15.7 and 5.7 ms. Command: flock -w 7200 .../bench.lock C/bench/run_rep.sh (22:46-22:51 UTC) → C/bench/rep.jsonl.",
+   "fix": "Do not land W as written. Find the cause (likely: a sleeping scheduler 0 adds a vCPU wake-up to every round trip). Try kicking the watchdog from a 40/s timer actor instead of from the main loop. Gate W+L with an aged high-load p99 run (repeated, with a p99 limit at 30-35k), not only with latency_ab."
+  },
+  {
+   "claim": "Stage 0.1 lands Q alone, and W+L follows later 'gated'. §1.5 says scheduler 0 may be the production bottleneck.",
+   "problem": "Q alone raises scheduler 0's CPU per TDLib-bound request by 25-59% and raises scheduler 5's cost. Scheduler 0 utilization goes from 26-35% to 42-46% of a core at the same rate. The design shows the numbers in a table but never draws the conclusion. In a deployment where scheduler 0 is the bottleneck, Q alone reduces headroom.",
+   "evidence": "aged2.jsonl (TDLib mix): s0 13.14 → 16.65, 8.95 → 14.21, 9.09 → 13.27 µs; s5 2.89 → 3.26, 1.55 → 3.03, 1.69 → 2.78. Real mix: s0 +15% and +19%. M2 (under the lock): median s0 11.32 → 14.18 µs at 30k and 7.91 → 12.51 µs at 35k; s0 utilization 42-45% vs 26-35%.",
+   "fix": "Put scheduler-0 CPU per TDLib event into the Q canary gate and into §0. Note that neither Q alone (s0 cost up) nor Q+W (p99 up) is a clean win yet. Ship Q only where production shows scheduler 4 as the bottleneck, or together with a W variant that does not make p99 worse."
+  },
+  {
+   "claim": "§0: the sustained rate rose from about 40k to at least 60k (getMe), from about 25k to at least 35k (TDLib), and from about 25k to at least 35k (realistic mix).",
+   "problem": "The 'before' values contradict §1.2 (baseline: 30k, 20k and 15k at p99 < ~20 ms). Stock at 40k getMe had p99 52.7 and 70.7 ms. Stock at 25k realistic had p99 25.9 and 47.6 ms. Two criteria are mixed.",
+   "evidence": "design/bench/aged2.jsonl and aged.jsonl: stock getMe 40k p99 52.74 and 70.66 ms; real 25k p99 25.86 and 47.62 ms; TDLib 25k p99 20.74 and 12.03 ms.",
+   "fix": "Pick one criterion (throughput equal to the offered rate and p99 < 20 ms, median of at least 3 runs) and restate before/after: getMe 30k → ≥60k, TDLib ~20-25k → ≥35k, real 15-25k → ≥35k (lower bounds, limited by lg)."
+  },
+  {
+   "claim": "§0.3: 'Run K server processes with --filter r/K behind HAProxy... Measured: 1.98x at K=2 and 2.87x at K=3.'",
+   "problem": "Those scalings were measured with direct client-to-shard connections, without a router. With HAProxy on the same VM, the router costs about as much CPU per request as a pinned shard, so end-to-end throughput per core roughly halves.",
+   "evidence": "multiprocess/bench_router_busypoll.jsonl (fresh shards, normal client): K=2 direct 86.0-87.0k at 1.87 cores = 46.0-46.6k rps per busy core. K=2 via 1-thread HAProxy 61.5-65.5k with HAProxy saturated at 0.97-0.98 core = 26.7-28.3k rps per busy core. nginx 37.3-38.4k = 17.9-19.0k per busy core (C/recompute.out). At 180.9k, K=3 would need about 2.7 HAProxy cores (est., 180.9k × 15 µs).",
+   "fix": "Report end-to-end numbers through the router next to the router-less scalings. Say that for tiny requests a router needs about one core per pinned shard core (est.). Recommend client-side routing or a multi-thread HAProxy on its own cores."
+  },
+  {
+   "claim": "Stage 1 capacity rule: K ≥ peak max(s4, s0) of today's process / 0.6, with one pinned core per shard.",
+   "problem": "In a shard pinned to 1 core, scheduler 0, 2, 4 and 5 share that core, so the limit is total process CPU, not the busiest thread. Per-request costs also change a lot with pinning and with Q. Today's unpinned per-thread metrics cannot size pinned shards.",
+   "evidence": "M1: pinned per-request process CPU is 12.7-15.4 µs, against 17.6-35.3 µs unpinned for the same binaries and load. Stock unpinned s4 alone is 23.3 µs, while stock pinned is 15.1 µs in total.",
+   "fix": "For 1-core shards, use K ≥ peak req/s × (process CPU per request measured on a pinned canary) / 0.6. Use max(s4, s0) only for shards with at least 2 cores. Define 'then double' as rounding up to a power of two."
+  },
+  {
+   "claim": "§1.6: 'On this VM a cross-thread wake-up costs scheduler 4 about 8-10 µs per request.'",
+   "problem": "The measured s4 saving was 4.3-8.2 µs in the open-loop runs. It is 11.5 µs at saturation unpinned and 0.8 µs pinned. The saving also covers more than a wake-up: destroy_on_scheduler_impl creates an actor plus a shared ActorContext (Scheduler.cpp:372-405), and frees on scheduler 2 contend for glibc arena locks (__lll_lock_wake/wait is 5.4% of s4 busy samples in baseline prof-getme-s4.txt).",
+   "evidence": "recompute.out: s4 saved 7.69, 7.64, 6.22 (getMe), 5.63, 7.97, 4.30 (TDLib), 8.20, 4.28 µs (real). M1: 23.30 → 11.78 µs unpinned and 10.43 → 9.64 µs pinned.",
+   "fix": "Write: 'removing the per-query hop to scheduler 2 saves scheduler 4 about 4-8 µs per request unpinned at 65-98% load, up to 11.5 µs at saturation, under 1 µs pinned'. Attribute the saving to the actor creation, the eventfd write and the cross-arena frees."
+  },
+  {
+   "claim": "§0 and §1.3: 'One process used at most 1.42 cores in every offline test.'",
+   "problem": "The design's own runs show more.",
+   "evidence": "aged2.jsonl stock TDLib 35k proc_cpu_pct 149.5; aged.jsonl stock TDLib 30k 149.0 and 35k 147.9; multithread M=1 light 30k 147.3; M1 qonly 3 cores 1.46.",
+   "fix": "Say 'about 1.5 cores'."
+  },
+  {
+   "claim": "§1.6: quick vs qonly scheduler-4 cost '-0.6 to +0.4 µs'.",
+   "problem": "The range is understated.",
+   "evidence": "aged2: real 25k quick 25.78 vs qonly 24.72 µs (+1.06). M2 medians: +1.49 µs at 30k (25.44 vs 23.95) and +0.42 µs at 35k.",
+   "fix": "Report -0.6 to +1.5 µs, and say that the p99 effect (defect 3) is the larger issue."
+  },
+  {
+   "claim": "§1.6: with Q, getMe capacity is about 68-77k (est.); 'the generator was at 82% at 60k, so the measured ceiling is a lower bound'.",
+   "problem": "1/s4 gives a peak rate, not a sustainable one. The same method gives stock 44.7-52.1k, while stock's sustainable rate is 30k. 68-77k is also at or above the single lg's ceiling, so this setup could not have confirmed it.",
+   "evidence": "recompute.out: lg costs 13.7 µs per request at 60k, so its ceiling is about 73k (est.); stock 1/s4 44.7k at 50k and 52.1k at 60k. M1 closed loop: qonly getMe 104.2-107.1k.",
+   "fix": "State the generator's ceiling. Measure capacity with the busy-poll closed-loop client or with 2 lg processes. Report the sustainable rate as about 0.8 × peak (est.)."
+  },
+  {
+   "claim": "§1.6 latency_ab: 'Failures: 0', 'p50 and p99 PASS for both, p99.9 INCONCLUSIVE'; §0: '0 failures and -20% CPU per request'.",
+   "problem": "Things are left out. The tool exited with code 1 ('SOME CHECKS DID NOT PASS'). qonly also had an INCONCLUSIVE on the share of TDLib probes delayed by more than 10 ms. Peak RSS was higher for both variants in 12 of 12 rounds. My aged runs did not reproduce the RSS increase, so it is unexplained rather than a confirmed regression.",
+   "evidence": "design/run_ab.log tail; latency_ab.json peak_rss: stock 43.0-44.6 MB, qonly 45.9-46.7, quick 45.3-46.7 (+2.5-3.0 MB, about +6%). Aged VmHWM (C/rss_notes.txt): stock 47.3 vs qonly 45.2 MB (M1); stock 50.1, qonly 49.0, quick 48.4 MB (M2).",
+   "fix": "Report the exit code, every INCONCLUSIVE item and the RSS difference. Run the documented 40 rounds (VERIFICATION.md:335-347). Explain the fresh-server RSS difference before landing Q, because the fork's restarts are memory-driven."
+  },
+  {
+   "claim": "§4.2: 'Local NVMe ... 400 scattered reads 32 ms fail (measured)', 'SATA SSD 80 ms fail (measured)'.",
+   "problem": "These are emulated stalls built on assumed per-read latencies, not device measurements. This VM's measured QD1 read latency would give 15 ms. The verdict does not change, because 15 ms is still above the 10 ms gate.",
+   "evidence": "arch/disk/s1.json: nvme80_b400 is 80 µs × 400, sata200_b400 is 200 µs × 400. spill/io fio QD1 mean 38 µs, so 400 serial reads ≈ 15 ms (disk §2.4).",
+   "fix": "Label them 'emulated: 400 × assumed 80 µs (NVMe) / 200 µs (SATA)'. Add this VM's measured figure of about 15 ms."
+  },
+  {
+   "claim": "§2 memory table: per process '+16.2 MiB RSS'; option E 'one bot per process: 100 bots ≈ 1.6 GiB'.",
+   "problem": "RSS counts the shared binary and library pages once per process. PSS is the right per-process cost for many copies of the same binary.",
+   "evidence": "multiprocess idle_cost: PSS 7.5 MiB after 600 s and 10.6 MiB before, against RSS 16.2 MiB. 100 × 7.5-10.6 MiB ≈ 0.73-1.04 GiB (est.).",
+   "fix": "Use PSS: about 7.5-10.6 MiB per process, so about 0.7-1.0 GiB for 100 single-bot processes (est.)."
+  },
+  {
+   "claim": "§2 table C: 'Scheduler 4 pays +2.6 µs (M=2) or +4.6 µs (M=3) per request, so light-mix capacity falls by 8-14%'.",
+   "problem": "8-14% is the rise in cost. Capacity falls by less.",
+   "evidence": "multithread tput_table: 33.5 → 36.1 → 38.1 µs gives capacity -7.2% and -12.1%. At 20k the cost rise is only +2.7 and +3.0 µs. Measured M=3 at an offered 30k: 27.8k vs 30.0k (-7.4%).",
+   "fix": "Say 'capacity falls by about 7-12%'."
+  },
+  {
+   "claim": "§1.4: K=3 gives 180.9k, 2.87x.",
+   "problem": "The K=3 runs were near the single-thread client's limit. The busy-poll client always shows about 100% CPU, so its headroom cannot be judged from its CPU.",
+   "evidence": "bench_router_busypoll.jsonl: fresh K=3 got 140.7k with shards at 0.81-0.89 of a core (limited by the client). aged_scale.json: K=3 shards at 0.944-0.962 vs 0.98 for K=1, and per-shard 60.3k vs 63.0k.",
+   "fix": "Call 2.87x a lower bound. Use 2 client processes on separate cores, or a smaller K, when the absolute ceiling matters."
+  },
+  {
+   "claim": "Stage 1 upgrades: 'first OK came 8-15 ms after the restart began'; rollout downtime 'seconds (est.)'.",
+   "problem": "The 8-15 ms comes from a 3-bot shard with tiny binlogs. A real restart also replays tqueue.binlog (ClientManager.cpp:700-736) and starts every webhook bot's TDLib instance. Neither was measured.",
+   "evidence": "multiprocess kill9.py used 3 bots per shard; multiprocess RISKS: 'restart time with hundreds of webhook bots ... not measured (est.)'.",
+   "fix": "Measure stop and start times with production-size tqueue.binlog files and webhook counts before promising downtimes of seconds."
+  },
+  {
+   "claim": "§4.3: 'Break-even: ≥30M cold files in one instance'.",
+   "problem": "This is a policy threshold (1 GiB saved), not a computed break-even. The arithmetic break-even against the fixed cost of a single-bot process is 0.22-0.48M cold files.",
+   "evidence": "recompute.out: 1 GiB / 35.2 B = 30.5M cold files; 16.2 MiB RSS = 0.48M; PSS 7.5 MiB = 0.22M.",
+   "fix": "Rename it 'worth-it threshold (≥1 GiB saved, policy)' and keep the 0.25-0.5M figure as the break-even."
+  },
+  {
+   "claim": "§0 and §1.6: 'sustained' rates and p99 values from one 15-s run per cell.",
+   "problem": "Single-run p99 values vary a lot, and some conclusions rest on one run.",
+   "evidence": "M2: stock TDLib 30k p99 18.4 / 51.2 / 41.0 ms across 3 rounds; the design's own runs gave 32 and 295 ms.",
+   "fix": "Use at least 3 rotated runs per cell, report the median and the spread, and base 'sustained' only on the median."
+  },
+  {
+   "claim": "§3: the spill's TDLib-thread cost is 'about 1-2 µs each (≈10 µs/s at R ≈ 7.7/s)', so it does not change K.",
+   "problem": "This counts only restores. The sweep and compaction run within a tick budget of up to 1 ms per 100 ms, i.e. up to 1% of a TDLib thread (per thread under S1).",
+   "evidence": "spill/results/design.md:158-159 (compaction ~1.5 µs per record, spills bounded by the tick budget) and :329 (--tdlib-file-spill-tick-budget-ms 1 per 100 ms).",
+   "fix": "State the cost as restores ≈10 µs/s plus sweep ≤1% of each TDLib thread (est.). The conclusion about K still holds."
+  }
+ ],
+ "verified": [
+  "Code references re-checked in the server tree and src-pr3/td: Query.h:134-142 (destroy_on_scheduler on scheduler 2); HttpFile.cpp:15-19 (unlink); telegram-bot-api.cpp:680, 687 and 743-747 (WATCHDOG_TIMEOUT 0.25, a kick every iteration after 600 s); memory-verbosity default 3 (:184, :344); Scheduler.cpp run_poll (+1 ms) and destroy_on_scheduler_impl (an actor plus make_shared, :372-405); MpscPollableQueue writer_put writes the eventfd only when the reader waits; Client.cpp:8979-8980 (scheduler 0); Global.cpp:29-35; Client.cpp:429-445 (clamp(hw,8,20)*5/4); ClientManager.cpp:87-89 (421) and :748-752 (DROP WEBHOOK); ServerSocketFd.cpp:336-337 (SO_REUSEPORT); FileManager.cpp:559-563 (CHECK); TdSetUpCompiler.cmake:53 (-fno-exceptions); Actor-decl.h:75 (migrate); ClientParameters.h scheduler ids.",
+  "The grep count of TDLib cross-manager calls reproduces exactly: 6687 call expressions in 84 files.",
+  "Every cell of the design's §1.6 aged table matches design/bench/aged2.jsonl: p99, s4 µs and total µs.",
+  "Total server CPU per request with Q falls by 6-45%, as stated (recompute.out). The s4 reduction is 16-34% (the design says 16-33%).",
+  "W+L alone, aged.jsonl: s0 -36% to -42% and s4 +3.2-3.3 µs on the TDLib mix; loop overloads at 30k and 35k; stock holds 30k at p99 32 ms and handles 34.9k of 35k. Fresh-server figures: p50 1.26 → 0.13 ms and 3.36 → 0.17 ms; CPU 50.4 → 64.0 µs; quick 52.2 and 39.5 µs.",
+  "latency_ab: 0 failed of 324,036 requests per configuration; CPU per request -18.9 µs, CI [-19.3, -18.1], from 93.1 µs; quick TDLib probe p50 -0.92 ms. Restart tests: 9 of 9 PASS for each variant. func_tempfile: PASS on all three binaries.",
+  "The design's generator was not saturated: lg peaked at 82.4% of its core, at 60k. Its 'lower bound' wording is correct.",
+  "Multiprocess scaling numbers reproduce from aged_scale.json: K=1 61.8k / 64.2k, K=2 126.0k / 123.7k, K=3 185.9k / 175.8k. My re-run under the lock (M1, stock) reproduced pinned 1 core at 64.1-67.6k and unpinned 3 cores at 40.5-41.8k with 1.43 cores used.",
+  "Router cost per request: HAProxy 0.975 core / 63.5k = about 15.4 µs; nginx about 26 µs. Router-core rule: 40k × 15 µs = 0.6 core.",
+  "Multithread figures match tput_table: s4 33.5 / 36.1 / 38.1 µs at 25k (+2.6 / +4.6 µs); heavy load 8.5k → 17.6k (2.07x), with M=3 limited by 3 cores (251%); idle cost +0.3% of a core per group; RSS +4.5-5.2 MiB per group.",
+  "Pinning was handled honestly in the runs themselves: servers on CPUs 0-2, generator on CPU 3, all measurements under the lock, and K=3 used all 4 vCPUs including the client.",
+  "Disk payoff arithmetic is correct (recompute.out). Per 1M / 10M / 100M files: RAM tier 102.3 MiB / 1023 MiB / 9.99 GiB; with a disk tier 70.4 MiB / 704 MiB / 6.87 GiB; saving 31.9 MiB / 319 MiB / 3.11 GiB. The saving is 9.4-16.1% of the per-file total. Memory-limit restarts become 1.10-1.19x rarer. The process overhead equals the saving at 0.22-0.48M cold files. 1 GiB needs 30.5M cold files. 107 B per file matches spill design.md:13.",
+  "Disk gate arithmetic holds. Single-read rate limits keep the blocked share at or below 1%. Batched-prefetch estimates agree with Little's law at QD32: about 1.0 ms for NVMe and about 4.4 ms for SATA (est.). The stalled-bot results (p99 23.0-23.8 ms, p99.9 32.8-33.3 ms) and the page-cache charges match the disk label's tables.",
+  "The disk verdict (no disk tier now; revisit only for single-bot processes on local SSD) follows from the numbers, even after the labelling fix.",
+  "The design is right that Q is the cheapest single-process win. Every new measurement shows a large scheduler-4 saving. The win is bigger than claimed when unpinned and smaller when pinned."
+ ]
+}

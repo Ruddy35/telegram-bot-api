@@ -1,0 +1,12 @@
+siphash64(len 0) = 726fdb47dd0e0e31 (expect 726fdb47dd0e0e31); siphash64(len 15) = a129ca6149be45e5 (expect a129ca6149be45e5); siphash128(len 0) = e6a825ba047f81a3 930255c71472f66d (expect e6a825ba047f81a3 930255c71472f66d)
+remote   pool 3000: pairs 4501500, map-equivalent 25551, fp mismatches 0, (operator== vs map-equivalence mismatches 0); ops 2000000 finds / 763 inserts / 666179 assigns, size 763=763, mismatches 0
+local    pool 1500: pairs 1125750, map-equivalent 20139, fp mismatches 0, (operator== vs map-equivalence mismatches 0); ops 300000 finds / 60 inserts / 99959 assigns, size 60=60, mismatches 0
+generate pool 1500: pairs 1125750, map-equivalent 20063, fp mismatches 0, (operator== vs map-equivalence mismatches 0); ops 300000 finds / 60 inserts / 100247 assigns, size 60=60, mismatches 0
+remote   pool 3000: pairs 4501500, map-equivalent 23872, fp mismatches 0, (operator== vs map-equivalence mismatches 0); ops 2000000 finds / 787 inserts / 665689 assigns, size 787=787, mismatches 0
+local    pool 1500: pairs 1125750, map-equivalent 20130, fp mismatches 0, (operator== vs map-equivalence mismatches 0); ops 300000 finds / 60 inserts / 100293 assigns, size 60=60, mismatches 0
+generate pool 1500: pairs 1125750, map-equivalent 20368, fp mismatches 0, (operator== vs map-equivalence mismatches 0); ops 300000 finds / 60 inserts / 100041 assigns, size 60=60, mismatches 0
+remote   pool 3000: pairs 4501500, map-equivalent 24367, fp mismatches 0, (operator== vs map-equivalence mismatches 0); ops 2000000 finds / 775 inserts / 665428 assigns, size 775=775, mismatches 0
+local    pool 1500: pairs 1125750, map-equivalent 20235, fp mismatches 0, (operator== vs map-equivalence mismatches 0); ops 300000 finds / 60 inserts / 100051 assigns, size 60=60, mismatches 0
+generate pool 1500: pairs 1125750, map-equivalent 20320, fp mismatches 0, (operator== vs map-equivalence mismatches 0); ops 300000 finds / 60 inserts / 100004 assigns, size 60=60, mismatches 0
+remote kinds generated: 745 740 789 779 740 696 720 770 747 781 742 751
+ALL EXACT

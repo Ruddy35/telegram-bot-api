@@ -1,0 +1,7 @@
+sizeof(FileNode) = 464
+sizeof(FullRemoteFileLocation) = 112
+sizeof(NewRemoteFileLocation) = 136
+sizeof(LocalFileLocation) = 56
+sizeof(FullLocalFileLocation) = 48
+sizeof(PhotoSizeSource) = 40
+sizeof(std::string) = 32

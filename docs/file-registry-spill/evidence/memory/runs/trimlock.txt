@@ -1,0 +1,2 @@
+n=700000: malloc_trim(0) in another thread took 136.9 ms; main-thread allocation loop: 102107 iterations, max gap 160.1 ms, gaps > 1 ms: 2
+n=2000000: malloc_trim(0) in another thread took 380.2 ms; main-thread allocation loop: 76131 iterations, max gap 390.3 ms, gaps > 1 ms: 7

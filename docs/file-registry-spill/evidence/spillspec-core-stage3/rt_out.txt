@@ -1,0 +1,68 @@
+sizeof(FileNode)=464 alignof=8
+  offsetof local_                                      0 size  56
+  offsetof upload_id_                                 56 size   8
+  offsetof download_offset_                           64 size   8
+  offsetof private_download_limit_                    72 size   8
+  offsetof local_ready_prefix_size_                   80 size   8
+  offsetof remote_                                    88 size 136
+  offsetof download_id_                              224 size   8
+  offsetof generate_                                 232 size   8
+  offsetof generate_id_                              240 size   8
+  offsetof size_                                     248 size   8
+  offsetof expected_size_                            256 size   8
+  offsetof remote_name_                              264 size  32
+  offsetof url_                                      296 size  32
+  offsetof owner_dialog_id_                          328 size   8
+  offsetof encryption_key_                           336 size  40
+  offsetof pmc_id_                                   376 size   8
+  offsetof file_ids_                                 384 size  24
+  offsetof main_file_id_                             408 size   8
+  offsetof last_successful_force_reupload_time_      416 size   8
+  offsetof upload_pause_                             424 size  16
+  offsetof upload_priority_                          440 size   1
+  offsetof download_priority_                        441 size   1
+  offsetof generate_priority_                        442 size   1
+  offsetof generate_download_priority_               443 size   1
+  offsetof generate_upload_priority_                 444 size   1
+  offsetof main_file_id_priority_                    445 size   1
+  offsetof is_download_offset_dirty_                 446 size   1
+  offsetof is_download_limit_dirty_                  447 size   1
+  offsetof get_by_hash_                              448 size   1
+  offsetof can_search_locally_                       449 size   1
+  offsetof need_reload_photo_                        450 size   1
+  offsetof is_download_started_                      451 size   1
+  offsetof generate_was_update_                      452 size   1
+  offsetof need_load_from_pmc_                       453 size   1
+  offsetof pmc_changed_flag_                         454 size   1
+  offsetof info_changed_flag_                        455 size   1
+  offsetof upload_was_update_file_reference_         456 size   1
+  offsetof download_was_update_file_reference_       457 size   1
+  offsetof upload_prefer_small_                      458 size   1
+  offsetof ignore_download_limit_                    459 size   1
+FileType::Size=28 None=29
+
+case                                                 | prototype TL record                      | C2 codec (compact.h)
+L01 document FromServer (defaults)                   | OK                                       | OK
+L02 photo Thumbnail 'x' (Photo)                      | OK                                       | OK
+L03 document thumbnail 'm' (Thumbnail)               | OK                                       | OK
+L04 DialogPhotoSmall                                 | OK                                       | OK
+L05 DialogPhotoBig                                   | OK                                       | OK
+L06 FullLegacy (old file_id)                         | OK                                       | UNREPRESENTABLE: PhotoSizeSource type 5 has no Rec representation
+L07 DialogPhotoSmallLegacy                           | OK                                       | UNREPRESENTABLE: PhotoSizeSource type 6 has no Rec representation
+L08 DialogPhotoBigLegacy                             | OK                                       | UNREPRESENTABLE: PhotoSizeSource type 7 has no Rec representation
+L09 StickerSetThumbnailLegacy                        | OK                                       | UNREPRESENTABLE: PhotoSizeSource type 8 has no Rec representation
+L10 StickerSetThumbnailVersion                       | OK                                       | UNREPRESENTABLE: PhotoSizeSource type 9 has no Rec representation
+L11 web file                                         | OK                                       | OK
+L12 local Full only (--local upload)                 | OK                                       | OK
+L13 generate #url# + url_                            | OK                                       | OK
+L14 remote + local Full (downloaded)                 | OK                                       | OK
+L15 deleted file reference ('#')                     | DIFF: remote_.full                       | DIFF: remote_.full 
+L16 merged, main_file_id not first                   | OK                                       | DIFF: file_ids_(ordered) 
+L17 expected_size_ == size_ != 0                     | OK                                       | DIFF: expected_size_ 
+L18 can_search_locally_ = false                      | OK                                       | DIFF: can_search_locally_ 
+L19 last_successful_force_reupload_time_             | OK                                       | DIFF: last_successful_force_reupload_time_ 
+L20 generate-only, pmc_changed_flag_ stuck           | OK                                       | DIFF: pmc_changed_flag_ 
+L21 typical bot node (need_load_from_pmc_)           | OK                                       | DIFF: need_load_from_pmc_ 
+L22 download offset/limit/prefix left after getFile  | OK                                       | DIFF: download_offset_ private_download_limit_ local_ready_prefix_size_ is_download_offset_dirty_ 
+
+L15 persistent file_id equal after TL round trip: NO

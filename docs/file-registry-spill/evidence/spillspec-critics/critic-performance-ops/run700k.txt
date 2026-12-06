@@ -1,0 +1,6 @@
+registered 700000 remote files in 3.458 s
+fileRegistryStatistics { node_count = 700000 node_slot_count = 700000 sampled_node_count = 4096 idle_thresholds = vector[4] { 3600 21600 86400 604800 } sampled_idle_node_counts = vector[4] { 0 0 0 0 } idle_node_access_counts = vector[4] { 0 0 0 0 } memory = vector[5] { fileRegistryMemoryPart { part = "nodes" size = 358400000 } fileRegistryMemoryPart { part = "file_references" size = 33600000 } fileRegistryMemoryPart { part = "node_slots" size = 5600008 } fileRegistryMemoryPart { part = "file_ids" size = 28000040 } fileRegistryMemoryPart { part = "location_indexes" size = 145600000 } } }
+getFileRegistryStatistics (cache evicted)    n=30 min=1.149 ms p50=1.418 ms mean=1.476 ms max=3.585 ms
+getMemoryObjectCounts (cache evicted)        n=30 min=0.035 ms p50=0.043 ms mean=0.042 ms max=0.052 ms
+getFileRegistryStatistics (back to back)     n=30 min=1.100 ms p50=1.365 ms mean=1.353 ms max=1.938 ms
+getOption version (round-trip baseline)      n=30 min=0.005 ms p50=0.010 ms mean=6.086 ms max=182.311 ms

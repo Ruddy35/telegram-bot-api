@@ -1,0 +1,5 @@
+registered 100000 remote files in 0.385 s
+getFileRegistryStatistics (cache evicted)    n=30 min=0.925 ms p50=1.097 ms mean=1.175 ms max=2.477 ms
+getMemoryObjectCounts (cache evicted)        n=30 min=0.032 ms p50=0.039 ms mean=0.042 ms max=0.079 ms
+getFileRegistryStatistics (back to back)     n=30 min=0.770 ms p50=1.072 ms mean=1.072 ms max=1.505 ms
+getOption version (round-trip baseline)      n=30 min=0.005 ms p50=0.009 ms mean=0.009 ms max=0.014 ms

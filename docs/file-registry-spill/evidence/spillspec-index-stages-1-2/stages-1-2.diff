@@ -1,0 +1,826 @@
+diff -ruN a/td/telegram/files/FileLocation.h b/td/telegram/files/FileLocation.h
+--- a/td/telegram/files/FileLocation.h	2026-12-06 17:49:34.202112513 +0000
++++ b/td/telegram/files/FileLocation.h	2026-12-06 17:49:34.208152773 +0000
+@@ -539,9 +539,39 @@
+     return variant_ == other.variant_ && file_type_ == other.file_type_ && dc_id_ == other.dc_id_;
+   }
+ 
++  // hashes exactly the fields compared by operator< and operator==; must be changed together with them
++  template <class HasherT>
++  void hash_key(HasherT &hasher) const {
++    auto offset = variant_.get_offset();
++    hasher.add_int(offset);
++    hasher.add_int(static_cast<int32>(file_type_));
++    hasher.add_int(dc_id_.get_value());
++    hasher.add_int(dc_id_.is_external() ? 1 : 0);
++    switch (offset) {
++      case 0:
++        hasher.add_string(web().url_);
++        break;
++      case 1:
++        hasher.add_long(photo().id_);
++        // compare type, and volume_id with local_id for compare types 2 and 3, as in PhotoSizeSource::unique_equal
++        hasher.add_string(photo().source_.get_unique("FullRemoteFileLocation::hash_key"));
++        break;
++      case 2:
++        hasher.add_long(common().id_);
++        break;
++      default:
++        UNREACHABLE();
++    }
++  }
++
+   static const int32 KEY_MAGIC = 0x64374632;
+ };
+ 
++template <class HasherT>
++void hash_location_key(const FullRemoteFileLocation &location, HasherT &hasher) {
++  location.hash_key(hasher);
++}
++
+ inline StringBuilder &operator<<(StringBuilder &string_builder,
+                                  const FullRemoteFileLocation &full_remote_file_location) {
+   string_builder << '[' << full_remote_file_location.file_type_;
+@@ -723,6 +753,14 @@
+   return !(lhs == rhs);
+ }
+ 
++// hashes exactly the fields compared by operator< and operator==; must be changed together with them
++template <class HasherT>
++void hash_location_key(const FullLocalFileLocation &location, HasherT &hasher) {
++  hasher.add_long(static_cast<int64>(location.mtime_nsec_));
++  hasher.add_int(static_cast<int32>(location.file_type_));
++  hasher.add_string(location.path_);
++}
++
+ inline StringBuilder &operator<<(StringBuilder &sb, const FullLocalFileLocation &location) {
+   return sb << "[full local location of " << location.file_type_ << "] at \"" << location.path_ << '"';
+ }
+@@ -870,6 +908,14 @@
+          std::tie(rhs.file_type_, rhs.original_path_, rhs.conversion_);
+ }
+ 
++// hashes exactly the fields compared by operator< and operator==; must be changed together with them
++template <class HasherT>
++void hash_location_key(const FullGenerateFileLocation &location, HasherT &hasher) {
++  hasher.add_int(static_cast<int32>(location.file_type_));
++  hasher.add_string(location.original_path_);
++  hasher.add_string(location.conversion_);
++}
++
+ inline bool operator!=(const FullGenerateFileLocation &lhs, const FullGenerateFileLocation &rhs) {
+   return !(lhs == rhs);
+ }
+diff -ruN a/td/telegram/files/FileLocationIndex.h b/td/telegram/files/FileLocationIndex.h
+--- a/td/telegram/files/FileLocationIndex.h	1970-01-01 00:00:00.000000000 +0000
++++ b/td/telegram/files/FileLocationIndex.h	2026-12-06 17:49:34.217062517 +0000
+@@ -0,0 +1,412 @@
++//
++// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
++//
++// Distributed under the Boost Software License, Version 1.0. (See accompanying
++// file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
++//
++#pragma once
++
++#include "td/telegram/files/FileId.h"
++
++#include "td/utils/bits.h"
++#include "td/utils/common.h"
++#include "td/utils/logging.h"
++#include "td/utils/Slice.h"
++
++#include <cstdlib>
++#include <cstring>
++#include <utility>
++
++namespace td {
++
++// SipHash-2-4 with a 128-bit result; a keyed pseudorandom function, so fingerprints of attacker-chosen paths and URLs
++// collide only by chance
++class FileLocationHasher {
++  uint64 v0_;
++  uint64 v1_;
++  uint64 v2_;
++  uint64 v3_;
++  uint64 tail_ = 0;
++  uint64 total_size_ = 0;
++
++  static uint64 rotl(uint64 x, int b) {
++    return (x << b) | (x >> (64 - b));
++  }
++
++  void round() {
++    v0_ += v1_;
++    v1_ = rotl(v1_, 13);
++    v1_ ^= v0_;
++    v0_ = rotl(v0_, 32);
++    v2_ += v3_;
++    v3_ = rotl(v3_, 16);
++    v3_ ^= v2_;
++    v0_ += v3_;
++    v3_ = rotl(v3_, 21);
++    v3_ ^= v0_;
++    v2_ += v1_;
++    v1_ = rotl(v1_, 17);
++    v1_ ^= v2_;
++    v2_ = rotl(v2_, 32);
++  }
++
++  void add_block(uint64 m) {
++    v3_ ^= m;
++    round();
++    round();
++    v0_ ^= m;
++  }
++
++  void add_byte(uint8 c) {
++    tail_ |= static_cast<uint64>(c) << (8 * (total_size_ & 7));
++    total_size_++;
++    if ((total_size_ & 7) == 0) {
++      add_block(tail_);
++      tail_ = 0;
++    }
++  }
++
++ public:
++  FileLocationHasher(uint64 key0, uint64 key1)
++      : v0_(0x736f6d6570736575ULL ^ key0)
++      , v1_(0x646f72616e646f6dULL ^ key1 ^ 0xee)
++      , v2_(0x6c7967656e657261ULL ^ key0)
++      , v3_(0x7465646279746573ULL ^ key1) {
++  }
++
++  void add_bytes(Slice data) {
++    for (auto c : data) {
++      add_byte(static_cast<uint8>(c));
++    }
++  }
++
++  void add_int(int32 x) {
++    auto u = static_cast<uint32>(x);
++    for (int i = 0; i < 4; i++) {
++      add_byte(static_cast<uint8>(u >> (8 * i)));
++    }
++  }
++
++  void add_long(int64 x) {
++    auto u = static_cast<uint64>(x);
++    for (int i = 0; i < 8; i++) {
++      add_byte(static_cast<uint8>(u >> (8 * i)));
++    }
++  }
++
++  // the length is hashed first, so several strings in a row are hashed unambiguously
++  void add_string(Slice str) {
++    add_int(static_cast<int32>(str.size()));
++    add_bytes(str);
++  }
++
++  void finish(uint64 &low, uint64 &high) {
++    add_block((total_size_ << 56) | tail_);
++    v2_ ^= 0xee;
++    round();
++    round();
++    round();
++    round();
++    low = v0_ ^ v1_ ^ v2_ ^ v3_;
++    v1_ ^= 0xdd;
++    round();
++    round();
++    round();
++    round();
++    high = v0_ ^ v1_ ^ v2_ ^ v3_;
++  }
++};
++
++// maps 96-bit fingerprints of file locations to file identifiers; replaces std::map<Location, FileId> with the same
++// semantics, if equal fingerprints are produced exactly for locations, which are equal by operator==
++// FileManager never erases locations, so there is no erase; no method returns a reference into the table
++class FileLocationIndex {
++ public:
++  struct Key {
++    uint32 a = 0;
++    uint32 b = 0;
++    uint32 c = 0;
++  };
++
++  struct Seed {
++    uint64 key0 = 0;
++    uint64 key1 = 0;
++  };
++
++  template <class LocationT>
++  static Key get_key(const LocationT &location, const Seed &seed) {
++    FileLocationHasher hasher(seed.key0, seed.key1);
++    hash_location_key(location, hasher);
++    uint64 low;
++    uint64 high;
++    hasher.finish(low, high);
++    return Key{static_cast<uint32>(low), static_cast<uint32>(low >> 32), static_cast<uint32>(high)};
++  }
++
++  FileLocationIndex() = default;
++  FileLocationIndex(const FileLocationIndex &) = delete;
++  FileLocationIndex &operator=(const FileLocationIndex &) = delete;
++  FileLocationIndex(FileLocationIndex &&other) noexcept
++      : shards_(std::exchange(other.shards_, nullptr)), size_(std::exchange(other.size_, 0)) {
++  }
++  FileLocationIndex &operator=(FileLocationIndex &&other) noexcept {
++    if (this != &other) {
++      clear();
++      shards_ = std::exchange(other.shards_, nullptr);
++      size_ = std::exchange(other.size_, 0);
++    }
++    return *this;
++  }
++  ~FileLocationIndex() {
++    clear();
++  }
++
++  // returns an empty FileId if there is no such key
++  FileId find(const Key &key) const {
++    if (shards_ == nullptr) {
++      return FileId();
++    }
++    const auto &shard = get_shard(shards_, key);
++    if (shard.capacity == 0) {
++      return FileId();
++    }
++    return FileId(find_slot(shard, key)->file_id, 0);
++  }
++
++  // the key must be absent
++  void insert(const Key &key, FileId file_id) {
++    CHECK(file_id.is_valid());
++    CHECK(file_id.get_remote() == 0);
++    if (shards_ == nullptr) {
++      shards_ = new Shard[SHARD_COUNT];
++    }
++    auto &shard = get_shard(shards_, key);
++    if ((static_cast<uint64>(shard.size) + 1) * 5 > static_cast<uint64>(shard.capacity) * 4) {
++      grow(shard);
++    }
++    auto *slot = find_slot(shard, key);
++    CHECK(slot->file_id == 0);
++    *slot = Slot{key.a, key.b, key.c, file_id.get()};
++    shard.size++;
++    size_++;
++  }
++
++  // the key must be present
++  void assign(const Key &key, FileId file_id) {
++    CHECK(file_id.is_valid());
++    CHECK(file_id.get_remote() == 0);
++    CHECK(shards_ != nullptr);
++    auto &shard = get_shard(shards_, key);
++    CHECK(shard.capacity != 0);
++    auto *slot = find_slot(shard, key);
++    CHECK(slot->file_id != 0);
++    slot->file_id = file_id.get();
++  }
++
++  size_t size() const {
++    return size_;
++  }
++
++  bool empty() const {
++    return size_ == 0;
++  }
++
++  size_t get_memory_size() const {
++    if (shards_ == nullptr) {
++      return 0;
++    }
++    size_t result = SHARD_COUNT * sizeof(Shard);
++    for (size_t i = 0; i < SHARD_COUNT; i++) {
++      result += static_cast<size_t>(shards_[i].capacity) * sizeof(Slot);
++    }
++    return result;
++  }
++
++ private:
++  struct Slot {
++    uint32 a;
++    uint32 b;
++    uint32 c;
++    int32 file_id;  // 0 if the slot is empty
++  };
++  struct Shard {
++    Slot *slots = nullptr;
++    uint32 capacity = 0;
++    uint32 size = 0;
++  };
++  // an insert rehashes at most one shard, i.e. about size() / 256 keys
++  static constexpr size_t SHARD_BITS = 8;
++  static constexpr size_t SHARD_COUNT = static_cast<size_t>(1) << SHARD_BITS;
++
++  Shard *shards_ = nullptr;
++  size_t size_ = 0;
++
++  static Shard &get_shard(Shard *shards, const Key &key) {
++    return shards[key.c >> (32 - SHARD_BITS)];
++  }
++  static const Shard &get_shard(const Shard *shards, const Key &key) {
++    return shards[key.c >> (32 - SHARD_BITS)];
++  }
++
++  // returns the slot with the key or the empty slot, where the key must be inserted
++  static Slot *find_slot(const Shard &shard, const Key &key) {
++    auto hash = (static_cast<uint64>(key.b) << 32) | key.a;
++    auto pos = static_cast<uint32>((static_cast<unsigned __int128>(hash) * shard.capacity) >> 64);
++    while (true) {
++      auto *slot = &shard.slots[pos];
++      if (slot->file_id == 0 || (slot->a == key.a && slot->b == key.b && slot->c == key.c)) {
++        return slot;
++      }
++      if (++pos == shard.capacity) {
++        pos = 0;
++      }
++    }
++  }
++
++  static void grow(Shard &shard) {
++    Shard new_shard;
++    new_shard.capacity = shard.capacity < 16 ? (shard.capacity == 0 ? 4 : shard.capacity * 2)
++                                              : shard.capacity + shard.capacity / 4;
++    new_shard.slots = new Slot[new_shard.capacity]();
++    for (uint32 i = 0; i < shard.capacity; i++) {
++      const auto &slot = shard.slots[i];
++      if (slot.file_id != 0) {
++        *find_slot(new_shard, Key{slot.a, slot.b, slot.c}) = slot;
++      }
++    }
++    new_shard.size = shard.size;
++    delete[] shard.slots;
++    shard = new_shard;
++  }
++
++  void clear() {
++    if (shards_ != nullptr) {
++      for (size_t i = 0; i < SHARD_COUNT; i++) {
++        delete[] shards_[i].slots;
++      }
++      delete[] shards_;
++      shards_ = nullptr;
++    }
++    size_ = 0;
++  }
++};
++
++// a vector, whose elements never move: chunks of 64, 128, ..., 32768 elements, then of 32768 elements, are allocated
++// at full size, so pointers to elements stay valid after push_back
++template <class T>
++class StableChunkedVector {
++  static constexpr size_t FIRST_CHUNK_SHIFT = 6;
++  static constexpr size_t GROWING_CHUNK_COUNT = 10;
++  static constexpr size_t LAST_CHUNK_SHIFT = FIRST_CHUNK_SHIFT + GROWING_CHUNK_COUNT - 1;
++  static constexpr size_t GROWING_CHUNKS_SIZE = ((static_cast<size_t>(1) << GROWING_CHUNK_COUNT) - 1)
++                                                << FIRST_CHUNK_SHIFT;
++
++  T **chunks_ = nullptr;
++  uint32 chunk_count_ = 0;
++  uint32 chunk_table_capacity_ = 0;
++  size_t size_ = 0;
++
++  static void locate(size_t index, size_t &chunk, size_t &offset) {
++    if (index < GROWING_CHUNKS_SIZE) {
++      auto k = static_cast<size_t>(63 - count_leading_zeroes64((index >> FIRST_CHUNK_SHIFT) + 1));
++      chunk = k;
++      offset = index - (((static_cast<size_t>(1) << k) - 1) << FIRST_CHUNK_SHIFT);
++    } else {
++      index -= GROWING_CHUNKS_SIZE;
++      chunk = GROWING_CHUNK_COUNT + (index >> LAST_CHUNK_SHIFT);
++      offset = index & ((static_cast<size_t>(1) << LAST_CHUNK_SHIFT) - 1);
++    }
++  }
++
++  static size_t get_chunk_size(size_t chunk) {
++    return static_cast<size_t>(1) << (chunk < GROWING_CHUNK_COUNT ? FIRST_CHUNK_SHIFT + chunk : LAST_CHUNK_SHIFT);
++  }
++
++  void clear() {
++    for (uint32 i = 0; i < chunk_count_; i++) {
++      delete[] chunks_[i];
++    }
++    delete[] chunks_;
++    chunks_ = nullptr;
++    chunk_count_ = 0;
++    chunk_table_capacity_ = 0;
++    size_ = 0;
++  }
++
++ public:
++  StableChunkedVector() = default;
++  StableChunkedVector(const StableChunkedVector &) = delete;
++  StableChunkedVector &operator=(const StableChunkedVector &) = delete;
++  StableChunkedVector(StableChunkedVector &&other) noexcept
++      : chunks_(std::exchange(other.chunks_, nullptr))
++      , chunk_count_(std::exchange(other.chunk_count_, 0))
++      , chunk_table_capacity_(std::exchange(other.chunk_table_capacity_, 0))
++      , size_(std::exchange(other.size_, 0)) {
++  }
++  StableChunkedVector &operator=(StableChunkedVector &&other) noexcept {
++    if (this != &other) {
++      clear();
++      chunks_ = std::exchange(other.chunks_, nullptr);
++      chunk_count_ = std::exchange(other.chunk_count_, 0);
++      chunk_table_capacity_ = std::exchange(other.chunk_table_capacity_, 0);
++      size_ = std::exchange(other.size_, 0);
++    }
++    return *this;
++  }
++  ~StableChunkedVector() {
++    clear();
++  }
++
++  void push_back(T value) {
++    size_t chunk;
++    size_t offset;
++    locate(size_, chunk, offset);
++    if (chunk == chunk_count_) {
++      if (chunk_count_ == chunk_table_capacity_) {
++        auto new_capacity = chunk_table_capacity_ == 0 ? 16 : chunk_table_capacity_ * 2;
++        auto *new_chunks = new T *[new_capacity];
++        for (uint32 i = 0; i < chunk_count_; i++) {
++          new_chunks[i] = chunks_[i];
++        }
++        delete[] chunks_;
++        chunks_ = new_chunks;
++        chunk_table_capacity_ = new_capacity;
++      }
++      chunks_[chunk_count_++] = new T[get_chunk_size(chunk)]();
++    }
++    chunks_[chunk][offset] = std::move(value);
++    size_++;
++  }
++
++  T &operator[](size_t index) {
++    size_t chunk;
++    size_t offset;
++    locate(index, chunk, offset);
++    return chunks_[chunk][offset];
++  }
++
++  const T &operator[](size_t index) const {
++    size_t chunk;
++    size_t offset;
++    locate(index, chunk, offset);
++    return chunks_[chunk][offset];
++  }
++
++  size_t size() const {
++    return size_;
++  }
++
++  bool empty() const {
++    return size_ == 0;
++  }
++
++  size_t get_memory_size() const {
++    size_t result = chunk_table_capacity_ * sizeof(T *);
++    for (uint32 i = 0; i < chunk_count_; i++) {
++      result += get_chunk_size(i) * sizeof(T);
++    }
++    return result;
++  }
++};
++
++}  // namespace td
+diff -ruN a/td/telegram/files/FileManager.cpp b/td/telegram/files/FileManager.cpp
+--- a/td/telegram/files/FileManager.cpp	2026-12-06 17:49:34.213378587 +0000
++++ b/td/telegram/files/FileManager.cpp	2026-12-06 17:49:34.215055081 +0000
+@@ -32,6 +32,7 @@
+ #include "td/utils/logging.h"
+ #include "td/utils/misc.h"
+ #include "td/utils/PathView.h"
++#include "td/utils/Random.h"
+ #include "td/utils/port/Stat.h"
+ #include "td/utils/ScopeGuard.h"
+ #include "td/utils/SliceBuilder.h"
+@@ -138,6 +139,7 @@
+   return {};
+ }
+ 
++#if 0  // the classes are unused while STORE_FILE_INFO is false, and FileIdInfo doesn't store FileInfo anymore
+ class FileManager::FileInfoLocal final : public FileManager::FileInfo {
+   FullLocalFileLocation location_;
+   int64 size_ = 0;
+@@ -548,6 +550,7 @@
+     }
+   }
+ };
++#endif
+ 
+ FileNode *FileNodePtr::operator->() const {
+   return get();
+@@ -1313,6 +1316,7 @@
+   }
+ 
+   parent_ = context_->create_reference();
++  location_index_seed_ = {Random::secure_uint64(), Random::secure_uint64()};
+   next_file_id();
+   next_file_node_id();
+ 
+@@ -1578,11 +1582,10 @@
+     return;
+   }
+ 
+-  auto file_id_it = local_location_to_file_id_.find(checked_location);
+-  if (file_id_it == local_location_to_file_id_.end()) {
++  auto file_id = local_location_to_file_id_.find(FileLocationIndex::get_key(checked_location, location_index_seed_));
++  if (!file_id.is_valid()) {
+     return;
+   }
+-  auto file_id = file_id_it->second;
+ 
+   on_check_full_local_location(file_id, LocalFileLocation(checked_location), std::move(r_info), Promise<Unit>());
+ }
+@@ -1619,7 +1622,7 @@
+ 
+ FileManager::FileIdInfo *FileManager::get_file_id_info(FileId file_id) {
+   CHECK(static_cast<size_t>(file_id.get()) < file_id_info_.size());
+-  return file_id_info_[file_id.get()].get();
++  return &file_id_info_[file_id.get()];
+ }
+ 
+ FileId FileManager::copy_file_id(FileId file_id, FileType file_type, DialogId owner_dialog_id, const char *source) {
+@@ -1652,14 +1655,15 @@
+ 
+ FileId FileManager::register_empty(FileType type) {
+   auto location = FullLocalFileLocation(type, "", 0);
+-  auto &file_id = local_location_to_file_id_[location];
++  auto key = FileLocationIndex::get_key(location, location_index_seed_);
++  auto file_id = local_location_to_file_id_.find(key);
+   if (file_id.is_valid()) {
+     return file_id;
+   }
+   file_id = next_file_id();
++  local_location_to_file_id_.insert(key, file_id);
+ 
+   LOG(INFO) << "Register empty file as " << file_id;
+-  auto file_info = STORE_FILE_INFO ? td::make_unique<FileInfoLocal>(location, 0) : nullptr;
+   auto file_node_id = next_file_node_id();
+   file_nodes_[file_node_id] =
+       td::make_unique<FileNode>(LocalFileLocation(std::move(location)), NewRemoteFileLocation(), nullptr, 0, 0,
+@@ -1667,18 +1671,16 @@
+ 
+   auto file_id_info = get_file_id_info(file_id);
+   file_id_info->node_id_ = file_node_id;
+-  file_id_info->file_info_ = std::move(file_info);
+   file_id_info->pin_flag_ = true;
+ 
+   return file_id;
+ }
+ 
+ void FileManager::on_file_unlink(const FullLocalFileLocation &location) {
+-  auto it = local_location_to_file_id_.find(location);
+-  if (it == local_location_to_file_id_.end()) {
++  auto file_id = local_location_to_file_id_.find(FileLocationIndex::get_key(location, location_index_seed_));
++  if (!file_id.is_valid()) {
+     return;
+   }
+-  auto file_id = it->second;
+   auto file_node = get_sync_file_node(file_id);
+   CHECK(file_node);
+   clear_from_pmc(file_node);
+@@ -1697,13 +1699,14 @@
+     return Status::Error(400, "Sending of internal database files is forbidden");
+   }
+ 
+-  auto &file_id = local_location_to_file_id_[location];
++  auto location_key = FileLocationIndex::get_key(location, location_index_seed_);
++  auto file_id = local_location_to_file_id_.find(location_key);
+   bool is_new = false;
+   if (!file_id.is_valid()) {
+     file_id = next_file_id();
++    local_location_to_file_id_.insert(location_key, file_id);
+     LOG(INFO) << "Register " << location << " as " << file_id;
+ 
+-    auto file_info = STORE_FILE_INFO ? td::make_unique<FileInfoLocal>(location, size) : nullptr;
+     auto file_node_id = next_file_node_id();
+     auto &node = file_nodes_[file_node_id];
+     node = td::make_unique<FileNode>(LocalFileLocation(std::move(location)), NewRemoteFileLocation(), nullptr, size, 0,
+@@ -1712,7 +1715,6 @@
+     node->need_load_from_pmc_ = true;
+     auto file_id_info = get_file_id_info(file_id);
+     file_id_info->node_id_ = file_node_id;
+-    file_id_info->file_info_ = std::move(file_info);
+     is_new = true;
+   }
+ 
+@@ -1729,6 +1731,7 @@
+           node = get_file_node(main_file_id);
+         }
+         file_id = main_file_id;
++        local_location_to_file_id_.assign(location_key, main_file_id);
+       }
+       try_flush_node(node, "register_local");
+     }
+@@ -1773,7 +1776,8 @@
+       }
+     }
+   } else {
+-    auto &other_id = remote_location_to_file_id_[location];
++    auto location_key = FileLocationIndex::get_key(location, location_index_seed_);
++    auto other_id = remote_location_to_file_id_.find(location_key);
+     if (other_id.is_valid() && get_file_node(other_id)->remote_.full_source == FileLocationSource::FromServer) {
+       // if the file has already been received from the server, then we don't need merge or create new file
+       // skip merging of dc_id, file_reference, and access_hash
+@@ -1782,15 +1786,13 @@
+ 
+     file_id = next_file_id();
+     if (other_id.empty()) {
+-      other_id = file_id;
++      remote_location_to_file_id_.insert(location_key, file_id);
+     } else {
+       merge_file_id = other_id;
+     }
+   }
+ 
+   LOG(INFO) << "Register " << location << " as " << file_id;
+-  auto file_info =
+-      STORE_FILE_INFO ? td::make_unique<FileInfoRemote>(location, size, expected_size, remote_name, url) : nullptr;
+   auto file_node_id = next_file_node_id();
+   auto &node = file_nodes_[file_node_id];
+   node = td::make_unique<FileNode>(LocalFileLocation(),
+@@ -1799,7 +1801,6 @@
+                                    owner_dialog_id, FileEncryptionKey(), file_id, static_cast<int8>(1));
+   auto file_id_info = get_file_id_info(file_id);
+   file_id_info->node_id_ = file_node_id;
+-  file_id_info->file_info_ = std::move(file_info);
+ 
+   auto main_file_id = file_id;
+   if (!merge_file_id.is_valid()) {
+@@ -1841,14 +1842,15 @@
+ 
+ FileId FileManager::do_register_generate(unique_ptr<FullGenerateFileLocation> generate, DialogId owner_dialog_id,
+                                          int64 expected_size, string url) {
+-  auto &file_id = generate_location_to_file_id_[*generate];
++  auto location_key = FileLocationIndex::get_key(*generate, location_index_seed_);
++  auto file_id = generate_location_to_file_id_.find(location_key);
+   if (!file_id.is_valid()) {
+     file_id = next_file_id();
++    generate_location_to_file_id_.insert(location_key, file_id);
+     LOG(INFO) << "Register " << *generate << " as " << file_id;
+ 
+     auto file_node_id = next_file_node_id();
+     auto &node = file_nodes_[file_node_id];
+-    auto file_info = STORE_FILE_INFO ? td::make_unique<FileInfoGenerate>(*generate, expected_size, url) : nullptr;
+     node = td::make_unique<FileNode>(LocalFileLocation(), NewRemoteFileLocation(), std::move(generate), 0,
+                                      expected_size, string(), std::move(url), owner_dialog_id, FileEncryptionKey(),
+                                      file_id, static_cast<int8>(0));
+@@ -1856,7 +1858,6 @@
+ 
+     auto file_id_info = get_file_id_info(file_id);
+     file_id_info->node_id_ = file_node_id;
+-    file_id_info->file_info_ = std::move(file_info);
+     file_id_info->pin_flag_ = true;
+   }
+   return file_id;
+@@ -1947,18 +1948,21 @@
+   FileView file_view(get_file_node(file_id));
+ 
+   vector<FileId> to_merge;
+-  auto register_location = [&](const auto &location, auto &mp) -> FileId * {
+-    auto &other_id = mp[location];
++  // returns whether the location is new; then its key is changed to the main file identifier after merges
++  auto register_location = [&](const auto &location, FileLocationIndex &index, FileLocationIndex::Key &key) {
++    key = FileLocationIndex::get_key(location, location_index_seed_);
++    auto other_id = index.find(key);
+     if (other_id.empty()) {
+-      other_id = file_id;
+-      return &other_id;
++      index.insert(key, file_id);
++      return true;
+     } else {
+       to_merge.push_back(other_id);
+-      return nullptr;
++      return false;
+     }
+   };
+   bool new_remote = false;
+-  FileId *new_remote_file_id = nullptr;
++  bool is_new_remote_key = false;
++  FileLocationIndex::Key remote_key_in_index;
+   int32 remote_key = 0;
+   const auto *full_remote_location = file_view.get_full_remote_location();
+   if (full_remote_location != nullptr) {
+@@ -1978,23 +1982,25 @@
+         }
+       }
+     } else {
+-      new_remote_file_id = register_location(*full_remote_location, remote_location_to_file_id_);
+-      new_remote = new_remote_file_id != nullptr;
++      is_new_remote_key = register_location(*full_remote_location, remote_location_to_file_id_, remote_key_in_index);
++      new_remote = is_new_remote_key;
+     }
+   }
+-  FileId *new_local_file_id = nullptr;
++  bool is_new_local_key = false;
++  FileLocationIndex::Key local_key_in_index;
+   const auto *full_local_location = file_view.get_full_local_location();
+   if (full_local_location != nullptr) {
+-    new_local_file_id = register_location(*full_local_location, local_location_to_file_id_);
++    is_new_local_key = register_location(*full_local_location, local_location_to_file_id_, local_key_in_index);
+   }
+-  FileId *new_generate_file_id = nullptr;
++  bool is_new_generate_key = false;
++  FileLocationIndex::Key generate_key_in_index;
+   const auto *generate_location = file_view.get_generate_location();
+   if (generate_location != nullptr) {
+-    new_generate_file_id = register_location(*generate_location, generate_location_to_file_id_);
++    is_new_generate_key = register_location(*generate_location, generate_location_to_file_id_, generate_key_in_index);
+   }
+   td::unique(to_merge);
+ 
+-  int new_cnt = new_remote + (new_local_file_id != nullptr) + (new_generate_file_id != nullptr);
++  int new_cnt = new_remote + is_new_local_key + is_new_generate_key;
+   if (data.pmc_id_ == 0 && new_cnt > 0) {
+     node->need_load_from_pmc_ = true;
+   }
+@@ -2007,14 +2013,15 @@
+   try_flush_node(get_file_node(file_id), "register_file");
+   auto main_file_id = get_file_node(file_id)->main_file_id_;
+   if (main_file_id != file_id) {
+-    if (new_remote_file_id != nullptr) {
+-      *new_remote_file_id = main_file_id;
++    // the keys are looked up again, because no reference into an index may be kept across merge()
++    if (is_new_remote_key) {
++      remote_location_to_file_id_.assign(remote_key_in_index, main_file_id);
+     }
+-    if (new_local_file_id != nullptr) {
+-      *new_local_file_id = main_file_id;
++    if (is_new_local_key) {
++      local_location_to_file_id_.assign(local_key_in_index, main_file_id);
+     }
+-    if (new_generate_file_id != nullptr) {
+-      *new_generate_file_id = main_file_id;
++    if (is_new_generate_key) {
++      generate_location_to_file_id_.assign(generate_key_in_index, main_file_id);
+     }
+     try_forget_file_id(file_id);
+   }
+@@ -2683,7 +2690,7 @@
+   if (file_id.get() <= 0 || file_id.get() >= static_cast<int32>(file_id_info_.size())) {
+     return nullptr;
+   }
+-  FileNodeId node_id = file_id_info_[file_id.get()]->node_id_;
++  FileNodeId node_id = file_id_info_[file_id.get()].node_id_;
+   if (node_id == 0) {
+     return nullptr;
+   }
+@@ -4761,7 +4768,7 @@
+   }
+   CHECK(file_id_info_.size() <= static_cast<size_t>(std::numeric_limits<int32>::max()));
+   FileId res(static_cast<int32>(file_id_info_.size()), 0);
+-  file_id_info_.push_back(make_unique<FileIdInfo>());
++  file_id_info_.push_back(FileIdInfo());
+   return res;
+ }
+ 
+diff -ruN a/td/telegram/files/FileManager.h b/td/telegram/files/FileManager.h
+--- a/td/telegram/files/FileManager.h	2026-12-06 17:49:34.209931464 +0000
++++ b/td/telegram/files/FileManager.h	2026-12-06 17:49:34.228958792 +0000
+@@ -15,6 +15,7 @@
+ #include "td/telegram/files/FileLoaderUtils.h"
+ #include "td/telegram/files/FileLoadManager.h"
+ #include "td/telegram/files/FileLocation.h"
++#include "td/telegram/files/FileLocationIndex.h"
+ #include "td/telegram/files/FileSourceId.h"
+ #include "td/telegram/files/FileType.h"
+ #include "td/telegram/files/FileUploadId.h"
+@@ -649,6 +650,7 @@
+ 
+  private:
+   static constexpr bool STORE_FILE_INFO = false;
++  static_assert(!STORE_FILE_INFO, "FileIdInfo doesn't store FileInfo");
+ 
+   class FileDownloadManagerCallback final : public FileDownloadManager::Callback {
+    public:
+@@ -829,7 +831,6 @@
+ 
+   struct FileIdInfo {
+     FileNodeId node_id_{0};
+-    unique_ptr<FileInfo> file_info_;
+     bool pin_flag_{false};
+   };
+ 
+@@ -891,11 +892,13 @@
+ 
+   WaitFreeHashMap<string, FileId> file_hash_to_file_id_;
+ 
+-  std::map<FullRemoteFileLocation, FileId> remote_location_to_file_id_;
+-  std::map<FullLocalFileLocation, FileId> local_location_to_file_id_;
+-  std::map<FullGenerateFileLocation, FileId> generate_location_to_file_id_;
++  // the names are kept, because td-patch 0001 reads their sizes; there is no reference into them
++  FileLocationIndex remote_location_to_file_id_;  // only for bots; users keep remote_location_info_
++  FileLocationIndex local_location_to_file_id_;
++  FileLocationIndex generate_location_to_file_id_;
++  FileLocationIndex::Seed location_index_seed_;
+ 
+-  WaitFreeVector<unique_ptr<FileIdInfo>> file_id_info_;
++  StableChunkedVector<FileIdInfo> file_id_info_;  // FileIdInfo pointers stay valid after next_file_id()
+   WaitFreeVector<int32> empty_file_ids_;
+   WaitFreeVector<unique_ptr<FileNode>> file_nodes_;
+   ActorOwn<FileDownloadManager> file_download_manager_;

@@ -1,0 +1,59 @@
+diff --git a/td/telegram/files/FileManager.h b/td/telegram/files/FileManager.h
+index ebaf2cc..266bcd8 100644
+--- a/td/telegram/files/FileManager.h
++++ b/td/telegram/files/FileManager.h
+@@ -197,6 +197,9 @@ class FileNode {
+ 
+   bool ignore_download_limit_{false};
+ 
++  // FileManager::access_epoch_ at the last access to the node, or 0; it fits in the tail padding of the class
++  uint32 last_access_ = 0;
++
+   void init_ready_size();
+ 
+   void recalc_ready_prefix_size(int64 prefix_offset, int64 ready_prefix_size);
+@@ -480,6 +483,11 @@ class FileManager final : public Actor {
+ 
+   void init_actor();
+ 
++  // numbers of objects in memory for getMemoryObjectCounts
++  vector<std::pair<const char *, int64>> get_memory_object_counts() const;
++
++  td_api::object_ptr<td_api::fileRegistryStatistics> get_file_registry_statistics();
++
+   FileId copy_file_id(FileId file_id, FileType file_type, DialogId owner_dialog_id, const char *source);
+ 
+   void on_file_unlink(const FullLocalFileLocation &location);
+@@ -913,6 +921,24 @@ class FileManager final : public Actor {
+ 
+   int file_node_size_warning_exp_ = 10;
+ 
++  // file nodes deleted after a merge; their slots in file_nodes_ stay empty
++  int64 deleted_file_node_count_ = 0;
++
++  // access_epoch_ is the number of whole minutes since access_epoch_start_time_ plus one;
++  // get_file_node_raw stores it in FileNode::last_access_
++  static constexpr size_t IDLE_THRESHOLD_COUNT = 4;
++  double access_epoch_start_time_ = 0.0;
++  uint32 access_epoch_ = 1;
++  // numbers of accesses to file nodes, which weren't accessed before for at least the corresponding idle threshold
++  int64 idle_file_node_access_counts_[IDLE_THRESHOLD_COUNT] = {};
++
++  void update_access_epoch();
++
++  void on_file_node_access(FileNode *node);
++
++  // returns the file node without counting an access to it
++  FileNode *find_file_node(FileId file_id, FileNodeId *file_node_id = nullptr);
++
+   FileId next_file_id();
+   FileNodeId next_file_node_id();
+   int32 next_pmc_file_id();
+@@ -1021,6 +1047,7 @@ class FileManager final : public Actor {
+ 
+   static string extract_cover_file_reference(const telegram_api::InputMedia *input_media);
+ 
++  void timeout_expired() final;
+   void hangup() final;
+   void tear_down() final;
+ 

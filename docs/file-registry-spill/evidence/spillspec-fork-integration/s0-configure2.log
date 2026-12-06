@@ -1,0 +1,8 @@
+-- Could NOT find ccache (this is NOT an error)
+-- Found OpenSSL: /usr/include /usr/lib/x86_64-linux-gnu/libssl.so;/usr/lib/x86_64-linux-gnu/libcrypto.so
+-- Git state: GITDIR-NOTFOUND
+-- Found ZLIB: /usr/include /usr/lib/x86_64-linux-gnu/libz.so
+-- Found Readline: /usr/include /usr/lib/x86_64-linux-gnu/libreadline.so
+-- Configuring done (0.1s)
+-- Generating done (0.1s)
+-- Build files have been written to: $SCRATCH/spillspec/fork-integration/s0build

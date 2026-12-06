@@ -1,0 +1,30 @@
+== std::map<FullRemote,FileId> (as today)
+  memory 159.9 MiB = 208.0 B/key
+  insert                             mean  1116.5 ns  p50  1031.0  p99  2854.0  p99.9  28020.0  max   155415.0 ns (n=806063)
+== std::map, file_reference_ stripped
+  memory 123.0 MiB = 160.0 B/key
+  insert                             mean  1112.5 ns  p50   981.0  p99  2306.0  p99.9  28690.0  max  1572501.0 ns (n=806063)
+== WaitFreeHashMap<Fp96,FileId>
+  memory 40.0 MiB = 52.1 B/key
+  insert                             mean   168.4 ns  p50   116.0  p99   410.0  p99.9   8550.0  max   255601.0 ns (n=806063)
+== WaitFreeHashMap<Fp96,int32>
+  memory 32.0 MiB = 41.7 B/key
+  insert                             mean   153.2 ns  p50   110.0  p99   392.0  p99.9   9034.0  max   198458.0 ns (n=806063)
+== custom FpIndex (16 B slots)
+  memory 17.0 MiB = 22.2 B/key (slot arrays only: see next line)
+  insert                             mean   178.2 ns  p50   110.0  p99   408.0  p99.9  19272.0  max  1570751.0 ns (n=806063)
+== std::map<FullRemote,FileId> (as today)
+  memory 159.9 MiB = 208.0 B/key
+  insert                             mean  1388.4 ns  p50  1315.0  p99  3318.0  p99.9  26427.0  max   220513.0 ns (n=806063)
+== std::map, file_reference_ stripped
+  memory 123.0 MiB = 160.0 B/key
+  insert                             mean  1087.5 ns  p50  1000.0  p99  2120.0  p99.9  24547.0  max   253312.0 ns (n=806063)
+== WaitFreeHashMap<Fp96,FileId>
+  memory 40.0 MiB = 52.1 B/key
+  insert                             mean   166.9 ns  p50   114.0  p99   418.0  p99.9   9856.0  max   201802.0 ns (n=806063)
+== WaitFreeHashMap<Fp96,int32>
+  memory 32.0 MiB = 41.7 B/key
+  insert                             mean   155.4 ns  p50   110.0  p99   402.0  p99.9   6865.0  max   193252.0 ns (n=806063)
+== custom FpIndex (16 B slots)
+  memory 17.0 MiB = 22.1 B/key (slot arrays only: see next line)
+  insert                             mean   163.8 ns  p50   106.0  p99   449.0  p99.9  19226.0  max    94813.0 ns (n=806063)

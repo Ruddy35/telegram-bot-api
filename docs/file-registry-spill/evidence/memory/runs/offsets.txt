@@ -1,0 +1,19 @@
+local_                                   off   0 size  56
+upload_id_                               off  56 size   8
+download_offset_                         off  64 size   8
+remote_                                  off  88 size 136
+download_id_                             off 224 size   8
+generate_                                off 232 size   8
+size_                                    off 248 size   8
+remote_name_                             off 264 size  32
+url_                                     off 296 size  32
+owner_dialog_id_                         off 328 size   8
+encryption_key_                          off 336 size  40
+pmc_id_                                  off 376 size   8
+file_ids_                                off 384 size  24
+main_file_id_                            off 408 size   8
+last_successful_force_reupload_time_     off 416 size   8
+upload_pause_                            off 424 size  16
+upload_priority_                         off 440 size   1
+ignore_download_limit_                   off 459 size   1
+sizeof(FileNode)=464 sizeof(FileDownloadManager::QueryId)=8 sizeof(FileUploadManager::QueryId)=8 sizeof(FileGenerateManager::QueryId)=8

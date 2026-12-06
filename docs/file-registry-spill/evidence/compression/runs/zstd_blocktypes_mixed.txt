@@ -1,0 +1,8 @@
+zstd-1: sequential decode of all blocks 6.13 us/block; literals section raw 402, huffman 5652
+zstd-1 on 6055 C2 4K blocks: raw 1, rle 0, compressed 6054
+zstd-3: sequential decode of all blocks 2.46 us/block; literals section raw 5669, huffman 385
+zstd-3 on 6055 C2 4K blocks: raw 1, rle 0, compressed 6054
+zstd-9: sequential decode of all blocks 2.18 us/block; literals section raw 6040, huffman 14
+zstd-9 on 6055 C2 4K blocks: raw 1, rle 0, compressed 6054
+zstd-19: sequential decode of all blocks 3.55 us/block; literals section raw 5888, huffman 167
+zstd-19 on 6055 C2 4K blocks: raw 0, rle 0, compressed 6055

@@ -1,0 +1,149 @@
+{
+ "report_path": "NOT WRITTEN: the harness refused to let me write REPORT.md (\"Subagents should return findings as text\"), so the full report is in the fields below. Program, sources and raw outputs: $SCRATCH/spill/memory/ (fm_mem.cpp, sizes.cpp, sizes2.cpp, offsets.cpp, trimlock.cpp, flags.sh, runs/*.txt)",
+ "key_findings": [
+  "METHOD. Program: $SCRATCH/spill/memory/fm_mem.cpp. Built with the exact flags of td/telegram/files/FileManager.cpp from build-pr3/compile_commands.json (flags.sh) and linked with the build-pr3 static libs. It builds real td::FileNode objects (public constructor; init_ready_size, set_local_location and set_generate_location come from libtdcore.a). It also uses the real FullRemote/FullLocal/FullGenerateFileLocation types, WaitFreeVector, WaitFreeHashMap and the std::map value types from FileManager.h:894-896. FileManager::FileIdInfo is private, so the program uses a replica; a legal explicit-instantiation trick checks the real type is the same 24 B. The same trick reads FileNode's private members. Allocation order follows the real paths: register_remote (FileManager.cpp:1747-1819; bots take the map branch because keep_exact_remote_location() is !is_bot, Td.cpp:1126); getFile = on_download_ok -> register_local + merge + try_forget_file_id (FileManager.cpp:4885, 1690-1745, 2193-2442, 1633-1651); multipart upload (temp path from HttpReader.cpp:786-811, then merge); URL send (register_url -> do_register_generate, FileManager.cpp:1821-1862, then merge). Measurement: mallinfo2 uordblks+hblkhd, VmRSS/RssAnon, and a counting global operator new/delete. Component bytes are glibc chunk sizes (malloc_usable_size+8).",
+  "OBJECT SIZES (runs/sizes.txt, offsets.txt, sizes2.txt). FileNode 464 B -> 480 B chunk; its last member ignore_download_limit_ sits at offset 459, so bytes 460-463 are free padding. LocalFileLocation 56. NewRemoteFileLocation 136. FullRemoteFileLocation 112 (the Variant is sized by PhotoRemoteFileLocation 56, which includes a 40 B PhotoSizeSource; file_reference_ is a heap string). FullLocalFileLocation 48. FullGenerateFileLocation 72 -> 80. FileEncryptionKey 40, empty for bots but carried inside every node. FileIdInfo 24 -> 32; its file_info_ is always null because STORE_FILE_INFO = false (FileManager.h:651). Map nodes: <FullRemote,FileId> 152 -> 160, and the key duplicates file_reference_ (+48 B chunk). <FullLocal> 88 -> 96, and the key duplicates the path (+112 B). <FullGenerate> 112 -> 128, and the key duplicates the URL. The file_ids_ buffer is 4-8 B in a 32 B minimum chunk. FileInfoLocal/Generate/Remote replicas are 88/152/224 B but never allocated. RemoteInfo/Enumerator (128 B) is for users only. Never-freed media objects outside FileManager, which the proposal does not touch: GeneralDocument 160, Video 312, Audio 224, Animation 248, Sticker 248, VoiceNote 88, VideoNote 136, PhotoSize 48.",
+  "WORKLOAD MODEL (justified from code). Each PhotoSize is its own file: 2-4 sizes per photo (PhotoSize.cpp:125-136). Document thumbnails are separate Thumbnail nodes. remote_name_ is NOT empty for bots: photos get \"<id>_<type>.jpg\" (PhotoSize.cpp:130, PhotoSizeSource.cpp:193); documents get the real name or \"<uint64 id>.<ext>\" (DocumentsManager.cpp:512-526); the option ignore_file_names only affects local file naming (FileLoaderUtils.cpp:106). file_reference_ is 25 or 29 B (estimate from the public file_id layout); any length 25-39 lands in the same 48 B chunk, so the exact value does not matter. Downloaded path: /var/lib/telegram-bot-api/<token>/<type>/file_<n>.<ext>, ~95-100 chars -> 112 B chunk (Client.cpp:8946, FileLoaderUtils.cpp:118 and :255). Ids and access hashes are random 19-digit int64 values; owners come from 20k chats with Zipf-like popularity.",
+  "REGISTRY AT 700,056 LIVE NODES, default mix (getFile on 30% of messages, 5% uploaded), from runs/default.txt. Nodes with owned heap: 412.7 MiB = 618.1 B/node (node 480 + file_reference_ 48 + remote_name_ 42.3 + path 15.8 + file_ids_ 32). FileIdInfo: 21.9 MiB for 715,835 ids. WaitFreeVector storage: 11.9 MiB for 806,064 node slots, 106,008 of them null after merges. Remote index: 106.8 MiB of map nodes + 32.0 MiB of key file_reference_ copies (208 B/node). Local index: 9.7 + 10.6 MiB. Registry total: 606.2 MiB = 908.1 B/node (mallinfo2 delta; the analytic sum is 605.6). There are 7.38 live allocations per node. Malloc rounding of node + rname + fref + ids: 352.0 MiB requested -> 402.1 MiB in chunks (+14.3%).",
+  "COST PER NODE BY KIND (node + owned heap). Received photo size or thumbnail: 608 B. Sticker: 570. Voice, video, video note: 592. Audio: 635. A getFile download adds 112 B in the node plus 96+112 B in the local index plus an 8 B null slot. Uploaded by multipart: 635-700 B, with 2 FileIds per node. Sent by URL: 939-1,004 B, plus 128+144 B in the generate index.",
+  "THE USER'S NUMBERS DO NOT REPRODUCE IN ABSOLUTE TERMS. Across the mixes, nodes cost 602-703 B/node and the registry 573-699 MiB:\n- remote_only: 602.3 B, 573.3 MiB;\n- default: 618.1 B, 606.2 MiB;\n- download_all: 653.2 B, 672.8 MiB;\n- upload_half: 616.1 B, 620.5 MiB;\n- url_60: 702.8 B, 698.7 MiB.\nContent alone cannot reach 818 B/node: the most expensive realistic non-URL node is 748 B (downloaded audio). The registry/node ratio does match (user 1.465, default 1.469); the scale differs by 1.32x. Both production figures fit our per-node costs only at about 925k live nodes (546 MiB / 618 B = 926k; 800 MiB / 908 B = 925k). The file_node metric cannot hide extra live nodes: it counts file_nodes_.size() including null slots (td-patch 0001 line 200), so it is >= the live count. One hypothesis for the difference: allocations made inside FileManager code (node, index nodes, key copies, FileIdInfo, without the strings callers create) come to 816.7 B/node in the default mix. If the production profile attributed memory by allocation site, '546 MiB of FileNodes' would include index memory that a spill does not free.",
+  "SPILL 95% (665,053 records). Record format: FileDb's FileData (FileData.hpp) plus the fields it lacks (main id, file_ids_, full_source, is_full_alive, priority). Size: 172 B/record in the default mix (156-231 B by mix). Speed: serialize 0.31 us, parse 0.17 us per record; 109 MiB write + fsync took 0.44 s. Every record was pread back and compared field by field with the live node: 665,053/665,053 matched. Used heap: freeing the nodes gave -392.0 MiB, exactly 618.1 B per spilled node; separate-array handles (4 B timestamp + 8 B reference per node slot) cost +9.2 MiB; the registry went from 606.2 to 226.0 MiB, which is 37.3% (user forecast 297 MiB = 37.1%) and includes 2.5 MiB of test bookkeeping. Net saving is about 380 MiB, not 503. Across mixes, 382-446 MiB is freed and 35-41% of the registry remains, mostly the std::map indexes (208 B per remote file, 238 B per downloaded file).",
+  "RSS DOES NOT DROP ON GLIBC. Default mix, random selection: freeing 392 MiB moved RSS by +0.0 MiB, and malloc_trim(0) returned 2.3 MiB (RSS 613.9 -> 628.0 -> 625.8). The same held for oldest-first selection and with foreign allocations interleaved. Cause: the surviving 32 B FileIdInfo chunks touch 151,925 of the 152,600 pages in the 596 MiB range; the 5% hot nodes touch 45,178 pages when random and 7,625 when oldest-first. The freed memory is only reusable: 35k new nodes added 21.1 MiB of used heap but only 0.8 MiB of RSS. With FileIdInfo moved into one inline array plus trim, RSS fell to 239.9 MiB (random) and 91.7 MiB (oldest); with foreign allocations it only fell to 634.9 / 591.3 MiB. Under jemalloc 5 (decay 0), the same spill lowered RSS at once: 605.7 -> 390.7 MiB (random) and 605.9 -> 286.5 MiB (oldest, 295.1 with foreign allocations).",
+  "malloc_trim(0) took 236-374 ms on these ~600 MiB heaps. trimlock.cpp called it from a second thread while the main thread kept allocating, and the main thread stalled for the whole trim: 147-160 ms at 700k files, 386-390 ms at 2M. The fork's --malloc-trim runs it on the GC scheduler (ClientManager.cpp:231-238), but every bot on scheduler 0 is still blocked for that long.",
+  "COMPACT INDEX (64-bit hash of as_key()+dc -> FileId, 12 B SoA slots, load <= 0.8, full key verified on each hit). 806,063 keys take 12.0 MiB (15.6 B/key). Destroying the maps frees 159.1 MiB, so the net saving is 147 MiB for hot and cold files alike, with no I/O. No collisions among present keys; 806,063/806,063 verified (765,729 through spilled records on disk); 0 false hits for 1e6 absent keys. Spill + compact index leaves 78.9 MiB (13% of the registry). It is a drop-in replacement: the maps are only looked up and never erased; the only freeing call is file_nodes_[..] = nullptr in merge (FileManager.cpp:2442). One catch: a bot hit on a cold file needs the record, because register_remote reads get_file_node(other_id)->remote_.full_source (FileManager.cpp:1777) on every repeated sighting. Storing that bit in the index entry avoids the load.",
+  "COLD RECORDS IN RAM INSTEAD OF DISK (665,053 records):\n- plain arena: 109.2 MiB (172 B/record);\n- one std::string per record: 139.6 MiB (220 B);\n- zstd 1.5.5, 16 KiB trained dictionary, magicless, level 3: 64.2 MiB (101.2 B/record), decompress 0.44 us, compress 1.42 us;\n- same at level 19: 98.7 B/record, compress 31 us;\n- zstd blocks of 64 records: 54.1 B/record, but 29 us per random access (256 records: 49.2 B, 52 us);\n- lz4 per record: 153.8 B, almost no gain;\n- ESTIMATE, custom varint encoding with photo names and paths rebuilt from the id (no decoder written): 67.2 B/record.\nAn in-RAM zstd store keeps about 316 of the 380 MiB that the disk spill saves, with no disk I/O. Blocks compress better because adjacent records (the sizes of one photo, or a document and its thumbnail) share id, access_hash, file_reference and owner.",
+  "CODE FACTS THE DESIGN MUST RESPECT.\n- A last-access timestamp fits in FileNode's 4 B tail padding, and the blob reference can be a tagged value in the existing unique_ptr slot of file_nodes_. That makes the handle 0 B (estimate) instead of the measured 9.2 MiB.\n- STORE_FILE_INFO = false makes FileIdInfo::file_info_ a dead 8 B pointer, so FileIdInfo could be 8 B stored inline.\n- Node access is synchronous everywhere: FileNodePtr::get -> get_file_node_raw (FileManager.cpp:560-576, 2682-2694), with 154 get_file_view( call sites under td/telegram. Loading must happen inside get_file_node_raw on scheduler 0, and eviction must never run while a frame holds a raw FileNode*.\n- Every getFile creates and destroys a whole FileNode (480 B of churn) and leaves an 8 B null slot that is never reused (FileManager.cpp:4768).\n- Media objects (DocumentsManager.h:146 and peers) are never erased and are not touched by the spill.\n- Metric bug: tgbotapi_bot_tdlib_objects{type=remote_file_location} is always 0 for bots. It reads remote_location_info_.size(), which only users fill (FileManager.cpp:1762, Td.cpp:1126); bots use remote_location_to_file_id_."
+ ],
+ "numbers": [
+  {
+   "what": "sizeof(FileNode) / glibc chunk",
+   "value": "464 B / 480 B (4 B tail padding at 460-463)",
+   "how": "runs/sizes.txt, runs/offsets.txt (sizes.cpp, offsets.cpp, member-pointer trick)"
+  },
+  {
+   "what": "Node + owned heap per live node, default mix",
+   "value": "618.1 B (412.7 MiB for 700,056 nodes)",
+   "how": "./fm_mem --download=0.30 --upload=0.05 -> runs/default.txt"
+  },
+  {
+   "what": "Whole registry, default mix",
+   "value": "606.2 MiB = 908.1 B/node (user: 800 MiB, 1,198 B)",
+   "how": "mallinfo2 delta, runs/default.txt; analytic sum 605.6 MiB"
+  },
+  {
+   "what": "Node cost range across mixes",
+   "value": "602.3-702.8 B/node; registry 573.3-698.7 MiB",
+   "how": "runs/remote_only, download_all, upload_half, url_60 .txt"
+  },
+  {
+   "what": "Allocations inside FileManager code per node (allocation-site view)",
+   "value": "816.7 B/node (close to the user's 818 B)",
+   "how": "fm_mem 'allocated inside FileManager code', default mix"
+  },
+  {
+   "what": "Live nodes needed to match the user's 546/800 MiB at our per-node costs",
+   "value": "~925k (546 MiB/618 B = 926k; 800 MiB/908 B = 925k)",
+   "how": "arithmetic on measured per-node costs"
+  },
+  {
+   "what": "file_node metric (slots) vs live nodes",
+   "value": "806,064 vs 700,056 (default); 1,018,034 vs 700,056 (download_all)",
+   "how": "fm_mem 'built ...' line; metric = file_nodes_.size() per td-patch 0001:200"
+  },
+  {
+   "what": "Spill record size (FileData + extra fields)",
+   "value": "172.1 B avg in default mix (156.5-230.9 B by mix); 665,053/665,053 verified",
+   "how": "fm_mem spill phase, pread + field compare"
+  },
+  {
+   "what": "Used heap freed by spilling 95% / handle cost",
+   "value": "-392.0 MiB / +9.2 MiB (12 B x 806k slots)",
+   "how": "runs/default.txt deltas"
+  },
+  {
+   "what": "Registry left after spill (vs user forecast)",
+   "value": "226.0 MiB = 37.3% (user: 297 MiB = 37.1%)",
+   "how": "runs/default.txt; includes 2.5 MiB test bookkeeping"
+  },
+  {
+   "what": "RSS change on freeing 392 MiB of nodes (glibc) / after malloc_trim",
+   "value": "+0.0 MiB / -2.3 MiB",
+   "how": "runs/default*.txt, random and oldest, with and without --noise"
+  },
+  {
+   "what": "RSS after spill under jemalloc (decay 0)",
+   "value": "605.7 -> 390.7 MiB (random); 605.9 -> 286.5 MiB (oldest)",
+   "how": "LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=dirty_decay_ms:0,muzzy_decay_ms:0 ./fm_mem; runs/jemalloc_*.txt"
+  },
+  {
+   "what": "RSS with FileIdInfo inline + compact index + trim (glibc)",
+   "value": "239.9 MiB (random), 91.7 MiB (oldest); 634.9 / 591.3 MiB with --noise",
+   "how": "fm_mem compaction phase"
+  },
+  {
+   "what": "Pages pinned by surviving FileIdInfo chunks after spill",
+   "value": "151,925 of 152,600 pages (593.5 of 596.1 MiB)",
+   "how": "fm_mem page-occupancy analysis"
+  },
+  {
+   "what": "malloc_trim(0) duration / main-thread stall",
+   "value": "236-374 ms on ~600 MiB heaps; stall 147-160 ms (700k files), 386-390 ms (2M)",
+   "how": "fm_mem runs; trimlock.cpp -> runs/trimlock.txt"
+  },
+  {
+   "what": "Compact hash index size / net saving vs std::maps",
+   "value": "12.0 MiB for 806,063 keys (15.6 B/key) / -147 MiB (159.1 freed - 12.0)",
+   "how": "fm_mem compact index phase; 0 collisions, 0 false hits in 1e6"
+  },
+  {
+   "what": "Registry left after spill + compact index",
+   "value": "78.9 MiB (13% of registry, 118 B per original node)",
+   "how": "runs/default.txt"
+  },
+  {
+   "what": "Cold records in RAM, zstd dictionary, level 3",
+   "value": "101.2 B/record (64.2 MiB), decompress 0.44 us, compress 1.42 us",
+   "how": "fm_mem in-RAM blob phase, libzstd 1.5.5, 16 KiB ZDICT dictionary"
+  },
+  {
+   "what": "Cold records in RAM, zstd blocks of 64",
+   "value": "54.1 B/record (34.3 MiB), 29 us per random access",
+   "how": "fm_mem in-RAM blob phase"
+  },
+  {
+   "what": "Plain TL records: arena / one malloc each",
+   "value": "109.2 MiB (172 B) / 139.6 MiB (220 B)",
+   "how": "fm_mem in-RAM blob phase"
+  },
+  {
+   "what": "Compact varint encoding (ESTIMATE, no decoder)",
+   "value": "67.2 B/record",
+   "how": "fm_mem compact_size() size computation"
+  },
+  {
+   "what": "Malloc rounding overhead for node + strings + ids",
+   "value": "+14.3% (352.0 -> 402.1 MiB); file_ids_ 4 B -> 32 B, file_reference_ 26 B -> 48 B",
+   "how": "fm_mem rounding line"
+  }
+ ],
+ "risks_or_objections": [
+  "The absolute saving is probably overstated. With bc9c263's real layout and realistic content, spilling 95% of 700,056 nodes frees about 380 MiB of used heap, not 503. The 503 MiB figure only follows if the registry really is 800 MiB, which needs ~925k live nodes or an accounting that counts index memory as node memory. Index memory stays resident under the proposal.",
+  "On glibc the forecast drop of the process heap (1,445 -> 943 MiB) does not show up as lower RSS. Freed nodes leave holes pinned by surviving 32 B FileIdInfo chunks and std::map nodes; RSS stayed flat even after malloc_trim(0). The memory is only reused by later allocations, so growth is postponed, not cut.",
+  "malloc_trim(0) on heaps of this size holds the arena lock for 0.15-0.4 s and stalls scheduler 0, where all bots run. That applies both to any spill design that relies on trim and to the existing --malloc-trim option.",
+  "Whatever stays resident is dominated by the std::map indexes (208-238 B per file). Keeping them, as the forecast does, wastes most of the remaining budget. Moving them to disk ('on-disk lookup index') would put a disk read on register_remote, which runs on every repeated sighting of a file (FileManager.cpp:1777).",
+  "Cold nodes are not really cold. register_remote dereferences the node for every repeated file sighting, and the 154 synchronous get_file_view call sites all expect a node, so loading must happen synchronously on the shared main thread. Eviction while any frame holds a raw FileNode* would be a use-after-free.",
+  "It is easy to miss a field in the record. Our first serializer omitted generate_; the round-trip check caught it as 5,006 unverifiable URL-file keys. FileData alone also lacks file_ids_, main_file_id_, full_source and is_full_alive.",
+  "This is a large, invasive TDLib patch. It touches FileManager.cpp (5,441 lines) and FileManager.h (56 direct includes), against the fork's 'small patches' policy (td-patches/README.md), and conflicts with the upstream FileInfo refactoring (STORE_FILE_INFO = false).",
+  "The results come from a synthetic, single-threaded heap: one FileManager, simplistic interleaving (--noise), synthetic file references and names, and a 4-CPU VM with the page cache warm. Compression ratios depend on the synthetic content, and the jemalloc advantage would shrink if other objects share its size classes.",
+  "The proposal does not touch the other never-freed per-file objects: DocumentsManager, VideosManager and peers, 88-312 B each plus strings."
+ ],
+ "recommendations": [
+  "Before building anything, check the production composition. Add live node count (non-null file_nodes_) and remote_location_to_file_id_.size() to td-patch 0001, and fix remote_file_location for bots, which is always 0 today. Then compare the profile's 546/800 MiB against the per-component table: the 503 MiB forecast depends on that comparison.",
+  "First, replace the three std::map indexes with a compact hash index (64-bit hash -> FileId, full key verified on hit). It saves about 147 MiB at 700k nodes for hot and cold files alike, needs no I/O, and removes the duplicated file_reference_ and path strings. Keep the full_source bit in the index entry so repeated sightings in register_remote do not load the node.",
+  "Store FileIdInfo inline (WaitFreeVector<FileIdInfo>; it could be 8 B, since file_info_ is dead under STORE_FILE_INFO = false). That removes ~716k small chunks, and with them the glibc page pinning that blocked RSS return: in our test RSS came back by 398-546 MiB once they were gone.",
+  "If cold nodes are evicted at all, keep them in RAM as compact records: zstd with a trained dictionary costs ~101 B/record and 0.44 us to decompress, and a custom varint encoding is estimated at ~67 B. Put the last-access timestamp in FileNode's 4 B tail padding and a tagged blob reference in the existing file_nodes_ slot (0 B extra). Evict oldest-first, from a top-level timer only. This keeps ~316 of the ~380 MiB a disk spill saves, with no disk latency, no crash consistency to handle, and no file descriptors.",
+  "Measure success in RSS (container memory), not only in used heap. Consider jemalloc: with it, the same spill returned 227-331 MiB of RSS immediately, while glibc returned nothing.",
+  "Treat further FileNode slimming as a follow-up (ESTIMATE). Moving transfer state, url_, encryption_key_ and local_ behind one extra pointer, keeping file_ids_ inline, and deriving photo remote names could take a node from 608 B to about 270 B of heap for every node, with no I/O.",
+  "Keep graceful restarts as the only full release. Note that malloc_trim on heaps of this size blocks scheduler 0 for 0.1-0.4 s."
+ ]
+}

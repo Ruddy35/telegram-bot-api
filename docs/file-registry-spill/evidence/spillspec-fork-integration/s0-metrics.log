@@ -1,0 +1,59 @@
+[324.158] start server s0 --tdlib-restart-cooldown-seconds=1
+--- after start
+tgbotapi_bot_active_file_downloads {'bot': '1087968824'} 0.0
+tgbotapi_bot_active_file_upload_bytes {'bot': '1087968824'} 0.0
+tgbotapi_bot_active_file_uploads {'bot': '1087968824'} 0.0
+tgbotapi_bot_file_downloads_total {'result': 'cached', 'bot': '1087968824'} 0.0
+tgbotapi_bot_file_downloads_total {'result': 'closing', 'bot': '1087968824'} 0.0
+tgbotapi_bot_file_downloads_total {'result': 'completed', 'bot': '1087968824'} 0.0
+tgbotapi_bot_file_downloads_total {'result': 'error', 'bot': '1087968824'} 0.0
+tgbotapi_bot_file_downloads_total {'result': 'too_big', 'bot': '1087968824'} 0.0
+tgbotapi_bot_file_registry_bytes {'part': 'file_ids', 'bot': '1087968824'} 40.0
+tgbotapi_bot_file_registry_bytes {'part': 'file_references', 'bot': '1087968824'} 0.0
+tgbotapi_bot_file_registry_bytes {'part': 'location_indexes', 'bot': '1087968824'} 0.0
+tgbotapi_bot_file_registry_bytes {'part': 'node_slots', 'bot': '1087968824'} 8.0
+tgbotapi_bot_file_registry_bytes {'part': 'nodes', 'bot': '1087968824'} 0.0
+tgbotapi_bot_idle_file_nodes {'idle_ge': '1d', 'bot': '1087968824'} 0.0
+tgbotapi_bot_idle_file_nodes {'idle_ge': '1h', 'bot': '1087968824'} 0.0
+tgbotapi_bot_idle_file_nodes {'idle_ge': '6h', 'bot': '1087968824'} 0.0
+tgbotapi_bot_idle_file_nodes {'idle_ge': '7d', 'bot': '1087968824'} 0.0
+tgbotapi_bot_storage_files {'bot': '1087968824'} 0.0
+tgbotapi_bot_tdlib_objects {'type': 'file_id', 'bot': '1087968824'} 0.0
+tgbotapi_bot_tdlib_objects {'type': 'file_node', 'bot': '1087968824'} 0.0
+tgbotapi_bot_tdlib_objects {'type': 'file_node_slot', 'bot': '1087968824'} 0.0
+tgbotapi_bot_tdlib_objects {'type': 'file_reference_node', 'bot': '1087968824'} 0.0
+tgbotapi_bot_tdlib_objects {'type': 'file_source', 'bot': '1087968824'} 0.0
+tgbotapi_bot_tdlib_objects {'type': 'generate_file_location', 'bot': '1087968824'} 0.0
+tgbotapi_bot_tdlib_objects {'type': 'local_file_location', 'bot': '1087968824'} 0.0
+tgbotapi_bot_tdlib_objects {'type': 'message_file_source', 'bot': '1087968824'} 0.0
+tgbotapi_bot_tdlib_objects {'type': 'remote_file_location', 'bot': '1087968824'} 0.0
+object types: ['file_id', 'file_node', 'file_node_slot', 'file_reference_node', 'file_source', 'generate_file_location', 'local_file_location', 'message_file_source', 'remote_file_location']
+--- after restart
+tgbotapi_bot_active_file_downloads {'bot': '1087968824'} 0.0
+tgbotapi_bot_active_file_upload_bytes {'bot': '1087968824'} 0.0
+tgbotapi_bot_active_file_uploads {'bot': '1087968824'} 0.0
+tgbotapi_bot_file_downloads_total {'result': 'cached', 'bot': '1087968824'} 0.0
+tgbotapi_bot_file_downloads_total {'result': 'closing', 'bot': '1087968824'} 0.0
+tgbotapi_bot_file_downloads_total {'result': 'completed', 'bot': '1087968824'} 0.0
+tgbotapi_bot_file_downloads_total {'result': 'error', 'bot': '1087968824'} 0.0
+tgbotapi_bot_file_downloads_total {'result': 'too_big', 'bot': '1087968824'} 0.0
+tgbotapi_bot_file_registry_bytes {'part': 'file_ids', 'bot': '1087968824'} 40.0
+tgbotapi_bot_file_registry_bytes {'part': 'file_references', 'bot': '1087968824'} 0.0
+tgbotapi_bot_file_registry_bytes {'part': 'location_indexes', 'bot': '1087968824'} 0.0
+tgbotapi_bot_file_registry_bytes {'part': 'node_slots', 'bot': '1087968824'} 8.0
+tgbotapi_bot_file_registry_bytes {'part': 'nodes', 'bot': '1087968824'} 0.0
+tgbotapi_bot_idle_file_nodes {'idle_ge': '1d', 'bot': '1087968824'} 0.0
+tgbotapi_bot_idle_file_nodes {'idle_ge': '1h', 'bot': '1087968824'} 0.0
+tgbotapi_bot_idle_file_nodes {'idle_ge': '6h', 'bot': '1087968824'} 0.0
+tgbotapi_bot_idle_file_nodes {'idle_ge': '7d', 'bot': '1087968824'} 0.0
+tgbotapi_bot_storage_files {'bot': '1087968824'} 0.0
+tgbotapi_bot_tdlib_objects {'type': 'file_id', 'bot': '1087968824'} 0.0
+tgbotapi_bot_tdlib_objects {'type': 'file_node', 'bot': '1087968824'} 0.0
+tgbotapi_bot_tdlib_objects {'type': 'file_node_slot', 'bot': '1087968824'} 0.0
+tgbotapi_bot_tdlib_objects {'type': 'file_reference_node', 'bot': '1087968824'} 0.0
+tgbotapi_bot_tdlib_objects {'type': 'file_source', 'bot': '1087968824'} 0.0
+tgbotapi_bot_tdlib_objects {'type': 'generate_file_location', 'bot': '1087968824'} 0.0
+tgbotapi_bot_tdlib_objects {'type': 'local_file_location', 'bot': '1087968824'} 0.0
+tgbotapi_bot_tdlib_objects {'type': 'message_file_source', 'bot': '1087968824'} 0.0
+tgbotapi_bot_tdlib_objects {'type': 'remote_file_location', 'bot': '1087968824'} 0.0
+S0 CHECK DONE: server exited with code 0 and logged no errors

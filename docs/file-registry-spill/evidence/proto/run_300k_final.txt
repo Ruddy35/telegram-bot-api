@@ -1,0 +1,28 @@
+=== backend file (shuffled restore, page cache dropped)
+authorization state ready: yes
+driver keeps 2.3 MiB of expected objects (included in the next line)
+registered 300000 remote files in 1.622 s; heap +263.8 MiB (922.0 B per file)
+spill: spilled_now=300000 store_bytes=45300000 spill_count=300000 restore_count=0 skipped_busy=0 arena_capacity=0 locator_map_bytes=12582912 restore_ns{p50=0,p99=0,max=0} slow_restores(>20us)=0 restore_mean_ns=0
+spill took 0.442 s; heap -148.2 MiB vs registered (518.0 B per file freed)
+RSS: before spill 452.4 MiB, after spill 464.5 MiB, after malloc_trim(0) 403.2 MiB
+getFile of 300000 spilled files took 2.043 s, mismatches 0; heap +5.4 MiB vs registered
+after restore: spilled_now=0 store_bytes=45300000 spill_count=300000 restore_count=300000 skipped_busy=0 arena_capacity=0 locator_map_bytes=192 restore_ns{p50=1439,p99=39041,max=3934710} slow_restores(>20us)=7393 restore_mean_ns=2448
+spill 2: spilled_now=300000 store_bytes=90600000 spill_count=600000 restore_count=300000 skipped_busy=0 arena_capacity=0 locator_map_bytes=12582912 restore_ns{p50=1439,p99=39041,max=3934710} slow_restores(>20us)=7393 restore_mean_ns=2448
+re-registered 150000 spilled files: changed file ids 0, changed objects 0; heap +82.3 MiB vs spill 2
+after merges: spilled_now=150000 store_bytes=90600000 spill_count=600000 restore_count=450000 skipped_busy=0 arena_capacity=0 locator_map_bytes=12582912 restore_ns{p50=1206,p99=36300,max=3934710} slow_restores(>20us)=7623 restore_mean_ns=1928
+final getFile of all 300000 files: mismatches 0
+closed: yes
+=== backend ram (shuffled restore, page cache dropped)
+authorization state ready: yes
+driver keeps 2.3 MiB of expected objects (included in the next line)
+registered 300000 remote files in 1.537 s; heap +263.8 MiB (922.0 B per file)
+spill: spilled_now=300000 store_bytes=45300000 spill_count=300000 restore_count=0 skipped_busy=0 arena_capacity=83886080 locator_map_bytes=12582912 restore_ns{p50=0,p99=0,max=0} slow_restores(>20us)=0 restore_mean_ns=0
+spill took 0.267 s; heap -68.2 MiB vs registered (238.4 B per file freed)
+RSS: before spill 452.8 MiB, after spill 496.1 MiB, after malloc_trim(0) 446.8 MiB
+getFile of 300000 spilled files took 1.648 s, mismatches 0; heap +85.4 MiB vs registered
+after restore: spilled_now=0 store_bytes=45300000 spill_count=300000 restore_count=300000 skipped_busy=0 arena_capacity=83886080 locator_map_bytes=192 restore_ns{p50=1014,p99=2128,max=3280491} slow_restores(>20us)=150 restore_mean_ns=1069
+spill 2: spilled_now=300000 store_bytes=90600000 spill_count=600000 restore_count=300000 skipped_busy=0 arena_capacity=167772160 locator_map_bytes=12582912 restore_ns{p50=1014,p99=2128,max=3280491} slow_restores(>20us)=150 restore_mean_ns=1069
+re-registered 150000 spilled files: changed file ids 0, changed objects 0; heap +81.5 MiB vs spill 2
+after merges: spilled_now=150000 store_bytes=90600000 spill_count=600000 restore_count=450000 skipped_busy=0 arena_capacity=167772160 locator_map_bytes=12582912 restore_ns{p50=821,p99=1995,max=3280491} slow_restores(>20us)=152 restore_mean_ns=901
+final getFile of all 300000 files: mismatches 0
+closed: yes

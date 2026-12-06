@@ -1,0 +1,391 @@
+diff --git a/td/telegram/files/FileManager.cpp b/td/telegram/files/FileManager.cpp
+index ea77106..5f88af7 100644
+--- a/td/telegram/files/FileManager.cpp
++++ b/td/telegram/files/FileManager.cpp
+@@ -33,6 +33,7 @@
+ #include "td/utils/misc.h"
+ #include "td/utils/PathView.h"
+ #include "td/utils/port/Stat.h"
++#include "td/utils/Random.h"
+ #include "td/utils/ScopeGuard.h"
+ #include "td/utils/SliceBuilder.h"
+ #include "td/utils/StringBuilder.h"
+@@ -42,6 +43,7 @@
+ 
+ #include <algorithm>
+ #include <cmath>
++#include <cstdint>
+ #include <limits>
+ #include <numeric>
+ #include <tuple>
+@@ -50,6 +52,37 @@
+ namespace td {
+ namespace {
+ constexpr int64 MAX_FILE_SIZE = static_cast<int64>(4000) << 20;  // 4000MB
++
++constexpr double ACCESS_EPOCH_DURATION = 60.0;
++
++// idle thresholds of file nodes in access epochs: 1 hour, 6 hours, 1 day and 7 days
++constexpr uint32 IDLE_THRESHOLDS[] = {60, 6 * 60, 24 * 60, 7 * 24 * 60};
++
++constexpr size_t MAX_SAMPLED_FILE_NODES = 4096;
++
++// estimated size of a memory block, which glibc malloc uses for an allocation of the size on a 64-bit system
++size_t get_allocation_size(size_t size) {
++  return size == 0 ? 0 : std::max(static_cast<size_t>(32), (size + 8 + 15) & ~static_cast<size_t>(15));
++}
++
++// size of memory allocated for data of a string, which is a member of the object; short strings are stored inside
++size_t get_string_heap_size(const void *object, size_t object_size, Slice data, size_t capacity) {
++  auto offset = reinterpret_cast<std::uintptr_t>(data.data()) - reinterpret_cast<std::uintptr_t>(object);
++  if (data.empty() || offset < object_size) {
++    return 0;
++  }
++  return get_allocation_size(capacity + 1);
++}
++
++size_t get_string_heap_size(const string &str) {
++  return get_string_heap_size(&str, sizeof(str), str, str.capacity());
++}
++
++// estimated size of a node of std::map with the value
++template <class ValueT>
++size_t get_map_node_size() {
++  return get_allocation_size(4 * sizeof(void *) + sizeof(ValueT));
++}
+ }  // namespace
+ 
+ int VERBOSITY_NAME(update_file) = VERBOSITY_NAME(INFO);
+@@ -573,7 +606,7 @@ FileNode *FileNodePtr::get_unsafe() const {
+ }
+ 
+ FileNodePtr::operator bool() const noexcept {
+-  return file_manager_ != nullptr && get_unsafe() != nullptr;
++  return file_manager_ != nullptr && file_manager_->find_file_node(file_id_) != nullptr;
+ }
+ 
+ void FileNode::recalc_ready_prefix_size(int64 prefix_offset, int64 ready_prefix_size) {
+@@ -1315,6 +1348,7 @@ FileManager::FileManager(unique_ptr<Context> context)
+   parent_ = context_->create_reference();
+   next_file_id();
+   next_file_node_id();
++  access_epoch_start_time_ = Time::now();
+ 
+   G()->td_db()->with_db_path([bad_paths = &bad_paths_](CSlice path) { bad_paths->insert(path.str()); });
+ }
+@@ -1329,6 +1363,174 @@ void FileManager::init_actor() {
+       context_->create_reference());
+   file_generate_manager_ = create_actor_on_scheduler<FileGenerateManager>(
+       "FileGenerateManager", G()->get_slow_net_scheduler_id(), context_->create_reference());
++  timeout_expired();
++}
++
++void FileManager::timeout_expired() {
++  // the access epoch is advanced at the start of each epoch
++  update_access_epoch();
++  set_timeout_at(
++      std::max(access_epoch_start_time_ + ACCESS_EPOCH_DURATION * access_epoch_, Time::now() + 1.0));
++}
++
++void FileManager::update_access_epoch() {
++  auto elapsed_epochs = (Time::now() - access_epoch_start_time_) / ACCESS_EPOCH_DURATION;
++  if (elapsed_epochs + 1 > access_epoch_ && elapsed_epochs < std::numeric_limits<uint32>::max() - 1) {
++    access_epoch_ = static_cast<uint32>(elapsed_epochs) + 1;
++  }
++}
++
++void FileManager::on_file_node_access(FileNode *node) {
++  auto last_access = node->last_access_;
++  node->last_access_ = access_epoch_;
++  if (last_access == 0 || last_access > access_epoch_) {
++    return;
++  }
++  auto idle_time = access_epoch_ - last_access;
++  for (size_t i = 0; i < IDLE_THRESHOLD_COUNT && idle_time >= IDLE_THRESHOLDS[i]; i++) {
++    idle_file_node_access_counts_[i]++;
++  }
++}
++
++vector<std::pair<const char *, int64>> FileManager::get_memory_object_counts() const {
++  vector<std::pair<const char *, int64>> counts;
++  auto add_count = [&counts](const char *type, size_t count) {
++    counts.emplace_back(type, static_cast<int64>(count));
++  };
++  // identifier and node 0 are reserved
++  add_count("file_id", file_id_info_.size() - 1);
++  add_count("file_node", file_nodes_.size() - 1 - static_cast<size_t>(deleted_file_node_count_));
++  add_count("file_node_slot", file_nodes_.size() - 1);
++  // users keep exact remote locations in remote_location_info_, bots keep them in remote_location_to_file_id_
++  add_count("remote_file_location", remote_location_info_.size() + remote_location_to_file_id_.size());
++  add_count("local_file_location", local_location_to_file_id_.size());
++  add_count("generate_file_location", generate_location_to_file_id_.size());
++  return counts;
++}
++
++td_api::object_ptr<td_api::fileRegistryStatistics> FileManager::get_file_registry_statistics() {
++  static_assert(sizeof(IDLE_THRESHOLDS) / sizeof(IDLE_THRESHOLDS[0]) == IDLE_THRESHOLD_COUNT, "");
++  update_access_epoch();
++
++  auto slot_count = file_nodes_.size() - 1;
++  auto node_count = slot_count - static_cast<size_t>(deleted_file_node_count_);
++
++  // check all file nodes or randomly chosen MAX_SAMPLED_FILE_NODES slots
++  // the nodes are read directly from file_nodes_, so the check isn't counted as an access to them
++  bool check_all = slot_count <= MAX_SAMPLED_FILE_NODES;
++  size_t check_count = check_all ? slot_count : MAX_SAMPLED_FILE_NODES;
++  int32 sampled_node_count = 0;
++  vector<int32> sampled_idle_node_counts(IDLE_THRESHOLD_COUNT);
++  size_t node_size = 0;
++  size_t file_reference_size = 0;
++  size_t remote_location_count = 0;
++  size_t remote_key_size = 0;
++  size_t local_location_count = 0;
++  size_t local_key_size = 0;
++  size_t generate_location_count = 0;
++  size_t generate_key_size = 0;
++  for (size_t i = 0; i < check_count; i++) {
++    auto node_id = check_all ? i + 1 : 1 + static_cast<size_t>(Random::fast_uint64() % slot_count);
++    auto *node = file_nodes_[node_id].get();
++    if (node == nullptr) {
++      continue;
++    }
++    sampled_node_count++;
++
++    if (node->last_access_ == 0 || node->last_access_ > access_epoch_) {
++      node->last_access_ = access_epoch_;
++    }
++    auto idle_time = access_epoch_ - node->last_access_;
++    for (size_t j = 0; j < IDLE_THRESHOLD_COUNT && idle_time >= IDLE_THRESHOLDS[j]; j++) {
++      sampled_idle_node_counts[j]++;
++    }
++
++    node_size += get_allocation_size(sizeof(FileNode)) + get_string_heap_size(node->remote_name_) +
++                 get_string_heap_size(node->url_) + get_allocation_size(node->file_ids_.capacity() * sizeof(FileId));
++    switch (node->local_.type()) {
++      case LocalFileLocation::Type::Empty:
++        break;
++      case LocalFileLocation::Type::Partial: {
++        const auto &partial = node->local_.partial();
++        node_size += get_allocation_size(sizeof(PartialLocalFileLocation)) + get_string_heap_size(partial.path_) +
++                     get_string_heap_size(partial.iv_) + get_string_heap_size(partial.ready_bitmask_);
++        break;
++      }
++      case LocalFileLocation::Type::Full: {
++        auto path_size = get_string_heap_size(node->local_.full().path_);
++        node_size += path_size;
++        local_location_count++;
++        local_key_size += path_size;
++        break;
++      }
++      default:
++        UNREACHABLE();
++    }
++    if (node->remote_.partial != nullptr) {
++      node_size += get_allocation_size(sizeof(PartialRemoteFileLocation));
++    }
++    if (node->remote_.full) {
++      const auto &location = node->remote_.full.value();
++      auto file_reference = location.get_file_reference();
++      auto reference_size = get_string_heap_size(&location, sizeof(location), file_reference, file_reference.size());
++      size_t url_size = location.is_web() ? get_allocation_size(location.get_url().size() + 1) : 0;
++      file_reference_size += reference_size;
++      node_size += url_size;
++      remote_location_count++;
++      remote_key_size += reference_size + url_size;
++    }
++    if (node->generate_ != nullptr) {
++      auto generate_size = get_string_heap_size(node->generate_->original_path_) +
++                           get_string_heap_size(node->generate_->conversion_);
++      node_size += get_allocation_size(sizeof(FullGenerateFileLocation)) + generate_size;
++      generate_location_count++;
++      generate_key_size += generate_size;
++    }
++  }
++
++  // the sizes of all nodes and keys of the indexes are estimated from the checked nodes
++  auto scale = [](size_t total_size, size_t sampled_count, size_t count) -> int64 {
++    if (sampled_count == 0) {
++      return 0;
++    }
++    return static_cast<int64>(static_cast<double>(total_size) / static_cast<double>(sampled_count) *
++                              static_cast<double>(count));
++  };
++  auto remote_index_count = remote_location_to_file_id_.size() + remote_location_info_.size();
++  auto location_index_size =
++      remote_location_to_file_id_.size() * get_map_node_size<std::pair<const FullRemoteFileLocation, FileId>>() +
++      remote_location_info_.size() *
++          (get_map_node_size<std::pair<const RemoteInfo, int32>>() + sizeof(const RemoteInfo *)) +
++      local_location_to_file_id_.size() * get_map_node_size<std::pair<const FullLocalFileLocation, FileId>>() +
++      generate_location_to_file_id_.size() *
++          get_map_node_size<std::pair<const FullGenerateFileLocation, FileId>>() +
++      file_hash_to_file_id_.calc_size() * (2 * (sizeof(string) + sizeof(FileId)) + get_allocation_size(33));
++
++  vector<td_api::object_ptr<td_api::fileRegistryMemoryPart>> memory;
++  auto add_memory = [&memory](const char *part, int64 size) {
++    memory.push_back(td_api::make_object<td_api::fileRegistryMemoryPart>(part, size));
++  };
++  add_memory("nodes", scale(node_size, sampled_node_count, node_count));
++  add_memory("file_references", scale(file_reference_size, sampled_node_count, node_count));
++  add_memory("node_slots", static_cast<int64>(file_nodes_.size() * sizeof(unique_ptr<FileNode>)));
++  add_memory("file_ids", static_cast<int64>(file_id_info_.size() * (sizeof(unique_ptr<FileIdInfo>) +
++                                                                     get_allocation_size(sizeof(FileIdInfo))) +
++                                            empty_file_ids_.size() * sizeof(int32)));
++  add_memory("location_indexes", static_cast<int64>(location_index_size) +
++                                     scale(remote_key_size, remote_location_count, remote_index_count) +
++                                     scale(local_key_size, local_location_count, local_location_to_file_id_.size()) +
++                                     scale(generate_key_size, generate_location_count,
++                                           generate_location_to_file_id_.size()));
++
++  vector<int32> idle_thresholds;
++  vector<int64> idle_node_access_counts;
++  for (size_t i = 0; i < IDLE_THRESHOLD_COUNT; i++) {
++    idle_thresholds.push_back(static_cast<int32>(IDLE_THRESHOLDS[i] * ACCESS_EPOCH_DURATION));
++    idle_node_access_counts.push_back(idle_file_node_access_counts_[i]);
++  }
++  return td_api::make_object<td_api::fileRegistryStatistics>(
++      static_cast<int64>(node_count), static_cast<int64>(slot_count), sampled_node_count, std::move(idle_thresholds),
++      std::move(sampled_idle_node_counts), std::move(idle_node_access_counts), std::move(memory));
+ }
+ 
+ FileManager::~FileManager() {
+@@ -1664,6 +1866,7 @@ FileId FileManager::register_empty(FileType type) {
+   file_nodes_[file_node_id] =
+       td::make_unique<FileNode>(LocalFileLocation(std::move(location)), NewRemoteFileLocation(), nullptr, 0, 0,
+                                 string(), string(), DialogId(), FileEncryptionKey(), file_id, static_cast<int8>(0));
++  file_nodes_[file_node_id]->last_access_ = access_epoch_;
+ 
+   auto file_id_info = get_file_id_info(file_id);
+   file_id_info->node_id_ = file_node_id;
+@@ -1709,6 +1912,7 @@ Result<FileId> FileManager::register_local(FullLocalFileLocation location, Dialo
+     node = td::make_unique<FileNode>(LocalFileLocation(std::move(location)), NewRemoteFileLocation(), nullptr, size, 0,
+                                      string(), string(), owner_dialog_id, FileEncryptionKey(), file_id,
+                                      static_cast<int8>(0));
++    node->last_access_ = access_epoch_;
+     node->need_load_from_pmc_ = true;
+     auto file_id_info = get_file_id_info(file_id);
+     file_id_info->node_id_ = file_node_id;
+@@ -1774,7 +1978,8 @@ FileId FileManager::register_remote(FullRemoteFileLocation location, FileLocatio
+     }
+   } else {
+     auto &other_id = remote_location_to_file_id_[location];
+-    if (other_id.is_valid() && get_file_node(other_id)->remote_.full_source == FileLocationSource::FromServer) {
++    // only the source of the location is checked, so it isn't counted as an access to the file node
++    if (other_id.is_valid() && find_file_node(other_id)->remote_.full_source == FileLocationSource::FromServer) {
+       // if the file has already been received from the server, then we don't need merge or create new file
+       // skip merging of dc_id, file_reference, and access_hash
+       return other_id;
+@@ -1797,6 +2002,7 @@ FileId FileManager::register_remote(FullRemoteFileLocation location, FileLocatio
+                                    NewRemoteFileLocation(RemoteFileLocation(std::move(location)), file_location_source),
+                                    nullptr, size, expected_size, std::move(remote_name), std::move(url),
+                                    owner_dialog_id, FileEncryptionKey(), file_id, static_cast<int8>(1));
++  node->last_access_ = access_epoch_;
+   auto file_id_info = get_file_id_info(file_id);
+   file_id_info->node_id_ = file_node_id;
+   file_id_info->file_info_ = std::move(file_info);
+@@ -1852,6 +2058,7 @@ FileId FileManager::do_register_generate(unique_ptr<FullGenerateFileLocation> ge
+     node = td::make_unique<FileNode>(LocalFileLocation(), NewRemoteFileLocation(), std::move(generate), 0,
+                                      expected_size, string(), std::move(url), owner_dialog_id, FileEncryptionKey(),
+                                      file_id, static_cast<int8>(0));
++    node->last_access_ = access_epoch_;
+     node->need_load_from_pmc_ = true;
+ 
+     auto file_id_info = get_file_id_info(file_id);
+@@ -1940,6 +2147,7 @@ Result<FileId> FileManager::register_file(FileData &&data, FileLocationSource fi
+                                    std::move(data.generate_), data.size_, data.expected_size_,
+                                    std::move(data.remote_name_), std::move(data.url_), data.owner_dialog_id_,
+                                    std::move(data.encryption_key_), file_id, static_cast<int8>(has_remote));
++  node->last_access_ = access_epoch_;
+   node->pmc_id_ = FileDbId(data.pmc_id_);
+   auto file_id_info = get_file_id_info(file_id);
+   file_id_info->node_id_ = file_node_id;
+@@ -2440,6 +2648,7 @@ Status FileManager::merge(FileId x_file_id, FileId y_file_id, bool no_sync) {
+   }
+ 
+   file_nodes_[node_ids[other_node_i]] = nullptr;
++  deleted_file_node_count_++;
+ 
+   run_generate(node);
+   run_download(node, false);
+@@ -2679,7 +2888,7 @@ void FileManager::flush_to_pmc(FileNodePtr node, bool new_remote, bool new_local
+                           (create_flag || new_generate));
+ }
+ 
+-FileNode *FileManager::get_file_node_raw(FileId file_id, FileNodeId *file_node_id) {
++FileNode *FileManager::find_file_node(FileId file_id, FileNodeId *file_node_id) {
+   if (file_id.get() <= 0 || file_id.get() >= static_cast<int32>(file_id_info_.size())) {
+     return nullptr;
+   }
+@@ -2693,6 +2902,14 @@ FileNode *FileManager::get_file_node_raw(FileId file_id, FileNodeId *file_node_i
+   return file_nodes_[node_id].get();
+ }
+ 
++FileNode *FileManager::get_file_node_raw(FileId file_id, FileNodeId *file_node_id) {
++  auto node = find_file_node(file_id, file_node_id);
++  if (node != nullptr && node->last_access_ != access_epoch_) {
++    on_file_node_access(node);
++  }
++  return node;
++}
++
+ FileNodePtr FileManager::get_sync_file_node(FileId file_id) {
+   auto file_node = get_file_node(file_id);
+   if (!file_node) {
+diff --git a/td/telegram/files/FileManager.h b/td/telegram/files/FileManager.h
+index ebaf2cc..266bcd8 100644
+--- a/td/telegram/files/FileManager.h
++++ b/td/telegram/files/FileManager.h
+@@ -197,6 +197,9 @@ class FileNode {
+ 
+   bool ignore_download_limit_{false};
+ 
++  // FileManager::access_epoch_ at the last access to the node, or 0; it fits in the tail padding of the class
++  uint32 last_access_ = 0;
++
+   void init_ready_size();
+ 
+   void recalc_ready_prefix_size(int64 prefix_offset, int64 ready_prefix_size);
+@@ -480,6 +483,11 @@ class FileManager final : public Actor {
+ 
+   void init_actor();
+ 
++  // numbers of objects in memory for getMemoryObjectCounts
++  vector<std::pair<const char *, int64>> get_memory_object_counts() const;
++
++  td_api::object_ptr<td_api::fileRegistryStatistics> get_file_registry_statistics();
++
+   FileId copy_file_id(FileId file_id, FileType file_type, DialogId owner_dialog_id, const char *source);
+ 
+   void on_file_unlink(const FullLocalFileLocation &location);
+@@ -913,6 +921,24 @@ class FileManager final : public Actor {
+ 
+   int file_node_size_warning_exp_ = 10;
+ 
++  // file nodes deleted after a merge; their slots in file_nodes_ stay empty
++  int64 deleted_file_node_count_ = 0;
++
++  // access_epoch_ is the number of whole minutes since access_epoch_start_time_ plus one;
++  // get_file_node_raw stores it in FileNode::last_access_
++  static constexpr size_t IDLE_THRESHOLD_COUNT = 4;
++  double access_epoch_start_time_ = 0.0;
++  uint32 access_epoch_ = 1;
++  // numbers of accesses to file nodes, which weren't accessed before for at least the corresponding idle threshold
++  int64 idle_file_node_access_counts_[IDLE_THRESHOLD_COUNT] = {};
++
++  void update_access_epoch();
++
++  void on_file_node_access(FileNode *node);
++
++  // returns the file node without counting an access to it
++  FileNode *find_file_node(FileId file_id, FileNodeId *file_node_id = nullptr);
++
+   FileId next_file_id();
+   FileNodeId next_file_node_id();
+   int32 next_pmc_file_id();
+@@ -1021,6 +1047,7 @@ class FileManager final : public Actor {
+ 
+   static string extract_cover_file_reference(const telegram_api::InputMedia *input_media);
+ 
++  void timeout_expired() final;
+   void hangup() final;
+   void tear_down() final;
+ 

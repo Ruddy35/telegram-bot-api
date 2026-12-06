@@ -1,0 +1,9 @@
+PhotoSize 48
+DocumentsManager::GeneralDocument 160
+VideosManager::Video 312
+AudiosManager::Audio 224
+AnimationsManager::Animation 248
+VoiceNotesManager::VoiceNote 88
+VideoNotesManager::VideoNote 136
+StickersManager::Sticker 248
+replica FileInfoLocal 88, FileInfoGenerate 152, FileInfoRemote 224 (never allocated: STORE_FILE_INFO=false)

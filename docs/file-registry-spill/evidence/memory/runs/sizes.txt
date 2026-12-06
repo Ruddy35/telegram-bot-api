@@ -1,0 +1,33 @@
+FileNode                                          464  align 8
+LocalFileLocation                                  56  align 8
+EmptyLocalFileLocation                              1  align 1
+PartialLocalFileLocationPtr                         8  align 8
+PartialLocalFileLocation                          120  align 8
+FullLocalFileLocation                              48  align 8
+NewRemoteFileLocation                             136  align 8
+RemoteFileLocation                                120  align 8
+PartialRemoteFileLocation                          32  align 8
+FullRemoteFileLocation                            112  align 8
+optional<FullRemoteFileLocation>                  120  align 8
+PhotoRemoteFileLocation                            56  align 8
+CommonRemoteFileLocation                           16  align 8
+WebRemoteFileLocation                              40  align 8
+PhotoSizeSource                                    40  align 8
+FullGenerateFileLocation                           72  align 8
+FileEncryptionKey                                  40  align 8
+FileDbId                                            8  align 8
+FileUploadId                                       16  align 8
+DialogId                                            8  align 8
+DcId                                                8  align 4
+FileId                                              8  align 4
+FileData                                          344  align 8
+string                                             32  align 8
+vector<FileId>                                     24  align 8
+unique_ptr<FileNode>                                8  align 8
+FileManager::FileIdInfo                            24  align 8
+FileManager::FileInfo (abstract base)              16
+FileManager::RemoteInfo (Enumerator, users only)  128
+map<FullRemote,FileId> node: 32 + sizeof(value)=120 -> 152 B object
+map<FullLocal,FileId>  node: 32 + sizeof(value)=56 -> 88 B object
+map<FullGenerate,FileId> node: 32 + sizeof(value)=80 -> 112 B object
+sizeof(std::_Rb_tree_node_base)=32

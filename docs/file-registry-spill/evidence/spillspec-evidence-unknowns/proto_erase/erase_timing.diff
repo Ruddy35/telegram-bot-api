@@ -1,0 +1,38 @@
+--- spillspec/evidence-unknowns/proto/spill_proto.inc	2026-12-06 17:59:28.632931928 +0000
++++ spillspec/evidence-unknowns/proto_erase/spill_proto.inc	2026-12-06 18:07:04.858512330 +0000
+@@ -76,6 +76,7 @@
+   uint64 restore_count = 0;
+   uint64 skipped_busy = 0;
+   vector<double> restore_us;
++  vector<double> erase_us;
+ };
+ 
+ State &get_state(const void *file_manager) {
+@@ -325,11 +326,15 @@
+   auto node = spill_proto::parse_node(parser);
+   parser.fetch_end();
+   LOG_CHECK(parser.get_error() == nullptr) << parser.get_error();
++  auto erase_start = Time::now();
+   state.spilled.erase(it);
++  auto erase_end = Time::now();
+   auto &slot = fm->file_nodes_[node_id];
+   slot = std::move(node);
+   state.restore_count++;
+-  state.restore_us.push_back((Time::now() - start) * 1e6);
++  // experiment: restore time without the erase from the prototype's side map; erase time kept separately
++  state.restore_us.push_back(((erase_start - start) + (Time::now() - erase_end)) * 1e6);
++  state.erase_us.push_back((erase_end - erase_start) * 1e6);
+   return slot.get();
+ }
+ 
+@@ -356,7 +361,9 @@
+                                                               sizeof(std::pair<int32, spill_proto::RecordRef>),
+                                              false, false, false, false, pct(0.5), pct(0.99), pct(1.0)),
+       td_api::make_object<td_api::remoteFile>(
+-          PSTRING() << "slow_restores(>20us)=" << std::count_if(lat.begin(), lat.end(), [](double x) { return x > 20; })
++          PSTRING() << "erase_max_us=" << (state.erase_us.empty() ? 0.0 : *std::max_element(state.erase_us.begin(), state.erase_us.end()))
++                    << " erase_gt_100us=" << std::count_if(state.erase_us.begin(), state.erase_us.end(), [](double x) { return x > 100; })
++                    << " slow_restores(>20us)=" << std::count_if(lat.begin(), lat.end(), [](double x) { return x > 20; })
+                     << " restore_mean_ns=" << (lat.empty() ? 0 : static_cast<int64>(sum / static_cast<double>(lat.size()) * 1000)),
+           string(), false, false, static_cast<int64>(lat.size())));
+ }

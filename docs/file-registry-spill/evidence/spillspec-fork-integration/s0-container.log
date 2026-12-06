@@ -1,0 +1,7 @@
+== identifiers before an overflow
+== overflow of the generation of a slot with objects of the type 0
+the slot 0 was used for 16777215 objects
+== overflow of the generation of a slot with objects of the type 1
+the slot 0 was used for 16777215 objects
+== reset_id during an overflow of the generation
+ALL CHECKS PASSED
