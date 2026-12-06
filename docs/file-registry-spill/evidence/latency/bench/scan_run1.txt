@@ -1,0 +1,10 @@
+sizeof(FileNode)=464, end of last member=460, tail padding=4 bytes
+sizeof(FullRemoteFileLocation)=112 sizeof(LocalFileLocation)=56 sizeof(NewRemoteFileLocation)=136
+full scan of 700056 nodes: 6.81 ms (9.7 ns/node) sum=0 sink=1048576
+sampled scan of 4096 nodes: 0.273 ms sum=0
+full scan of 700056 nodes: 7.70 ms (11.0 ns/node) sum=0 sink=1048576
+sampled scan of 4096 nodes: 0.290 ms sum=0
+full scan of 700056 nodes: 6.00 ms (8.6 ns/node) sum=0 sink=1048576
+sampled scan of 4096 nodes: 0.315 ms sum=0
+access hook (random node, cache-missing): 9.0 ns/access, b0=677
+spill CPU: serialize+zstd3+dict per node: 0.70 us (mean compressed 44 B)

@@ -1,0 +1,36 @@
+== jemalloc default, idle
+before free 428.0 MiB, right after free 428.1 MiB
+t= 1s RSS 428.1 MiB
+t= 5s RSS 428.1 MiB
+t=10s RSS 428.1 MiB
+t=12s RSS 428.1 MiB
+t=15s RSS 428.1 MiB
+t=20s RSS 428.1 MiB
+t=30s RSS 428.1 MiB
+== jemalloc background_thread:true, idle
+before free 428.1 MiB, right after free 427.8 MiB
+t= 1s RSS 427.8 MiB
+t= 5s RSS 328.0 MiB
+t=10s RSS 205.4 MiB
+t=12s RSS 205.4 MiB
+t=15s RSS 205.4 MiB
+t=20s RSS 202.2 MiB
+t=30s RSS 202.2 MiB
+== jemalloc default, active
+before free 428.0 MiB, right after free 428.1 MiB
+t= 1s RSS 428.2 MiB
+t= 5s RSS 428.3 MiB
+t=10s RSS 428.5 MiB
+t=12s RSS 428.6 MiB
+t=15s RSS 428.6 MiB
+t=20s RSS 294.2 MiB
+t=30s RSS 294.4 MiB
+== jemalloc background_thread:true, active
+before free 428.1 MiB, right after free 428.1 MiB
+t= 1s RSS 428.2 MiB
+t= 5s RSS 359.0 MiB
+t=10s RSS 205.8 MiB
+t=12s RSS 205.9 MiB
+t=15s RSS 205.9 MiB
+t=20s RSS 205.0 MiB
+t=30s RSS 205.2 MiB

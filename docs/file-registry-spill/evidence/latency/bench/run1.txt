@@ -1,0 +1,12 @@
+records=665053 raw serialized FileData mean=135.1 bytes
+compressed mean: lz4=114.0 zstd3=118.1 zstd3+dict(16384 B)=84.0 bytes
+CPU: parse+build FileNode (raw)              n= 200000 mean=    1.17 p50=    0.94 p90=    2.03 p99=    3.04 p99.9=   16.27 max=   153.68 us
+CPU: lz4 decompress+parse+build              n= 200000 mean=    1.03 p50=    0.94 p90=    1.34 p99=    1.82 p99.9=   15.92 max=   157.27 us
+CPU: zstd3 decompress+parse+build            n= 200000 mean=    1.13 p50=    1.03 p90=    1.47 p99=    1.99 p99.9=   15.89 max=  1027.44 us
+CPU: zstd3+dict decompress only              n= 200000 mean=    0.62 p50=    0.57 p90=    0.81 p99=    1.08 p99.9=    1.82 max=    38.21 us
+CPU: zstd3+dict decompress+parse+build       n= 200000 mean=    1.21 p50=    1.12 p90=    1.61 p99=    2.21 p99.9=   14.88 max=    58.49 us
+spill file: 56418304 bytes, 13774 pages of 4 KiB
+E2E: page-cache hit pread+zstd+parse+build   n= 200000 mean=    1.24 p50=    1.14 p90=    1.59 p99=    2.19 p99.9=   15.55 max=    93.23 us
+E2E: cold buffered pread (FADV_RANDOM)+...   n=   6000 mean=   65.01 p50=   67.62 p90=   75.50 p99=  108.60 p99.9=  310.76 max=   604.48 us
+E2E: O_DIRECT 4 KiB pread+zstd+parse+build   n=  18000 mean=   68.84 p50=   67.70 p90=   76.11 p99=  106.55 p99.9=  343.55 max=  2334.33 us
+sink=13858454

@@ -1,0 +1,65 @@
+config: n=700056 download=0.00 upload=0.00 url=0.00 noise=0 select=random cold=0.95
+sizeof: FileNode=464 FileIdInfo=24 (replica 24) FullRemoteFileLocation=112 FullLocalFileLocation=48 map<FullRemote> value=120 map<FullLocal> value=56
+  [start] used(uordblks+hblkhd)=3.1 MiB arena=0.1 free_in_arena=0.0 mmap=3.0 RSS=5.9 RssAnon=1.0 live_new_allocs=33 live_new_chunks=3.0 MiB
+  [built] used(uordblks+hblkhd)=576.3 MiB arena=562.7 free_in_arena=0.1 mmap=13.6 RSS=580.7 RssAnon=575.4 live_new_allocs=4830955 live_new_chunks=576.2 MiB
+built 700056 live FileNodes from 317977 messages in 1.35s: 700057 FileIdInfo, 700057 node slots (1 null), 0 empty_file_ids, remote map 700056, local map 0, hash map 0; downloads 0 uploads 0
+
+== Component breakdown (glibc chunk bytes = malloc_usable_size + 8), per live FileNode ==
+  FileNode objects (464 B -> 480 B chunk)                  320.5 MiB    480.0 B/node
+    file_reference_ strings in nodes                        32.0 MiB     48.0 B/node
+    remote_name_ strings in nodes                           28.2 MiB     42.3 B/node
+    url_ strings in nodes                                    0.0 MiB      0.0 B/node
+    local path strings in nodes                              0.0 MiB      0.0 B/node
+    file_ids_ vector buffers                                21.4 MiB     32.0 B/node
+    other (partial locations, key strings)                   0.0 MiB      0.0 B/node
+    generate_ locations (URL sends) with strings             0.0 MiB      0.0 B/node
+  = FileNode with owned heap                               402.1 MiB    602.3 B/node
+  FileIdInfo objects (24 B -> 32 B chunk)                   21.4 MiB     32.0 B/node
+  WaitFreeVector storage (file_nodes_, file_id_info_, empty_file_ids_)      10.9 MiB     16.3 B/node
+  remote_location_to_file_id_ nodes (152 B -> 160 B)       106.8 MiB    160.0 B/node
+    file_reference_ copies in remote keys                   32.0 MiB     48.0 B/node
+  local_location_to_file_id_ nodes (88 B -> 96 B)            0.0 MiB      0.0 B/node
+    path copies in local keys                                0.0 MiB      0.0 B/node
+  generate_location_to_file_id_ nodes (112 B -> 128 B)       0.0 MiB      0.0 B/node
+    URL copies in generate keys                              0.0 MiB      0.0 B/node
+  = registry (excluding file_hash_to_file_id_)             573.3 MiB    858.7 B/node
+  measured used-heap delta for the build (includes hash map, noise if any): 573.3 MiB (858.7 B/node)
+  measured live operator-new allocations: 6.90 per node; chunk bytes 573.3 MiB
+  per file_node slot (metric file_node = file_nodes_.size() = 700057, td-patch 0001): node+heap 602.3 B, registry 858.7 B; per file_id (700057): registry 858.7 B
+  allocated inside FileManager code: 768.4 B/node; allocated by callers and moved into nodes (file_reference_, remote_name_): 90.3 B/node
+
+== Per category: nodes, bytes per node (node+owned heap) ==
+  photo_size  remote      332401 (47.5%)  node 480.0 fref 48.0 rname 48.0 path   0.0 ids 32.0 url   0.0 gen   0.0 =  608.0 B
+  thumbnail   remote      144700 (20.7%)  node 480.0 fref 48.0 rname 48.0 path   0.0 ids 32.0 url   0.0 gen   0.0 =  608.0 B
+  document    remote       47772 ( 6.8%)  node 480.0 fref 48.0 rname 47.9 path   0.0 ids 32.0 url   0.0 gen   0.0 =  607.9 B
+  video       remote       38261 ( 5.5%)  node 480.0 fref 48.0 rname 32.0 path   0.0 ids 32.0 url   0.0 gen   0.0 =  592.0 B
+  audio       remote       12753 ( 1.8%)  node 480.0 fref 48.0 rname 75.1 path   0.0 ids 32.0 url   0.0 gen   0.0 =  635.2 B
+  voice       remote       31772 ( 4.5%)  node 480.0 fref 48.0 rname 32.0 path   0.0 ids 32.0 url   0.0 gen   0.0 =  592.0 B
+  animation   remote       18883 ( 2.7%)  node 480.0 fref 48.0 rname 16.0 path   0.0 ids 32.0 url   0.0 gen   0.0 =  576.0 B
+  sticker     remote       63974 ( 9.1%)  node 480.0 fref 48.0 rname  9.6 path   0.0 ids 32.0 url   0.0 gen   0.0 =  569.6 B
+  video_note  remote        9540 ( 1.4%)  node 480.0 fref 48.0 rname 32.0 path   0.0 ids 32.0 url   0.0 gen   0.0 =  592.0 B
+
+  malloc rounding for nodes+rname+fref+ids: requested 351.1 MiB, chunks 402.1 MiB (+14.5%)
+
+== Spill 95% of nodes (random) ==
+  serialized 665053 records, 99.3 MiB, avg 156.5 B/record (FileData + main id + file ids + flags); serialize 0.27 us/rec, parse 0.17 us/rec, write+fsync 0.42s, read-back+verify 0.35s; verified 665053/665053
+  record size histogram (32-B buckets): 128-159:196715 160-191:468338 
+  ESTIMATE: hypothetical compact varint encoding (derived names/paths elided, no decoder written): 64.1 B/record
+  [after spill (no trim)] used(uordblks+hblkhd)=204.9 MiB arena=568.0 free_in_arena=384.7 mmap=21.5 RSS=593.6 RssAnon=588.2 live_new_allocs=2236844 live_new_chunks=204.8 MiB
+  delta handles (12 B x node slots)                  used      +8.0 MiB (  +12.6 B/node)  RSS      +7.9 MiB  allocs +2 (+0.00/node)
+  delta free spilled nodes                           used    -382.0 MiB ( -602.3 B/node)  RSS      +0.0 MiB  allocs -2594116 (-3.90/node)
+  analytic chunk bytes of the freed nodes: 382.0 MiB (602.3 B/spilled node)
+  [after malloc_trim(0)] used(uordblks+hblkhd)=204.9 MiB arena=565.4 free_in_arena=382.0 mmap=21.5 RSS=591.3 RssAnon=585.9 live_new_allocs=2236844 live_new_chunks=204.8 MiB
+  malloc_trim(0) took 235.9 ms; RSS returned by trim 2.3 MiB
+  remaining registry used-heap: 201.8 MiB = 302.3 B per original node (registry before: 573.3 MiB)
+  reuse test: 35002 new nodes after trim: used +20.8 MiB, RSS +0.8 MiB, arena +1.1 MiB
+
+== Compact index: 64-bit hash of location key -> FileId (verified on hit) ==
+  index: 700056 keys, 1048576 slots, 12.0 MiB (18.0 B/key); hash collisions among present keys 0; verified 700056/700056 (665053 via disk records) in 0.89s; false hits for 1e6 absent keys: 0
+  delta build compact index                          used     +12.0 MiB (  +18.9 B/node)  RSS     +11.2 MiB  allocs +2 (+0.00/node)
+  delta destroy the std::map indexes                 used    -138.9 MiB ( -218.9 B/node)  RSS      +0.0 MiB  allocs -1400112 (-2.11/node)
+  [spill + compact index, after trim] used(uordblks+hblkhd)=78.0 MiB arena=569.4 free_in_arena=520.9 mmap=29.5 RSS=603.3 RssAnon=597.9 live_new_allocs=836734 live_new_chunks=77.9 MiB
+  remaining registry used-heap: 75.0 MiB = 112.3 B per original node
+  pages pinned in the 562.6 MiB address range: by FileIdInfo chunks 143963 (562.4 MiB), by hot nodes 42589 (166.4 MiB), by either 143963 (562.4 MiB)
+  [+ FileIdInfo inline (24 B each, one array), after trim] used(uordblks+hblkhd)=72.7 MiB arena=569.4 free_in_arena=542.2 mmap=45.6 RSS=224.7 RssAnon=219.4 live_new_allocs=136679 live_new_chunks=72.6 MiB
+  inline FileIdInfo: used -5.3 MiB, RSS -378.9 MiB (trim 135 ms)

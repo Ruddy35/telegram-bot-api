@@ -1,0 +1,734 @@
+[1/628] Building CXX object td/tdtl/CMakeFiles/tdtl.dir/td/tl/tl_file_outputer.cpp.o
+[2/628] Building CXX object td/tdtl/CMakeFiles/tdtl.dir/td/tl/tl_core.cpp.o
+[3/628] Building CXX object td/tdtl/CMakeFiles/tdtl.dir/td/tl/tl_file_utils.cpp.o
+[4/628] Building CXX object td/tdtl/CMakeFiles/tdtl.dir/td/tl/tl_outputer.cpp.o
+[5/628] Building CXX object td/tdtl/CMakeFiles/tdtl.dir/td/tl/tl_string_outputer.cpp.o
+[6/628] Building CXX object td/tdtl/CMakeFiles/tdtl.dir/td/tl/tl_writer.cpp.o
+[7/628] Building CXX object td/tdtl/CMakeFiles/tdtl.dir/td/tl/tl_config.cpp.o
+[8/628] Building CXX object td/tdutils/generate/CMakeFiles/generate_mime_types_gperf.dir/generate_mime_types_gperf.cpp.o
+[9/628] Linking CXX executable td/tdutils/generate/generate_mime_types_gperf
+[10/628] Generating $SCRATCH/spillspec/fork-integration/s0tree/td/tdutils/generate/auto/mime_type_to_extension.gperf, $SCRATCH/spillspec/fork-integration/s0tree/td/tdutils/generate/auto/extension_to_mime_type.gperf
+Extension "wmz" matches more than one type
+Extension "sub" matches more than one type
+[11/628] Building CXX object td/td/generate/CMakeFiles/tl_writer_cpp.dir/tl_writer_h.cpp.o
+[12/628] Building CXX object td/tdtl/CMakeFiles/tdtl.dir/td/tl/tl_generate.cpp.o
+[13/628] Linking CXX static library td/tdtl/libtdtl.a
+[14/628] Building CXX object td/td/generate/CMakeFiles/tl_writer_cpp.dir/tl_writer_cpp.cpp.o
+[15/628] Building CXX object td/td/generate/CMakeFiles/tl_writer_cpp.dir/tl_writer_hpp.cpp.o
+[16/628] Building CXX object td/td/generate/CMakeFiles/tl_writer_cpp.dir/tl_writer_jni_h.cpp.o
+[17/628] Building CXX object td/td/generate/CMakeFiles/tl_writer_cpp.dir/tl_writer_td.cpp.o
+[18/628] Building CXX object td/td/generate/CMakeFiles/tl_writer_cpp.dir/tl_writer_jni_cpp.cpp.o
+[19/628] Linking CXX static library td/td/generate/libtl_writer_cpp.a
+[20/628] Building CXX object td/td/generate/CMakeFiles/generate_mtproto.dir/generate_mtproto.cpp.o
+[21/628] Linking CXX executable td/td/generate/generate_mtproto
+[22/628] Building C object td/td/generate/tl-parser/CMakeFiles/tl-parser.dir/crc32.c.o
+[23/628] Building CXX object td/td/generate/CMakeFiles/generate_common.dir/generate_common.cpp.o
+[24/628] Building C object td/td/generate/tl-parser/CMakeFiles/tl-parser.dir/tlc.c.o
+[25/628] Linking CXX executable td/td/generate/generate_common
+[26/628] Building C object td/td/generate/tl-parser/CMakeFiles/tl-parser.dir/tl-parser.c.o
+[27/628] Linking C executable td/td/generate/tl-parser/tl-parser
+[28/628] Generate TLO files
+[29/628] Generate MTProto API source files
+Write file td/mtproto/mtproto_api.cpp
+Write file td/mtproto/mtproto_api.h
+Write file td/mtproto/mtproto_api.hpp
+[30/628] Generate common TL source files
+Write file td/telegram/telegram_api_0.cpp
+Write file td/telegram/telegram_api_1.cpp
+Write file td/telegram/telegram_api_2.cpp
+Write file td/telegram/telegram_api_3.cpp
+Write file td/telegram/telegram_api_4.cpp
+Write file td/telegram/telegram_api_5.cpp
+Write file td/telegram/telegram_api_6.cpp
+Write file td/telegram/telegram_api_7.cpp
+Write file td/telegram/telegram_api_8.cpp
+Write file td/telegram/telegram_api_9.cpp
+Write file td/telegram/telegram_api.h
+Write file td/telegram/telegram_api.hpp
+Write file td/telegram/secret_api.cpp
+Write file td/telegram/secret_api.h
+Write file td/telegram/secret_api.hpp
+Write file td/telegram/e2e_api.cpp
+Write file td/telegram/e2e_api.h
+Write file td/telegram/e2e_api.hpp
+Write file td/telegram/td_api_0.cpp
+Write file td/telegram/td_api_1.cpp
+Write file td/telegram/td_api_2.cpp
+Write file td/telegram/td_api_3.cpp
+Write file td/telegram/td_api_4.cpp
+Write file td/telegram/td_api_5.cpp
+Write file td/telegram/td_api_6.cpp
+Write file td/telegram/td_api_7.cpp
+Write file td/telegram/td_api_8.cpp
+Write file td/telegram/td_api_9.cpp
+Write file td/telegram/td_api.h
+Write file td/telegram/td_api.hpp
+[31/628] Generating $SCRATCH/spillspec/fork-integration/s0tree/td/tdutils/generate/auto/mime_type_to_extension.cpp
+[32/628] Generating $SCRATCH/spillspec/fork-integration/s0tree/td/tdutils/generate/auto/extension_to_mime_type.cpp
+[33/628] Building CXX object CMakeFiles/telegram-bot-api.dir/telegram-bot-api/BotMetrics.cpp.o
+[34/628] Building CXX object CMakeFiles/telegram-bot-api.dir/telegram-bot-api/telegram-bot-api.cpp.o
+[35/628] Building CXX object CMakeFiles/telegram-bot-api.dir/telegram-bot-api/ClientManagerMetrics.cpp.o
+[36/628] Building CXX object CMakeFiles/telegram-bot-api.dir/telegram-bot-api/CpuSampler.cpp.o
+[37/628] Building CXX object CMakeFiles/telegram-bot-api.dir/telegram-bot-api/HeapSampler.cpp.o
+[38/628] Building CXX object CMakeFiles/telegram-bot-api.dir/telegram-bot-api/ClientManager.cpp.o
+[39/628] Building CXX object CMakeFiles/telegram-bot-api.dir/telegram-bot-api/HttpConnection.cpp.o
+[40/628] Building CXX object CMakeFiles/telegram-bot-api.dir/telegram-bot-api/HttpStatConnection.cpp.o
+[41/628] Building CXX object CMakeFiles/telegram-bot-api.dir/telegram-bot-api/MetricsWriter.cpp.o
+[42/628] Building CXX object CMakeFiles/telegram-bot-api.dir/telegram-bot-api/Stats.cpp.o
+[43/628] Building CXX object CMakeFiles/telegram-bot-api.dir/telegram-bot-api/Watchdog.cpp.o
+[44/628] Building CXX object CMakeFiles/telegram-bot-api.dir/telegram-bot-api/Query.cpp.o
+[45/628] Building CXX object CMakeFiles/restart-test-fake-auth.dir/test/restart/fake_auth.cpp.o
+[46/628] Building CXX object CMakeFiles/restart-test-fake-updates.dir/test/restart/fake_updates.cpp.o
+[47/628] Building CXX object CMakeFiles/telegram-bot-api.dir/telegram-bot-api/WebhookActor.cpp.o
+[48/628] Building CXX object CMakeFiles/heap-sampler-test.dir/telegram-bot-api/HeapSampler.cpp.o
+[49/628] Building CXX object CMakeFiles/heap-sampler-test.dir/test/heap/heap_sampler_test.cpp.o
+$SCRATCH/spillspec/fork-integration/s0tree/test/heap/heap_sampler_test.cpp: In function 'void {anonymous}::test_api()':
+$SCRATCH/spillspec/fork-integration/s0tree/test/heap/heap_sampler_test.cpp:1014:7: warning: pointer 'block' used after 'void* reallocarray(void*, size_t, size_t)' [-Wuse-after-free]
+ 1014 |   free(block);  // the block stays valid
+      |   ~~~~^~~~~~~
+$SCRATCH/spillspec/fork-integration/s0tree/test/heap/heap_sampler_test.cpp:1013:20: note: call to 'void* reallocarray(void*, size_t, size_t)' here
+ 1013 |   CHECK_TEST(escape(reallocarray(block, MAX_SIZE / 2, 4)) == nullptr && errno == ENOMEM, "reallocarray overflow");
+      |              ~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+$SCRATCH/spillspec/fork-integration/s0tree/test/heap/heap_sampler_test.cpp:47:11: note: in definition of macro 'CHECK_TEST'
+   47 |     if (!(condition)) {                       \
+      |           ^~~~~~~~~
+$SCRATCH/spillspec/fork-integration/s0tree/test/heap/heap_sampler_test.cpp:1135:45: warning: pointer 'data' used after 'void* realloc(void*, size_t)' [-Wuse-after-free]
+ 1135 |   data = static_cast<unsigned char *>(escape(realloc(data, 20 * MiB)));
+      |                                       ~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~
+$SCRATCH/spillspec/fork-integration/s0tree/test/heap/heap_sampler_test.cpp:1126:51: note: call to 'void* realloc(void*, size_t)' here
+ 1126 |   auto *same = static_cast<unsigned char *>(escape(realloc(data, 2 * MiB - 100)));
+      |                                             ~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+$SCRATCH/spillspec/fork-integration/s0tree/test/heap/heap_sampler_test.cpp:1133:14: warning: pointer 'data' used after 'void* realloc(void*, size_t)' [-Wuse-after-free]
+ 1133 |   check_block(data, MiB + MiB / 4, "shrink in place");
+      |   ~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+$SCRATCH/spillspec/fork-integration/s0tree/test/heap/heap_sampler_test.cpp:1126:51: note: call to 'void* realloc(void*, size_t)' here
+ 1126 |   auto *same = static_cast<unsigned char *>(escape(realloc(data, 2 * MiB - 100)));
+      |                                             ~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+$SCRATCH/spillspec/fork-integration/s0tree/test/heap/heap_sampler_test.cpp:1131:45: warning: pointer 'data' used after 'void* realloc(void*, size_t)' [-Wuse-after-free]
+ 1131 |   same = static_cast<unsigned char *>(escape(realloc(data, MiB + MiB / 4)));
+      |                                       ~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+$SCRATCH/spillspec/fork-integration/s0tree/test/heap/heap_sampler_test.cpp:1126:51: note: call to 'void* realloc(void*, size_t)' here
+ 1126 |   auto *same = static_cast<unsigned char *>(escape(realloc(data, 2 * MiB - 100)));
+      |                                             ~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+$SCRATCH/spillspec/fork-integration/s0tree/test/heap/heap_sampler_test.cpp:1128:14: warning: pointer 'data' used after 'void* realloc(void*, size_t)' [-Wuse-after-free]
+ 1128 |   check_block(data, MiB + MiB / 2, "growth in place");
+      |   ~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+$SCRATCH/spillspec/fork-integration/s0tree/test/heap/heap_sampler_test.cpp:1126:51: note: call to 'void* realloc(void*, size_t)' here
+ 1126 |   auto *same = static_cast<unsigned char *>(escape(realloc(data, 2 * MiB - 100)));
+      |                                             ~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In lambda function,
+    inlined from 'void {anonymous}::test_api()' at $SCRATCH/spillspec/fork-integration/s0tree/test/heap/heap_sampler_test.cpp:1128:14:
+$SCRATCH/spillspec/fork-integration/s0tree/test/heap/heap_sampler_test.cpp:1103:22: warning: pointer may be used after 'void* realloc(void*, size_t)' [-Wuse-after-free]
+ 1103 |       is_ok &= data[k] == static_cast<unsigned char>(k % 251);
+      |                      ^
+$SCRATCH/spillspec/fork-integration/s0tree/test/heap/heap_sampler_test.cpp: In function 'void {anonymous}::test_api()':
+$SCRATCH/spillspec/fork-integration/s0tree/test/heap/heap_sampler_test.cpp:1126:51: note: call to 'void* realloc(void*, size_t)' here
+ 1126 |   auto *same = static_cast<unsigned char *>(escape(realloc(data, 2 * MiB - 100)));
+      |                                             ~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In lambda function,
+    inlined from 'void {anonymous}::test_api()' at $SCRATCH/spillspec/fork-integration/s0tree/test/heap/heap_sampler_test.cpp:1133:14:
+$SCRATCH/spillspec/fork-integration/s0tree/test/heap/heap_sampler_test.cpp:1103:22: warning: pointer may be used after 'void* realloc(void*, size_t)' [-Wuse-after-free]
+ 1103 |       is_ok &= data[k] == static_cast<unsigned char>(k % 251);
+      |                      ^
+$SCRATCH/spillspec/fork-integration/s0tree/test/heap/heap_sampler_test.cpp: In function 'void {anonymous}::test_api()':
+$SCRATCH/spillspec/fork-integration/s0tree/test/heap/heap_sampler_test.cpp:1126:51: note: call to 'void* realloc(void*, size_t)' here
+ 1126 |   auto *same = static_cast<unsigned char *>(escape(realloc(data, 2 * MiB - 100)));
+      |                                             ~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+$SCRATCH/spillspec/fork-integration/s0tree/test/heap/heap_sampler_test.cpp: In function 'void {anonymous}::test_edge()':
+$SCRATCH/spillspec/fork-integration/s0tree/test/heap/heap_sampler_test.cpp:887:49: warning: argument 1 value is zero [-Walloc-zero]
+  887 |     empty_blocks.push_back(escape(i % 2 ? malloc(0) : calloc(0, 10)));
+      |                                           ~~~~~~^~~
+In file included from $SCRATCH/spillspec/fork-integration/s0tree/test/heap/heap_sampler_test.cpp:28:
+/usr/include/malloc.h:39:14: note: in a call to allocation function 'void* malloc(size_t)' declared here
+   39 | extern void *malloc (size_t __size) __THROW __attribute_malloc__
+      |              ^~~~~~
+$SCRATCH/spillspec/fork-integration/s0tree/test/heap/heap_sampler_test.cpp:887:61: warning: argument 1 value is zero [-Walloc-zero]
+  887 |     empty_blocks.push_back(escape(i % 2 ? malloc(0) : calloc(0, 10)));
+      |                                                       ~~~~~~^~~~~~~
+/usr/include/malloc.h:43:14: note: in a call to allocation function 'void* calloc(size_t, size_t)' declared here
+   43 | extern void *calloc (size_t __nmemb, size_t __size)
+      |              ^~~~~~
+[50/628] Building CXX object td/CMakeFiles/memprof.dir/memprof/memprof.cpp.o
+[51/628] Building CXX object CMakeFiles/container-test.dir/test/container/container_test.cpp.o
+[52/628] Building CXX object td/CMakeFiles/tdmtproto.dir/td/mtproto/ConnectionManager.cpp.o
+[53/628] Building CXX object td/CMakeFiles/tdmtproto.dir/td/mtproto/AuthData.cpp.o
+[54/628] Building CXX object td/CMakeFiles/tdmtproto.dir/td/mtproto/DhHandshake.cpp.o
+[55/628] Building CXX object td/CMakeFiles/tdmtproto.dir/td/mtproto/Handshake.cpp.o
+[56/628] Building C object td/sqlite/CMakeFiles/tdsqlite.dir/sqlite/sqlite3.c.o
+[57/628] Building CXX object td/CMakeFiles/tdmtproto.dir/td/mtproto/HttpTransport.cpp.o
+[58/628] Building CXX object td/CMakeFiles/tdmtproto.dir/td/mtproto/HandshakeActor.cpp.o
+[59/628] Building CXX object td/CMakeFiles/tdmtproto.dir/td/mtproto/KDF.cpp.o
+[60/628] Building CXX object td/CMakeFiles/tdmtproto.dir/td/mtproto/Ping.cpp.o
+[61/628] Building CXX object td/CMakeFiles/tdmtproto.dir/td/mtproto/IStreamTransport.cpp.o
+[62/628] Building CXX object td/CMakeFiles/tdmtproto.dir/td/mtproto/PingConnection.cpp.o
+[63/628] Building CXX object td/CMakeFiles/tdmtproto.dir/td/mtproto/ProxySecret.cpp.o
+[64/628] Building CXX object td/CMakeFiles/tdmtproto.dir/td/mtproto/RSA.cpp.o
+[65/628] Building CXX object td/CMakeFiles/tdmtproto.dir/td/mtproto/TcpTransport.cpp.o
+[66/628] Building CXX object td/CMakeFiles/tdmtproto.dir/td/mtproto/RawConnection.cpp.o
+[67/628] Building CXX object td/CMakeFiles/tdmtproto.dir/td/mtproto/TlsReaderByteFlow.cpp.o
+[68/628] Building CXX object td/CMakeFiles/tdmtproto.dir/td/mtproto/SessionConnection.cpp.o
+[69/628] Building CXX object td/CMakeFiles/tdmtproto.dir/td/mtproto/Transport.cpp.o
+[70/628] Building CXX object td/CMakeFiles/tdmtproto.dir/td/mtproto/utils.cpp.o
+[71/628] Building CXX object td/CMakeFiles/tdmtproto.dir/td/mtproto/TlsInit.cpp.o
+[72/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/ActiveStoryState.cpp.o
+[73/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/AgeVerificationParameters.cpp.o
+[74/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/AffiliateType.cpp.o
+[75/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/AccountManager.cpp.o
+[76/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/AiComposeToneExample.cpp.o
+[77/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/AiComposeTone.cpp.o
+[78/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/AlarmManager.cpp.o
+[79/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/Application.cpp.o
+[80/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/AuctionBidLevel.cpp.o
+[81/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/AnimationsManager.cpp.o
+[82/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/AttachMenuManager.cpp.o
+[83/628] Building CXX object CMakeFiles/telegram-bot-api.dir/telegram-bot-api/Client.cpp.o
+[84/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/AudiosManager.cpp.o
+[85/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/AutoDownloadSettings.cpp.o
+[86/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/AuthManager.cpp.o
+[87/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/BackgroundInfo.cpp.o
+[88/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/AutosaveManager.cpp.o
+[89/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/BaseTheme.cpp.o
+[90/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/BackgroundType.cpp.o
+[91/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/Birthdate.cpp.o
+[92/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/BotAccessSettings.cpp.o
+[93/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/BoostManager.cpp.o
+[94/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/BotCommand.cpp.o
+[95/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/BackgroundManager.cpp.o
+[96/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/BotCommandScope.cpp.o
+[97/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/BotQueries.cpp.o
+[98/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/BotMenuButton.cpp.o
+[99/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/BotInfoManager.cpp.o
+[100/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/BotVerifierSettings.cpp.o
+[101/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/BotRecommendationManager.cpp.o
+[102/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/BotVerification.cpp.o
+[103/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/BusinessAwayMessage.cpp.o
+[104/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/BusinessBotRights.cpp.o
+[105/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/BusinessAwayMessageSchedule.cpp.o
+[106/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/BusinessBotManageBar.cpp.o
+[107/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/BusinessChatLink.cpp.o
+[108/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/BusinessConnectedBot.cpp.o
+[109/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/BusinessGreetingMessage.cpp.o
+[110/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/BusinessInfo.cpp.o
+[111/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/BusinessIntro.cpp.o
+[112/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/BusinessRecipients.cpp.o
+[113/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/BusinessManager.cpp.o
+[114/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/BusinessWorkHours.cpp.o
+[115/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/BusinessConnectionManager.cpp.o
+[116/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/CallbackQueriesManager.cpp.o
+[117/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/CallDiscardReason.cpp.o
+[118/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/CallActor.cpp.o
+[119/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/ChannelParticipantFilter.cpp.o
+[120/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/ChannelRecommendationManager.cpp.o
+[121/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/ChatReactions.cpp.o
+[122/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/CallManager.cpp.o
+[123/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/ChatTheme.cpp.o
+[124/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/ClientActor.cpp.o
+[125/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/CommonDialogManager.cpp.o
+[126/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/ConnectionState.cpp.o
+[127/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/ConnectionStateManager.cpp.o
+[128/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/CommunityManager.cpp.o
+[129/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/ConfigManager.cpp.o
+[130/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/Contact.cpp.o
+[131/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/CurrencyAmount.cpp.o
+[132/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/DelayDispatcher.cpp.o
+[133/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/CountryInfoManager.cpp.o
+[134/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/ChatManager.cpp.o
+[135/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/Dependencies.cpp.o
+[136/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/DhCache.cpp.o
+[137/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/DeviceTokenManager.cpp.o
+[138/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/DialogAction.cpp.o
+[139/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/DialogActionBar.cpp.o
+[140/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/DialogAdministrator.cpp.o
+[141/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/DialogDb.cpp.o
+[142/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/DialogActionManager.cpp.o
+[143/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/DialogFilterInviteLink.cpp.o
+[144/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/DialogEventLog.cpp.o
+[145/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/DialogId.cpp.o
+[146/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/DialogFilter.cpp.o
+[147/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/DialogInviteLink.cpp.o
+[148/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/DialogListId.cpp.o
+[149/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/DialogInviteLinkManager.cpp.o
+[150/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/DialogLocation.cpp.o
+[151/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/DialogFilterManager.cpp.o
+[152/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/DialogNotificationSettings.cpp.o
+[153/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/DialogParticipant.cpp.o
+[154/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/DialogParticipantFilter.cpp.o
+[155/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/DialogSource.cpp.o
+[156/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/DiffText.cpp.o
+[157/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/Dimensions.cpp.o
+[158/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/DialogPhoto.cpp.o
+[159/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/DisallowedGiftsSettings.cpp.o
+[160/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/Document.cpp.o
+[161/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/DialogManager.cpp.o
+[162/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/DialogParticipantManager.cpp.o
+[163/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/DocumentsManager.cpp.o
+[164/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/DownloadManagerCallback.cpp.o
+[165/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/EmailVerification.cpp.o
+[166/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/DownloadManager.cpp.o
+[167/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/DraftMessage.cpp.o
+[168/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/DraftMessageManager.cpp.o
+[169/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/EmojiGroupType.cpp.o
+[170/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/EmojiGameInfo.cpp.o
+[171/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/FactCheck.cpp.o
+[172/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/EmojiGroup.cpp.o
+[173/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/files/FileBitmask.cpp.o
+[174/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/EmojiStatus.cpp.o
+[175/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/files/FileDownloadManager.cpp.o
+[176/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/files/FileEncryptionKey.cpp.o
+[177/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/files/FileDb.cpp.o
+[178/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/files/FileDownloader.cpp.o
+[179/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/files/FileFromBytes.cpp.o
+[180/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/files/FileGcParameters.cpp.o
+[181/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/FileReferenceManager.cpp.o
+[182/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/files/FileGcWorker.cpp.o
+[183/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/files/FileLoaderUtils.cpp.o
+[184/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/files/FileGenerateManager.cpp.o
+[185/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/files/FileHashUploader.cpp.o
+[186/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/files/FileLoadManager.cpp.o
+[187/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/files/FileType.cpp.o
+[188/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/files/FileStats.cpp.o
+[189/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/files/FileStatsWorker.cpp.o
+[190/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/files/FileUploadId.cpp.o
+[191/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/files/FileUploader.cpp.o
+[192/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/files/PartsManager.cpp.o
+[193/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/files/ResourceState.cpp.o
+[194/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/files/FileUploadManager.cpp.o
+[195/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/files/ResourceManager.cpp.o
+[196/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/ForumTopicEditedData.cpp.o
+[197/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/ForumTopicIcon.cpp.o
+[198/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/FormattedDate.cpp.o
+[199/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/ForumTopic.cpp.o
+[200/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/ForumTopicInfo.cpp.o
+[201/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/files/FileManager.cpp.o
+[202/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/Game.cpp.o
+[203/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/GameManager.cpp.o
+[204/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/GiveawayParameters.cpp.o
+[205/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/ForumTopicManager.cpp.o
+[206/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/GroupCallJoinParameters.cpp.o
+[207/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/Global.cpp.o
+[208/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/GlobalPrivacySettings.cpp.o
+[209/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/GroupCallMessageLimit.cpp.o
+[210/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/GroupCallParticipantOrder.cpp.o
+[211/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/GroupCallParticipant.cpp.o
+[212/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/GroupCallMessage.cpp.o
+[213/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/GroupCallVideoPayload.cpp.o
+[214/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/HashtagHints.cpp.o
+[215/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/InlineKeyboardButton.cpp.o
+[216/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/InputBusinessChatLink.cpp.o
+[217/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/InlineMessageManager.cpp.o
+[218/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/InputCallId.cpp.o
+[219/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/InputDialogId.cpp.o
+[220/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/InputGroupCallId.cpp.o
+[221/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/InlineQueriesManager.cpp.o
+[222/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/InputGroupCall.cpp.o
+[223/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/GroupCallManager.cpp.o
+[224/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/InputInvoice.cpp.o
+[225/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/JoinChatBotResult.cpp.o
+[226/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/InputMessageText.cpp.o
+[227/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/KeyboardButtonStyle.cpp.o
+[228/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/JsonValue.cpp.o
+[229/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/LabeledPricePart.cpp.o
+[230/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/KeyboardButton.cpp.o
+[231/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/logevent/LogEventHelper.cpp.o
+[232/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/Location.cpp.o
+[233/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/LanguagePackManager.cpp.o
+[234/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/Logging.cpp.o
+[235/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/MediaAreaCoordinates.cpp.o
+[236/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/MediaArea.cpp.o
+[237/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/MessageContentType.cpp.o
+[238/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/LinkManager.cpp.o
+[239/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/MessageCopyOptions.cpp.o
+[240/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/MessageCover.cpp.o
+[241/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/MessageDb.cpp.o
+[242/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/MessageEntity.cpp.o
+[243/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/MessageExtendedMedia.cpp.o
+[244/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/MessageForwardInfo.cpp.o
+[245/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/MessageId.cpp.o
+[246/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/MessageOrigin.cpp.o
+[247/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/MessageInputReplyTo.cpp.o
+[248/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/MessageImportManager.cpp.o
+[249/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/MessageQuote.cpp.o
+[250/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/MessageContent.cpp.o
+[251/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/MessageReactor.cpp.o
+[252/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/MessageReplyHeader.cpp.o
+[253/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/MessageSearchFilter.cpp.o
+[254/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/MessageReaction.cpp.o
+[255/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/MessageReplyInfo.cpp.o
+[256/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/MessageSelfDestructType.cpp.o
+[257/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/MessageSearchOffset.cpp.o
+[258/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/MessageSender.cpp.o
+[259/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/MessageSendOptions.cpp.o
+[260/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/MessageSource.cpp.o
+[261/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/MessagesInfo.cpp.o
+[262/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/MessageThreadDb.cpp.o
+[263/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/MessageQueryManager.cpp.o
+[264/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/MessageTtl.cpp.o
+[265/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/misc.cpp.o
+[266/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/MessageTopic.cpp.o
+[267/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/MessageViewer.cpp.o
+[268/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/AuthDataShared.cpp.o
+[269/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/MissingInvitee.cpp.o
+[270/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/DcAuthManager.cpp.o
+[271/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/DcOptionsSet.cpp.o
+[272/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/MtprotoHeader.cpp.o
+[273/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/NetActor.cpp.o
+[274/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/ConnectionCreator.cpp.o
+[275/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/NetQuery.cpp.o
+[276/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/NetQueryDelayer.cpp.o
+[277/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/NetQueryStats.cpp.o
+[278/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/NetQueryCreator.cpp.o
+[279/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/NetQueryDispatcher.cpp.o
+[280/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/NetQueryVerifier.cpp.o
+[281/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/NetStatsManager.cpp.o
+[282/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/PublicRsaKeySharedCdn.cpp.o
+[283/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/PublicRsaKeySharedMain.cpp.o
+[284/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/Proxy.cpp.o
+[285/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/PublicRsaKeyWatchdog.cpp.o
+[286/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/ProxyChecker.cpp.o
+[287/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/SessionMultiProxy.cpp.o
+[288/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/NewPasswordState.cpp.o
+[289/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/SessionProxy.cpp.o
+[290/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/NotificationGroupType.cpp.o
+[291/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/Session.cpp.o
+[292/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/NotificationGroupInfo.cpp.o
+[293/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/NotificationSettingsScope.cpp.o
+[294/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/NotificationSound.cpp.o
+[295/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/NotificationType.cpp.o
+[296/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/NotificationSettingsManager.cpp.o
+[297/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/NotificationManager.cpp.o
+[298/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/OnlineManager.cpp.o
+[299/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/OrderedMessage.cpp.o
+[300/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/OrderInfo.cpp.o
+[301/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/Outline.cpp.o
+[302/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/OptionManager.cpp.o
+[303/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/Passkey.cpp.o
+[304/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/PaidReactionType.cpp.o
+[305/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/PeerColor.cpp.o
+[306/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/PeerColorCollectible.cpp.o
+[307/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/PeopleNearbyManager.cpp.o
+[308/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/PasswordManager.cpp.o
+[309/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/Payments.cpp.o
+[310/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/PhoneNumberManager.cpp.o
+[311/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/Photo.cpp.o
+[312/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/PhotoSizeSource.cpp.o
+[313/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/PhotoSize.cpp.o
+[314/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/PollOption.cpp.o
+[315/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/PremiumGiftOption.cpp.o
+[316/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/MessagesManager.cpp.o
+[317/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/Premium.cpp.o
+[318/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/ProfileTab.cpp.o
+[319/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/PollManager.cpp.o
+[320/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/PrivacyManager.cpp.o
+[321/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/QueryCombiner.cpp.o
+[322/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/ReactionListType.cpp.o
+[323/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/QueryMerger.cpp.o
+[324/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/PromoDataManager.cpp.o
+[325/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/ReactionNotificationSettings.cpp.o
+[326/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/ReactionNotificationsFrom.cpp.o
+[327/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/ReactionType.cpp.o
+[328/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/ReferralProgramInfo.cpp.o
+[329/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/RecentDialogList.cpp.o
+[330/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/ReferralProgramParameters.cpp.o
+[331/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/ReactionManager.cpp.o
+[332/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/ReferralProgramSortOrder.cpp.o
+[333/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/ReferralProgramManager.cpp.o
+[334/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/QuickReplyManager.cpp.o
+[335/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/ReportReason.cpp.o
+[336/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/ReplyMarkup.cpp.o
+[337/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/RepliedMessageInfo.cpp.o
+[338/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/RequestedDialogType.cpp.o
+[339/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/RichButtonStyle.cpp.o
+[340/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/RestrictionReason.cpp.o
+[341/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/RichMessage.cpp.o
+[342/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/RichMessageMedia.cpp.o
+[343/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/SavedMessagesTopicId.cpp.o
+[344/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/ScopeNotificationSettings.cpp.o
+[345/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/SavedMessagesManager.cpp.o
+[346/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/SearchPostsFlood.cpp.o
+[347/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/SecretChatDb.cpp.o
+[348/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/SecretInputMedia.cpp.o
+[349/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/SecretChatActor.cpp.o
+[350/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/SecureStorage.cpp.o
+[351/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/SecretChatsManager.cpp.o
+[352/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/SendCodeHelper.cpp.o
+[353/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/SentEmailCode.cpp.o
+[354/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/SecureManager.cpp.o
+[355/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/SecureValue.cpp.o
+[356/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/SpecialStickerSetType.cpp.o
+[357/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/SequenceDispatcher.cpp.o
+[358/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/SharedDialog.cpp.o
+[359/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/StarAmount.cpp.o
+[360/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/StarGiftAttribute.cpp.o
+[361/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/StarGift.cpp.o
+[362/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/SponsoredMessageManager.cpp.o
+[363/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/StarGiftAuctionRound.cpp.o
+[364/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/StarGiftAttributeRarity.cpp.o
+[365/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/StarGiftAttributeId.cpp.o
+[366/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/StarGiftBackground.cpp.o
+[367/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/StarGiftAuctionUserState.cpp.o
+[368/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/StarGiftAuctionState.cpp.o
+[369/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/StarGiftId.cpp.o
+[370/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/StarGiftCollection.cpp.o
+[371/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/StarGiftSettings.cpp.o
+[372/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/Requests.cpp.o
+[373/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/StarGiftResalePrice.cpp.o
+[374/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/StarRating.cpp.o
+[375/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/StarSubscriptionPricing.cpp.o
+[376/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/StarSubscription.cpp.o
+[377/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/StateManager.cpp.o
+[378/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/StickerFormat.cpp.o
+[379/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/StickerListType.cpp.o
+[380/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/StarManager.cpp.o
+[381/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/StickerMaskPosition.cpp.o
+[382/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/StarGiftManager.cpp.o
+[383/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/StatisticsManager.cpp.o
+[384/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/StickerType.cpp.o
+[385/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/StickerPhotoSize.cpp.o
+[386/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/StickerSetId.cpp.o
+[387/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/StoryAlbum.cpp.o
+[388/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/StoryContentType.cpp.o
+[389/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/StorageManager.cpp.o
+[390/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/StoryForwardInfo.cpp.o
+[391/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/StoryContent.cpp.o
+[392/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/StoryDb.cpp.o
+[393/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/StoryStealthMode.cpp.o
+[394/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/StoryInteractionInfo.cpp.o
+[395/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/StoryViewer.cpp.o
+[396/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/SuggestedAction.cpp.o
+[397/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/SuggestedPost.cpp.o
+[398/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/SuggestedActionManager.cpp.o
+[399/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/SuggestedPostPrice.cpp.o
+[400/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/Support.cpp.o
+[401/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/SynchronousRequests.cpp.o
+[402/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/TargetDialogTypes.cpp.o
+[403/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/StoryManager.cpp.o
+[404/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/StickersManager.cpp.o
+[405/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/TempPasswordState.cpp.o
+[406/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/TermsOfService.cpp.o
+[407/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/TdDb.cpp.o
+[408/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/ThemeSettings.cpp.o
+[409/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/TermsOfServiceManager.cpp.o
+[410/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/ToDoCompletion.cpp.o
+[411/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/ThemeManager.cpp.o
+[412/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/ToDoItem.cpp.o
+[413/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/TonAmount.cpp.o
+[414/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/Td.cpp.o
+[415/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/TimeZoneManager.cpp.o
+[416/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/ToDoList.cpp.o
+[417/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/TopDialogCategory.cpp.o
+[418/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/TranscriptionInfo.cpp.o
+[419/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/TranscriptionManager.cpp.o
+[420/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/TopDialogManager.cpp.o
+[421/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/UserId.cpp.o
+[422/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/Usernames.cpp.o
+[423/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/TranslationManager.cpp.o
+[424/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/UserPrivacySetting.cpp.o
+[425/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/UserStarGift.cpp.o
+[426/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/UserPrivacySettingRule.cpp.o
+[427/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/VerificationStatus.cpp.o
+[428/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/Venue.cpp.o
+[429/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/UpdatesManager.cpp.o
+[430/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/VideoNotesManager.cpp.o
+[431/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/VoiceNotesManager.cpp.o
+[432/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/VideosManager.cpp.o
+[433/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/WebApp.cpp.o
+[434/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/WebAppOpenParameters.cpp.o
+[435/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/WebBrowserSettings.cpp.o
+[436/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/WebBrowserManager.cpp.o
+[437/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/WebDomainException.cpp.o
+[438/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/WebAppManager.cpp.o
+[439/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/WelcomeMessageManager.cpp.o
+[440/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/GitCommitHash.cpp.o
+[441/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/port/Clocks.cpp.o
+[442/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/port/FileFd.cpp.o
+[443/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/UserManager.cpp.o
+[444/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/port/IPAddress.cpp.o
+[445/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/port/MemoryMapping.cpp.o
+[446/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/port/platform.cpp.o
+[447/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/port/PollFlags.cpp.o
+[448/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/port/rlimit.cpp.o
+[449/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/port/path.cpp.o
+[450/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/port/ServerSocketFd.cpp.o
+[451/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/port/sleep.cpp.o
+[452/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/port/signals.cpp.o
+[453/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/port/stacktrace.cpp.o
+[454/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/port/SocketFd.cpp.o
+[455/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/port/Stat.cpp.o
+[456/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/port/thread_local.cpp.o
+[457/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/port/StdStreams.cpp.o
+[458/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/port/uname.cpp.o
+[459/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/port/user.cpp.o
+[460/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/port/wstring_convert.cpp.o
+[461/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/port/UdpSocketFd.cpp.o
+[462/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/port/detail/EventFdBsd.cpp.o
+[463/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/port/detail/Epoll.cpp.o
+[464/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/port/detail/EventFdWindows.cpp.o
+[465/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/port/detail/Iocp.cpp.o
+[466/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/port/detail/KQueue.cpp.o
+[467/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/port/detail/EventFdLinux.cpp.o
+[468/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/port/detail/Poll.cpp.o
+[469/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/port/detail/Select.cpp.o
+[470/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/port/detail/NativeFd.cpp.o
+[471/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/port/detail/ThreadIdGuard.cpp.o
+[472/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/port/detail/WineventPoll.cpp.o
+[473/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/WebPageBlock.cpp.o
+[474/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/generate/auto/mime_type_to_extension.cpp.o
+[475/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/generate/auto/extension_to_mime_type.cpp.o
+[476/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/port/detail/ThreadPthread.cpp.o
+[477/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/BigNum.cpp.o
+[478/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/base64.cpp.o
+[479/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/AsyncFileLog.cpp.o
+[480/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/check.cpp.o
+[481/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/buffer.cpp.o
+[482/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/BufferedUdp.cpp.o
+[483/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/Ed25519.cpp.o
+[484/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/emoji.cpp.o
+[485/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/ExitGuard.cpp.o
+[486/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/crypto.cpp.o
+[487/628] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/WebPagesManager.cpp.o
+[488/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/FlatHashTable.cpp.o
+[489/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/FloodControlGlobal.cpp.o
+[490/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/find_boundary.cpp.o
+[491/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/FileLog.cpp.o
+[492/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/filesystem.cpp.o
+[493/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/GzipByteFlow.cpp.o
+[494/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/Gzip.cpp.o
+[495/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/HttpDate.cpp.o
+[496/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/logging.cpp.o
+[497/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/HttpUrl.cpp.o
+[498/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/MpmcQueue.cpp.o
+[499/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/Hints.cpp.o
+[500/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/misc.cpp.o
+[501/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/PathView.cpp.o
+[502/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/JsonBuilder.cpp.o
+[503/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/Slice.cpp.o
+[504/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/SharedSlice.cpp.o
+[505/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/Random.cpp.o
+[506/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/StackAllocator.cpp.o
+[507/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/OptionParser.cpp.o
+[508/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/Status.cpp.o
+[509/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/Time.cpp.o
+[510/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/StringBuilder.cpp.o
+[511/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/tl_parsers.cpp.o
+[512/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/Timer.cpp.o
+[513/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/TsCerr.cpp.o
+[514/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/tests.cpp.o
+[515/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/TsFileLog.cpp.o
+[516/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/TsLog.cpp.o
+[517/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/translit.cpp.o
+[518/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/unicode.cpp.o
+[519/628] Building CXX object td/tde2e/CMakeFiles/tde2e.dir/td/e2e/bip39.cpp.o
+[520/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/utf8.cpp.o
+[521/628] Building CXX object td/tdutils/CMakeFiles/tdutils.dir/td/utils/MimeType.cpp.o
+[522/628] Linking CXX static library td/tdutils/libtdutils.a
+[523/628] Linking CXX executable container-test
+[524/628] Linking CXX static library td/libmemprof.a
+[525/628] Building CXX object td/tde2e/CMakeFiles/tde2e.dir/td/e2e/BitString.cpp.o
+[526/628] Building CXX object td/tde2e/CMakeFiles/tde2e.dir/td/e2e/CheckSharedSecret.cpp.o
+[527/628] Building CXX object td/tde2e/CMakeFiles/tde2e.dir/td/e2e/DecryptedKey.cpp.o
+[528/628] Building CXX object td/tde2e/CMakeFiles/tde2e.dir/td/e2e/EncryptedKey.cpp.o
+[529/628] Building CXX object td/tde2e/CMakeFiles/tde2e.dir/td/e2e/Blockchain.cpp.o
+[530/628] Building CXX object td/tde2e/CMakeFiles/tde2e.dir/td/e2e/Keys.cpp.o
+[531/628] Building CXX object td/tde2e/CMakeFiles/tde2e.dir/td/e2e/MessageEncryption.cpp.o
+[532/628] Building CXX object td/tde2e/CMakeFiles/tde2e.dir/td/e2e/EncryptedStorage.cpp.o
+[533/628] Building CXX object td/tde2e/CMakeFiles/tde2e.dir/td/e2e/Call.cpp.o
+[534/628] Building CXX object td/tde2e/CMakeFiles/tde2e.dir/td/e2e/Mnemonic.cpp.o
+[535/628] Building CXX object td/tde2e/CMakeFiles/tde2e.dir/td/e2e/QRHandshake.cpp.o
+[536/628] Building CXX object td/tde2e/CMakeFiles/tde2e.dir/td/e2e/e2e_api.cpp.o
+[537/628] Building CXX object td/tdactor/CMakeFiles/tdactor.dir/td/actor/ConcurrentScheduler.cpp.o
+[538/628] Building CXX object td/tde2e/CMakeFiles/tde2e.dir/td/e2e/Trie.cpp.o
+[539/628] Building CXX object td/tdactor/CMakeFiles/tdactor.dir/td/actor/MultiTimeout.cpp.o
+[540/628] Building CXX object td/tdactor/CMakeFiles/tdactor.dir/td/actor/impl/Scheduler.cpp.o
+[541/628] Building CXX object td/tdactor/CMakeFiles/tdactor.dir/td/actor/MultiPromise.cpp.o
+[542/628] Linking CXX static library td/tdactor/libtdactor.a
+[543/628] Linking CXX executable heap-sampler-test
+[544/628] Building CXX object td/tdnet/CMakeFiles/tdnet.dir/td/net/HttpChunkedByteFlow.cpp.o
+[545/628] Building CXX object td/tdnet/CMakeFiles/tdnet.dir/td/net/HttpContentLengthByteFlow.cpp.o
+[546/628] Building CXX object td/tdnet/CMakeFiles/tdnet.dir/td/net/HttpHeaderCreator.cpp.o
+[547/628] Building CXX object td/tdnet/CMakeFiles/tdnet.dir/td/net/HttpFile.cpp.o
+[548/628] Building CXX object td/tdnet/CMakeFiles/tdnet.dir/td/net/GetHostByNameActor.cpp.o
+[549/628] Building CXX object td/tdnet/CMakeFiles/tdnet.dir/td/net/HttpConnectionBase.cpp.o
+[550/628] Building CXX object td/tdnet/CMakeFiles/tdnet.dir/td/net/HttpInboundConnection.cpp.o
+[551/628] Building CXX object td/tdnet/CMakeFiles/tdnet.dir/td/net/HttpOutboundConnection.cpp.o
+[552/628] Building CXX object td/tdnet/CMakeFiles/tdnet.dir/td/net/HttpQuery.cpp.o
+[553/628] Building CXX object td/tdnet/CMakeFiles/tdnet.dir/td/net/HttpProxy.cpp.o
+[554/628] Building CXX object td/tdnet/CMakeFiles/tdnet.dir/td/net/Socks5.cpp.o
+[555/628] Building CXX object td/tdnet/CMakeFiles/tdnet.dir/td/net/SslCtx.cpp.o
+[556/628] Building CXX object td/tdnet/CMakeFiles/tdnet.dir/td/net/SslStream.cpp.o
+[557/628] Building CXX object td/tdnet/CMakeFiles/tdnet.dir/td/net/TcpListener.cpp.o
+[558/628] Linking C static library td/sqlite/libtdsqlite.a
+[559/628] Building CXX object td/tdnet/CMakeFiles/tdnet.dir/td/net/HttpReader.cpp.o
+[560/628] Building CXX object td/tddb/CMakeFiles/tddb.dir/td/db/binlog/BinlogEvent.cpp.o
+[561/628] Building CXX object td/tdnet/CMakeFiles/tdnet.dir/td/net/TransparentProxy.cpp.o
+[562/628] Building CXX object td/tdnet/CMakeFiles/tdnet.dir/td/net/Wget.cpp.o
+[563/628] Linking CXX static library td/tdnet/libtdnet.a
+[564/628] Building CXX object td/tddb/CMakeFiles/tddb.dir/td/db/binlog/detail/BinlogEventsBuffer.cpp.o
+[565/628] Building CXX object td/tddb/CMakeFiles/tddb.dir/td/db/binlog/ConcurrentBinlog.cpp.o
+[566/628] Building CXX object td/tddb/CMakeFiles/tddb.dir/td/db/detail/RawSqliteDb.cpp.o
+[567/628] Building CXX object td/tddb/CMakeFiles/tddb.dir/td/db/binlog/detail/BinlogEventsProcessor.cpp.o
+[568/628] Building CXX object td/tddb/CMakeFiles/tddb.dir/td/db/binlog/Binlog.cpp.o
+[569/628] Building CXX object td/tddb/CMakeFiles/tddb.dir/td/db/SqliteConnectionSafe.cpp.o
+[570/628] Building CXX object td/tddb/CMakeFiles/tddb.dir/td/db/SqliteDb.cpp.o
+[571/628] Building CXX object td/tddb/CMakeFiles/tddb.dir/td/db/SqliteKeyValue.cpp.o
+[572/628] 
+[573/628] Building CXX object td/tddb/CMakeFiles/tddb.dir/td/db/SqliteStatement.cpp.o
+[574/628] 
+[575/628] Building CXX object td/tddb/CMakeFiles/tddb.dir/td/db/SqliteKeyValueAsync.cpp.o
+[576/628] 
+[577/628] Building CXX object td/tddb/CMakeFiles/tddb.dir/td/db/TQueue.cpp.o
+[578/628] Linking CXX static library td/tddb/libtddb.a
+[579/628] Linking CXX executable restart-test-fake-updates
+[580/628] 
+[581/628] Building CXX object td/tde2e/CMakeFiles/tde2e.dir/__/td/generate/auto/td/telegram/e2e_api.cpp.o
+[582/628] Linking CXX static library td/tde2e/libtde2e.a
+[583/628] Building CXX object td/CMakeFiles/tdmtproto.dir/td/generate/auto/td/mtproto/mtproto_api.cpp.o
+[584/628] 
+[585/628] Linking CXX static library td/libtdmtproto.a
+[586/628] Linking CXX executable restart-test-fake-auth
+[587/628] 
+[588/628] Building CXX object td/CMakeFiles/tdcore.dir/td/generate/auto/td/telegram/secret_api.cpp.o
+[589/628] 
+[590/628] Building CXX object td/CMakeFiles/tdapi.dir/td/generate/auto/td/telegram/td_api_2.cpp.o
+[591/628] 
+[592/628] Building CXX object td/CMakeFiles/tdapi.dir/td/generate/auto/td/telegram/td_api_0.cpp.o
+[593/628] 
+[594/628] Building CXX object td/CMakeFiles/tdapi.dir/td/generate/auto/td/telegram/td_api_1.cpp.o
+[595/628] 
+[596/628] Building CXX object td/CMakeFiles/tdapi.dir/td/generate/auto/td/telegram/td_api_4.cpp.o
+[597/628] 
+[598/628] Building CXX object td/CMakeFiles/tdapi.dir/td/generate/auto/td/telegram/td_api_5.cpp.o
+[599/628] 
+[600/628] Building CXX object td/CMakeFiles/tdapi.dir/td/generate/auto/td/telegram/td_api_3.cpp.o
+[601/628] 
+[602/628] Building CXX object td/CMakeFiles/tdapi.dir/td/generate/auto/td/telegram/td_api_6.cpp.o
+[603/628] 
+[604/628] Building CXX object td/CMakeFiles/tdapi.dir/td/generate/auto/td/telegram/td_api_7.cpp.o
+[605/628] 
+[606/628] Building CXX object td/CMakeFiles/tdapi.dir/td/generate/auto/td/telegram/td_api_8.cpp.o
+[607/628] 
+[608/628] Building CXX object td/CMakeFiles/tdapi.dir/td/generate/auto/td/telegram/td_api_9.cpp.o
+[609/628] Linking CXX static library td/libtdapi.a
+[610/628] 
+[611/628] Building CXX object td/CMakeFiles/tdcore.dir/td/generate/auto/td/telegram/telegram_api_1.cpp.o
+[612/628] 
+[613/628] Building CXX object td/CMakeFiles/tdcore.dir/td/generate/auto/td/telegram/telegram_api_0.cpp.o
+[614/628] 
+[615/628] Building CXX object td/CMakeFiles/tdcore.dir/td/generate/auto/td/telegram/telegram_api_2.cpp.o
+[616/628] 
+[617/628] Building CXX object td/CMakeFiles/tdcore.dir/td/generate/auto/td/telegram/telegram_api_3.cpp.o
+[618/628] 
+[619/628] Building CXX object td/CMakeFiles/tdcore.dir/td/generate/auto/td/telegram/telegram_api_5.cpp.o
+[620/628] 
+[621/628] Building CXX object td/CMakeFiles/tdcore.dir/td/generate/auto/td/telegram/telegram_api_7.cpp.o
+[622/628] 
+[623/628] Building CXX object td/CMakeFiles/tdcore.dir/td/generate/auto/td/telegram/telegram_api_4.cpp.o
+[624/628] Building CXX object td/CMakeFiles/tdcore.dir/td/generate/auto/td/telegram/telegram_api_6.cpp.o
+[625/628] Building CXX object td/CMakeFiles/tdcore.dir/td/generate/auto/td/telegram/telegram_api_8.cpp.o
+[626/628] Building CXX object td/CMakeFiles/tdcore.dir/td/generate/auto/td/telegram/telegram_api_9.cpp.o
+[627/628] Linking CXX static library td/libtdcore.a
+[628/628] Linking CXX executable telegram-bot-api
+
+real	10m21.544s
+user	37m51.193s
+sys	2m4.603s
+exit 0

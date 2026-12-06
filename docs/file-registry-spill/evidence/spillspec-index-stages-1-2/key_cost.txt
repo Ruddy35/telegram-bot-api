@@ -1,0 +1,6 @@
+siphash128(empty) e6a825ba047f81a3 930255c71472f66d (expect e6a825ba047f81a3 930255c71472f66d)
+  document                             17.4 ns (sink 0)
+  photo size                           24.2 ns (sink 0)
+  web (url 52 B)                       73.7 ns (sink 0)
+  local (path 101 B)                   92.2 ns (sink 0)
+  generate (#url#, url 44 B)           63.4 ns (sink 0)

@@ -1,0 +1,26 @@
+$ ./node_bench 200000 25 24
+N=200000 file_reference_len=25 remote_name_len=24(+4)
+photo thumbnail      FileNode heap  560.1 B | remote map entry  208.0 B | local map entry    0.0 B | record 100.0 B | store 0.152 us | parse+rebuild+verify 1.861 us | mismatches 0
+video, long name     FileNode heap  608.0 B | remote map entry  208.0 B | local map entry    0.0 B | record 120.0 B | store 0.158 us | parse+rebuild+verify 1.012 us | mismatches 0
+sticker              FileNode heap  560.0 B | remote map entry  208.0 B | local map entry    0.0 B | record  88.0 B | store 0.110 us | parse+rebuild+verify 0.966 us | mismatches 0
+downloaded document  FileNode heap  736.0 B | remote map entry  208.0 B | local map entry  224.0 B | record 244.0 B | store 0.158 us | parse+rebuild+verify 1.027 us | mismatches 0
+FileIdInfo via WaitFreeVector<unique_ptr<FileIdInfo>>: 40.0 B per FileId
+file_nodes_ slot (WaitFreeVector<unique_ptr<FileNode>>): 8.0 B per node id
+
+$ ./node_bench 200000 16 8
+N=200000 file_reference_len=16 remote_name_len=8(+4)
+photo thumbnail      FileNode heap  544.1 B | remote map entry  192.0 B | local map entry    0.0 B | record  92.0 B | store 0.145 us | parse+rebuild+verify 1.254 us | mismatches 0
+video, long name     FileNode heap  544.0 B | remote map entry  192.0 B | local map entry    0.0 B | record  96.0 B | store 0.125 us | parse+rebuild+verify 0.934 us | mismatches 0
+sticker              FileNode heap  544.0 B | remote map entry  192.0 B | local map entry    0.0 B | record  80.0 B | store 0.096 us | parse+rebuild+verify 0.913 us | mismatches 0
+downloaded document  FileNode heap  656.0 B | remote map entry  192.0 B | local map entry  208.0 B | record 204.0 B | store 0.137 us | parse+rebuild+verify 0.989 us | mismatches 0
+FileIdInfo via WaitFreeVector<unique_ptr<FileIdInfo>>: 40.0 B per FileId
+file_nodes_ slot (WaitFreeVector<unique_ptr<FileNode>>): 8.0 B per node id
+
+$ ./index_bench
+FlatHashMap<24-byte key, int32> n= 100000 sizeof(key)=24: 84.0 B per entry
+FlatHashMap<24-byte key, int32> n= 700000 sizeof(key)=24: 95.9 B per entry
+FlatHashMap<24-byte key, int32> n=1000000 sizeof(key)=24: 67.1 B per entry
+
+$ ./pread_lat <scratch>/lat.dat 1024
+O_DIRECT 4K random           n=3000 mean=35.0us p50=33.4us p99=66.7us max=211.3us
+buffered 4K random (cached)  n=100000 mean=0.7us p50=0.7us p99=1.1us max=134.6us

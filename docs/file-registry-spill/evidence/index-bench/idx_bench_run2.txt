@@ -1,0 +1,32 @@
+keys: 806063 document locations, file_reference 29 B
+== std::map<FullRemote,FileId> (as today)
+  memory 159.9 MiB = 208.0 B/key
+  insert                             mean  1297.0 ns  p50  1183.0  p99  3146.0  p99.9  35000.0  max   541652.0 ns (n=806063)
+  lookup hit (random order)          mean  1773.7 ns  p50  1671.0  p99  2419.0  p99.9  44492.0  max    75658.0 ns (n=300000)
+  lookup miss                        mean  1408.7 ns  p50  1324.0  p99  2006.0  p99.9  41774.0  max    83729.0 ns (n=200000)
+  found 300000/300000, false hits 0/200000
+== std::map, file_reference_ stripped
+  memory 123.0 MiB = 160.0 B/key
+  insert                             mean  1134.2 ns  p50  1045.0  p99  2113.0  p99.9  35017.0  max  2243906.0 ns (n=806063)
+  lookup hit (random order)          mean  1616.7 ns  p50  1521.0  p99  2214.0  p99.9  46714.0  max   118408.0 ns (n=300000)
+  lookup miss                        mean  1300.7 ns  p50  1229.0  p99  1893.0  p99.9  38861.0  max    97790.0 ns (n=200000)
+  found 300000/300000, false hits 0/200000
+== WaitFreeHashMap<Fp96,FileId>
+  memory 40.0 MiB = 52.1 B/key
+  insert                             mean   158.1 ns  p50    98.0  p99   389.0  p99.9   8715.0  max  2863581.0 ns (n=806063)
+  lookup hit (random order)          mean   312.4 ns  p50   294.0  p99   598.0  p99.9    762.0  max    37540.0 ns (n=300000)
+  lookup miss                        mean   165.6 ns  p50   164.0  p99   424.0  p99.9    578.0  max    32094.0 ns (n=200000)
+  found 300000/300000, false hits 0/200000
+== WaitFreeHashMap<Fp96,int32>
+  memory 32.0 MiB = 41.7 B/key
+  insert                             mean   120.5 ns  p50    81.0  p99   342.0  p99.9   5744.0  max   184516.0 ns (n=806063)
+  lookup hit (random order)          mean   308.4 ns  p50   290.0  p99   594.0  p99.9    757.0  max    35098.0 ns (n=300000)
+  lookup miss                        mean   148.4 ns  p50   157.0  p99   402.0  p99.9    515.0  max    35377.0 ns (n=200000)
+  found 300000/300000, false hits 0/200000
+== custom FpIndex (16 B slots)
+  memory 17.3 MiB = 22.4 B/key (slot arrays only: see next line)
+  FpIndex slot bytes 17.2 MiB = 22.4 B/key
+  insert                             mean   128.5 ns  p50    77.0  p99   307.0  p99.9  15355.0  max    74310.0 ns (n=806063)
+  lookup hit (random order)          mean   276.2 ns  p50   243.0  p99   504.0  p99.9    661.0  max    57389.0 ns (n=300000)
+  lookup miss                        mean    95.7 ns  p50    86.0  p99   215.0  p99.9    368.0  max    39775.0 ns (n=200000)
+  found 300000/300000, false hits 0/200000

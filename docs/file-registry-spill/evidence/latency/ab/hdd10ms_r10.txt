@@ -1,0 +1,68 @@
+round 1 base             requests  16201, failures 0, cpu 84.6 us/request, client p50 0.77 p99 1.78 max 9.1 ms, tdlib p50 1.82 p99 3.19 max 14.3 ms
+round 1 hdd10ms_r10      requests  16201, failures 0, cpu 81.5 us/request, client p50 0.77 p99 1.60 max 6.2 ms, tdlib p50 1.87 p99 12.51 max 32.6 ms
+round 2 hdd10ms_r10      requests  16201, failures 0, cpu 83.9 us/request, client p50 0.77 p99 3.83 max 16.1 ms, tdlib p50 1.90 p99 12.24 max 29.8 ms
+round 2 base             requests  16201, failures 0, cpu 84.6 us/request, client p50 0.77 p99 2.94 max 9.2 ms, tdlib p50 1.84 p99 5.30 max 9.4 ms
+round 3 base             requests  16201, failures 0, cpu 85.2 us/request, client p50 0.75 p99 1.50 max 6.0 ms, tdlib p50 1.80 p99 2.88 max 6.4 ms
+round 3 hdd10ms_r10      requests  16201, failures 0, cpu 85.2 us/request, client p50 0.78 p99 1.82 max 3.6 ms, tdlib p50 1.87 p99 13.47 max 28.5 ms
+round 4 hdd10ms_r10      requests  16201, failures 0, cpu 80.2 us/request, client p50 0.76 p99 1.46 max 3.9 ms, tdlib p50 1.87 p99 13.60 max 22.3 ms
+round 4 base             requests  16201, failures 0, cpu 83.3 us/request, client p50 0.76 p99 1.46 max 3.9 ms, tdlib p50 1.75 p99 2.77 max 6.2 ms
+round 5 base             requests  16201, failures 0, cpu 80.9 us/request, client p50 0.74 p99 1.41 max 4.3 ms, tdlib p50 1.74 p99 2.75 max 7.6 ms
+round 5 hdd10ms_r10      requests  16201, failures 0, cpu 81.5 us/request, client p50 0.75 p99 1.49 max 5.2 ms, tdlib p50 1.86 p99 11.97 max 30.5 ms
+round 6 hdd10ms_r10      requests  16201, failures 0, cpu 80.2 us/request, client p50 0.75 p99 1.45 max 3.5 ms, tdlib p50 1.81 p99 12.02 max 38.8 ms
+round 6 base             requests  16201, failures 0, cpu 80.2 us/request, client p50 0.74 p99 1.45 max 4.2 ms, tdlib p50 1.76 p99 2.62 max 3.7 ms
+
+== failures
+  [PASS] base             0 failed of 97206 requests
+  [PASS] hdd10ms_r10      0 failed of 97206 requests
+
+== client probes: getMe every 2 ms, latency from the scheduled time
+  p50
+    base             median     0.758 ms
+    hdd10ms_r10      median     0.765 ms, difference +0.006 ms, 95% CI [-0.001, +0.030], allowed +0.200: PASS
+  p99
+    base             median     1.483 ms
+    hdd10ms_r10      median     1.543 ms, difference +0.074 ms, 95% CI [-0.186, +0.889], allowed +0.500: INCONCLUSIVE
+  p99.9
+    base             median     3.752 ms
+    hdd10ms_r10      median     3.119 ms, difference +0.007 ms, 95% CI [-2.057, +4.978], allowed +1.000: INCONCLUSIVE
+  max
+    base             median     5.141 ms
+    hdd10ms_r10      median     4.561 ms
+  share of probes delayed by more than 10 ms
+    base             median     0.000 %
+    hdd10ms_r10      median     0.000 %, difference +0.000 %, 95% CI [+0.000, +0.233], allowed +0.100: INCONCLUSIVE
+  the same, when no probe of another server was delayed
+    base             median     0.000 %
+    hdd10ms_r10      median     0.000 %, difference +0.000 %, 95% CI [+0.000, +0.233], allowed +0.100: INCONCLUSIVE
+
+== tdlib probes: getChatMember every 5 ms, latency from the scheduled time
+  p50
+    base             median     1.782 ms
+    hdd10ms_r10      median     1.871 ms, difference +0.086 ms, 95% CI [+0.050, +0.126], allowed +0.200: PASS
+  p99
+    base             median     2.822 ms
+    hdd10ms_r10      median    12.379 ms, difference +9.364 ms, 95% CI [+6.947, +10.831], allowed +0.500: FAIL
+  p99.9
+    base             median     5.207 ms
+    hdd10ms_r10      median    25.153 ms, difference +18.695 ms, 95% CI [+16.932, +30.226], allowed +1.302: FAIL
+  max
+    base             median     6.954 ms
+    hdd10ms_r10      median    30.117 ms
+  share of probes delayed by more than 10 ms
+    base             median     0.000 %
+    hdd10ms_r10      median     3.414 %, difference +3.497 %, 95% CI [+3.164, +4.246], allowed +0.100: FAIL
+  the same, when no probe of another server was delayed
+    base             median     0.000 %
+    hdd10ms_r10      median     3.414 %, difference +3.497 %, 95% CI [+3.247, +4.246], allowed +0.100: FAIL
+
+== server
+  CPU time per request
+    base             median    83.945 us
+    hdd10ms_r10      median    81.476 us, difference -1.234 us, 95% CI [-3.086, +0.617], allowed +4.197: PASS
+  peak RSS
+    base             median    43.385 MB
+    hdd10ms_r10      median    43.362 MB
+  base             sampled allocation operations 32897, longer than 0.1/1 ms: 2/0; max lock wait 105 us; scheduler timer delays longer than 10/100 ms: 6/0
+  hdd10ms_r10      sampled allocation operations 33897, longer than 0.1/1 ms: 4/0; max lock wait 15 us; scheduler timer delays longer than 10/100 ms: 21/0
+
+SOME CHECKS DID NOT PASS

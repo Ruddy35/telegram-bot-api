@@ -1,0 +1,3 @@
+C1 encode: 137 ns/record (56.3 B/rec); C2 4K encode+block assembly: 264 ns/record (6055 blocks)
+C1 encode: 274 ns/record (56.3 B/rec); C2 4K encode+block assembly: 244 ns/record (6055 blocks)
+C1 encode: 139 ns/record (56.3 B/rec); C2 4K encode+block assembly: 241 ns/record (6055 blocks)

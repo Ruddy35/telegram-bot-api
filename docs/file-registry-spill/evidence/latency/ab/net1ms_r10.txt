@@ -1,0 +1,68 @@
+round 1 base             requests  16201, failures 0, cpu 79.6 us/request, client p50 0.77 p99 1.43 max 4.9 ms, tdlib p50 1.73 p99 2.72 max 5.9 ms
+round 1 net1ms_r10       requests  16201, failures 0, cpu 77.2 us/request, client p50 0.73 p99 1.51 max 3.8 ms, tdlib p50 1.72 p99 3.17 max 5.6 ms
+round 2 net1ms_r10       requests  16201, failures 0, cpu 79.6 us/request, client p50 0.75 p99 1.39 max 2.9 ms, tdlib p50 1.79 p99 2.90 max 5.3 ms
+round 2 base             requests  16201, failures 0, cpu 80.9 us/request, client p50 0.75 p99 1.48 max 3.1 ms, tdlib p50 1.74 p99 2.74 max 3.9 ms
+round 3 base             requests  16201, failures 0, cpu 79.0 us/request, client p50 0.73 p99 1.43 max 5.1 ms, tdlib p50 1.71 p99 2.76 max 6.2 ms
+round 3 net1ms_r10       requests  16201, failures 0, cpu 79.6 us/request, client p50 0.74 p99 1.65 max 6.8 ms, tdlib p50 1.76 p99 2.83 max 5.9 ms
+round 4 net1ms_r10       requests  16201, failures 0, cpu 82.1 us/request, client p50 0.73 p99 1.47 max 6.6 ms, tdlib p50 1.80 p99 2.97 max 6.5 ms
+round 4 base             requests  16201, failures 0, cpu 82.1 us/request, client p50 0.76 p99 1.68 max 5.3 ms, tdlib p50 1.80 p99 2.87 max 7.8 ms
+round 5 base             requests  16201, failures 0, cpu 83.9 us/request, client p50 0.76 p99 1.48 max 3.9 ms, tdlib p50 1.78 p99 2.86 max 4.6 ms
+round 5 net1ms_r10       requests  16201, failures 0, cpu 82.1 us/request, client p50 0.75 p99 1.56 max 8.2 ms, tdlib p50 1.80 p99 3.08 max 10.4 ms
+round 6 net1ms_r10       requests  16201, failures 0, cpu 88.3 us/request, client p50 0.73 p99 1.37 max 3.1 ms, tdlib p50 1.72 p99 2.85 max 3.5 ms
+round 6 base             requests  16201, failures 0, cpu 85.8 us/request, client p50 0.75 p99 1.39 max 2.1 ms, tdlib p50 1.73 p99 2.66 max 4.3 ms
+
+== failures
+  [PASS] base             0 failed of 97206 requests
+  [PASS] net1ms_r10       0 failed of 97206 requests
+
+== client probes: getMe every 2 ms, latency from the scheduled time
+  p50
+    base             median     0.758 ms
+    net1ms_r10       median     0.736 ms, difference -0.017 ms, 95% CI [-0.035, +0.009], allowed +0.200: PASS
+  p99
+    base             median     1.456 ms
+    net1ms_r10       median     1.493 ms, difference +0.003 ms, 95% CI [-0.214, +0.221], allowed +0.500: PASS
+  p99.9
+    base             median     3.219 ms
+    net1ms_r10       median     3.528 ms, difference +0.010 ms, 95% CI [-1.679, +2.563], allowed +1.000: INCONCLUSIVE
+  max
+    base             median     4.411 ms
+    net1ms_r10       median     5.216 ms
+  share of probes delayed by more than 10 ms
+    base             median     0.000 %
+    net1ms_r10       median     0.000 %, difference +0.000 %, 95% CI [+0.000, +0.000], allowed +0.100: PASS
+  the same, when no probe of another server was delayed
+    base             median     0.000 %
+    net1ms_r10       median     0.000 %, difference +0.000 %, 95% CI [+0.000, +0.000], allowed +0.100: PASS
+
+== tdlib probes: getChatMember every 5 ms, latency from the scheduled time
+  p50
+    base             median     1.736 ms
+    net1ms_r10       median     1.775 ms, difference +0.018 ms, 95% CI [-0.013, +0.057], allowed +0.200: PASS
+  p99
+    base             median     2.752 ms
+    net1ms_r10       median     2.933 ms, difference +0.173 ms, 95% CI [+0.075, +0.445], allowed +0.500: PASS
+  p99.9
+    base             median     4.417 ms
+    net1ms_r10       median     4.670 ms, difference +0.017 ms, 95% CI [-1.466, +1.861], allowed +1.104: INCONCLUSIVE
+  max
+    base             median     5.222 ms
+    net1ms_r10       median     5.750 ms
+  share of probes delayed by more than 10 ms
+    base             median     0.000 %
+    net1ms_r10       median     0.000 %, difference +0.000 %, 95% CI [+0.000, +0.083], allowed +0.100: PASS
+  the same, when no probe of another server was delayed
+    base             median     0.000 %
+    net1ms_r10       median     0.000 %, difference +0.000 %, 95% CI [+0.000, +0.083], allowed +0.100: PASS
+
+== server
+  CPU time per request
+    base             median    81.476 us
+    net1ms_r10       median    80.859 us, difference -0.617 us, 95% CI [-2.469, +2.469], allowed +4.074: PASS
+  peak RSS
+    base             median    43.420 MB
+    net1ms_r10       median    43.368 MB
+  base             sampled allocation operations 33577, longer than 0.1/1 ms: 0/0; max lock wait 2 us; scheduler timer delays longer than 10/100 ms: 8/0
+  net1ms_r10       sampled allocation operations 33535, longer than 0.1/1 ms: 0/0; max lock wait 48 us; scheduler timer delays longer than 10/100 ms: 7/0
+
+SOME CHECKS DID NOT PASS

@@ -1,0 +1,18 @@
+authorization state ready: yes
+getRemoteFile (new)                60000 requests, 0 errors
+getRemoteFile (repeat: merge)      30000 requests, 0 errors
+  remote repeat: changed file ids 0
+getRemoteFile URL (new)            12000 requests, 0 errors
+getRemoteFile URL (repeat)         6000 requests, 0 errors
+  url repeat: changed file ids 0
+preliminaryUploadFile local (new)  2000 requests, 0 errors
+preliminaryUploadFile local (repeat) 1000 requests, 0 errors
+  local repeat: changed file ids 0
+preliminaryUploadFile generated (new) 2000 requests, 0 errors
+preliminaryUploadFile generated (repeat) 1000 requests, 0 errors
+  generated repeat: changed file ids 0
+getFile of all                     76000 requests, 0 errors
+  getFile: changed file ids 0
+counts: memoryObjectCounts { counts = vector[27] { memoryObjectCount { type = "file_id" count = 76001 } memoryObjectCount { type = "file_node" count = 106001 } memoryObjectCount { type = "remote_file_location" count = 0 } memoryObjectCount { type = "local_file_location" count = 2000 } memoryObjectCount { type = "file_source" count = 0 } memoryObjectCount { type = "file_reference_node" count = 0 } memoryObjectCount { type = "chat" count = 0 } memoryObjectCount { type = "message" count = 0 } memoryObjectCount { type = "message_file_source" count = 0 } memoryObjectCount { type = "user" count = 0 } memoryObjectCount { type = "user_full_info" count = 0 } memoryObjectCount { type = "basic_group" count = 0 } memoryObjectCount { type = "basic_group_full_info" count = 0 } memoryObjectCount { type = "supergroup" count = 0 } memoryObjectCount { type = "min_supergroup" count = 0 } memoryObjectCount { type = "supergroup_full_info" count = 0 } memoryObjectCount { type = "animation" count = 0 } memoryObjectCount { type = "audio" count = 0 } memoryObjectCount { type = "document" count = 0 } memoryObjectCount { type = "sticker" count = 0 } memoryObjectCount { type = "sticker_set" count = 0 } memoryObjectCount { type = "video" count = 0 } memoryObjectCount { type = "video_note" count = 0 } memoryObjectCount { type = "voice_note" count = 0 } memoryObjectCount { type = "web_page" count = 0 } memoryObjectCount { type = "poll" count = 0 } memoryObjectCount { type = "story" count = 0 } } }
+closed: yes
+rc=0

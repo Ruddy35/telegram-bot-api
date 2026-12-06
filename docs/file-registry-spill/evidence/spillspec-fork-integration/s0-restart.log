@@ -1,0 +1,100 @@
+[329.857] run scenario webhook
+[329.869] start server webhook --tdlib-restart-drain-timeout-seconds=10 --tdlib-restart-cooldown-seconds=1
+[331.155] request restart 1 after 25 delivered updates
+[334.178] request restart 2 after 77 delivered updates
+[337.215] request restart 3 after 136 delivered updates
+[345.309] requests: 25135, errors: 0, max latency: 0.52
+[345.309] delivered 300 unique updates, duplicates: {}
+[345.822] metrics: 25441 answered requests are counted exactly
+[346.026] scenario webhook PASSED
+[346.026] run scenario polling
+[346.037] start server polling --tdlib-restart-cooldown-seconds=1
+[348.560] long polling request was answered in 1.89 seconds
+[349.565] requests: 6835, errors: 0, max latency: 0.51
+[350.068] metrics: 6839 answered requests are counted exactly
+[350.100] scenario polling PASSED
+[350.101] run scenario polling_pending
+[350.112] start server polling_pending --tdlib-restart-cooldown-seconds=1
+[355.690] 12 of 50 updates were received before the end of the restart
+[356.195] metrics: 26 answered requests are counted exactly
+[356.227] scenario polling_pending PASSED
+[356.227] run scenario drain_timeout
+[356.234] start server drain_timeout --tdlib-restart-drain-timeout-seconds=3 --tdlib-restart-cooldown-seconds=1
+[362.265] requests: 13346, errors: 0, max latency: 0.01
+[362.769] metrics: 13347 answered requests are counted exactly
+[362.776] scenario drain_timeout PASSED
+[362.776] run scenario cancel_with_getupdates
+[362.785] start server cancel_with_getupdates --tdlib-restart-drain-timeout-seconds=3 --tdlib-restart-cooldown-seconds=1
+[367.807] delayed getUpdates was answered in 3.00 seconds
+[367.811] metrics: 2 answered requests are counted exactly
+[367.843] scenario cancel_with_getupdates PASSED
+[367.843] run scenario webhook_change
+[367.853] start server webhook_change --tdlib-restart-drain-timeout-seconds=20 --tdlib-restart-cooldown-seconds=1
+[372.441] metrics: 3 answered requests are counted exactly
+[372.972] scenario webhook_change PASSED
+[372.973] run scenario close_during_restart
+[372.983] start server close_during_restart --tdlib-restart-drain-timeout-seconds=20 --tdlib-restart-cooldown-seconds=1
+[375.546] scenario close_during_restart PASSED
+[375.546] run scenario shutdown_during_restart
+[375.555] start server shutdown_during_restart --tdlib-restart-drain-timeout-seconds=20 --tdlib-restart-cooldown-seconds=1
+[378.090] the server was stopped in 0.01 seconds
+[378.090] scenario shutdown_during_restart PASSED
+[378.090] run scenario restart_all
+[378.103] start server restart_all --tdlib-restart-cooldown-seconds=1
+[383.634] metrics: 2 answered requests are counted exactly
+[383.650] scenario restart_all PASSED
+[383.650] run scenario policy
+[383.659] start server memory_limit --tdlib-restart-memory-limit-mib=1 --tdlib-restart-min-uptime-seconds=0 --tdlib-restart-cooldown-seconds=0
+[430.194] requests: 103330, errors: 0, max latency: 0.51
+[430.698] metrics: 103330 answered requests are counted exactly
+[430.698] heap after 2 restarts 6.94 MB, after 10 restarts 6.96 MB
+[430.735] start server uptime --tdlib-restart-interval-seconds=5 --tdlib-restart-cooldown-seconds=0
+[450.841] requests: 67671, errors: 0, max latency: 0.51
+[450.842] restart count: 3
+[450.875] scenario policy PASSED
+[450.875] run scenario policy_limits
+[450.885] start server min_uptime --tdlib-restart-memory-limit-mib=1 --tdlib-restart-min-uptime-seconds=6 --tdlib-restart-cooldown-seconds=0
+[476.912] restarts with the minimum uptime of 6 seconds (time, bot, uptime): [(1796580461.8993301, 1087968824, 10.911502), (1796580466.9020925, 136817688, 15.906365), (1796580471.9056702, 1087968824, 9.500249), (1796580476.9087825, 136817688, 9.501169)]
+[476.957] start server cooldown --tdlib-restart-memory-limit-mib=1 --tdlib-restart-min-uptime-seconds=0 --tdlib-restart-cooldown-seconds=8
+[494.001] intervals between restarts with the cooldown of 8 seconds: [8.00749158859253, 8.006619215011597]
+[494.033] scenario policy_limits PASSED
+[494.033] run scenario malloc_trim
+[494.039] start server malloc_trim --malloc-trim --tdlib-restart-cooldown-seconds=1
+[507.088] scenario malloc_trim PASSED
+[507.088] run scenario options
+[507.210] scenario options PASSED
+[507.210] run scenario stat_access
+[507.218] start server stat_access_disabled 
+[509.376] start server stat_access_default_log -v 0
+[509.499] start server stat_access 
+[513.681] start server stat_access_trimmed 
+[513.817] start server stat_access_option --http-stat-token=option-token-16c
+[514.966] scenario stat_access PASSED
+[514.966] run scenario metrics
+[514.986] start server metrics 
+[521.616] metrics: 5 answered requests are counted exactly
+[522.106] scenario metrics PASSED
+[522.106] run scenario metrics_disabled
+[522.114] start server metrics_disabled --cpu-sampling-rate-hz=0 --memory-sampling-interval-kib=0 --tdlib-restart-bot-memory-limit-mib=1
+[523.746] scenario metrics_disabled PASSED
+[523.746] run scenario resources
+[523.751] start server resources --tdlib-restart-cooldown-seconds=1
+[526.490] metrics: 2401 answered requests are counted exactly
+[526.490] CPU: client 0.03, tdlib 0.05, unattributed 0.29, threads 0.43, process 0.44
+[530.465] metrics: 4802 answered requests are counted exactly
+[530.466] CPU: client 0.04, tdlib 0.11, unattributed 0.89, threads 1.13, process 1.15
+[530.498] scenario resources PASSED
+[530.498] run scenario memory
+[530.510] start server memory --memory-sampling-interval-kib=16
+[531.633] memory: heap 7.3 MB, estimated 7.3 MB (89 samples), unattributed 4.0 MB, bots {1087968824: {'client': 0.0, 'tdlib': 2.91, 'updates': 0.0}, 136817688: {'client': 0.0, 'tdlib': 0.4, 'updates': 0.0}}
+[559.019] memory: heap 12.7 MB, estimated 12.5 MB (324 samples), unattributed 5.3 MB, bots {1087968824: {'client': 0.03, 'tdlib': 6.74, 'updates': 0.0}, 136817688: {'client': 0.02, 'tdlib': 0.42, 'updates': 0.0}}
+[559.019] memory growth: heap 5.4 MB, bot 1 3.9 MB, bot 2 0.0 MB
+[562.126] start server memory_limit --memory-sampling-interval-kib=4 --tdlib-restart-bot-memory-limit-mib=1 --tdlib-restart-min-uptime-seconds=2 --tdlib-restart-cooldown-seconds=1
+[569.662] memory: heap 9.3 MB, estimated 9.3 MB (473 samples), unattributed 4.2 MB, bots {1087968824: {'client': 0.02, 'tdlib': 4.69, 'updates': 0.0}, 136817688: {'client': 0.0, 'tdlib': 0.4, 'updates': 0.0}}
+[594.686] requests: 65158, errors: 0, max latency: 0.51
+[594.690] metrics: 65159 answered requests are counted exactly
+[594.691] memory: heap 9.3 MB, estimated 9.3 MB (469 samples), unattributed 4.2 MB, bots {1087968824: {'client': 0.0, 'tdlib': 4.7, 'updates': 0.0}, 136817688: {'client': 0.01, 'tdlib': 0.42, 'updates': 0.0}}
+[594.691] after 1 restart: heap 9.26 MB, bot 4.71 MB; after 6 restarts: heap 9.28 MB, bot 4.71 MB
+[594.724] scenario memory PASSED
+
+ALL SCENARIOS PASSED

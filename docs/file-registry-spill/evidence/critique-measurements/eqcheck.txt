@@ -1,0 +1,10 @@
+Document: access_hash and file_reference differ            operator== true   std::map hit true   serialize() equal false
+Photo thumbnail 'x': access_hash differs                   operator== true   std::map hit true   serialize() equal false
+Profile photo small: dialog_access_hash differs            operator== true   std::map hit true   serialize() equal false
+Profile photo small vs thumbnail 'a' of the same photo id  operator== false  std::map hit false  serialize() equal false
+Sticker set thumbnail v7: set access_hash differs          operator== true   std::map hit true   serialize() equal false
+Sticker set thumbnail legacy: set access_hash differs      operator== true   std::map hit true   serialize() equal false
+Web file: access_hash differs                              operator== true   std::map hit true   serialize() equal false
+Document: dc 2 vs dc 4                                     operator== false  std::map hit false  serialize() equal false
+FileType::Size = 28 (5-bit field in compact.h holds 0..31)
+PhotoSizeSource types = 10; compression/rec.h models 3 of them (Thumbnail, DialogPhotoSmall/Big)

@@ -1,0 +1,2 @@
+relative paths: records 800000, total 124214256 bytes, 155.3 B/record, serialize 259 ns/record, verify failures 0, parse(FileData+tail, incl. dtor) p50 570 ns p99 1018 ns mean 608 ns
+absolute paths: records 800000, total 129631172 bytes, 162.0 B/record, serialize 143 ns/record, verify failures 0, parse(FileData+tail, incl. dtor) p50 556 ns p99 995 ns mean 592 ns

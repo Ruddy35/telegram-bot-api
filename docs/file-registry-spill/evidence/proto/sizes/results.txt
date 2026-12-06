@@ -1,0 +1,30 @@
+FileNode                                        464
+FileManager::FileIdInfo                          24
+FileManager::RemoteInfo                         128
+LocalFileLocation                                56
+FullLocalFileLocation                            48
+PartialLocalFileLocation                        120
+NewRemoteFileLocation                           136
+optional<FullRemoteFileLocation>                120
+FullRemoteFileLocation                          112
+PartialRemoteFileLocation                        32
+RemoteFileLocation                              120
+PhotoRemoteFileLocation                          56
+CommonRemoteFileLocation                         16
+WebRemoteFileLocation                            40
+PhotoSizeSource                                  40
+FullGenerateFileLocation                         72
+FileEncryptionKey                                40
+FileData                                        344
+std::string                                      32
+vector<FileId>                                   24
+FileId                                            8
+FileDbId                                          8
+DialogId                                          8
+FileUploadId                                     16
+FileManager                                     832
+map<FullRemote,FileId> node (32+value)          152
+map<FullLocal,FileId> node (32+value)            88
+map<FullGenerate,FileId> node (32+value)        112
+offsetof FileNode::remote_ 88, generate_ 232, size_ 248, remote_name_ 264, url_ 296, owner 328, key 336, pmc 376, file_ids_ 384, main_file_id_ 408, last_force 416, upload_pause_ 424
+offsetof FileNode::ignore_download_limit_ 459 (sizeof 464, alignof 8); FileIdInfo: node_id_ 0 file_info_ 8 pin_flag_ 16

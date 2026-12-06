@@ -1,0 +1,31 @@
+=== ram backend, erase excluded from restore timing, run 1
+setTdlibParameters: ok { }
+authorization state ready: yes
+driver keeps 2.3 MiB of expected objects (included in the next line)
+registered 300000 remote files in 1.379 s; heap +263.8 MiB (921.9 B per file)
+spill: spilled_now=300000 store_bytes=45300000 spill_count=300000 restore_count=0 skipped_busy=0 arena_capacity=83886080 locator_map_bytes=12582912 restore_ns{p50=0,p99=0,max=0} erase_max_us=0.000000 erase_gt_100us=0 slow_restores(>20us)=0 restore_mean_ns=0
+spill took 0.251 s; heap -68.2 MiB vs registered (238.4 B per file freed)
+RSS: before spill 452.7 MiB, after spill 514.2 MiB, after malloc_trim(0) 447.0 MiB
+getFile of 300000 spilled files took 1.394 s, mismatches 0; heap +89.4 MiB vs registered
+after restore: spilled_now=0 store_bytes=45300000 spill_count=300000 restore_count=300000 skipped_busy=0 arena_capacity=83886080 locator_map_bytes=192 restore_ns{p50=812,p99=1794,max=39020} erase_max_us=3105.997000 erase_gt_100us=3 slow_restores(>20us)=91 restore_mean_ns=845
+spill 2: spilled_now=300000 store_bytes=90600000 spill_count=600000 restore_count=300000 skipped_busy=0 arena_capacity=167772160 locator_map_bytes=12582912 restore_ns{p50=812,p99=1794,max=39020} erase_max_us=3105.997000 erase_gt_100us=3 slow_restores(>20us)=91 restore_mean_ns=845
+re-registered 150000 spilled files: changed file ids 0, changed objects 0; heap +81.5 MiB vs spill 2
+after merges: spilled_now=150000 store_bytes=90600000 spill_count=600000 restore_count=450000 skipped_busy=0 arena_capacity=167772160 locator_map_bytes=12582912 restore_ns{p50=693,p99=1724,max=39020} erase_max_us=3105.997000 erase_gt_100us=3 slow_restores(>20us)=108 restore_mean_ns=732
+final getFile of all 300000 files: mismatches 0
+closed: yes
+=== ram backend, erase excluded from restore timing, run 2
+setTdlibParameters: ok { }
+authorization state ready: yes
+driver keeps 2.3 MiB of expected objects (included in the next line)
+registered 300000 remote files in 1.643 s; heap +263.8 MiB (922.0 B per file)
+spill: spilled_now=300000 store_bytes=45300000 spill_count=300000 restore_count=0 skipped_busy=0 arena_capacity=83886080 locator_map_bytes=12582912 restore_ns{p50=0,p99=0,max=0} erase_max_us=0.000000 erase_gt_100us=0 slow_restores(>20us)=0 restore_mean_ns=0
+spill took 0.291 s; heap -68.2 MiB vs registered (238.4 B per file freed)
+RSS: before spill 452.7 MiB, after spill 508.1 MiB, after malloc_trim(0) 446.9 MiB
+getFile of 300000 spilled files took 1.732 s, mismatches 0; heap +89.4 MiB vs registered
+after restore: spilled_now=0 store_bytes=45300000 spill_count=300000 restore_count=300000 skipped_busy=0 arena_capacity=83886080 locator_map_bytes=192 restore_ns{p50=983,p99=1999,max=138810} erase_max_us=3336.423000 erase_gt_100us=3 slow_restores(>20us)=186 restore_mean_ns=1018
+spill 2: spilled_now=300000 store_bytes=90600000 spill_count=600000 restore_count=300000 skipped_busy=0 arena_capacity=167772160 locator_map_bytes=12582912 restore_ns{p50=983,p99=1999,max=138810} erase_max_us=3336.423000 erase_gt_100us=3 slow_restores(>20us)=186 restore_mean_ns=1018
+re-registered 150000 spilled files: changed file ids 0, changed objects 0; heap +82.3 MiB vs spill 2
+after merges: spilled_now=150000 store_bytes=90600000 spill_count=600000 restore_count=450000 skipped_busy=0 arena_capacity=167772160 locator_map_bytes=12582912 restore_ns{p50=834,p99=1936,max=643849} erase_max_us=3336.423000 erase_gt_100us=3 slow_restores(>20us)=256 restore_mean_ns=878
+final getFile of all 300000 files: mismatches 0
+closed: yes
+exit 0

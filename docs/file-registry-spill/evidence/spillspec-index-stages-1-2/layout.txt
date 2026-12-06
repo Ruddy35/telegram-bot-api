@@ -1,0 +1,3 @@
+sizeof(FileManager)=832 remote@272 local@320 generate@368 file_id_info@416 empty_file_ids@440 file_nodes@464 download_manager@488 download_queries@552 is_closed@768 bad_paths@776 warn@824 sizeof(FileNode)=464
+sizeof(FileManager)=832 remote@272 local@320 generate@368 file_id_info@416 empty_file_ids@440 file_nodes@464 download_manager@488 download_queries@552 is_closed@768 bad_paths@776 warn@824 sizeof(FileNode)=464
+sizeof(FileManager)=752 remote@272 local@288 generate@304 file_id_info@336 empty_file_ids@360 file_nodes@384 download_manager@408 download_queries@472 is_closed@688 bad_paths@696 warn@744 sizeof(FileNode)=464

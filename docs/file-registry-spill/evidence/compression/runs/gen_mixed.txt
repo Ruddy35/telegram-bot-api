@@ -1,0 +1,12 @@
+records 800000, max file_id 1100962, token_dir 5401629932~iCbw6EeKOfJYoApsZErsVDtuhheSPYzHzmM
+  file_type  0:  92888 (11.6%)
+  file_type  1: 156850 (19.6%)
+  file_type  2: 367047 (45.9%)
+  file_type  3:  38902 (4.9%)
+  file_type  4:  24734 (3.1%)
+  file_type  5:  50040 (6.3%)
+  file_type  8:  36363 (4.5%)
+  file_type  9:   8173 (1.0%)
+  file_type 10:  16566 (2.1%)
+  file_type 13:   8437 (1.1%)
+  with local: 91643 (11.5%), with generate: 5590, with file_reference: 642572 (80.3%)

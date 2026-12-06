@@ -1,0 +1,144 @@
+{
+ "report_path": "NOT WRITTEN: the harness refused to let this subagent write REPORT.md, so the full report is this output. The evidence files are in $SCRATCH/spill/feasibility/ (bench/results.txt, sizes/results.txt, proto/run_300k_final.txt, proto/run_300k.txt, proto/run_300k_file_shuffled.txt, proto/run_300k_rss.txt, proto/prototype.diff, proto/spill_proto.inc, proto/make_patched.py, proto/driver.cpp, callers_outside_files.txt, churn-FileManager.cpp.diff, churn-FileManager.h.diff, upstream-1.8.71/, tdlib-git/v1.8.*)",
+ "key_findings": [
+  "Verdict: spilling works, and the hook is small. Every access to a FileNode goes through FileManager::get_file_node_raw (FileManager.cpp:2682-2694). FileNodePtr stores only {FileId, FileManager*} (FileManager.h:252-258), and FileNodePtr::get/operator->/operator bool call get_unsafe -> get_file_node_raw (FileManager.cpp:552-577). FileView holds ConstFileNodePtr -> FileNodePtr (FileManager.h:285, 394), never a FileNode*. No file outside FileManager.{h,cpp} names FileNode or FileNodePtr. So one restore placed in get_file_node_raw makes spilling invisible to all callers. I proved it in a real offline TDLib instance: proto/driver linked with proto/FileManager_spill.o, which replaces FileManager.cpp.o from libtdcore.a and uses the fake-auth bot database. 300,000 remote files were registered with getRemoteFile, all spilled, and all read back with getFile in random order. Then 150,000 spilled files were re-registered, which runs the merge path. Result: 0 mismatches of td_api::file objects, 0 changed file ids, 0 changed objects, and a clean close (proto/run_300k_final.txt).",
+  "Every restore is synchronous on scheduler 0 and cannot be made asynchronous. Outside files/ there are 392 synchronous file_manager->X( call expressions of 35 methods (callers_outside_files.txt): get_file_view 138, get_file_object 31, get_input_file_id 28, change_files_source 20, register_remote 15, merge 11 and others. There are also 37 asynchronous send_closure(&FileManager::X) calls, which still run on scheduler 0. Inside FileManager.cpp, 76 functions reach nodes (get_file_node( 36, get_sync_file_node( 23, FileView( 18, get_file_view( 12). store_file (FileManager.hpp:30, a const method) runs inside TL storers, reached through store(FileId) from the 16 files that include FileId.hpp. All of these return values immediately, so a spilled node must be restored before the accessor returns. TDLib already does this kind of blocking read: get_sync_file_node -> load_from_pmc -> file_db_->get_file_data_sync (FileManager.cpp:2696-2763, 2749) is a synchronous SQLite read for clients that use a file database. For bots file_db_ is null (FileManager.cpp:1311-1313).",
+  "One request can need hundreds of restores. StickersManager::get_sticker_set_object loops over the stickers and calls get_sticker_object (StickersManager.cpp:2391-2400). Each sticker calls get_file_view and get_file_object for the file and the thumbnail (StickersManager.cpp:2163-2229). One getStickerSet with 120 cold stickers is 240-360 restores in one event on the thread that runs all bots.",
+  "Fully restorable state. Plain data that must go into the record: local_, remote_.full, full_source, is_full_alive, remote_.partial, generate_, size_, expected_size_, remote_name_, url_, owner_dialog_id_, encryption_key_, pmc_id_, main_file_id_, main_file_id_priority_, file_ids_, upload_pause_, download_offset_, private_download_limit_, ignore_download_limit_, local_ready_prefix_size_, the dirty flags, get_by_hash_, can_search_locally_, need_reload_photo_, need_load_from_pmc_, upload_prefer_small_, last_successful_force_reupload_time_, pmc_changed_flag_ and info_changed_flag_. Storing the flags is necessary or cheaper than making them preconditions. For example, upload_pause_ is set by on_upload_ok (FileManager.cpp:4952-4970) and can stay set. pmc_changed_flag_ is never cleared when need_pmc_flush() is false (FileManager.cpp:864-898). State of a transfer in progress must be zero or false instead: download_id_, upload_id_, generate_id_, the six priorities, is_download_started_, generate_was_update_ and the two *_was_update_file_reference_ flags. In addition, no FileId of the node may be in file_download_requests_, file_upload_requests_ or pending_user_file_downloads_ (FileManager.h:841, 857, 868).",
+  "Two conditions in the proposal are not needed. pin_flag_ only controls whether a FileId may be recycled (try_forget_file_id, FileManager.cpp:1633-1651), and it is set for every FileId after an updateFile (FileManager.cpp:2594). 'No FileView holders' is not needed because FileView stores a FileId and resolves it again on every access. Raw FileNode* pointers and pointers into locations (get_file_object FileManager.cpp:4110; FileView::get_full_remote_location FileManager.cpp:970-979) are locals inside one synchronous call. They stay valid if a restore never evicts and spilling runs only in its own timer event.",
+  "TDLib's own serializer, FileData (used by FileDb), is not enough. It has no file_ids_, main_file_id_, priority, full_source, is_full_alive, upload_pause_, download offset or limit, flags, or last_successful_force_reupload_time_. It stores only one of size_ and expected_size_ (FileData.hpp:33, 56-60). File sources need G()->td(), and parsing fails unless 0 < count < 5 (FileData.hpp:64-70, 118-131). flush_to_pmc drops partial-only state and #file_id# generate locations (FileManager.cpp:2656-2665). It is restored through register_file (FileManager.cpp:1865), which allocates a new FileId, inserts into the indexes, merges, may stat() the file (FileManager.cpp:1881) and sends updates. A dedicated record is needed; it can reuse the context-free location serializers in FileLocation.hpp. The prototype store_node/parse_node is about 170 lines. Its round trip, which also compared get_persistent_file_id() and get_unique_file_id(), had 0 mismatches (bench/results.txt).",
+  "Merges. For bots keep_exact_remote_location() is false (Td.cpp:1122-1124), so remote_location_info_ is unused and the lookup is remote_location_to_file_id_[location] (FileManager.cpp:1776). If the known node came FromServer, register_remote returns the old id without a merge, but it still reads the node (FileManager.cpp:1777-1781), which restores a spilled node. Caching that one bit next to the locator would avoid the restore. Otherwise a new node is created and merge(new, old) runs. merge reads both nodes, keeps one (node_i, FileManager.cpp:2287-2289), points the FileIds of the other to the kept node (FileManager.cpp:2434-2438) and frees the other slot (FileManager.cpp:2442). A spilled side is restored transparently; this was measured with 150,000 merges. The indexes need no change: they map location -> FileId, FileIdInfo::node_id_ stays in RAM, and node ids are never reused (FileManager.cpp:4768-4773). The flip side is that the indexes keep full copies of the locations, so spilling frees none of their memory.",
+  "Structure of the registry outside the nodes, per entry (bench/results.txt). The remote std::map (FileManager.h:894) costs 208 B per remote location: a 160-byte tree node plus a heap copy of file_reference_. The local std::map costs 224 B with a 90-character path. FileIdInfo costs 40 B per FileId: an 8-byte slot plus a 32-byte chunk, and its file_info_ is always null because STORE_FILE_INFO = false (FileManager.h:651; disabled upstream on 2024-09-16 in 91aa6c9e4). A file_nodes_ slot costs 8 B per node id ever created. So a spilled file still costs about 256 B in RAM plus its locator.",
+  "Side finding, measured: the counters of td-patch 0001 are wrong in two ways. remote_file_location counts remote_location_info_, which bots never use; it stayed 0 with 100,000 registered remote files. file_node counts slots, not live nodes; it read 150,001 for 100,000 live nodes after 50,000 merges (first prototype run). If the production figure of '700,056 live FileNodes' came from that metric, it counts slots, not live nodes.",
+  "Used heap is not RSS (proto/run_300k_final.txt, file backend, the driver keeps only hashes). Spilling freed 148.2 MiB of used heap (518 B per file net). RSS went from 452.4 to 464.5 MiB right after the spill, and only to 403.2 MiB after malloc_trim(0), which returns 33% of what was freed. The freed 480-byte chunks sit between live objects. The user's 502.7 MiB is a used-heap figure; until the allocation pattern is changed, the effect on RSS is mostly deferred growth.",
+  "Restore cost, measured. Parse and rebuild take 0.9-1.9 us of CPU (bench). Inside TDLib with the RAM backend: p50 1.01 us, p99 2.13 us, mean 1.07 us. With the file backend, random order and the page cache dropped after the spill: p50 1.44 us, p99 39.0 us, max 3.93 ms, and 7,393 of 300,000 restores (2.5%) were device reads above 20 us, because about 27 records share a 4 KiB page. The raw disk (virtualized ext4) gives O_DIRECT 4 KiB random reads with p50 33-35 us, p99 67-94 us and max 0.2-3.1 ms. Spilling 300k nodes in one event took 0.27-0.51 s, so the sweep must be split into chunks.",
+  "Upstream churn (blobless clone of tdlib/td). FileManager.cpp had 26/130/11/23 commits in 2023/2024/2025/2026; 106 of the 2024 commits were the Aug-Oct 2024 refactor. bc9c263..1.8.71 is 9 commits and 91 changed lines in 10 hunks of FileManager.cpp, and 9 changed lines in FileManager.h. Since 1.8.41 (Dec 2024) up to 1.8.71, class FileNode, get_file_node_raw, register_remote, get_sync_file_node, hangup, next_file_id and get_file_object have 0 changed lines. merge has 5 (1.8.71 sets send_updates_flag = other_node->need_info_flush() right next to the :2442 anchor), and register_file has 2. FileData.hpp has 0 commits in 2026."
+ ],
+ "numbers": [
+  {
+   "what": "sizeof(FileNode) / malloc chunk",
+   "value": "464 B / 480 B; the last field ends at offset 460, so 4 bytes of tail padding are free",
+   "how": "sizes/sizes compiled against TDLib headers with Release flags (sizes/results.txt)"
+  },
+  {
+   "what": "Heap per FileNode (25-byte file reference)",
+   "value": "photo 560 B, sticker 560 B, video with a 28-character name 608 B, downloaded document 736 B (544-656 B with a 16-byte reference)",
+   "how": "bench/node_bench 200000 25 24 and 200000 16 8, mallinfo2 deltas"
+  },
+  {
+   "what": "Production heap per node, computed from the user's numbers",
+   "value": "818 B (546 MiB / 700,056)",
+   "how": "arithmetic on the given production snapshot"
+  },
+  {
+   "what": "Spill record size (TL encoding)",
+   "value": "88-244 B per node; 151 B average for the in-situ mix of photo, document, sticker and video",
+   "how": "bench/node_bench; proto store_bytes 45,300,000 / 300,000"
+  },
+  {
+   "what": "remote_location_to_file_id_ entry",
+   "value": "208 B (192 with a 16-byte reference, 160 with 15 bytes or less)",
+   "how": "bench/node_bench, std::map<FullRemoteFileLocation,FileId> mallinfo2 delta"
+  },
+  {
+   "what": "local_location_to_file_id_ entry",
+   "value": "224 B with a 90-character path",
+   "how": "bench/node_bench"
+  },
+  {
+   "what": "FileIdInfo per FileId / file_nodes_ slot",
+   "value": "40 B / 8 B",
+   "how": "bench/node_bench, WaitFreeVector<unique_ptr<...>>"
+  },
+  {
+   "what": "Compact flat hash index (24-byte key)",
+   "value": "67-96 B per entry vs 208 B for the std::map",
+   "how": "bench/index_bench, td::FlatHashMap at 100k/700k/1M entries"
+  },
+  {
+   "what": "Synchronous FileManager calls outside files/",
+   "value": "392 call expressions of 35 methods (+37 asynchronous send_closure)",
+   "how": "grep over td/td/telegram (callers_outside_files.txt)"
+  },
+  {
+   "what": "Functions in FileManager.cpp that reach nodes",
+   "value": "76",
+   "how": "awk over FileManager.cpp for get_file_node/get_sync_file_node/get_file_view/FileView/FileNodePtr"
+  },
+  {
+   "what": "Round trip inside TDLib",
+   "value": "300,000 spilled and restored, 150,000 merged with spilled nodes: 0 mismatches, 0 changed ids",
+   "how": "proto/driver with TD_SPILL_BACKEND=file and ram, DRIVER_SHUFFLE=1, TD_SPILL_DROP_CACHE=1 (proto/run_300k_final.txt)"
+  },
+  {
+   "what": "Used heap freed by spilling 300k nodes",
+   "value": "file backend 148.2 MiB (518 B per file net of the locator); RAM backend 68.2 MiB (238 B per file, because the arena is a doubling std::string)",
+   "how": "mallinfo2 in proto/driver"
+  },
+  {
+   "what": "RSS around the spill (file backend)",
+   "value": "452.4 MiB before, 464.5 MiB after the spill, 403.2 MiB after malloc_trim(0)",
+   "how": "VmRSS from /proc/self/status in proto/driver"
+  },
+  {
+   "what": "Locator map in the prototype",
+   "value": "41.9 B per spilled node (12,582,912 B / 300,000)",
+   "how": "FlatHashMap bucket_count*sizeof reported by the getFile(-778) statistics hook"
+  },
+  {
+   "what": "Restore latency inside TDLib",
+   "value": "RAM: p50 1.01 us, p99 2.13 us, mean 1.07 us. File with cache dropped, random order: p50 1.44 us, p99 39.0 us, max 3.93 ms; 2.5% above 20 us",
+   "how": "Time::now() around each restore in the prototype"
+  },
+  {
+   "what": "Disk 4 KiB random read (this container)",
+   "value": "O_DIRECT p50 33-35 us, p99 67-94 us, max 0.2-3.1 ms; page cache 0.7 us",
+   "how": "bench/pread_lat on a 1 GiB file, virtualized ext4 /dev/vda"
+  },
+  {
+   "what": "Spill CPU",
+   "value": "0.27-0.51 s for 300k nodes in one event (about 1-1.7 us per node including one pwrite each)",
+   "how": "proto/driver"
+  },
+  {
+   "what": "Prototype patch size",
+   "value": "+416/-1 lines in 6 hunks of FileManager.cpp; the existing code touched is 4 lines in get_file_node_raw plus test hooks",
+   "how": "diff -u (proto/prototype.diff)"
+  },
+  {
+   "what": "Production patch size",
+   "value": "about 350-500 lines, of which about 15-25 touch existing upstream lines (estimate)",
+   "how": "prototype minus test scaffolding, plus header members, a slot type and a timer"
+  },
+  {
+   "what": "Upstream churn of FileManager.cpp",
+   "value": "commits 26/130/11/23 in 2023/24/25/26; 9 commits and 91 changed lines from bc9c263 to 1.8.71; 445 changed lines from 1.8.41 to 1.8.71",
+   "how": "git log/diff on a blobless clone of tdlib/td, plus the downloaded 1.8.71 files"
+  },
+  {
+   "what": "Blocking per restore on other disks",
+   "value": "HDD 5-12 ms, SATA SSD 0.1-0.2 ms, NVMe 20-80 us per cold read; 300 restores of one getStickerSet = HDD 1.5-3.6 s, NVMe 6-24 ms stall of all bots (estimate)",
+   "how": "typical device latencies times the measured fan-out of get_sticker_set_object"
+  }
+ ],
+ "risks_or_objections": [
+  "A read error is fatal for the whole process. Accessors cannot fail: FileNodePtr::get() CHECKs that the node exists (FileManager.cpp:560-564). So a lost or corrupt spill file, or EIO, crashes every bot in the process. A named file under /tmp can also be deleted by tmp cleaners. Use an unlinked or O_TMPFILE file and a CRC per record. ENOSPC on write is harmless: skip the spill.",
+  "Blocking I/O on the one thread that runs all TDLib instances. One request can need hundreds of restores (getStickerSet: 2-3 per sticker). On an HDD that is seconds per request (estimate), and the stall hits every bot.",
+  "The saving shows up in used heap but not in RSS. Measured: 148.2 MiB of used heap freed, RSS +12 MiB right after the spill, and only -49 MiB after malloc_trim(0). The production claim of 502.7 MiB is used heap, so its effect on the RSS or memory limit of a container is not established.",
+  "Spilling never shrinks the indexes, FileIdInfo, file_nodes_ slots or the media managers' objects. That is about 256 B per file of the registry (208 + 40 + 8) plus Document, Video and other metadata, which RESTARTS.md lists as never released. Graceful restarts already free all of it.",
+  "Restores happen anyway for files that are re-seen: register_remote reads full_source (FileManager.cpp:1777), and change_files_source and get_file_object touch every file of an object. A bot that keeps re-sending popular files will thrash between spill and restore unless the threshold is long and records are kept after restore.",
+  "Maintenance: the record must list every FileNode field. A field added upstream would be silently lost on restore. Guard it with static_assert(sizeof(FileNode) == 464) and a round-trip test. FileNode has not changed from 1.8.41 to 1.8.71, but FileManager had a 106-commit refactor in 2024.",
+  "The prototype is not production code. It keeps state outside the class through a '#define private public' include hack, writes one pwrite per record, spills everything in one event, and its RAM arena never reclaims space. A real patch needs class members, a tagged slot locator, a chunked timer sweep, and free-space management or compaction.",
+  "The td-patch 0001 counters used to size the problem are wrong: remote_file_location is always 0 for bots, and file_node counts slots including merged-away nodes (measured)."
+ ],
+ "recommendations": [
+  "Implement spilling as a ColdNodeStore behind the single hook in get_file_node_raw (FileManager.cpp:2682). Start with a RAM backend: a compact varint record in slab or arena pages. Restore then costs about 1 us of CPU (measured), with no I/O and no new failure class, and still saves roughly 370-450 B per cold node (estimate from the measured 560 B node, 151 B TL record and 42 B locator). Add the disk backend later as an option, using an unlinked file, no fsync, CRC per record, and records written in node-id order so that files registered together share pages.",
+  "Minimal patch anchors. FileManager.h:198: a uint32 last_access_epoch_ in the FileNode tail padding (sizeof stays 464). FileManager.h:900: the store, the locator, the epoch, and timeout_expired/spill_some_nodes/restore_node. FileManager.cpp:2682-2694: restore and stamp the epoch, with no clock read per access. FileManager.cpp:1322: arm the timer. FileManager.cpp:2442: drop the record of the freed node. FileManager.cpp:5386/5431/1334: close the store. Add static_assert(sizeof(FileNode) == 464). Store the locator in the 8-byte file_nodes_ slot (a tagged value instead of unique_ptr; six writes at FileManager.cpp:1664, 1708, 1795, 1850, 1938, 2442) so that a spilled node costs no extra RAM.",
+  "Spill only nodes with no active query and no pending request entries. Serialize upload_pause_, the dirty and changed flags and the download offset/limit instead of requiring them to be clear. Never evict from inside a restore; sweep in chunks of at most about 2-5 ms per event (300k nodes took 0.27-0.51 s in one go).",
+  "Cache 'full_source == FromServer' (one bit) next to the locator. Then register_remote (FileManager.cpp:1777) can answer an already known location without a restore.",
+  "Cheap wins that need no disk, independent of spilling: (C1) do not copy file_reference_ into the remote_location_to_file_id_ key, because the comparison ignores it (FileLocation.h:528-540); this saves 48 B per remote location (measured 208 -> 160). (C2) Replace that std::map with a flat hash map keyed by id, file type, dc and the photo-source compare fields: 67-96 B per entry measured vs 208 B. Look the key up again after merge instead of keeping the FileId* across it (FileManager.cpp:1950-1960, 2009-2017). (C3) Store FileIdInfo inline instead of through unique_ptr, saving about 32 B per FileId.",
+  "Fix the td-patch 0001 counters before using them to size the problem: count remote_location_to_file_id_ for bots, count live nodes instead of slots, and add a cold_file_node count.",
+  "Measure RSS, not only used heap, in any production trial. Allocate FileNodes from a dedicated pool so that fully spilled pages can be released with madvise (estimate), or run malloc_trim after sweeps. Without that, the freed memory mainly postpones future growth.",
+  "Do not split FileNode into hot and transfer parts as a fork patch. It would save about 190-240 B per node (estimate), but it touches about 290 field uses in FileManager.{h,cpp} and would conflict with upstream changes."
+ ]
+}

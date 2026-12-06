@@ -1,0 +1,12 @@
+authorization state ready: yes
+driver keeps 159.2 MiB of expected objects (included in the next line)
+registered 300000 remote files in 1.550 s; heap +427.5 MiB (1494.3 B per file)
+spill: spilled_now=300000 store_bytes=45300000 spill_count=300000 restore_count=0 skipped_busy=0 arena_capacity=0 locator_map_bytes=12582912 restore_ns{p50=0,p99=0,max=0} slow_restores(>20us)=0 restore_mean_ns=0
+spill took 0.387 s; heap -148.2 MiB vs registered (518.0 B per file freed)
+getFile of 300000 spilled files took 1.952 s, mismatches 0; heap +5.4 MiB vs registered
+after restore: spilled_now=0 store_bytes=45300000 spill_count=300000 restore_count=300000 skipped_busy=0 arena_capacity=0 locator_map_bytes=192 restore_ns{p50=1330,p99=24603,max=3070766} slow_restores(>20us)=7129 restore_mean_ns=2013
+spill 2: spilled_now=300000 store_bytes=90600000 spill_count=600000 restore_count=300000 skipped_busy=0 arena_capacity=0 locator_map_bytes=12582912 restore_ns{p50=1330,p99=24603,max=3070766} slow_restores(>20us)=7129 restore_mean_ns=2013
+re-registered 150000 spilled files: changed file ids 0, changed objects 0; heap +82.3 MiB vs spill 2
+after merges: spilled_now=150000 store_bytes=90600000 spill_count=600000 restore_count=450000 skipped_busy=0 arena_capacity=0 locator_map_bytes=12582912 restore_ns{p50=1128,p99=22587,max=3070766} slow_restores(>20us)=7391 restore_mean_ns=1635
+final getFile of all 300000 files: mismatches 0
+closed: yes

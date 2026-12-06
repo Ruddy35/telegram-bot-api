@@ -1,0 +1,3 @@
+L15 persistent file_id equal after TL round trip: NO
+record 156 B; oracle x2 + memcmp: 106 ns/node (eq 1000000); prototype TL store+parse+construct: 215 ns/node
+record 224 B; oracle x2 + memcmp: 101 ns/node (eq 1000000); prototype TL store+parse+construct: 272 ns/node

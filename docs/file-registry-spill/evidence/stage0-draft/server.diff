@@ -1,0 +1,225 @@
+diff --git a/telegram-bot-api/BotMetrics.cpp b/telegram-bot-api/BotMetrics.cpp
+index 4da01df..2f7cbd0 100644
+--- a/telegram-bot-api/BotMetrics.cpp
++++ b/telegram-bot-api/BotMetrics.cpp
+@@ -52,6 +52,17 @@ td::FlatHashMap<td::uint64, CpuContextInfo> &get_cpu_contexts() {
+   static auto *cpu_contexts = new td::FlatHashMap<td::uint64, CpuContextInfo>();
+   return *cpu_contexts;
+ }
++
++// label value of a duration in seconds: "1h", "6h", "1d", "7d"
++td::string get_duration_label(td::int32 seconds) {
++  if (seconds > 0 && seconds % 86400 == 0) {
++    return PSTRING() << seconds / 86400 << 'd';
++  }
++  if (seconds > 0 && seconds % 3600 == 0) {
++    return PSTRING() << seconds / 3600 << 'h';
++  }
++  return PSTRING() << seconds << 's';
++}
+ }  // namespace
+ 
+ BotMetrics::BotMetrics() : heap_owner_(HeapSampler::create_owner()) {
+@@ -130,6 +141,16 @@ void BotMetrics::set_tdlib_object_counts(td::vector<std::pair<td::string, td::in
+   tdlib_object_counts_ = std::move(object_counts);
+ }
+ 
++void BotMetrics::set_file_registry_statistics(td::vector<std::pair<td::int32, td::int64>> idle_node_counts,
++                                              td::vector<std::pair<td::string, td::int64>> memory_sizes) {
++  idle_file_node_counts_ = std::move(idle_node_counts);
++  file_registry_memory_sizes_ = std::move(memory_sizes);
++}
++
++void BotMetrics::add_idle_file_node_accesses(td::int32 idle_threshold, td::int64 count) {
++  idle_file_node_accesses_[idle_threshold] += count;
++}
++
+ void BotMetrics::register_context(td::uint64 context, CpuPart part, const void *owner) {
+   CHECK(context != 0);
+   CHECK(owner != nullptr);
+@@ -242,6 +263,15 @@ void BotMetrics::declare_metrics(MetricsWriter &writer) {
+   writer.declare("tgbotapi_bot_tdlib_objects", Type::Gauge,
+                  "Number of objects of different types in memory of the TDLib instance, which are never deleted or "
+                  "deleted only after some time; updated once a minute");
++  writer.declare("tgbotapi_bot_idle_file_nodes", Type::Gauge,
++                 "Estimated number of file nodes of the TDLib instance, which weren't accessed for at least idle_ge; "
++                 "updated once a minute");
++  writer.declare("tgbotapi_bot_idle_file_node_accesses_total", Type::Counter,
++                 "Number of accesses to file nodes, which weren't accessed for at least idle_ge before; updated once a "
++                 "minute");
++  writer.declare("tgbotapi_bot_file_registry_bytes", Type::Gauge,
++                 "Estimated size of memory used by parts of the registry of files of the TDLib instance; updated once a "
++                 "minute");
+ 
+   // resources
+   writer.declare("tgbotapi_bot_cpu_seconds_total", Type::Counter,
+@@ -325,6 +355,21 @@ void BotMetrics::write_metrics(MetricsWriter &writer, td::Slice bot_label, doubl
+                PSLICE() << bot_label << ",type=\"" << MetricsWriter::escape_label_value(object_count.first) << '"',
+                object_count.second);
+   }
++  for (auto &idle_node_count : idle_file_node_counts_) {
++    writer.add("tgbotapi_bot_idle_file_nodes",
++               PSLICE() << bot_label << ",idle_ge=\"" << get_duration_label(idle_node_count.first) << '"',
++               idle_node_count.second);
++  }
++  for (auto &access_count : idle_file_node_accesses_) {
++    writer.add("tgbotapi_bot_idle_file_node_accesses_total",
++               PSLICE() << bot_label << ",idle_ge=\"" << get_duration_label(access_count.first) << '"',
++               access_count.second);
++  }
++  for (auto &memory_size : file_registry_memory_sizes_) {
++    writer.add("tgbotapi_bot_file_registry_bytes",
++               PSLICE() << bot_label << ",part=\"" << MetricsWriter::escape_label_value(memory_size.first) << '"',
++               memory_size.second);
++  }
+ 
+   // resources
+   if (cpu_sampling_period > 0.0) {
+diff --git a/telegram-bot-api/BotMetrics.h b/telegram-bot-api/BotMetrics.h
+index 5886f9d..fb18d65 100644
+--- a/telegram-bot-api/BotMetrics.h
++++ b/telegram-bot-api/BotMetrics.h
+@@ -82,6 +82,14 @@ class BotMetrics {
+ 
+   void set_tdlib_object_counts(td::vector<std::pair<td::string, td::int64>> object_counts);
+ 
++  // idle_node_counts are estimated numbers of file nodes by idle threshold in seconds; memory_sizes are estimated sizes
++  // of parts of the registry of files
++  void set_file_registry_statistics(td::vector<std::pair<td::int32, td::int64>> idle_node_counts,
++                                    td::vector<std::pair<td::string, td::int64>> memory_sizes);
++
++  // count is the number of accesses to file nodes, which weren't accessed for at least idle_threshold seconds before
++  void add_idle_file_node_accesses(td::int32 idle_threshold, td::int64 count);
++
+   // registers an actor context, CPU time and memory of which are consumed by the bot; the context must be unregistered
+   // by the same owner before the BotMetrics object is destroyed
+   void register_context(td::uint64 context, CpuPart part, const void *owner);
+@@ -161,6 +169,13 @@ class BotMetrics {
+ 
+   // numbers of objects in memory of the current TDLib instance by type
+   td::vector<std::pair<td::string, td::int64>> tdlib_object_counts_;
++
++  // statistics of the registry of files of the current TDLib instance
++  td::vector<std::pair<td::int32, td::int64>> idle_file_node_counts_;
++  td::vector<std::pair<td::string, td::int64>> file_registry_memory_sizes_;
++
++  // idle threshold in seconds -> number of accesses to idle file nodes of all TDLib instances of the bot
++  std::map<td::int32, td::int64> idle_file_node_accesses_;
+ };
+ 
+ }  // namespace telegram_bot_api
+diff --git a/telegram-bot-api/Client.cpp b/telegram-bot-api/Client.cpp
+index 513f9e2..cbd30e9 100644
+--- a/telegram-bot-api/Client.cpp
++++ b/telegram-bot-api/Client.cpp
+@@ -6867,6 +6867,58 @@ class Client::TdOnGetMemoryObjectCountsCallback final : public TdQueryCallback {
+   Client *client_;
+ };
+ 
++class Client::TdOnGetFileRegistryStatisticsCallback final : public TdQueryCallback {
++ public:
++  explicit TdOnGetFileRegistryStatisticsCallback(Client *client) : client_(client) {
++  }
++
++  void on_result(object_ptr<td_api::Object> result) final {
++    client_->is_file_registry_statistics_request_active_ = false;
++    if (result->get_id() == td_api::error::ID) {
++      return;
++    }
++    CHECK(result->get_id() == td_api::fileRegistryStatistics::ID);
++    auto statistics = move_object_as<td_api::fileRegistryStatistics>(result);
++    auto threshold_count = statistics->idle_thresholds_.size();
++    if (statistics->sampled_idle_node_counts_.size() != threshold_count ||
++        statistics->idle_node_access_counts_.size() != threshold_count) {
++      LOG(ERROR) << "Receive wrong " << to_string(statistics);
++      return;
++    }
++
++    td::vector<std::pair<td::int32, td::int64>> idle_node_counts;
++    for (std::size_t i = 0; i < threshold_count; i++) {
++      auto idle_threshold = statistics->idle_thresholds_[i];
++      // the share of idle file nodes is estimated from the checked file nodes
++      td::int64 idle_node_count = 0;
++      if (statistics->sampled_node_count_ > 0) {
++        idle_node_count = static_cast<td::int64>(static_cast<double>(statistics->node_count_) *
++                                                     statistics->sampled_idle_node_counts_[i] /
++                                                     statistics->sampled_node_count_ +
++                                                 0.5);
++      }
++      idle_node_counts.emplace_back(idle_threshold, idle_node_count);
++
++      // the counters of the TDLib instance start from 0, so only their increments are added to the metrics of the bot
++      auto &last_access_count = client_->last_idle_file_node_access_counts_[idle_threshold];
++      auto access_count = statistics->idle_node_access_counts_[i];
++      if (access_count > last_access_count) {
++        client_->metrics_->add_idle_file_node_accesses(idle_threshold, access_count - last_access_count);
++        last_access_count = access_count;
++      }
++    }
++
++    td::vector<std::pair<td::string, td::int64>> memory_sizes;
++    for (auto &part : statistics->memory_) {
++      memory_sizes.emplace_back(std::move(part->part_), part->size_);
++    }
++    client_->metrics_->set_file_registry_statistics(std::move(idle_node_counts), std::move(memory_sizes));
++  }
++
++ private:
++  Client *client_;
++};
++
+ class Client::TdOnAuthorizationCallback final : public TdQueryCallback {
+  public:
+   explicit TdOnAuthorizationCallback(Client *client) : client_(client) {
+@@ -8836,6 +8888,11 @@ void Client::update_tdlib_statistics() {
+     do_send_request(make_object<td_api::getMemoryObjectCounts>(),
+                     td::make_unique<TdOnGetMemoryObjectCountsCallback>(this));
+   }
++  if (!is_file_registry_statistics_request_active_) {
++    is_file_registry_statistics_request_active_ = true;
++    do_send_request(make_object<td_api::getFileRegistryStatistics>(),
++                    td::make_unique<TdOnGetFileRegistryStatisticsCallback>(this));
++  }
+ }
+ 
+ void Client::log_out(int32 error_code, td::Slice error_message) {
+diff --git a/telegram-bot-api/Client.h b/telegram-bot-api/Client.h
+index 9bb8252..13d5f5f 100644
+--- a/telegram-bot-api/Client.h
++++ b/telegram-bot-api/Client.h
+@@ -32,6 +32,7 @@
+ 
+ #include <functional>
+ #include <limits>
++#include <map>
+ #include <memory>
+ #include <queue>
+ 
+@@ -112,7 +113,8 @@ class Client final : public WebhookActor::Callback {
+   };
+   CacheStats get_cache_stats() const;
+ 
+-  // requests storage statistics and numbers of objects in memory from the TDLib instance and saves them to metrics
++  // requests storage statistics, numbers of objects in memory and statistics of the registry of files from the TDLib
++  // instance and saves them to metrics
+   void update_tdlib_statistics();
+ 
+  private:
+@@ -336,6 +338,7 @@ class Client final : public WebhookActor::Callback {
+   class TdOnRestartNetworkTypeCallback;
+   class TdOnGetStorageStatisticsFastCallback;
+   class TdOnGetMemoryObjectCountsCallback;
++  class TdOnGetFileRegistryStatisticsCallback;
+   class TdOnAuthorizationCallback;
+   class TdOnInitCallback;
+   class TdOnGetUserProfilePhotosCallback;
+@@ -1690,6 +1693,9 @@ class Client final : public WebhookActor::Callback {
+   td::FlatHashSet<int32> cached_download_file_ids_;  // for metrics
+   bool is_storage_statistics_request_active_ = false;
+   bool is_memory_object_counts_request_active_ = false;
++  bool is_file_registry_statistics_request_active_ = false;
++  // idle threshold in seconds -> the last received number of accesses to idle file nodes of the TDLib instance
++  std::map<int32, int64> last_idle_file_node_access_counts_;
+   static td::FlatHashMap<td::string, td::int32> method_stat_ids_;
+   static td::vector<td::string> method_stat_names_;
+ 

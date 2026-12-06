@@ -1,0 +1,187 @@
+{
+ "report_path": "NOT WRITTEN: the subagent harness refused to create $SCRATCH/spill/latency/REPORT.md (\"Subagents should return findings as text\"). This output is the full report. Raw evidence is in $SCRATCH/spill/latency/ (bench/, ab/, fio/, stats/, wrappers/).",
+ "key_findings": [
+  "SUMMARY: unless TDLib is restructured, every restore of a spilled FileNode runs synchronously on scheduler 0, the one thread shared by all bots. A synchronous restore is acceptable only if it is served from RAM in a few µs: at most 1 ms of restores per TDLib event and at most 1% of scheduler 0 (R·L ≤ 10 ms/s) summed over all bots. No synchronous read from a block device is acceptable, because of measured tail latencies (p99.99 = 33 ms under writes; one stall of at least 1.7 s). A hybrid design is feasible: a compact record in RAM, a compressed in-heap tier that may be read synchronously, a disk tier read only by asynchronous prefetch, and a counted synchronous fallback. Before building anything, a small td-patch that measures R(T) and burst sizes should confirm the '95% cold' claim.",
+  "One thread, one synchronous access point. Every FileNode access goes through FileManager::get_file_node_raw (FM.cpp:2682-2694), and FileNodePtr::get CHECKs that the node exists (FM.cpp:560-563). All TDLib instances run on scheduler 0 (Client.cpp:8979-8980, create_actor_on_scheduler<td::ClientActor>(...,0,...)). A restore inside one bot's event therefore blocks every bot's TDLib work. Restores of different bots serialize at queue depth 1, so process-wide capacity is at most 1/L per second whatever the device can do: this disk gave 14.9k IOPS at QD1 against 127k at QD16 (fio, 4 KiB random reads, O_DIRECT).",
+  "TDLib already has precedents for both designs. Synchronous: get_sync_file_node -> load_from_pmc -> FileDb::get_file_data_sync reads SQLite on the calling thread (FM.cpp:2696-2763, FileDb.cpp:189-191); upstream uses it only for user clients with a file database. Asynchronous: the check of the local file before a download runs on FileLoadManager on the slow-net scheduler and returns to scheduler 0 (check_local_location_async FM.cpp:1492-1516, FileLoadManager created at FM.cpp:1326). For bots no file database is used (Client.cpp:9792 leaves use_file_database_ commented out), so load_from_pmc returns at once (FM.cpp:2710-2712).",
+  "Old-file path: getFile. process_get_file_query (Client.cpp:17437) sends getRemoteFile (Client.cpp:9406) -> Requests.cpp:2962-2971 -> from_persistent_id (FM.cpp:3994) -> from_persistent_id_v23 -> register_remote(FromUser) (FM.cpp:4069). For bots keep_exact_remote_location() is false (Td.cpp:1126-1128), so the lookup goes to remote_location_to_file_id_, and the hit path reads get_file_node(other_id)->remote_.full_source (FM.cpp:1776-1781). Next, get_file_object -> get_sync_file_node (FM.cpp:4103-4105). Next, downloadFile (Client.cpp:17454) -> download -> get_sync_file_node (FM.cpp:3039) and download_impl (FM.cpp:3065). One node is restored by the first touch; the later touches find it in memory.",
+  "Old-file path: sending by file_id. get_input_file returns inputFileRemote (Client.cpp:11196; already counted as type file_id at Client.cpp:11190-11194); get_sticker_input_file does the same (Client.cpp:12156). TDLib's sendMessage and sendMessageAlbum are fully synchronous and return the message object in the same call (Requests.cpp:4271-4291). The chain is get_input_file_id (MessageContent.cpp:5285) -> from_persistent_id (FM.cpp:4295) -> check_input_file_id -> get_sync_file_node (FM.cpp:4147). Restores per request: 1 per media, up to 10 for sendMediaGroup, up to about 50 for answerInlineQuery (estimate: one per cached result).",
+  "Old-file path: incoming updates with media the bot has seen. Updates are parsed on the session scheduler (SessionProxy.cpp:70-78) and handled on scheduler 0 (Td::on_update, Td.cpp:394). The media is registered again: DocumentsManager.cpp:524, PhotoSize.cpp:134/153/353. A hit reads the old node (FM.cpp:1776-1781). Then send_update_new_message builds the message object (MessagesManager.cpp:25708-25714), which calls get_file_object for every file (DocumentsManager.cpp:60-72, PhotoSize.cpp:483-512, VideosManager.cpp:84/98/115, StickersManager.cpp:2187/2208/2228). Nodes per update: a document 2 (file and thumbnail), a photo one per size (the Bot API serializes all sizes), a sticker 2-3.",
+  "Old-file path: message reloads. The Bot API asks TDLib for old messages in check_message (getMessage, Client.cpp:9466), check_messages (getMessages, 9484), check_reply_parameters (9561), the new-message queue (getRepliedMessage, 19805), the callback queue (getCallbackQueryMessage and getRepliedMessage, 18976/18985) and Client::on_update (getMessage, 9947). TDLib's GetMessageRequest (Requests.cpp:2631) -> get_message_object -> get_file_object touches every file of the old message.",
+  "Old-file path: sticker sets and custom emoji, the largest bursts. getStickerSet (Client.cpp:17079-17088) is answered synchronously from TDLib's cache (search_sticker_set, StickersManager.cpp:5002-5019). get_sticker_set_object (2391-2420) loops over all stickers, and get_sticker_object (2163-2229) touches the thumbnail, the file and the premium animation. getCustomEmojiStickers (Client.cpp:17117) takes up to MAX_GET_CUSTOM_EMOJI_STICKERS = 200 ids (StickersManager.h:486). A single request can therefore restore about 240-400 nodes. The update pipeline itself only fetches set names (getStickerSetName, Client.cpp:9118), which touches no files.",
+  "Old-file path: profile and chat photos. For bots, user photos are lazy (pending_user_photos_, UserManager.cpp:3614-3646). They become FileNodes only through apply_pending_user_photo (UserManager.cpp:7110), called from 5490, 6848 and 8987, i.e. getChat, getUserProfilePhotos (Client.cpp:14368) and full info. After that, each updateUser reads the small and big photo nodes (DialogPhoto.cpp:74-75, 127-128), and as_dialog_photo reads the node to register it again (DialogPhoto.cpp:173-182).",
+  "File reference repair is not an independent restore trigger for bots. It happens only inside a download (FM.cpp:3272-3315), whose node getRemoteFile has already restored. FileReferenceManager::repair_file_reference reads get_file_view(...).get_main_file_id() (FileReferenceManager.cpp:653-666). Bots register no message file sources (MessagesManager.cpp:18837-18841 and 18858-18861), so repair usually fails fast (FileReferenceManager.cpp:449-458). merge() reads both nodes (FM.cpp:2193-2455).",
+  "Paths verified NOT to touch old nodes for bots. (1) Message unload: unload_message -> do_delete_message (MessagesManager.cpp:13236), and remove_message_file_sources returns for bots (18881-18884). (2) File GC: the server enables use_storage_optimizer (Client.cpp:9770-9775), GC runs once a day (StorageManager.h:44), but on_file_unlink is sent only when my_phone_number is set, which is never for bots (StorageManager.cpp:164-165, FileGcWorker.cpp:87-94). (3) getMemoryObjectCounts (td-patch 0001) and getStorageStatisticsFast read only sizes and counters (Requests.cpp:2998-3031, StorageManager.cpp:90-93); note that file_nodes_.size() counts slots, so spilled nodes would need their own count. (4) Closing: hangup touches only nodes with active queries (FM.cpp:5386-5428), and ~FileManager destroys the containers on the GC scheduler (FM.cpp:1334-1338).",
+  "Measured restore cost (bench/restore_bench, 665,053 synthetic records). Mean serialized FileData is 135 B; compressed it is 114 B with lz4, 118 B with zstd level 3, and 84 B with zstd level 3 and a 16 KiB dictionary. Latencies: decompress (zstd with dictionary) + FileData::parse + FileNode construction mean 1.21 µs, p99 2.21 µs, p99.9 14.9 µs. Read from the page cache plus the same: mean 1.24 µs, p99 2.19 µs. Cold buffered read: mean 65 µs, p99 109 µs, p99.9 311 µs. O_DIRECT read: mean 69 µs, p99 107 µs, p99.9 344 µs, max 2.3 ms. Once the record has to come from disk, I/O dominates the cost.",
+  "Disk tail under writes (fio/mixed.txt). QD1 4 KiB O_DIRECT random reads, run next to a 200 MB/s buffered writer that calls fdatasync (standing in for binlogs, logs and downloaded files): p50 41 µs, p99 78 µs, p99.9 343 µs, p99.99 33.4 ms, max 49.9 ms. Separately, in a real-server run with 100 synchronous O_DIRECT reads per second, one round had getChatMember p99 = 1706.9 ms and max = 1763 ms. The injector counted 3.85 s of blocking for 988 reads (stats/nvme_r100.*), i.e. at least one read on this VM took ≥1.7 s while the servers wrote their own logs and binlogs.",
+  "Real-server stall injection (latency_ab.py from VERIFICATION.md, 6 paired rounds × 6 s, 2000 requests/s). An LD_PRELOAD (bench/stall.so) blocks the main thread (= scheduler 0) as synchronous restores would. Results as differences from the paired baseline: 10 ms × 10/s (10% of scheduler 0 blocked): getChatMember p99 +9.36 ms [CI +6.95, +10.83], p99.9 +18.7 ms, +3.5% of probes over 10 ms. 10 ms × 1/s (1.1%): p99 +1.54 ms, p99.9 +5.7 ms, +0.21% over 10 ms (fails the gate). 2 ms × 20/s: p99 +1.39 ms (fails). 1 ms × 100/s: p99 +1.07 ms (fails). 1 ms × 10/s (1.1%): p99 +0.17 ms [+0.075, +0.445] (passes). 87 µs × 1000/s: p99 +0.06 ms (inconclusive), CPU per request +22.8 µs (an upper bound that includes injector overhead). 400 reads per burst at about 1.1/s (a cold sticker set): p99 +14 ms, p99.9 +29 ms, +1.8% over 10 ms. getMe, which does not use TDLib, was unaffected in every run: only TDLib-bound work suffers, but that is the work of every bot.",
+  "Queueing model (bench/sched0_sim; M/G/1 workload with baseline ρ0 = 0.3, mean event service 50 µs as an estimate; 2000 simulated s per point). It matches the measurements: 10 ms × 10/s gives p99 +10.4 / p99.9 +18.3 ms (measured +9.4 / +18.7); 1 ms × 10/s gives +0.17 / +0.58 ms (measured +0.17); 1 ms × 100/s gives +0.93 / +1.56 ms (measured +1.07). Other grid points: 300 µs × 1000/s gives +0.73 / +1.10 ms; 100 µs × 1000/s gives +0.05 / +0.07 ms; 2 µs is negligible up to 1000/s. Bursts of 400: at 100 µs once per 10 s, p99.9 +33 ms; at 1 ms once per minute, p99.9 +356 ms; at 2 µs, harmless. Results stay within about a factor of 2 for ρ0 between 0.1 and 0.6.",
+  "Latency budget, using the fork's own latency gate (latency_ab.py ALLOWED_INCREASE: p50 +0.2 ms, p99 +0.5 ms, p99.9 +1 ms, +0.1% of probes over 10 ms). Rule 1: at most 1 ms of restores per TDLib event (B·L ≤ 1 ms). Rule 2: at most 1% of scheduler 0 (R·B·L ≤ 10 ms/s summed over all bots). Rule 3: no synchronous reads from a block device, because of its tails. Per storage class (L measured here or taken from the task): RAM at 1.2 µs allows about 8,000/s and about 800 restores per event. This VM's disk at 69 µs allows about 140/s and 14 per event. NVMe (80-150 µs) allows 67-125/s and 7-12 per event. SATA SSD (150-500 µs) allows 20-67/s and 2-6. Network block storage (0.5-2 ms) allows 5-20/s and 0-2. HDD fails even at 1/s (measured). A cold getStickerSet or custom-emoji request (B ≈ 240-400) would stall every bot for 17-60 ms on NVMe-class storage, 0.1-0.8 s on network storage and 1.2-6 s on HDD.",
+  "In terms of the server's own CPU cost of about 106 µs per request (VERIFICATION.md; 82 µs median in the baseline runs here): a RAM restore of 1.2 µs costs about 1% of one request. A restore from this disk (69 µs) blocks all bots for about 0.65 requests' worth of time. An HDD restore (10 ms) costs about 94 requests' worth. A cold sticker set at 400 × 70 µs is 28 ms, about 260 requests (these comparisons are estimates built from the measured numbers). The user's target, 'average disk access well under a second', is 3 to 6 orders of magnitude too loose for anything that blocks the shared thread.",
+  "A fully asynchronous FileManager is impractical. FileView re-resolves its node on every access and CHECKs that it exists (FM.cpp:552-577). The callers are synchronous functions that return values: 142 get_file_view call sites in 36 files outside files/ (most often get_full_remote_location 44, get_main_remote_location 43, get_type 41, is_encrypted 35), 33 get_file_object, 41 get_input_media, 70 get_message_object, 41 get_sticker_object, 39 get_photo_object. sendMessage returns its object synchronously, and updates must be applied in pts order.",
+  "Feasible hybrid, part 1. (a) A compact record in RAM per spilled node: the spill handle, main_file_id and the file_ids mapping, FileType, full_source and a few flags. It answers the register_remote hit (FM.cpp:1776-1781), try_forget_file_id (FM.cpp:1633), repair_file_reference, get_type and empty without any restore. (b) A compressed in-heap tier that may be read synchronously (84 B per record measured on synthetic data, about 56 MB for 665k records, 1.2 µs per restore). (c) An optional disk tier that is read only asynchronously.",
+  "Feasible hybrid, part 2. (d) Asynchronous prefetch at the entry points. In Td::run_request (Td.cpp:299), for getRemoteFile and every request that contains inputFileRemote: decode the persistent ids (pure CPU, the parse in FM.cpp:4047-4060), look them up in remote_location_to_file_id_, and park the request in a per-instance FIFO while the record is read. In Td::on_update (Td.cpp:394): collect the photo and document keys of the parsed Updates and postpone that bot's updates until they are loaded. Reads run on an I/O thread pool at QD > 1 and are merged back on scheduler 0 for about 1.2 µs each. Sticker-set nodes should simply never be spilled, or be prefetched as a batch in SearchStickerSetRequest. (e) A synchronous fallback in get_file_node_raw that is counted and timed. (f) Spilling in chunks of at most 1,000 nodes per event (0.70 µs per node measured for serialization plus zstd with a dictionary), and never spilling nodes with download_id_, upload_id_ or generate_id_ set or with pending download or upload requests.",
+  "For latency, what matters is R(T), the access rate to nodes idle longer than T, not the share of cold nodes in the population. For scale (estimate): 665,053 cold nodes each accessed once a week means 1.1 restores/s; once a day, 7.7/s; once an hour, 185/s. Metrics that exist today bound only the request-driven part: tgbotapi_bot_file_downloads_total plus tgbotapi_bot_input_files_total{type=\"file_id\"}. The headroom of scheduler 0 is visible in tgbotapi_thread_cpu_seconds_total{scheduler=\"0\"} and tgbotapi_scheduler_lag_seconds{scheduler=\"0\"}. After a rollout, tgbotapi_thread_disk_read_bytes_total{scheduler=\"0\"} must stay at 0.",
+  "Cheap exact metrics (a proposed td-patch 0003). sizeof(FileNode) = 464 and its last member ends at byte 460 (measured), so a uint32 last_access_ fits in existing padding at zero memory cost. A hook in get_file_node_raw updates per-age access counters for about 9 ns per access (measured). Cold accesses would be counted per request function id or 'update' (Td.cpp:299 and 394), plus a histogram of cold accesses per event, which measures B directly. The idle-age population would come from sampling 4096 random nodes a minute (measured 0.27-0.32 ms). A full scan is too slow: 6-8 ms in allocation order and about 49 ms with random placement (estimate), which is itself a stall. Export would go through the existing getMemoryObjectCounts poll (Requests.cpp:2998, Client.cpp:8825-8839)."
+ ],
+ "numbers": [
+  {
+   "what": "Restore CPU: zstd+dict decompress + FileData::parse + FileNode build",
+   "value": "mean 1.21 µs, p50 1.12, p99 2.21, p99.9 14.9, max 58 µs",
+   "how": "bench/restore_bench 665053 <file> 200000 6000 (TDLib 1.8.67 headers + build-pr3 static libs), output bench/run1.txt"
+  },
+  {
+   "what": "Restore from page cache, end to end (pread + decompress + parse + build)",
+   "value": "mean 1.24 µs, p99 2.19 µs, p99.9 15.6 µs",
+   "how": "bench/restore_bench, warm file, 200k random records"
+  },
+  {
+   "what": "Restore from cold buffered read (FADV_RANDOM), end to end",
+   "value": "mean 65.0 µs, p50 67.6, p99 108.6, p99.9 310.8, max 604 µs",
+   "how": "bench/restore_bench, posix_fadvise DONTNEED every 1000 reads, 6000 samples"
+  },
+  {
+   "what": "Restore from O_DIRECT 4 KiB read, end to end",
+   "value": "mean 68.8 µs, p99 106.6, p99.9 343.6, max 2334 µs",
+   "how": "bench/restore_bench, 18000 samples on the virtio disk"
+  },
+  {
+   "what": "Record sizes (synthetic)",
+   "value": "raw FileData 135 B; lz4 114 B; zstd-3 118 B; zstd-3 + 16 KiB dictionary 84 B",
+   "how": "bench/restore_bench"
+  },
+  {
+   "what": "Disk QD1 vs QD16, 4 KiB random reads, O_DIRECT",
+   "value": "QD1 14.9k IOPS (p50 53, p99 88, p99.9 202 µs); QD4 58.5k; QD16 127k (p50 113, p99 260 µs)",
+   "how": "fio libaio on a 6 GiB file, fio/big_qd{1,4,16}.txt"
+  },
+  {
+   "what": "Disk read tail under a 200 MB/s writer with fdatasync",
+   "value": "p50 41 µs, p99 78 µs, p99.9 343 µs, p99.99 33.4 ms, max 49.9 ms",
+   "how": "fio/mixed.fio, output fio/mixed.txt"
+  },
+  {
+   "what": "Observed synchronous read stall in a real-server run",
+   "value": "≥1.7 s (getChatMember max 1763 ms; 3.85 s blocked for 988 reads)",
+   "how": "latency_ab run nvme_r100, round 3; ab/nvme_r100.txt, stats/nvme_r100.*"
+  },
+  {
+   "what": "Real server, 10 ms × 10/s (10.1% blocked)",
+   "value": "getChatMember p99 +9.36 ms, p99.9 +18.7 ms, +3.50% of probes over 10 ms; getMe unchanged",
+   "how": "latency_ab.py, 6 rounds × 6 s, base vs wrappers/hdd10ms_r10; ab/hdd10ms_r10.txt"
+  },
+  {
+   "what": "Real server, 10 ms × 1/s (1.1% blocked)",
+   "value": "p99 +1.54 ms [0.21, 2.79], p99.9 +5.72 ms, +0.21% of probes over 10 ms: FAIL",
+   "how": "ab/hdd10ms_r1.txt"
+  },
+  {
+   "what": "Real server, 1 ms × 10/s (1.1% blocked)",
+   "value": "p99 +0.17 ms [0.075, 0.445]: passes the p99 gate",
+   "how": "ab/net1ms_r10.txt"
+  },
+  {
+   "what": "Real server, 1 ms × 100/s and 2 ms × 20/s",
+   "value": "p99 +1.07 ms and +1.39 ms: FAIL",
+   "how": "ab/net1ms_r100.txt, ab/net2ms_r20.txt"
+  },
+  {
+   "what": "Real server, cold sticker set (400 reads per burst at about 1.1/s)",
+   "value": "p99 +14.1 ms, p99.9 +29.3 ms, +1.83% of probes over 10 ms; worst round p99 139 ms, max 195 ms",
+   "how": "ab/sticker_nvme_b400_r1.txt"
+  },
+  {
+   "what": "Real server, 87 µs × 1000/s (8.8% blocked)",
+   "value": "p99 +0.06 ms (inconclusive), CPU per request +22.8 µs (upper bound, includes injector overhead)",
+   "how": "ab/nvme_r1000.txt"
+  },
+  {
+   "what": "Model: added p99/p99.9 for single restores at ρ0=0.3",
+   "value": "2 µs: about 0 up to 1000/s; 100 µs × 1000/s: +0.05/+0.07 ms; 300 µs × 1000/s: +0.73/+1.10; 1 ms × 10/s: +0.17/+0.58; 1 ms × 100/s: +0.93/+1.56; 10 ms × 10/s: +10.4/+18.3",
+   "how": "bench/sched0_sim via bench/run_sims.sh, output bench/sims_rho03.txt"
+  },
+  {
+   "what": "Model: bursts of 400 restores",
+   "value": "100 µs once per 10 s: p99.9 +33 ms; 1 ms once per minute: p99.9 +356 ms; 2 µs: about 0",
+   "how": "bench/sims_rho03.txt"
+  },
+  {
+   "what": "Budget: maximum synchronous restore time per TDLib event",
+   "value": "1 ms (B·L)",
+   "how": "latency_ab ALLOWED_INCREASE p99.9 +1 ms plus the measurements and the model"
+  },
+  {
+   "what": "Budget: maximum share of scheduler 0 blocked by restores",
+   "value": "1%: R·B·L ≤ 10 ms/s server-wide (e.g. RAM 1.2 µs: about 8000/s; 70 µs: 140/s; 150 µs: 67/s; 500 µs: 20/s; 2 ms: 5/s)",
+   "how": "measured 1 ms × 10/s passes; arithmetic for the other rates"
+  },
+  {
+   "what": "Capacity at 100% blocking with synchronous restores (1/L)",
+   "value": "RAM about 830k/s; 70 µs about 14k/s; 1 ms 1k/s; 10 ms 100/s, for all bots together",
+   "how": "arithmetic"
+  },
+  {
+   "what": "sizeof(FileNode) and padding",
+   "value": "464 B; last member ends at 460, so 4 B of tail padding",
+   "how": "bench/scan_bench (offsetof), bench/scan_run1.txt"
+  },
+  {
+   "what": "Full scan of 700,056 FileNodes",
+   "value": "6.0-7.7 ms in allocation order; about 49 ms with random placement (estimate from 70 ns/node random)",
+   "how": "bench/scan_bench"
+  },
+  {
+   "what": "Sampled scan of 4096 random nodes",
+   "value": "0.27-0.32 ms",
+   "how": "bench/scan_bench"
+  },
+  {
+   "what": "Per-access age hook cost",
+   "value": "9.0 ns per access (cache-missing)",
+   "how": "bench/scan_bench, 4M random accesses"
+  },
+  {
+   "what": "Spill CPU on scheduler 0 per node (serialize + zstd + dictionary)",
+   "value": "0.70 µs; about 0.47 s for 665k nodes",
+   "how": "bench/scan_bench"
+  },
+  {
+   "what": "Synchronous FileView users in TDLib outside files/",
+   "value": "142 get_file_view in 36 files; 33 get_file_object; 41 get_input_media; 70 get_message_object; 41 get_sticker_object; 39 get_photo_object",
+   "how": "grep -rn over src-pr3/td/td/telegram"
+  },
+  {
+   "what": "Restores per request, worst cases",
+   "value": "getStickerSet up to about 240-400 (2-3 per sticker); getCustomEmojiStickers up to 200 ids, about 400 nodes; sendMediaGroup 10; photo message = number of sizes",
+   "how": "StickersManager.cpp:2391-2420, 2163-2229; StickersManager.h:486"
+  },
+  {
+   "what": "Cold-node access rate implied by access frequency (estimate)",
+   "value": "665,053 nodes accessed once a week: 1.1/s; once a day: 7.7/s; once an hour: 185/s",
+   "how": "arithmetic"
+  }
+ ],
+ "risks_or_objections": [
+  "The REPORT.md file was not written: the subagent harness forbids creating report files. This output is the report; the raw evidence is in spill/latency/.",
+  "Restores are synchronous by construction if spilling is transparent inside get_file_node_raw. Transparency is the only way to avoid touching about 250 TDLib call sites, and that same choice puts every restore on the shared thread.",
+  "Disk tails make synchronous disk restores unsafe regardless of the median: measured p99.99 = 33 ms under writes, and one stall of at least 1.7 s in a real-server run. The server itself writes to the same disk (binlogs, logs, downloaded files). The ≥1.7 s event could also have come from the shared VM host, which is exactly the exposure a synchronous design accepts.",
+  "Bursts dominate. One cold getStickerSet or getCustomEmojiStickers (240-400 nodes), getUserProfilePhotos, or answerInlineQuery with cached results breaks the budget on any block device even when the average rate is low.",
+  "Because the shared thread blocks during I/O without using CPU, CPU metrics will not show synchronous restores. Only scheduler lag (tgbotapi_scheduler_lag_seconds{scheduler=\"0\"}) and request latency will.",
+  "The records are synthetic: the field mix is a guess and the file references are random bytes, so incompressible. Real compressed sizes may differ; the compression label should confirm them. The CPU structure (about 1 µs) should hold.",
+  "The stall injector runs inside a signal handler. It wakes the main thread, which produced a p50 artifact (-0.285 ms at 1000/s), and its CPU numbers include the helper thread's overhead. The A/B runs have only 6 rounds, so p99.9 confidence intervals are wide. The failing configurations fail with intervals that exclude the allowed increase.",
+  "The model's baseline load (ρ0 = 0.3, 50 µs per event) is an estimate. Production should take it from rate(tgbotapi_thread_cpu_seconds_total{scheduler=\"0\"}). The results changed by at most about 2x for ρ0 between 0.1 and 0.6.",
+  "Asynchronous prefetch for incoming updates means postponing that bot's Updates until the reads finish, and it needs a collector over telegram_api media types. Rarer containers (web pages, games, paid media) would still fall back to synchronous restores.",
+  "The share of cold nodes in the population says nothing about the restore rate. 95% cold nodes could still produce a rate that breaks the budget if they are touched periodically, for example by updateUser for users whose photos are initialized, or by popular forwards."
+ ],
+ "recommendations": [
+  "Do not read from a block device synchronously on scheduler 0 at any rate. Serve synchronous restores only from RAM: a compressed in-heap tier, about 84 B per record measured, about 1.2 µs per restore. Use a disk tier, if at all, only through asynchronous prefetch on an I/O thread pool at QD > 1, merged back on scheduler 0.",
+  "Adopt the budget as the acceptance gate for any implementation: at most 1 ms of synchronous restores per TDLib event, at most 1% of scheduler 0 (R·L ≤ 10 ms/s server-wide), and a pass of latency_ab.py (VERIFICATION.md) with production-like restore injection. The injector and wrappers in spill/latency/ can be reused for this.",
+  "Keep in each compact record the fields that answer the hot synchronous paths without a restore: main_file_id and the FileId mapping, FileType, full_source, and flags. The register_remote hit (FM.cpp:1776-1781) needs only full_source.",
+  "Never spill nodes of sticker sets and custom emoji and their thumbnails, nor nodes in use: download_id_, upload_id_ or generate_id_ set, entries in file_download_requests_, file_upload_requests_ or pending_user_file_downloads_, or active FileReferenceManager queries.",
+  "Prefetch at Td::run_request (Td.cpp:299) for getRemoteFile and any request with inputFileRemote: decode the persistent id, look it up in remote_location_to_file_id_, and park the request in a per-instance FIFO until the record is merged. Prefetch at Td::on_update (Td.cpp:394) for photo and document media. Keep a counted and timed synchronous fallback in get_file_node_raw as the coverage alarm.",
+  "Spill in bounded chunks on scheduler 0: at most about 1,000 nodes per event, at 0.70 µs each. Write and fsync on an I/O thread, free nodes only after the acknowledgement, and unlink the spill file off scheduler 0 when the instance closes.",
+  "Before building anything, ship td-patch 0003: last_access_ in FileNode's existing 4 bytes of padding, a hook in get_file_node_raw at about 9 ns per access, cold accesses counted per request type or 'update', a histogram of cold accesses per event, and an idle-age estimate from 4096 sampled nodes per minute. Export it through the existing getMemoryObjectCounts poll as tgbotapi_bot_file_node_accesses_total{idle_le}, tgbotapi_bot_file_nodes_idle_ratio{idle_ge} and a per-event cold-access histogram.",
+  "Go/no-go after at least 7 days of those metrics: idle_ratio{idle_ge=T} ≥ 0.95, R(T) × L ≤ 0.01, and the maximum cold accesses per event × L ≤ 1 ms. Meanwhile, bound the request-driven part with metrics that exist today: rate(tgbotapi_bot_file_downloads_total) + rate(tgbotapi_bot_input_files_total{type=\"file_id\"}), alongside scheduler-0 CPU and lag.",
+  "Compare against what already exists: graceful restarts (RESTARTS.md) release all FileManager memory without any per-access latency. For the request paths, the persistent string id already carries the full remote location. Spilling is only worth it if R(T) and the burst sizes measured in production fit the budget above."
+ ]
+}

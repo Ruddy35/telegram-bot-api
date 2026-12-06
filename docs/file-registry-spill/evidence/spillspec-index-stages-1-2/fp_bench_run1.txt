@@ -1,0 +1,44 @@
+== fingerprint cost alone (SipHash-2-4-128 over the canonical fields)
+  document (id, type, dc)                            31.9 ns (sink 0)
+  photo size (id, type, dc, compare type)            41.7 ns (sink 0)
+  sticker set thumbnail v (id, set id, version)      59.6 ns (sink 0)
+  web (url 52 B)                                     47.5 ns (sink 0)
+  local (path 101 B, mtime, type)                    71.8 ns (sink 0)
+  generate (#url#, url 44 B)                         58.2 ns (sink 0)
+== FileIdInfo layouts, 715835 FileIds, a 464 B node allocated after each FileId
+  WaitFreeVector<unique_ptr<FileIdInfo>> (today, 24->32 B chunk)     FileIdInfo memory 27.4 MiB = 40.2 B/id; push+node 236.8 ns; random node_id lookup 17.4 ns (sink 0)
+  WaitFreeVector<FileIdInfo> (inline 8 B, not pointer-stable)        FileIdInfo memory 5.5 MiB = 8.1 B/id; push+node 108.8 ns; random node_id lookup 4.7 ns (sink 0)
+  ChunkedVector<FileIdInfo> (inline 8 B, pointer-stable, spec)       FileIdInfo memory 5.5 MiB = 8.0 B/id; push+node 75.1 ns; random node_id lookup 4.1 ns (sink 0)
+  ChunkedVector::memory_bytes 5.5 MiB
+== remote keys: documents only (as idx_bench), n=806063
+ std::map<FullRemoteFileLocation,FileId> (today)
+  memory 159.9 MiB = 208.0 B/key (incl. file_reference_ copies)
+  find+insert                  mean  1313.3 ns  p50  1183.0  p99  3312.0  p99.9  30822.0  max  5110029.0 ns (n=806063)
+  lookup hit (random order)    mean  2048.9 ns  p50  1848.0  p99  3448.0  p99.9  37217.0  max  1586109.0 ns (n=400000)
+  lookup miss                  mean  2201.8 ns  p50  2096.0  p99  3096.0  p99.9  35548.0  max   408254.0 ns (n=200000)
+  found 400000/400000, false hits 0/200000
+  destroy 254.07 ms
+ FpIndex + SipHash-2-4-128 (spec)
+  memory 17.2 MiB = 22.4 B/key
+  FpIndex::memory_bytes 17.1 MiB = 22.3 B/key, size 806063, max shard capacity 4931 slots
+  find+insert                  mean   276.5 ns  p50   161.0  p99   594.0  p99.9  25979.0  max  2889917.0 ns (n=806063)
+  lookup hit (random order)    mean   455.9 ns  p50   415.0  p99   834.0  p99.9   2058.0  max   117828.0 ns (n=400000)
+  lookup miss                  mean   183.2 ns  p50   143.0  p99   468.0  p99.9    647.0  max   311908.0 ns (n=200000)
+  found 400000/400000, false hits 0/200000
+  destroy 0.06 ms
+== remote keys: mixed (55% common, 35% photo sizes, 5% profile photos, 5% web), n=806063
+ std::map<FullRemoteFileLocation,FileId> (today)
+  memory 157.0 MiB = 204.2 B/key (incl. file_reference_ copies)
+  find+insert                  mean  1100.3 ns  p50  1073.0  p99  2327.0  p99.9  28443.0  max  2470371.0 ns (n=806063)
+  lookup hit (random order)    mean  1776.9 ns  p50  1615.0  p99  3013.0  p99.9  40934.0  max  2157855.0 ns (n=400000)
+  lookup miss                  mean  1544.6 ns  p50  1657.0  p99  2836.0  p99.9  34609.0  max  2173710.0 ns (n=200000)
+  found 400000/400000, false hits 0/200000
+  destroy 230.49 ms
+ FpIndex + SipHash-2-4-128 (spec)
+  memory 16.4 MiB = 21.3 B/key
+  FpIndex::memory_bytes 16.4 MiB = 21.3 B/key, size 797656, max shard capacity 4931 slots
+  find+insert                  mean   241.8 ns  p50   157.0  p99   638.0  p99.9  20801.0  max    98226.0 ns (n=806063)
+  lookup hit (random order)    mean   467.5 ns  p50   424.0  p99   911.0  p99.9   1266.0  max    50784.0 ns (n=400000)
+  lookup miss                  mean   183.7 ns  p50   148.0  p99   499.0  p99.9    714.0  max    52058.0 ns (n=200000)
+  found 400000/400000, false hits 0/200000
+  destroy 0.04 ms
