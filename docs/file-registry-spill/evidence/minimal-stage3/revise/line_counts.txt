@@ -1,0 +1,5 @@
+FileManager.h: +99 (non-blank 91, non-blank non-comment 90), -1
+FileManager.cpp: +442 (non-blank 430, non-blank non-comment 422), -1
+Requests.cpp: +7 (non-blank 7, non-blank non-comment 7), -0
+TDLib total: +548 (non-blank 528, nbnc 519), -2
+revise vs design-tl-minimal overlay (FM.h+FM.cpp): +64 -22 (net 42)

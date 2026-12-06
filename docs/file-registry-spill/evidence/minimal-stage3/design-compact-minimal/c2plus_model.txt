@@ -1,0 +1,12 @@
+mixed: C2+ model ordered   : 47.3 B/rec in records+offsets, 47.9 B/rec as 4080-B blocks (85.1 rec/block); SAME_REMOTE 51.2%, SAME_OWNER 42.7%; 665,053 recs = 30.4 MiB of blocks
+mixed: C2+ model 30%-swap  : 64.8 B/rec in records+offsets, 65.7 B/rec as 4080-B blocks (62.1 rec/block); SAME_REMOTE 13.7%, SAME_OWNER 11.5%; 665,053 recs = 41.7 MiB of blocks
+mixed: C2+ model shuffled  : 71.2 B/rec in records+offsets, 72.2 B/rec as 4080-B blocks (56.5 rec/block); SAME_REMOTE 0.0%, SAME_OWNER 0.0%; 665,053 recs = 45.8 MiB of blocks
+media: C2+ model ordered   : 51.8 B/rec in records+offsets, 52.4 B/rec as 4080-B blocks (77.8 rec/block); SAME_REMOTE 53.2%, SAME_OWNER 53.2%; 665,053 recs = 33.3 MiB of blocks
+media: C2+ model 30%-swap  : 71.8 B/rec in records+offsets, 72.7 B/rec as 4080-B blocks (56.1 rec/block); SAME_REMOTE 14.3%, SAME_OWNER 14.3%; 665,053 recs = 46.1 MiB of blocks
+media: C2+ model shuffled  : 79.1 B/rec in records+offsets, 80.2 B/rec as 4080-B blocks (50.9 rec/block); SAME_REMOTE 0.0%, SAME_OWNER 0.0%; 665,053 recs = 50.9 MiB of blocks
+mixed literal names: C2+ model ordered   : 63.9 B/rec in records+offsets, 64.8 B/rec as 4080-B blocks (63.0 rec/block); SAME_REMOTE 51.2%, SAME_OWNER 42.7%; 665,053 recs = 41.1 MiB of blocks
+mixed literal names: C2+ model 30%-swap  : 81.4 B/rec in records+offsets, 82.6 B/rec as 4080-B blocks (49.4 rec/block); SAME_REMOTE 13.6%, SAME_OWNER 11.4%; 665,053 recs = 52.4 MiB of blocks
+mixed literal names: C2+ model shuffled  : 87.8 B/rec in records+offsets, 89.1 B/rec as 4080-B blocks (45.8 rec/block); SAME_REMOTE 0.0%, SAME_OWNER 0.0%; 665,053 recs = 56.5 MiB of blocks
+media literal names: C2+ model ordered   : 67.7 B/rec in records+offsets, 68.6 B/rec as 4080-B blocks (59.4 rec/block); SAME_REMOTE 53.2%, SAME_OWNER 53.2%; 665,053 recs = 43.5 MiB of blocks
+media literal names: C2+ model 30%-swap  : 87.7 B/rec in records+offsets, 89.0 B/rec as 4080-B blocks (45.8 rec/block); SAME_REMOTE 14.3%, SAME_OWNER 14.3%; 665,053 recs = 56.5 MiB of blocks
+media literal names: C2+ model shuffled  : 95.0 B/rec in records+offsets, 96.5 B/rec as 4080-B blocks (42.3 rec/block); SAME_REMOTE 0.0%, SAME_OWNER 0.0%; 665,053 recs = 61.2 MiB of blocks

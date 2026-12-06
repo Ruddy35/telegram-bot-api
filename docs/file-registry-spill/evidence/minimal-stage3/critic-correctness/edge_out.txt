@@ -1,0 +1,26 @@
+E01 local+remote('#')+generate+url+3 ids+all optional  | PASS       | rec  220 B chunk  240 | equal
+E02 empty file_ids_                                    | PASS       | rec   80 B chunk   96 | equal
+E03 thumbnail type 200 (TDLib clamps >=128 to 0)       | VERIFY-REJECTED | rec   88 B chunk   96 | decode error
+E04 dialog photo with DialogId 0                       | VERIFY-REJECTED | rec   64 B chunk   80 | decode error
+E05 generate with FileType::None                       | PASS       | rec   32 B chunk   48 | equal
+E06 local Full with FileType::None                     | VERIFY-REJECTED | rec   36 B chunk   48 | decode error
+E07 web location with dc_id_ internal(4)               | PASS       | rec   56 B chunk   64 | equal
+E07b web location with external dc (oracle sees ext)   | VERIFY-PASSED-BUT-LOSSY | rec   56 B chunk   64 | DIFF remote_.full 
+E08 photo file_type_ PhotoStory, source Photo          | VERIFY-REJECTED | rec   88 B chunk   96 | decode error
+E09 sticker set thumb legacy, local_id < 0             | VERIFY-REJECTED | rec   76 B chunk   96 | decode error
+E10 non-web remote with DcId::invalid()                | PASS       | rec   76 B chunk   96 | equal
+E11a reupload time NaN                                 | PASS       | rec   84 B chunk   96 | equal
+E11b reupload time -0.0                                | PASS       | rec   84 B chunk   96 | equal
+E12 remote with full_source None, prio 0               | PASS       | rec   80 B chunk   96 | equal
+E13 common variant with file_type_ Temp                | VERIFY-REJECTED | rec   76 B chunk   96 | decode error
+[1;31m[ 0][t 0][1796593414.423167705][FileType.cpp:249]	Check `Unreachable` failed[0m
+E14 non-web remote with file_type_ None (can_spill)    | CRASH signal 6
+E15 EncryptedThumbnail photo (no key)                  | PASS       | rec   56 B chunk   64 | equal
+E16 FromDatabase + flags                               | PASS       | rec   80 B chunk   96 | equal
+big node   1000 file_ids: record    4080 B, encode+verify     22.1 us (ok=1), restore decode     12.3 us
+big node  10000 file_ids: record   40080 B, encode+verify    160.0 us (ok=1), restore decode    181.6 us
+big node 100000 file_ids: record  400080 B, encode+verify   2310.4 us (ok=1), restore decode   1480.0 us
+big url    4096 B: record     8232 B, encode+verify      7.0 us (ok=1)
+big url   65536 B: record   131112 B, encode+verify     29.1 us (ok=1)
+big url 1048576 B: record  2097192 B, encode+verify   4139.4 us (ok=1)
+unexpected: 0

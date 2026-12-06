@@ -1,0 +1,357 @@
+// SKETCH (not compiled): the minimal Stage-3 skeleton for option 1 (standalone record per node, one malloc each),
+// written in TDLib style to count lines. The codec itself (encode / decode / oracle / preferred_kind /
+// node_rejection) is mcodec.h, ported as private static members of FileManager; it is not repeated here.
+// Baseline: td bc9c263 + 0001 + 0002. No Stage 0, no Stage 1a, no Stage 2.
+
+// ======================= FileManager.h =======================
+
+// --- in class FileNode, after ignore_download_limit_ (tail padding, sizeof stays 464) ---
+  uint32 last_access_ = 0;  // access epoch of the last get_file_node_raw
+
+// --- after class FileNode ---
+// A slot of file_nodes_: 0 (empty), a FileNode * (hot, bit 0 clear) or a malloc'ed cold record | 1.
+class FileNodeSlot {
+ public:
+  FileNodeSlot() = default;
+  FileNodeSlot(std::nullptr_t) {
+  }
+  FileNodeSlot(const FileNodeSlot &) = delete;
+  FileNodeSlot &operator=(const FileNodeSlot &) = delete;
+  FileNodeSlot(FileNodeSlot &&other) noexcept : v_(other.v_) {
+    other.v_ = 0;
+  }
+  FileNodeSlot &operator=(FileNodeSlot &&) = delete;
+  ~FileNodeSlot() {
+    if (is_cold()) {
+      std::free(cold_record());
+    } else {
+      delete hot();
+    }
+  }
+  FileNodeSlot &operator=(unique_ptr<FileNode> &&node) {  // node creation sites
+    CHECK(v_ == 0);
+    set_hot(node.release());
+    return *this;
+  }
+  FileNodeSlot &operator=(std::nullptr_t) {  // merge
+    CHECK(!is_cold());
+    delete hot();
+    v_ = 0;
+    return *this;
+  }
+  FileNode *operator->() const {
+    CHECK(is_hot());
+    return hot();
+  }
+  bool is_cold() const {
+    return (v_ & 1) != 0;
+  }
+  bool is_hot() const {
+    return v_ != 0 && (v_ & 1) == 0;
+  }
+  FileNode *hot() const {
+    return is_hot() ? reinterpret_cast<FileNode *>(v_) : nullptr;
+  }
+  unsigned char *cold_record() const {
+    return reinterpret_cast<unsigned char *>(v_ & ~static_cast<uintptr_t>(1));
+  }
+  void set_hot(FileNode *node) {  // creation and restore
+    CHECK((reinterpret_cast<uintptr_t>(node) & 1) == 0);
+    v_ = reinterpret_cast<uintptr_t>(node);
+  }
+  void set_cold(unsigned char *record) {  // spill commit, after the hot node was released
+    CHECK(v_ == 0 && record != nullptr && (reinterpret_cast<uintptr_t>(record) & 1) == 0);
+    v_ = reinterpret_cast<uintptr_t>(record) | 1;
+  }
+  unsigned char *release_cold() {  // restore
+    CHECK(is_cold());
+    auto *record = cold_record();
+    v_ = 0;
+    return record;
+  }
+  FileNode *release_hot() {
+    auto *node = hot();
+    CHECK(node != nullptr);
+    v_ = 0;
+    return node;
+  }
+
+ private:
+  uintptr_t v_ = 0;
+};
+static_assert(alignof(FileNode) >= 2, "");
+
+// --- in class FileManager: replace the type of file_nodes_ ---
+  WaitFreeVector<FileNodeSlot> file_nodes_;
+
+// --- in class FileManager, private ---
+  void timeout_expired() final;
+  void update_access_epoch();
+  void read_spill_options();
+  void run_spill_slice(double now);
+  bool spill_file_node(FileNodeId node_id);
+  FileNode *restore_file_node(FileNodeId node_id, FileNodeSlot &slot);
+  bool is_file_node_busy(const FileNode *node) const;
+  void update_spill_registration(bool need);
+  // codec: private static members (FileManager is a friend of FileNode)
+  static const char *get_spill_rejection(const FileNode &node);
+  static int get_preferred_record_kind(const FileNode &node);
+  static void encode_file_node(const FileNode &node, FileNodeId node_id, int kind, const vector<string> &prefixes,
+                               string &out);
+  static unique_ptr<FileNode> decode_file_node(const unsigned char *data, size_t size, FileNodeId node_id,
+                                               const vector<string> &prefixes, size_t *consumed, const char **error);
+  static void get_file_node_oracle(const FileNode &node, string &out);
+
+  uint32 access_epoch_ = 1;
+  double access_epoch_start_ = 0;
+  int32 spill_delay_epochs_ = 0;  // 0: spilling is off
+  int64 spill_min_nodes_ = 1000;
+  bool spill_stress_ = false;
+  bool spill_registered_ = false;
+  FileNodeId spill_cursor_ = 0;  // 0: no pass running
+  double next_spill_pass_at_ = 0;
+  Scheduler *owner_scheduler_ = nullptr;
+  vector<string> spill_prefixes_;
+  string spill_scratch_[3];
+  FlatHashSet<FileNodeId> spill_rejected_;
+  int64 cold_node_count_ = 0;
+  int64 cold_record_bytes_ = 0;
+  int64 spill_count_ = 0;
+  int64 restore_count_ = 0;
+  int64 spill_verify_failure_count_ = 0;
+  double restore_time_ = 0;
+  double spill_time_ = 0;
+
+// ======================= FileManager.cpp =======================
+
+namespace {
+constexpr double ACCESS_EPOCH_DURATION = 60.0;
+constexpr double SPILL_WINDOW = 0.025;
+constexpr double SPILL_BUDGET = 0.00025;
+constexpr double SPILL_BUDGET_STRESS = 0.0125;
+constexpr double SPILL_MIN_SLICE = 0.00005;
+constexpr size_t MAX_RECORD_SIZE = 1024;
+TD_THREAD_LOCAL double spill_window_start;
+TD_THREAD_LOCAL double spill_window_used;
+TD_THREAD_LOCAL int32 spill_active_count;
+}  // namespace
+
+// --- init_actor, appended ---
+  owner_scheduler_ = Scheduler::instance();
+  access_epoch_start_ = Time::now();
+  read_spill_options();
+  set_timeout_in(spill_stress_ ? 1.0 : ACCESS_EPOCH_DURATION);
+
+// --- ~FileManager, prepended (file_nodes_ already goes to destroy_on_scheduler; the slot frees cold records) ---
+  if (spill_registered_) {
+    LOG(ERROR) << "Spill budget registration is still active";
+    if (Scheduler::instance() == owner_scheduler_) {
+      update_spill_registration(false);
+    }
+  }
+
+// --- hangup (before stop()) and tear_down ---
+  update_spill_registration(false);
+
+// --- node creation sites (FM.cpp:1664, 1708, 1795, 1850, 1938), after make_unique: ---
+  node->last_access_ = access_epoch_;  // x5
+
+// --- get_file_node_raw: replaces `return file_nodes_[node_id].get();` ---
+  auto &slot = file_nodes_[node_id];
+  FileNode *node = slot.hot();
+  if (node == nullptr && slot.is_cold()) {
+    node = restore_file_node(node_id, slot);
+  }
+  if (node != nullptr) {
+    node->last_access_ = access_epoch_;
+  }
+  return node;
+
+FileNode *FileManager::restore_file_node(FileNodeId node_id, FileNodeSlot &slot) {
+  CHECK(Scheduler::instance() == owner_scheduler_);
+  auto start = Time::now();
+  auto *record = slot.cold_record();
+  size_t consumed = 0;
+  const char *error = nullptr;
+  auto node = decode_file_node(record, MAX_RECORD_SIZE + 2, node_id, spill_prefixes_, &consumed, &error);
+  LOG_CHECK(node != nullptr) << "Failed to restore file node " << node_id << ": " << error;
+  cold_record_bytes_ -= static_cast<int64>(consumed);
+  cold_node_count_--;
+  restore_count_++;
+  std::free(slot.release_cold());
+  auto *result = node.release();
+  slot.set_hot(result);
+  restore_time_ += Time::now() - start;
+  return result;
+}
+
+void FileManager::update_access_epoch() {
+  auto now = Time::now();
+  if (now >= access_epoch_start_ + ACCESS_EPOCH_DURATION) {
+    auto passed = static_cast<uint32>((now - access_epoch_start_) / ACCESS_EPOCH_DURATION);
+    access_epoch_ += passed;
+    access_epoch_start_ += passed * ACCESS_EPOCH_DURATION;
+  }
+}
+
+void FileManager::read_spill_options() {
+  // x-options are sent by the server on every start (value or empty), FileManager clamps them
+  auto delay = G()->get_option_integer("xfile_spill_delay", 0);
+  if (delay <= 0 || file_db_ != nullptr || context_->keep_exact_remote_location()) {
+    spill_delay_epochs_ = 0;
+  } else {
+    delay = clamp(delay, static_cast<int64>(60), static_cast<int64>(2592000));
+    spill_delay_epochs_ = static_cast<int32>((delay + ACCESS_EPOCH_DURATION - 1) / ACCESS_EPOCH_DURATION);
+  }
+  spill_min_nodes_ = clamp(G()->get_option_integer("xfile_spill_min_nodes", 1000), static_cast<int64>(0),
+                           static_cast<int64>(1000000000));
+  spill_stress_ = spill_delay_epochs_ > 0 && G()->get_option_boolean("xfile_spill_stress");
+}
+
+void FileManager::update_spill_registration(bool need) {
+  if (need != spill_registered_) {
+    spill_registered_ = need;
+    spill_active_count += need ? 1 : -1;
+  }
+}
+
+void FileManager::timeout_expired() {
+  if (is_closed_ || G()->close_flag()) {
+    return;
+  }
+  CHECK(Scheduler::instance() == owner_scheduler_);
+  auto now = Time::now();
+  auto old_epoch = access_epoch_;
+  update_access_epoch();
+  if (access_epoch_ != old_epoch) {
+    read_spill_options();  // also re-checks the bot gate (is_bot may change at the first login)
+  }
+  bool has_work = false;
+  if (spill_delay_epochs_ > 0) {
+    if (spill_cursor_ == 0 && now >= next_spill_pass_at_ &&
+        (spill_stress_ || static_cast<int64>(file_nodes_.size()) >= spill_min_nodes_)) {
+      spill_cursor_ = 1;
+    }
+    if (spill_cursor_ != 0) {
+      run_spill_slice(now);
+      has_work = spill_cursor_ != 0;
+    }
+  }
+  update_spill_registration(has_work);
+  if (has_work) {
+    auto rearm = SPILL_WINDOW * max(1.0, spill_active_count * SPILL_MIN_SLICE / SPILL_BUDGET);
+    set_timeout_in(rearm);
+  } else {
+    set_timeout_at(access_epoch_start_ + ACCESS_EPOCH_DURATION);
+  }
+}
+
+void FileManager::run_spill_slice(double now) {
+  if (now - spill_window_start >= SPILL_WINDOW) {
+    spill_window_start = now;
+    spill_window_used = 0;
+  }
+  auto budget = spill_stress_ ? SPILL_BUDGET_STRESS : SPILL_BUDGET;
+  auto available = budget - spill_window_used;
+  if (available < SPILL_MIN_SLICE) {
+    return;
+  }
+  auto deadline = now + min(available, max(SPILL_MIN_SLICE, budget / max(1, spill_active_count)));
+  if (spill_prefixes_.empty()) {
+    for (int32 i = 0; i < static_cast<int32>(FileType::Size); i++) {
+      auto type = static_cast<FileType>(i);
+      spill_prefixes_.push_back(get_files_dir(type));
+      spill_prefixes_.push_back(get_files_temp_dir(type));
+      spill_prefixes_.push_back(get_files_base_dir(type).str());
+    }
+    td::unique(spill_prefixes_);
+    std::stable_sort(spill_prefixes_.begin(), spill_prefixes_.end(),
+                     [](const string &a, const string &b) { return a.size() > b.size(); });
+    CHECK(spill_prefixes_.size() < 256);
+  }
+  auto size = static_cast<FileNodeId>(file_nodes_.size());
+  for (int scanned = 0; spill_cursor_ < size; spill_cursor_++) {
+    auto *node = file_nodes_[spill_cursor_].hot();
+    bool idle = node != nullptr && (spill_stress_ || access_epoch_ - node->last_access_ >= static_cast<uint32>(spill_delay_epochs_));
+    if (idle && spill_file_node(spill_cursor_)) {
+      scanned = 64;  // re-check the clock after every record
+    }
+    if (++scanned >= 64) {
+      scanned = 0;
+      if (Time::now() >= deadline) {
+        spill_cursor_++;
+        break;
+      }
+    }
+  }
+  if (spill_cursor_ >= size) {
+    spill_cursor_ = 0;
+    next_spill_pass_at_ = spill_stress_ ? now : now + max(ACCESS_EPOCH_DURATION, spill_delay_epochs_ * 2.0);
+  }
+  auto elapsed = Time::now() - now;
+  spill_window_used += elapsed;
+  spill_time_ += elapsed;
+}
+
+bool FileManager::is_file_node_busy(const FileNode *node) const {
+  for (auto file_id : node->file_ids_) {
+    if (file_download_requests_.count(file_id) != 0 || file_upload_requests_.count(file_id) != 0 ||
+        pending_user_file_downloads_.count(file_id) != 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool FileManager::spill_file_node(FileNodeId node_id) {
+  auto &slot = file_nodes_[node_id];
+  auto *node = slot.hot();
+  if (get_spill_rejection(*node) != nullptr || is_file_node_busy(node) || spill_rejected_.count(node_id) != 0) {
+    return false;
+  }
+  auto &record = spill_scratch_[0];
+  auto preferred_kind = get_preferred_record_kind(*node);
+  get_file_node_oracle(*node, spill_scratch_[1]);
+  for (auto kind : {preferred_kind, KIND_TL}) {
+    if (kind == KIND_TL && (preferred_kind == KIND_TL || !node->remote_.full)) {
+      break;
+    }
+    encode_file_node(*node, node_id, kind, spill_prefixes_, record);
+    if (record.size() > MAX_RECORD_SIZE) {
+      break;
+    }
+    auto *data = static_cast<unsigned char *>(std::malloc(record.size()));
+    if (data == nullptr) {
+      return false;
+    }
+    std::memcpy(data, record.data(), record.size());
+    size_t consumed = 0;
+    const char *error = nullptr;
+    auto decoded = decode_file_node(data, record.size(), node_id, spill_prefixes_, &consumed, &error);
+    if (decoded != nullptr && consumed == record.size()) {
+      get_file_node_oracle(*decoded, spill_scratch_[2]);
+      if (spill_scratch_[1] == spill_scratch_[2]) {
+        delete slot.release_hot();
+        slot.set_cold(data);
+        cold_node_count_++;
+        cold_record_bytes_ += static_cast<int64>(record.size());
+        spill_count_++;
+        return true;
+      }
+    }
+    std::free(data);
+    spill_verify_failure_count_++;
+    LOG(ERROR) << "Failed to verify spilled file node " << node_id << " of kind " << kind;
+  }
+  spill_rejected_.insert(node_id);
+  return false;
+}
+
+// ======================= Requests.cpp (0001), getMemoryObjectCounts =======================
+  add_count("file_node_cold", static_cast<size_t>(file_manager->cold_node_count_));
+  add_count("file_node_cold_bytes", static_cast<size_t>(file_manager->cold_record_bytes_));
+  add_count("file_node_spills", static_cast<size_t>(file_manager->spill_count_));
+  add_count("file_node_restores", static_cast<size_t>(file_manager->restore_count_));
+  add_count("file_node_restore_us", static_cast<size_t>(file_manager->restore_time_ * 1e6));
+  add_count("file_node_spill_work_us", static_cast<size_t>(file_manager->spill_time_ * 1e6));
+  add_count("file_node_spill_verify_failures", static_cast<size_t>(file_manager->spill_verify_failure_count_));

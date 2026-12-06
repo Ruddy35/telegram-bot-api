@@ -1,0 +1,23 @@
+mode SPILL=0, n=30000
+  RSS 71.2 MiB after registration
+P1 registered 31000 files; ids digest 0ce0a16adf87a267; getFile digest 3f34a063f66d584c (0.069 s, hot)
+  [after idle] cold 0 (0 B, 0.0 B/record), spills 0, restores 0, verify failures 0; last pass: hot 0, idle-ineligible 0
+  heap: registered +32.6 MiB vs start; after spill -0.1 MiB vs registered (-3.3 B per file)
+  RSS 71.2 MiB after spill
+  burst: 240 get_file_object in one event: 0.362 ms (hot)
+  burst: 800 get_file_object in one event: 1.018 ms (hot)
+P3 getFile digest 3f34a063f66d584c (0.089 s, hot)
+  [after getFile] cold 0 (0 B, 0.0 B/record), spills 0, restores 0, verify failures 0; last pass: hot 0, idle-ineligible 0
+  RSS 71.2 MiB after restoring everything
+  [after idle 2] cold 0 (0 B, 0.0 B/record), spills 0, restores 0, verify failures 0; last pass: hot 0, idle-ineligible 0
+P5 register_remote(FromServer) of 10000 known locations: changed ids 0
+  [after hit path] cold 0 (0 B, 0.0 B/record), spills 0, restores 0, verify failures 0; last pass: hot 0, idle-ineligible 0
+  [after idle 3] cold 0 (0 B, 0.0 B/record), spills 0, restores 0, verify failures 0; last pass: hot 0, idle-ineligible 0
+P6 merged 10000 FromServer registrations into cold FromUser nodes; ids digest 20f1b9c5c8a7f5a1; getFile digest 99a1f91203b1fa94
+  [after merges] cold 0 (0 B, 0.0 B/record), spills 0, restores 0, verify failures 0; last pass: hot 0, idle-ineligible 0
+  [after idle 4] cold 0 (0 B, 0.0 B/record), spills 0, restores 0, verify failures 0; last pass: hot 0, idle-ineligible 0
+P7 getFile digest 99a1f91203b1fa94
+  [before close] cold 0 (0 B, 0.0 B/record), spills 0, restores 0, verify failures 0; last pass: hot 0, idle-ineligible 0
+closed: yes
+heap after destroying the instance: +6.08 MiB vs start; RSS 42.8 MiB
+RESULT ids=0ce0a16adf87a267 d1=3f34a063f66d584c d2=3f34a063f66d584c hit_changed=0 merged=20f1b9c5c8a7f5a1 d3=99a1f91203b1fa94 d4=99a1f91203b1fa94

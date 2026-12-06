@@ -1,0 +1,20 @@
+--- orig/telegram-bot-api.cpp	2026-12-04 21:42:37.050773443 +0000
++++ loop/telegram-bot-api/telegram-bot-api.cpp	2026-12-04 21:42:37.091983816 +0000
+@@ -677,7 +677,7 @@
+ 
+   sched.start();
+ 
+-  double next_watchdog_kick_time = start_time;
++  double next_watchdog_kick_time = start_time + 600;  // DESIGN EXPERIMENT: no timeout in the past for 600 s
+   double next_cron_time = start_time;
+   double last_dump_time = start_time - 1000.0;
+   bool close_flag = false;
+@@ -740,7 +740,7 @@
+                                                   [](td::Unit) { ServerCpuStat::update(td::Time::now()); });
+     }
+ 
+-    if (now >= start_time + 600) {
++    if (now >= next_watchdog_kick_time) {  // DESIGN EXPERIMENT: kick only when due
+       auto guard = sched.get_main_guard();
+       send_closure(watchdog_id, &Watchdog::kick);
+       next_watchdog_kick_time = now + WATCHDOG_TIMEOUT / 10;

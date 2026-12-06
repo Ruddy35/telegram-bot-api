@@ -20,6 +20,9 @@ The research ran in a temporary scratch directory, written as `$SCRATCH` in the 
 | `$SCRATCH/spill/critique-*` | measurements made by the Dec 4 critics | `critique-measurements/` |
 | `$SCRATCH/s0-patchgen` | unmerged Stage-0 draft (never applied to the repository) | `stage0-draft/` |
 | `$SCRATCH/spillspec/*` | follow-up analyses, spec version 1 review, revision checks | `reports/followup/`, `reports/spec-v1/`, `spillspec-*/` |
+| `$SCRATCH/minspill/*` | Stage 3 without index compression: savings harness, minimal codec, production-shaped `revise/revise.diff` (548 lines, not applied anywhere), in-TDLib runs, critic checks | `minimal-stage3/` (cited by `../minimal-stage3.md` §12) |
+| `$SESSION/subagents/workflows/*/journal.jsonl`, `$SESSION/workflows/scripts/*.js` | full return value of every agent in the four research runs (evaluate-filenode-spill, multicore-bot-api, spill-readiness, minimal-stage3), and the run scripts | `raw-agent-results/` |
+| `$SCRATCH/arch/{design,multithread}/*.diff` | architecture sketches: quick query release, loop, TDLib-groups variant (not part of the spill) | `arch-diffs/` |
 
 Not kept: the 4.7 GB io data set, the compression `.bin` inputs (regenerate them with `compression/gen.cpp`),
 binaries and object files.

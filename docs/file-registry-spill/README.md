@@ -1,7 +1,10 @@
 # FileNode RAM spill: consolidated implementation specification (Stages 0-3)
 
+> **Frozen 2026-12-06** (branch `spill/frozen`, tag `file-registry-spill-v1`). To resume, start with [`RESUME.md`](RESUME.md).
+>
 > **Status:** specification only. Nothing in this directory is implemented or built; the fork's code is unchanged.
 > Reports and measurements are in [`evidence/`](evidence/README.md); their index is §14.
+> A reduced variant (Stage 3 only, no index compression, minimal code) is analysed in [`minimal-stage3.md`](minimal-stage3.md).
 
 Version 2, 2026-12-06 (label: revise). Supersedes version 1 (label: synthesis).
 

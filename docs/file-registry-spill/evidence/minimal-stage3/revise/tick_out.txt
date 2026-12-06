@@ -1,0 +1,5 @@
+actors 1 period 16.00s: 1 ticks in 10.0s, main-thread CPU 0.0002s = 0.00% of a core, 187.72 us/tick
+actors 1000 period 16.00s: 638 ticks in 10.0s, main-thread CPU 0.0158s = 0.16% of a core, 24.69 us/tick
+actors 3000 period 16.00s: 1874 ticks in 10.0s, main-thread CPU 0.0219s = 0.22% of a core, 11.69 us/tick
+actors 10000 period 16.00s: 6261 ticks in 10.0s, main-thread CPU 0.0520s = 0.52% of a core, 8.31 us/tick
+actors 1000 period 1.00s: 9995 ticks in 10.0s, main-thread CPU 0.1602s = 1.60% of a core, 16.03 us/tick
