@@ -1,0 +1,283 @@
+diff -u orig/Client.cpp src/telegram-bot-api/Client.cpp
+--- orig/Client.cpp	2026-12-04 20:25:40.947826145 +0000
++++ src/telegram-bot-api/Client.cpp	2026-12-04 20:30:18.267215367 +0000
+@@ -16,6 +16,7 @@
+ 
+ #include "td/utils/algorithm.h"
+ #include "td/utils/base64.h"
++#include "td/utils/crypto.h"
+ #include "td/utils/emoji.h"
+ #include "td/utils/filesystem.h"
+ #include "td/utils/HttpUrl.h"
+@@ -61,7 +62,43 @@
+   CHECK(metrics_ != nullptr);
+ }
+ 
++// PROTOTYPE: TDLib groups
++td::int32 SharedData::acquire_tdlib_group(td::Slice bot_token) {
++  auto count = tdlib_group_count();
++  auto &loads = tdlib_group_loads();
++  if (loads.size() != static_cast<size_t>(count)) {
++    loads.assign(static_cast<size_t>(count), 0);
++  }
++  static const bool by_hash = [] {
++    auto policy = std::getenv("TBA_TDLIB_GROUP_POLICY");
++    return policy != nullptr && td::Slice(policy) == "hash";
++  }();
++  td::int32 group = 0;
++  if (by_hash) {
++    group = static_cast<td::int32>(td::crc32(bot_token) % static_cast<td::uint32>(count));
++  } else {
++    for (td::int32 i = 1; i < count; i++) {
++      if (loads[i] < loads[group]) {
++        group = i;
++      }
++    }
++  }
++  loads[group]++;
++  LOG(WARNING) << "Assign TDLib group " << group << " to " << bot_token.substr(0, bot_token.find(':'));
++  return group;
++}
++
++void SharedData::release_tdlib_group(td::int32 group) {
++  auto &loads = tdlib_group_loads();
++  CHECK(0 <= group && static_cast<size_t>(group) < loads.size());
++  CHECK(loads[group] > 0);
++  loads[group]--;
++}
++
+ Client::~Client() {
++  if (tdlib_group_ >= 0) {
++    SharedData::release_tdlib_group(tdlib_group_);
++  }
+   for (auto context : cpu_contexts_) {
+     BotMetrics::unregister_context(context, this);
+   }
+@@ -8947,21 +8984,38 @@
+ 
+   class TdCallback final : public td::TdCallback {
+    public:
+-    explicit TdCallback(td::ActorId<Client> client) : client_(std::move(client)) {
++    TdCallback(td::ActorId<Client> client, bool is_heavy) : client_(std::move(client)), is_heavy_(is_heavy) {
+     }
+     void on_result(td::uint64 id, object_ptr<td_api::Object> result) final {
+       check_context();
++      test_spin(id, is_heavy_);
+       send_closure_later(client_, &Client::on_result, id, std::move(result));
+     }
+     void on_error(td::uint64 id, object_ptr<td_api::error> result) final {
+       check_context();
++      test_spin(id, is_heavy_);
+       send_closure_later(client_, &Client::on_result, id, std::move(result));
+     }
+ 
+    private:
+     td::ActorId<Client> client_;
++    bool is_heavy_;
+     td::uint64 last_context_ = 0;
+ 
++    // PROTOTYPE, test only: emulates TDLib-heavy requests by spinning TBA_TEST_TD_SPIN_US microseconds on the thread
++    // of the TDLib instance for every answer to a request of a bot, whose token contains "SPIN"
++    static void test_spin(td::uint64 id, bool is_heavy) {
++      static const double spin = [] {
++        auto value = std::getenv("TBA_TEST_TD_SPIN_US");
++        return value == nullptr ? 0.0 : std::atof(value) * 1e-6;
++      }();
++      if (spin > 0 && id != 0 && is_heavy) {
++        auto end = td::Time::now() + spin;
++        while (td::Time::now() < end) {
++        }
++      }
++    }
++
+     // the callback is called by TDLib in the context of the TDLib instance, which is used to attribute CPU time
+     void check_context() {
+       auto *context = td::Scheduler::context();
+@@ -8976,8 +9030,10 @@
+   };
+   td::ClientActor::Options options;
+   options.net_query_stats = parameters_->net_query_stats_;
++  tdlib_group_ = SharedData::acquire_tdlib_group(bot_token_);
+   td_client_ = td::create_actor_on_scheduler<td::ClientActor>(
+-      "TdClientActor", 0, td::make_unique<TdCallback>(actor_id(this)), std::move(options));
++      "TdClientActor", SharedData::get_tdlib_scheduler_id(tdlib_group_), td::make_unique<TdCallback>(actor_id(this), bot_token_.find("SPIN") != td::string::npos),
++      std::move(options));
+ }
+ 
+ void Client::on_tdlib_context(td::uint64 context) {
+diff -u orig/Client.h src/telegram-bot-api/Client.h
+--- orig/Client.h	2026-12-04 20:25:40.947659745 +0000
++++ src/telegram-bot-api/Client.h	2026-12-04 20:26:08.895563545 +0000
+@@ -1831,6 +1831,7 @@
+   td::string dir_;
+   td::string files_dir_;
+   td::ActorOwn<td::ClientActor> td_client_;
++  td::int32 tdlib_group_ = -1;  // PROTOTYPE: TDLib group of td_client_
+   td::ActorContext context_;
+   std::queue<PromisedQueryPtr> cmd_queue_;
+   td::vector<object_ptr<td_api::Object>> pending_updates_;
+diff -u orig/ClientParameters.h src/telegram-bot-api/ClientParameters.h
+--- orig/ClientParameters.h	2026-12-04 20:25:40.947703705 +0000
++++ src/telegram-bot-api/ClientParameters.h	2026-12-04 20:26:08.895073525 +0000
+@@ -16,6 +16,7 @@
+ #include "td/utils/common.h"
+ #include "td/utils/List.h"
+ #include "td/utils/port/IPAddress.h"
++#include "td/utils/Slice.h"
+ 
+ #include <atomic>
+ #include <limits>
+@@ -98,8 +99,43 @@
+     return 11;
+   }
+ 
++  // PROTOTYPE: TDLib groups. Group 0 is the main thread (scheduler 0, its helper schedulers are 1-3, shared with the
++  // server); group g >= 1 occupies 4 schedulers appended after the fixed ones: TDLib, database, GC, slow network.
++  // Global derives the helper schedulers of a TDLib instance as its scheduler + 1..3, so each group gets its own.
++  static constexpr td::int32 FIXED_THREAD_COUNT = 12;
++  static constexpr td::int32 THREADS_PER_TDLIB_GROUP = 4;
++
++  // must be changed only before creation of the scheduler
++  static td::int32 &tdlib_group_count() {
++    static td::int32 count = 1;
++    return count;
++  }
++
++  static td::int32 get_tdlib_scheduler_id(td::int32 group) {
++    return group == 0 ? 0 : FIXED_THREAD_COUNT + THREADS_PER_TDLIB_GROUP * (group - 1);
++  }
++
++  // returns the TDLib group of a scheduler, or -1 if the scheduler doesn't belong to an appended group
++  static td::int32 get_tdlib_group_of_scheduler(td::int32 scheduler_id) {
++    if (scheduler_id < FIXED_THREAD_COUNT) {
++      return scheduler_id <= 3 ? 0 : -1;
++    }
++    return 1 + (scheduler_id - FIXED_THREAD_COUNT) / THREADS_PER_TDLIB_GROUP;
++  }
++
++  // number of TDLib instances in each group; used only on the client scheduler
++  static td::vector<td::int32> &tdlib_group_loads() {
++    static td::vector<td::int32> loads;
++    return loads;
++  }
++
++  // chooses a TDLib group for a new TDLib instance; must be called on the client scheduler
++  static td::int32 acquire_tdlib_group(td::Slice bot_token);
++
++  static void release_tdlib_group(td::int32 group);
++
+   static td::int32 get_thread_count() {
+-    return 12;
++    return FIXED_THREAD_COUNT + THREADS_PER_TDLIB_GROUP * (tdlib_group_count() - 1);
+   }
+ };
+ 
+diff -u orig/telegram-bot-api.cpp src/telegram-bot-api/telegram-bot-api.cpp
+--- orig/telegram-bot-api.cpp	2026-12-04 20:25:40.948243059 +0000
++++ src/telegram-bot-api/telegram-bot-api.cpp	2026-12-04 20:38:26.958922772 +0000
+@@ -43,16 +43,41 @@
+ #include "td/utils/Promise.h"
+ #include "td/utils/Slice.h"
+ #include "td/utils/SliceBuilder.h"
++#include "td/utils/StackAllocator.h"
+ #include "td/utils/Status.h"
+ #include "td/utils/Time.h"
+ 
+ #include <atomic>
++#include <cstdio>
++#include <pthread.h>
++#include <vector>
+ #include <cstdlib>
+ #include <memory>
+ #include <tuple>
+ 
+ namespace telegram_bot_api {
+ 
++// PROTOTYPE: kicks the watchdog of a TDLib group from the TDLib thread of the group after 600 seconds of uptime
++class TdlibGroupWatchdogKicker final : public td::Actor {
++ public:
++  TdlibGroupWatchdogKicker(td::ActorId<Watchdog> watchdog, double period)
++      : watchdog_(std::move(watchdog)), period_(period) {
++  }
++
++ private:
++  td::ActorId<Watchdog> watchdog_;
++  double period_;
++
++  void start_up() final {
++    set_timeout_in(600.0);
++  }
++
++  void timeout_expired() final {
++    send_closure(watchdog_, &Watchdog::kick);
++    set_timeout_in(period_);
++  }
++};
++
+ static std::atomic_flag need_reopen_log;
+ 
+ static void after_log_rotation_signal_handler(int sig) {
+@@ -265,6 +290,17 @@
+                                token_range = {rem_i, mod_i};
+                                return td::Status::OK();
+                              });
++  options.add_checked_option('\0', "tdlib-threads",
++                             "PROTOTYPE: number of TDLib groups; each group except the first adds 4 threads "
++                             "(default: 1)",
++                             [&](td::Slice value) {
++                               TRY_RESULT(count, td::to_integer_safe<td::int32>(value));
++                               if (count < 1 || count > 16) {
++                                 return td::Status::Error("Number of TDLib groups must be between 1 and 16");
++                               }
++                               SharedData::tdlib_group_count() = count;
++                               return td::Status::OK();
++                             });
+   options.add_checked_option('\0', "max-webhook-connections",
+                              "default value of the maximum webhook connections per bot",
+                              td::OptionParser::parse_integer(parameters->default_max_webhook_connections_));
+@@ -677,6 +713,37 @@
+ 
+   sched.start();
+ 
++  // PROTOTYPE: name the scheduler threads and watch the threads of TDLib groups
++  std::vector<td::ActorOwn<Watchdog>> group_watchdogs;
++  {
++    auto guard = sched.get_main_guard();
++    for (td::int32 scheduler_id = 0; scheduler_id < SharedData::get_thread_count(); scheduler_id++) {
++      td::Scheduler::instance()->run_on_scheduler(scheduler_id, [scheduler_id](td::Unit) {
++        auto group = SharedData::get_tdlib_group_of_scheduler(scheduler_id);
++        char name[16];
++        if (group >= 0) {
++          std::snprintf(name, sizeof(name), "tba-s%d-g%d", scheduler_id, group);
++        } else {
++          std::snprintf(name, sizeof(name), "tba-s%d", scheduler_id);
++        }
++        pthread_setname_np(pthread_self(), name);
++        // the 1 MiB thread-local buffer of StackAllocator is allocated on the first use in a thread and is attributed
++        // to the actor context, which runs at that time; allocate it now in the unattributed context
++        td::StackAllocator::alloc(1);
++      });
++    }
++    for (td::int32 group = 1; group < SharedData::tdlib_group_count(); group++) {
++      auto scheduler_id = SharedData::get_tdlib_scheduler_id(group);
++      auto watchdog = td::create_actor_on_scheduler<Watchdog>(
++          PSLICE() << "TdlibGroupWatchdog" << group, SharedData::get_watchdog_scheduler_id(),
++          sched.get_scheduler_thread_id(scheduler_id), WATCHDOG_TIMEOUT);
++      td::create_actor_on_scheduler<TdlibGroupWatchdogKicker>("TdlibGroupWatchdogKicker", scheduler_id, watchdog.get(),
++                                                             WATCHDOG_TIMEOUT / 10)
++          .release();
++      group_watchdogs.push_back(std::move(watchdog));
++    }
++  }
++
+   double next_watchdog_kick_time = start_time;
+   double next_cron_time = start_time;
+   double last_dump_time = start_time - 1000.0;
+@@ -700,6 +767,7 @@
+       close_flag = true;
+       auto guard = sched.get_main_guard();
+       watchdog_id.reset();
++      group_watchdogs.clear();
+       send_closure(client_manager, &ClientManager::close, td::PromiseCreator::lambda([&can_quit](td::Unit) {
+                      can_quit.store(true);
+                      td::Scheduler::instance()->yield();

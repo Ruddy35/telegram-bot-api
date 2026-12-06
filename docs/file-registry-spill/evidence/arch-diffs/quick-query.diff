@@ -1,0 +1,21 @@
+--- orig/Query.h	2026-12-04 21:42:37.050799565 +0000
++++ quick/telegram-bot-api/Query.h	2026-12-04 21:42:37.104781457 +0000
+@@ -136,8 +136,16 @@
+       if (!empty()) {
+         shared_data_->query_list_size_.fetch_sub(1, std::memory_order_relaxed);
+       }
+-      td::Scheduler::instance()->destroy_on_scheduler(SharedData::get_file_gc_scheduler_id(), container_, args_,
+-                                                      headers_, files_, answer_);
++      // DESIGN EXPERIMENT: small queries without files are freed here; only temporary files (unlink) and big buffers
++      // are still destroyed on the GC scheduler, which saves one cross-thread wakeup per request
++      size_t buffer_size = answer_.size();
++      for (auto &buffer : container_) {
++        buffer_size += buffer.size();
++      }
++      if (!files_.empty() || buffer_size >= 65536) {
++        td::Scheduler::instance()->destroy_on_scheduler(SharedData::get_file_gc_scheduler_id(), container_, args_,
++                                                        headers_, files_, answer_);
++      }
+     }
+   }
+ 
