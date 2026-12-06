@@ -1,0 +1,5 @@
+guard=0 every=330: spill 0.107 s (0.15 us/node); guard mallocs 0 mean 0.0 us max 0.0 us; first later malloc(4096) 140670.4 us, second 309.8 us
+guard=1024 every=330: spill 0.087 s (0.12 us/node); guard mallocs 2121 mean 0.0 us max 7.7 us; first later malloc(4096) 132869.6 us, second 261.7 us
+guard=2048 every=330: spill 0.095 s (0.14 us/node); guard mallocs 2121 mean 8.5 us max 124.9 us; first later malloc(4096) 11.6 us, second 1.4 us
+guard=4096 every=330: spill 0.124 s (0.18 us/node); guard mallocs 2121 mean 9.6 us max 66.6 us; first later malloc(4096) 14.9 us, second 1.4 us
+guard=4096 every=2000: spill 0.128 s (0.18 us/node); guard mallocs 350 mean 106.7 us max 4292.9 us; first later malloc(4096) 16.9 us, second 1.8 us

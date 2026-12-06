@@ -1,0 +1,480 @@
+#include <cstdint>
+#include <cstdlib>
+  uint32 last_access_ = 0;  // FileManager's access epoch at the last access to the node; fits in the tail padding
+// a slot of FileManager::file_nodes_: empty, a hot FileNode (bit 0 is clear) or a malloc'ed cold record (bit 0 is set)
+class FileNodeSlot {
+ public:
+  FileNodeSlot() = default;
+  FileNodeSlot(std::nullptr_t) {
+  }
+  FileNodeSlot(const FileNodeSlot &) = delete;
+  FileNodeSlot &operator=(const FileNodeSlot &) = delete;
+  FileNodeSlot(FileNodeSlot &&other) noexcept : value_(other.value_) {
+    other.value_ = 0;
+  }
+  FileNodeSlot &operator=(FileNodeSlot &&) = delete;
+  ~FileNodeSlot() {
+    reset();
+  }
+  FileNodeSlot &operator=(unique_ptr<FileNode> node) {
+    reset();
+    value_ = reinterpret_cast<std::uintptr_t>(node.release());
+    return *this;
+  }
+  FileNodeSlot &operator=(std::nullptr_t) {
+    reset();
+    return *this;
+  }
+  FileNode *operator->() const {
+    auto *node = get_hot();
+    CHECK(node != nullptr);
+    return node;
+  }
+  bool is_cold() const {
+    return (value_ & 1) != 0;
+  }
+  FileNode *get_hot() const {
+    return is_cold() ? nullptr : reinterpret_cast<FileNode *>(value_);
+  }
+  const char *get_cold() const {
+    return is_cold() ? reinterpret_cast<const char *>(value_ - 1) : nullptr;
+  }
+  void set_cold(char *record) {  // takes the record and deletes the hot node
+    CHECK(record != nullptr && (reinterpret_cast<std::uintptr_t>(record) & 1) == 0);
+    reset();
+    value_ = reinterpret_cast<std::uintptr_t>(record) | 1;
+  }
+ private:
+  std::uintptr_t value_ = 0;
+  void reset() {
+    if (is_cold()) {
+      std::free(reinterpret_cast<void *>(value_ - 1));
+    } else {
+      delete reinterpret_cast<FileNode *>(value_);
+    }
+    value_ = 0;
+  }
+};
+  WaitFreeVector<FileNodeSlot> file_nodes_;
+  struct ColdState {
+    uint32 access_epoch = 1;        // incremented every COLD_EPOCH_DURATION; stored in FileNode::last_access_
+    uint32 spill_delay_epochs = 0;  // 0 if spilling is disabled
+    FileNodeId spill_cursor = 0;    // the next slot of the current pass, or 0
+    double next_epoch_at = 0.0;
+    double spill_retry_delay = 0.0;
+    int64 cold_nodes = 0;
+    int64 cold_bytes = 0;
+    int64 spills = 0;
+    int64 restores = 0;
+    int64 verify_failures = 0;
+    string scratch;
+  };
+  ColdState cold_;
+  static bool can_spill_file_node(const FileNode &node);
+  template <class StorerT>
+  static void store_cold_file_node(const FileNode &node, StorerT &storer);
+  static char *encode_cold_file_node(const FileNode &node);
+  static Slice get_cold_record_data(const char *record);
+  static unique_ptr<FileNode> decode_cold_file_node(Slice data);
+  static bool verify_cold_file_node(const char *record, string &scratch);
+  void run_spill_slice(double now);
+  void spill_file_node(FileNodeSlot &slot);
+  FileNode *restore_file_node(FileNodeSlot &slot);
+  void timeout_expired() final;
+#include "td/utils/port/thread_local.h"
+#ifndef COLD_EPOCH_SECONDS
+#define COLD_EPOCH_SECONDS 60
+#endif
+constexpr double COLD_EPOCH_DURATION = COLD_EPOCH_SECONDS;
+constexpr int32 COLD_DEFAULT_REMOTE_STATE = 4 | (1 << 8) | (1 << 16);  // FromServer, alive, main priority 1
+// all FileManagers of a TDLib thread together spill for at most SPILL_BUDGET seconds per SPILL_WINDOW
+constexpr double SPILL_WINDOW = 0.025;
+constexpr double SPILL_BUDGET = 0.00025;
+TD_THREAD_LOCAL double spill_window_end;
+TD_THREAD_LOCAL double spill_window_used;
+  cold_.next_epoch_at = Time::now() + COLD_EPOCH_DURATION;
+  set_timeout_at(cold_.next_epoch_at);
+}
+// all members that are not written must have their default value; also excludes the TL crash cases
+bool FileManager::can_spill_file_node(const FileNode &n) {
+  if (n.upload_id_ != 0 || n.download_id_ != 0 || n.generate_id_ != 0 || n.remote_.partial != nullptr ||
+      n.local_.type() == LocalFileLocation::Type::Partial || !n.encryption_key_.empty() ||
+      n.encryption_key_.is_secret() || n.encryption_key_.is_secure() || n.pmc_id_.get() != 0 ||
+      !(n.upload_pause_ == FileUploadId()) || n.upload_priority_ != 0 || n.download_priority_ != 0 ||
+      n.generate_priority_ != 0 || n.generate_download_priority_ != 0 || n.generate_upload_priority_ != 0 ||
+      n.is_download_started_ || n.generate_was_update_ || n.upload_was_update_file_reference_ ||
+      n.download_was_update_file_reference_ || n.main_file_id_.get_remote() != 0) {
+    return false;
+  }
+  for (auto file_id : n.file_ids_) {
+    if (file_id.get_remote() != 0) {
+      return false;
+    }
+  }
+  if (n.remote_.full) {
+    const auto &location = n.remote_.full.value();
+    if (!location.is_web() && location.get_dc_id().is_external()) {
+      return false;  // DcId::is_external_ is not serialized and has no setter
+    }
+    if (location.is_photo()) {
+      auto type = location.get_source().get_type("can_spill_file_node");
+      if (type == PhotoSizeSource::Type::Legacy || type == PhotoSizeSource::Type::StickerSetThumbnail) {
+        return false;  // store(Legacy) is UNREACHABLE; a current-version parse rejects both
+      }
+    }
+  }
+  return true;
+}
+template <class StorerT>
+void FileManager::store_cold_file_node(const FileNode &n, StorerT &storer) {
+  using td::store;
+  static const double DEFAULT_REUPLOAD_TIME = -1e10;
+  bool has_local = n.local_.type() == LocalFileLocation::Type::Full;
+  bool has_remote = static_cast<bool>(n.remote_.full);
+  bool has_generate = n.generate_ != nullptr;
+  bool invalid_file_reference = has_remote && !n.remote_.full.value().has_file_reference();
+  bool has_expected_size = n.expected_size_ != 0;
+  bool has_remote_name = !n.remote_name_.empty();
+  bool has_url = !n.url_.empty();
+  bool has_owner = n.owner_dialog_id_ != DialogId();
+  bool has_file_ids = n.file_ids_.size() != 1 || n.file_ids_[0] != n.main_file_id_;
+  bool has_download_state = n.download_offset_ != 0 || n.private_download_limit_ != 0;
+  bool has_ready_prefix_size = n.local_ready_prefix_size_ != 0;
+  bool has_reupload_time =
+      std::memcmp(&n.last_successful_force_reupload_time_, &DEFAULT_REUPLOAD_TIME, sizeof(double)) != 0;
+  int32 state = static_cast<uint8>(n.remote_.full_source) | (static_cast<int32>(n.remote_.is_full_alive) << 8) |
+                (static_cast<uint8>(n.main_file_id_priority_) << 16);
+  bool has_state = state != (has_remote ? COLD_DEFAULT_REMOTE_STATE : 0);
+  BEGIN_STORE_FLAGS();
+  STORE_FLAG(has_local);
+  STORE_FLAG(has_remote);
+  STORE_FLAG(has_generate);
+  STORE_FLAG(invalid_file_reference);
+  STORE_FLAG(has_expected_size);
+  STORE_FLAG(has_remote_name);
+  STORE_FLAG(has_url);
+  STORE_FLAG(has_owner);
+  STORE_FLAG(has_file_ids);
+  STORE_FLAG(has_download_state);
+  STORE_FLAG(has_ready_prefix_size);
+  STORE_FLAG(has_reupload_time);
+  STORE_FLAG(has_state);
+  STORE_FLAG(n.is_download_offset_dirty_);
+  STORE_FLAG(n.is_download_limit_dirty_);
+  STORE_FLAG(n.get_by_hash_);
+  STORE_FLAG(n.can_search_locally_);
+  STORE_FLAG(n.need_reload_photo_);
+  STORE_FLAG(n.need_load_from_pmc_);
+  STORE_FLAG(n.pmc_changed_flag_);
+  STORE_FLAG(n.info_changed_flag_);
+  STORE_FLAG(n.upload_prefer_small_);
+  STORE_FLAG(n.ignore_download_limit_);
+  END_STORE_FLAGS();
+  if (has_local) {
+    store(n.local_.full(), storer);
+  }
+  if (has_remote) {
+    store(n.remote_.full.value(), storer);  // writes the file reference raw, including "#"
+  }
+  if (has_generate) {
+    store(*n.generate_, storer);
+  }
+  store(n.size_, storer);
+  if (has_expected_size) {
+    store(n.expected_size_, storer);
+  }
+  if (has_remote_name) {
+    store(n.remote_name_, storer);
+  }
+  if (has_url) {
+    store(n.url_, storer);
+  }
+  if (has_owner) {
+    store(n.owner_dialog_id_, storer);
+  }
+  store(n.main_file_id_.get(), storer);
+  if (has_file_ids) {
+    store(narrow_cast<int32>(n.file_ids_.size()), storer);
+    for (auto file_id : n.file_ids_) {
+      store(file_id.get(), storer);
+    }
+  }
+  if (has_download_state) {
+    store(n.download_offset_, storer);
+    store(n.private_download_limit_, storer);
+  }
+  if (has_ready_prefix_size) {
+    store(n.local_ready_prefix_size_, storer);
+  }
+  if (has_reupload_time) {
+    store(n.last_successful_force_reupload_time_, storer);
+  }
+  if (has_state) {
+    store(state, storer);
+  }
+}
+// returns a malloc'ed "uint32 length + TL dump" buffer (malloc alignment leaves bit 0 free for the slot tag)
+char *FileManager::encode_cold_file_node(const FileNode &n) {
+  TlStorerCalcLength calc;
+  store_cold_file_node(n, calc);
+  auto length = calc.get_length();
+  auto *record = static_cast<char *>(std::malloc(sizeof(uint32) + length));
+  if (record == nullptr) {
+    return nullptr;
+  }
+  auto length32 = narrow_cast<uint32>(length);
+  std::memcpy(record, &length32, sizeof(uint32));
+  TlStorerUnsafe storer(reinterpret_cast<unsigned char *>(record + sizeof(uint32)));
+  store_cold_file_node(n, storer);
+  CHECK(storer.get_buf() == reinterpret_cast<unsigned char *>(record + sizeof(uint32) + length));
+  return record;
+}
+Slice FileManager::get_cold_record_data(const char *record) {
+  uint32 length;
+  std::memcpy(&length, record, sizeof(uint32));
+  return Slice(record + sizeof(uint32), length);
+}
+// returns nullptr on any parse error, including unconsumed bytes; never constructs from partly parsed data
+unique_ptr<FileNode> FileManager::decode_cold_file_node(Slice data) {
+  using td::parse;
+  log_event::WithVersion<TlParser> parser(data);
+  parser.set_version(static_cast<int32>(Version::Next) - 1);
+  bool has_local, has_remote, has_generate, invalid_file_reference, has_expected_size, has_remote_name, has_url,
+      has_owner, has_file_ids, has_download_state, has_ready_prefix_size, has_reupload_time, has_state, is_download_offset_dirty,
+      is_download_limit_dirty, get_by_hash, can_search_locally, need_reload_photo, need_load_from_pmc,
+      pmc_changed_flag, info_changed_flag, upload_prefer_small, ignore_download_limit;
+  BEGIN_PARSE_FLAGS();
+  PARSE_FLAG(has_local);
+  PARSE_FLAG(has_remote);
+  PARSE_FLAG(has_generate);
+  PARSE_FLAG(invalid_file_reference);
+  PARSE_FLAG(has_expected_size);
+  PARSE_FLAG(has_remote_name);
+  PARSE_FLAG(has_url);
+  PARSE_FLAG(has_owner);
+  PARSE_FLAG(has_file_ids);
+  PARSE_FLAG(has_download_state);
+  PARSE_FLAG(has_ready_prefix_size);
+  PARSE_FLAG(has_reupload_time);
+  PARSE_FLAG(has_state);
+  PARSE_FLAG(is_download_offset_dirty);
+  PARSE_FLAG(is_download_limit_dirty);
+  PARSE_FLAG(get_by_hash);
+  PARSE_FLAG(can_search_locally);
+  PARSE_FLAG(need_reload_photo);
+  PARSE_FLAG(need_load_from_pmc);
+  PARSE_FLAG(pmc_changed_flag);
+  PARSE_FLAG(info_changed_flag);
+  PARSE_FLAG(upload_prefer_small);
+  PARSE_FLAG(ignore_download_limit);
+  END_PARSE_FLAGS();
+  LocalFileLocation local;
+  if (has_local) {
+    FullLocalFileLocation full_local;
+    parse(full_local, parser);
+    local = LocalFileLocation(std::move(full_local));
+  }
+  NewRemoteFileLocation remote;
+  if (has_remote) {
+    FullRemoteFileLocation full_remote;
+    parse(full_remote, parser);  // TDLib's own parse: no public constructor, no get_file_type for FullLegacy
+    if (invalid_file_reference) {
+      full_remote.delete_file_reference(Slice());  // parse turned "#" into ""; this sets "#" again
+    }
+    remote.full = std::move(full_remote);
+  }
+  unique_ptr<FullGenerateFileLocation> generate;
+  if (has_generate) {
+    generate = td::make_unique<FullGenerateFileLocation>();
+    parse(*generate, parser);
+  }
+  int64 size;
+  int64 expected_size = 0;
+  parse(size, parser);
+  if (has_expected_size) {
+    parse(expected_size, parser);
+  }
+  string remote_name;
+  string url;
+  if (has_remote_name) {
+    parse(remote_name, parser);
+  }
+  if (has_url) {
+    parse(url, parser);
+  }
+  DialogId owner_dialog_id;
+  if (has_owner) {
+    parse(owner_dialog_id, parser);
+  }
+  int32 main_file_id;
+  parse(main_file_id, parser);
+  vector<FileId> file_ids;
+  if (has_file_ids) {
+    int32 count;
+    parse(count, parser);
+    for (int32 i = 0; i < count && parser.get_error() == nullptr; i++) {
+      int32 file_id;
+      parse(file_id, parser);
+      file_ids.push_back(FileId(file_id, 0));
+    }
+  }
+  int64 download_offset = 0;
+  int64 download_limit = 0;
+  int64 ready_prefix_size = 0;
+  if (has_download_state) {
+    parse(download_offset, parser);
+    parse(download_limit, parser);
+  }
+  if (has_ready_prefix_size) {
+    parse(ready_prefix_size, parser);
+  }
+  double reupload_time = -1e10;
+  if (has_reupload_time) {
+    parse(reupload_time, parser);
+  }
+  int32 state = has_remote ? COLD_DEFAULT_REMOTE_STATE : 0;
+  if (has_state) {
+    parse(state, parser);
+  }
+  parser.fetch_end();
+  if (parser.get_error() != nullptr) {
+    return nullptr;
+  }
+  auto node = td::make_unique<FileNode>(std::move(local), std::move(remote), std::move(generate), size, expected_size,
+                                    std::move(remote_name), std::move(url), owner_dialog_id, FileEncryptionKey(),
+                                    FileId(main_file_id, 0), static_cast<int8>(static_cast<uint8>(state >> 16)));
+  node->remote_.full_source = static_cast<FileLocationSource>(static_cast<int8>(state & 255));
+  node->remote_.is_full_alive = ((state >> 8) & 255) != 0;
+  if (has_file_ids) {
+    node->file_ids_ = std::move(file_ids);
+  }
+  node->download_offset_ = download_offset;
+  node->private_download_limit_ = download_limit;
+  node->local_ready_prefix_size_ = ready_prefix_size;
+  node->last_successful_force_reupload_time_ = reupload_time;
+  node->is_download_offset_dirty_ = is_download_offset_dirty;
+  node->is_download_limit_dirty_ = is_download_limit_dirty;
+  node->get_by_hash_ = get_by_hash;
+  node->can_search_locally_ = can_search_locally;
+  node->need_reload_photo_ = need_reload_photo;
+  node->need_load_from_pmc_ = need_load_from_pmc;
+  node->pmc_changed_flag_ = pmc_changed_flag;
+  node->info_changed_flag_ = info_changed_flag;
+  node->upload_prefer_small_ = upload_prefer_small;
+  node->ignore_download_limit_ = ignore_download_limit;
+  return node;
+}
+// verify-on-spill: the record must decode, and the decoded node must dump to exactly the same bytes
+bool FileManager::verify_cold_file_node(const char *record, string &scratch) {
+  auto data = get_cold_record_data(record);
+  auto node = decode_cold_file_node(data);
+  if (node == nullptr) {
+    return false;
+  }
+  TlStorerCalcLength calc;
+  store_cold_file_node(*node, calc);
+  if (calc.get_length() != data.size()) {
+    return false;
+  }
+  scratch.resize(data.size());
+  TlStorerUnsafe storer(MutableSlice(scratch).ubegin());
+  store_cold_file_node(*node, storer);
+  return Slice(scratch) == data;
+}
+void FileManager::timeout_expired() {
+  if (is_closed_) {
+    return;
+  }
+  auto now = Time::now();
+  if (now >= cold_.next_epoch_at) {
+    cold_.access_epoch++;
+    cold_.next_epoch_at = now + COLD_EPOCH_DURATION;
+    int64 delay = file_db_ == nullptr && !context_->keep_exact_remote_location()
+                      ? G()->get_option_integer("xfile_spill_delay")
+                      : 0;
+    cold_.spill_delay_epochs =
+        delay <= 0 ? 0
+                   : static_cast<uint32>(std::ceil(static_cast<double>(clamp(delay, static_cast<int64>(COLD_EPOCH_SECONDS),
+                                                                             static_cast<int64>(30 * 86400))) /
+                                                   COLD_EPOCH_DURATION));
+    if (cold_.spill_delay_epochs == 0) {
+      cold_.spill_cursor = 0;
+    } else if (cold_.spill_cursor == 0) {
+      cold_.spill_cursor = 1;  // start a pass over all nodes
+    }
+  }
+  if (cold_.spill_cursor != 0) {
+    run_spill_slice(now);
+  }
+  set_timeout_at(cold_.spill_cursor != 0 ? now + cold_.spill_retry_delay : cold_.next_epoch_at);
+}
+void FileManager::run_spill_slice(double now) {
+  if (now >= spill_window_end) {
+    spill_window_end = now + SPILL_WINDOW;
+    spill_window_used = 0.0;
+  }
+  if (spill_window_used >= SPILL_BUDGET) {  // other FileManagers of the thread have used the budget
+    cold_.spill_retry_delay = td::min(td::max(2 * cold_.spill_retry_delay, SPILL_WINDOW), 1.0);
+    return;
+  }
+  cold_.spill_retry_delay = SPILL_WINDOW;
+  auto deadline = now + (SPILL_BUDGET - spill_window_used);
+  auto end = static_cast<FileNodeId>(file_nodes_.size());
+  int32 work = 0;
+  while (cold_.spill_cursor < end) {
+    auto &slot = file_nodes_[cold_.spill_cursor++];
+    auto *node = slot.get_hot();
+    if (node != nullptr) {
+      if (node->last_access_ == 0) {
+        node->last_access_ = cold_.access_epoch;  // the node wasn't accessed since its creation
+      } else if (cold_.access_epoch - node->last_access_ >= cold_.spill_delay_epochs && can_spill_file_node(*node)) {
+        spill_file_node(slot);
+        work += 16;
+      }
+    }
+    if (++work >= 64) {
+      work = 0;
+      if (Time::now() >= deadline) {
+        break;
+      }
+    }
+  }
+  if (cold_.spill_cursor >= end) {
+    cold_.spill_cursor = 0;  // the pass is finished; the next one starts in the next epoch
+  }
+  spill_window_used += Time::now() - now;
+}
+void FileManager::spill_file_node(FileNodeSlot &slot) {
+  auto *node = slot.get_hot();
+  auto *record = encode_cold_file_node(*node);
+  if (record == nullptr) {
+    return;
+  }
+  if (!verify_cold_file_node(record, cold_.scratch)) {
+    std::free(record);
+    node->last_access_ = cold_.access_epoch;  // try again after the delay
+    LOG_IF(ERROR, cold_.verify_failures < 10) << "Failed to verify cold record of file " << node->main_file_id_;
+    cold_.verify_failures++;
+    return;
+  }
+  cold_.cold_nodes++;
+  cold_.cold_bytes += static_cast<int64>(sizeof(uint32) + get_cold_record_data(record).size());
+  cold_.spills++;
+  slot.set_cold(record);
+}
+FileNode *FileManager::restore_file_node(FileNodeSlot &slot) {
+  auto data = get_cold_record_data(slot.get_cold());
+  auto node = decode_cold_file_node(data);
+  LOG_CHECK(node != nullptr) << "Failed to restore a file node";  // the same bytes were decoded and verified at spill
+  cold_.cold_nodes--;
+  cold_.cold_bytes -= static_cast<int64>(sizeof(uint32) + data.size());
+  cold_.restores++;
+  auto *result = node.get();
+  slot = std::move(node);
+  return result;
+  auto &slot = file_nodes_[node_id];
+  auto *node = slot.is_cold() ? restore_file_node(slot) : slot.get_hot();
+  if (node != nullptr) {
+    node->last_access_ = cold_.access_epoch;
+  }
+  return node;

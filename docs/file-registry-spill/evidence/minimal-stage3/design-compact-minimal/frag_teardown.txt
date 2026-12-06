@@ -1,0 +1,2 @@
+teardown: 35003 hot nodes (node + its heap) in 14.1 ms (403 ns each); 665053 cold records in 32.6 ms
+teardown: 35003 hot nodes (node + its heap) in 12.3 ms (353 ns each); 15465 cold blocks in 16.4 ms

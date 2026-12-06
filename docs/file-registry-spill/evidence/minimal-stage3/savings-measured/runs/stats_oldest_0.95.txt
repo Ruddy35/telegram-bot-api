@@ -1,0 +1,103 @@
+config: n=700056 download=0.30 upload=0.05 url=0.00 noise=0 select=oldest cold=0.95
+sizeof: FileNode=464 FileIdInfo=24 (replica 24) FullRemoteFileLocation=112 FullLocalFileLocation=48 map<FullRemote> value=120 map<FullLocal> value=56
+  [start] used(uordblks+hblkhd)=35.1 MiB arena=0.1 free_in_arena=0.0 mmap=35.0 RSS=5.8 RssAnon=1.0 live_new_allocs=41 live_new_chunks=35.0 MiB
+  [built] used(uordblks+hblkhd)=641.4 MiB arena=596.3 free_in_arena=0.1 mmap=45.2 RSS=613.5 RssAnon=608.5 live_new_allocs=5169510 live_new_chunks=641.3 MiB
+built 700056 live FileNodes from 317887 messages in 1.68s: 715835 FileIdInfo, 806064 node slots (106008 null), 0 empty_file_ids, remote map 700056, local map 106007, hash map 4697; downloads 90229 uploads 15778
+
+== Component breakdown (glibc chunk bytes = malloc_usable_size + 8), per live FileNode ==
+  FileNode objects (464 B -> 480 B chunk)                  320.5 MiB    480.0 B/node
+    file_reference_ strings in nodes                        32.0 MiB     48.0 B/node
+    remote_name_ strings in nodes                           28.2 MiB     42.3 B/node
+    url_ strings in nodes                                    0.0 MiB      0.0 B/node
+    local path strings in nodes                             10.6 MiB     15.8 B/node
+    file_ids_ vector buffers                                21.4 MiB     32.0 B/node
+    other (partial locations, key strings)                   0.0 MiB      0.0 B/node
+    generate_ locations (URL sends) with strings             0.0 MiB      0.0 B/node
+  = FileNode with owned heap                               412.7 MiB    618.1 B/node
+  FileIdInfo objects (24 B -> 32 B chunk)                   21.9 MiB     32.7 B/node
+  WaitFreeVector storage (file_nodes_, file_id_info_, empty_file_ids_)      11.9 MiB     17.8 B/node
+  remote_location_to_file_id_ nodes (152 B -> 160 B)       106.8 MiB    160.0 B/node
+    file_reference_ copies in remote keys                   32.0 MiB     48.0 B/node
+  local_location_to_file_id_ nodes (88 B -> 96 B)            9.7 MiB     14.5 B/node
+    path copies in local keys                               10.6 MiB     15.8 B/node
+  generate_location_to_file_id_ nodes (112 B -> 128 B)       0.0 MiB      0.0 B/node
+    URL copies in generate keys                              0.0 MiB      0.0 B/node
+  = registry (excluding file_hash_to_file_id_)             605.6 MiB    907.1 B/node
+  measured used-heap delta for the build (includes hash map, noise if any): 606.2 MiB (908.1 B/node)
+  measured live operator-new allocations: 7.38 per node; chunk bytes 606.2 MiB
+  per file_node slot (metric file_node = file_nodes_.size() = 806064, td-patch 0001): node+heap 536.8 B, registry 787.8 B; per file_id (715835): registry 887.1 B
+  allocated inside FileManager code: 816.7 B/node; allocated by callers and moved into nodes (file_reference_, remote_name_): 90.3 B/node
+
+== Per category: nodes, bytes per node (node+owned heap) ==
+  photo_size  remote      300929 (43.0%)  node 480.0 fref 48.0 rname 48.0 path   0.0 ids 32.0 url   0.0 gen   0.0 =  608.0 B
+  photo_size  downloaded   27093 ( 3.9%)  node 480.0 fref 48.0 rname 48.0 path 112.0 ids 32.0 url   0.0 gen   0.0 =  720.0 B
+  photo_size  uploaded      4697 ( 0.7%)  node 480.0 fref 48.0 rname 48.0 path  48.0 ids 32.0 url   0.0 gen   0.0 =  656.0 B
+  thumbnail   remote      144483 (20.6%)  node 480.0 fref 48.0 rname 48.0 path   0.0 ids 32.0 url   0.0 gen   0.0 =  608.0 B
+  document    remote       31883 ( 4.6%)  node 480.0 fref 48.0 rname 48.0 path   0.0 ids 32.0 url   0.0 gen   0.0 =  608.0 B
+  document    downloaded   13508 ( 1.9%)  node 480.0 fref 48.0 rname 47.6 path 112.0 ids 32.0 url   0.0 gen   0.0 =  719.6 B
+  document    uploaded      2358 ( 0.3%)  node 480.0 fref 48.0 rname 47.9 path  66.2 ids 32.0 url   0.0 gen   0.0 =  674.1 B
+  video       remote       25351 ( 3.6%)  node 480.0 fref 48.0 rname 32.2 path   0.0 ids 32.0 url   0.0 gen   0.0 =  592.2 B
+  video       downloaded   10718 ( 1.5%)  node 480.0 fref 48.0 rname 32.0 path 112.0 ids 32.0 url   0.0 gen   0.0 =  704.0 B
+  video       uploaded      1884 ( 0.3%)  node 480.0 fref 48.0 rname 32.1 path  66.1 ids 32.0 url   0.0 gen   0.0 =  658.2 B
+  audio       remote        8536 ( 1.2%)  node 480.0 fref 48.0 rname 75.3 path   0.0 ids 32.0 url   0.0 gen   0.0 =  635.3 B
+  audio       downloaded    3634 ( 0.5%)  node 480.0 fref 48.0 rname 76.0 path 112.0 ids 32.0 url   0.0 gen   0.0 =  748.0 B
+  audio       uploaded       639 ( 0.1%)  node 480.0 fref 48.0 rname 74.1 path  66.1 ids 32.0 url   0.0 gen   0.0 =  700.1 B
+  voice       remote       21275 ( 3.0%)  node 480.0 fref 48.0 rname 32.0 path   0.0 ids 32.0 url   0.0 gen   0.0 =  592.0 B
+  voice       downloaded    9026 ( 1.3%)  node 480.0 fref 48.0 rname 32.0 path 112.0 ids 32.0 url   0.0 gen   0.0 =  704.0 B
+  voice       uploaded      1581 ( 0.2%)  node 480.0 fref 48.0 rname 32.0 path  66.1 ids 32.0 url   0.0 gen   0.0 =  658.2 B
+  animation   remote       12610 ( 1.8%)  node 480.0 fref 48.0 rname 16.0 path   0.0 ids 32.0 url   0.0 gen   0.0 =  576.1 B
+  animation   downloaded    5342 ( 0.8%)  node 480.0 fref 48.0 rname 16.1 path 112.0 ids 32.0 url   0.0 gen   0.0 =  688.1 B
+  animation   uploaded       930 ( 0.1%)  node 480.0 fref 48.0 rname 16.4 path  66.4 ids 32.0 url   0.0 gen   0.0 =  642.8 B
+  sticker     remote       42731 ( 6.1%)  node 480.0 fref 48.0 rname  9.6 path   0.0 ids 32.0 url   0.0 gen   0.0 =  569.6 B
+  sticker     downloaded   18227 ( 2.6%)  node 480.0 fref 48.0 rname  9.6 path 112.0 ids 32.0 url   0.0 gen   0.0 =  681.6 B
+  sticker     uploaded      3213 ( 0.5%)  node 480.0 fref 48.0 rname  9.3 path  66.0 ids 32.0 url   0.0 gen   0.0 =  635.3 B
+  video_note  remote        6251 ( 0.9%)  node 480.0 fref 48.0 rname 32.0 path   0.0 ids 32.0 url   0.0 gen   0.0 =  592.0 B
+  video_note  downloaded    2681 ( 0.4%)  node 480.0 fref 48.0 rname 32.0 path 112.0 ids 32.0 url   0.0 gen   0.0 =  704.0 B
+  video_note  uploaded       476 ( 0.1%)  node 480.0 fref 48.0 rname 32.0 path  66.2 ids 32.0 url   0.0 gen   0.0 =  658.3 B
+
+  malloc rounding for nodes+rname+fref+ids: requested 352.0 MiB, chunks 402.1 MiB (+14.3%)
+
+== Residual per FILE kept resident by Stage 3 alone (measured component chunks / live nodes) ==
+  slot (8 B x 806064 slots incl. 106008 null)             9.2 B
+  FileIdInfo chunk 32 B x 715835 ids                   32.7 B
+  WaitFreeVector storage (both vectors)             17.8 B
+  remote map node 160 B                            160.0 B
+  remote map key file_reference_ copy               48.0 B
+  local map node + path copy                        30.3 B
+  = residual without the record                    288.9 B (index/table part of the registry 192.9 MiB)
+
+== Cold set: 95% of 700056 live nodes (oldest first), ineligible 0 (0.00%); cold 665053 ==
+  encoded 665053 nodes x 6 codecs in 1.01s
+  codec        mean   p50   p90   p99   max | one malloc per record      | 4080-B blocks (4096-B chunk + 32-B table entry)
+  tl          196.5   184   276   296   312 | chunk  209.9 B =  133.1 MiB |  33329 blocks,  20.0 rec/blk,  206.9 B/rec = 131.2 MiB, waste  2.5%
+  var         102.6    88   187   200   224 | chunk  116.4 B =   73.8 MiB |  17381 blocks,  38.3 rec/blk,  107.9 B/rec =  68.4 MiB, waste  1.4%
+  c1lit        90.1    86   108   143   192 | chunk  105.0 B =   66.6 MiB |  15259 blocks,  43.6 rec/blk,   94.7 B/rec =  60.1 MiB, waste  1.2%
+  c1canon      68.7    62    90   132   192 | chunk   87.1 B =   55.3 MiB |  11690 blocks,  56.9 rec/blk,   72.6 B/rec =  46.0 MiB, waste  0.9%
+  c2p          63.4    64    97   140   191 | chunk   76.2 B =   48.3 MiB |  10816 blocks,  61.5 rec/blk,   67.1 B/rec =  42.6 MiB, waste  0.9%
+  c2pcanon     42.1    37    87   131   190 | chunk   60.8 B =   38.6 MiB |   7275 blocks,  91.4 rec/blk,   45.2 B/rec =  28.6 MiB, waste  0.9%
+  per category, mean record bytes [tl | var | c1lit | c1canon | c2p | c2pcanon] (count):
+    photo_size  remote      285822:  185.6   89.5   87.5   60.5   54.5   27.4
+    photo_size  downloaded   25781:  293.6  196.4  114.4   87.4   67.2   40.2
+    photo_size  uploaded      4468:  257.6  142.6  140.5  113.5   93.7   66.7
+    thumbnail   remote      137213:  187.2   89.6   87.6   60.2   40.1   12.7
+    document    remote       30291:  172.9   86.7   84.7   77.8   82.9   76.1
+    document    downloaded   12845:  284.7  196.5  111.4  104.5  109.7  102.8
+    document    uploaded      2248:  256.2  151.6  149.5  142.9  147.8  141.2
+    video       remote       24050:  169.7   84.3   82.2   68.5   80.5   66.8
+    video       downloaded   10147:  277.6  191.2  109.1   95.3  107.3   93.5
+    video       uploaded      1776:  252.9  149.1  147.1  133.2  145.3  131.5
+    audio       remote        8114:  182.1   95.6   93.5   93.5   91.8   91.8
+    audio       downloaded    3455:  290.4  201.8  120.7  120.7  119.0  119.0
+    audio       uploaded       609:  265.3  160.4  158.3  158.3  156.6  156.7
+    voice       remote       20245:  169.6   84.6   82.5   59.5   80.8   57.8
+    voice       downloaded    8603:  277.6  190.5  109.4   86.4  107.7   84.7
+    voice       uploaded      1492:  252.9  149.4  147.4  124.4  145.7  122.7
+    animation   remote       11997:  163.6   77.5   75.5   64.0   73.7   62.3
+    animation   downloaded    5075:  275.7  188.5  102.5   90.8  100.7   89.1
+    animation   uploaded       882:  247.3  142.7  140.7  129.0  139.0  127.3
+    sticker     remote       40598:  162.8   75.7   73.6   73.6   71.8   71.9
+    sticker     downloaded   17349:  274.8  185.5  101.5  101.5   99.7   99.7
+    sticker     uploaded      3044:  246.2  140.6  138.5  138.5  136.8  136.8
+    video_note  remote        5957:  169.6   84.6   82.5   59.5   80.8   57.8
+    video_note  downloaded    2554:  281.6  196.4  109.3   86.3  107.6   84.6
+    video_note  uploaded       438:  253.2  149.7  147.7  124.7  145.9  122.9

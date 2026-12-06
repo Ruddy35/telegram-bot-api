@@ -1,0 +1,31 @@
+sizeof(FileNode)=464
+
+case                                                 | kind   |  len | option-1 codec round trip (exact oracle)
+L01 document FromServer (defaults)                   | 7      |   73 | OK 
+L02 photo Thumbnail 'x' (Photo)                      | 7      |  107 | OK 
+L03 document thumbnail 'm' (Thumbnail)               | 7      |   78 | OK 
+L04 DialogPhotoSmall                                 | 7      |   51 | OK 
+L05 DialogPhotoBig                                   | 7      |   51 | OK 
+L06 FullLegacy (old file_id)                         | 7      |   87 | OK 
+L07 DialogPhotoSmallLegacy                           | 7      |   63 | OK 
+L08 DialogPhotoBigLegacy                             | 7      |   63 | OK 
+L09 StickerSetThumbnailLegacy                        | 7      |   63 | OK 
+L10 StickerSetThumbnailVersion                       | 7      |   55 | OK 
+L11 web file                                         | 7      |   51 | OK 
+L12 local Full only (--local upload)                 | 0      |   36 | OK 
+L13 generate #url# + url_                            | 0      |   34 | OK 
+L14 remote + local Full (downloaded)                 | 7      |  139 | OK 
+L15 deleted file reference ('#')                     | 7      |   45 | OK 
+L16 merged, main_file_id not first                   | 7      |   78 | OK 
+L17 expected_size_ == size_ != 0                     | 7      |   73 | OK 
+L18 can_search_locally_ = false                      | 7      |   75 | OK 
+L19 last_successful_force_reupload_time_             | 7      |   82 | OK 
+L20 generate-only, pmc_changed_flag_ stuck           | 0      |   32 | OK 
+L21 typical bot node (need_load_from_pmc_)           | 7      |   73 | OK 
+L22 download offset/limit/prefix left after getFile  | 7      |  147 | OK 
+X23 owner = INT64_MIN (dialog tag 3)                 | 7      |   72 | OK 
+X24 state + expected explicit + far ids              | 7      |   83 | OK 
+X25 photo with id-prefixed name, '#'                 | 7      |   79 | OK 
+X26 upload_pause_ set (must be ineligible)           | -1     |    0 | FAIL ineligible:upload_pause
+crafted: 25 of 26 OK (X26 is expected to be ineligible)
+L15 persistent file_id equal after option-1 round trip: yes

@@ -1,0 +1,8 @@
+heap of 665053 hot nodes: 605.2 B/node (node + owned strings/vectors, glibc chunks)
+spill (encode+malloc+verify decode+2 oracles+delete node): p50 1236 ns p99 2032 ns max 829935 ns; verify failures 0
+heap after spilling all: 97.1 B/node in use (records as malloc chunks; scratch strings included)
+glibc arena after spill: arena 458.8 MiB, in use 126.2 MiB, free 332.6 MiB
+restore (random order, decode+construct+free record): mean 1198 ns p50 925 p90 1355 p99 2494 p99.9 17435 max 60054416 ns
+encode only (kind choice + encode, sequential): 728 ns/rec (69.2 B/rec)
+oracle only: 1128 ns/node
+NOTE: run 1 had no consolidation probe; no large allocation between spills/restores (fastbins accumulate).

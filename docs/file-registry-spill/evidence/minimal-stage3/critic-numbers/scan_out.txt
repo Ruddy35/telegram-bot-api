@@ -1,0 +1,6 @@
+N=700000 cold_share=0.00 pass 11.47 ms (16.4 ns/slot), idle 0
+N=700000 cold_share=0.00 pass 11.91 ms (17.0 ns/slot), idle 0
+N=700000 cold_share=0.00 pass 11.92 ms (17.0 ns/slot), idle 0
+N=700000 cold_share=0.95 pass 4.35 ms (6.2 ns/slot), idle 0
+N=700000 cold_share=0.95 pass 4.44 ms (6.3 ns/slot), idle 0
+N=700000 cold_share=0.95 pass 4.58 ms (6.5 ns/slot), idle 0

@@ -1,0 +1,10 @@
+heap of 665053 hot nodes: 605.2 B/node (node + owned strings/vectors, glibc chunks)
+spill (encode+malloc+verify decode+2 oracles+delete node): p50 1295 ns p99 2114 ns max 1123467 ns; verify failures 0
+heap after spilling all: 97.2 B/node in use (records as malloc chunks; scratch strings included)
+glibc arena after spill: arena 458.8 MiB, in use 126.3 MiB, free 332.6 MiB
+fastbin consolidation per 150 spilled nodes (malloc(4096)): p50 24 ns max 126 ns
+fastbin consolidation per 150 restores (malloc(4096)): p50 24 ns max 240 ns
+restore (random order, decode+construct+free record): mean 938 ns p50 727 p90 1099 p99 1940 p99.9 18832 max 41992355 ns
+encode only (kind choice + encode, sequential): 570 ns/rec (69.2 B/rec)
+oracle only: 785 ns/node
+NOTE: the 'fastbin consolidation' probe lines in this run are INVALID: GCC elided the unused malloc(4096)/free pair (fixed with a volatile sink in runs 5-6). All other lines are valid; in this run no large allocation happened between spills/restores, so glibc fastbins accumulated.

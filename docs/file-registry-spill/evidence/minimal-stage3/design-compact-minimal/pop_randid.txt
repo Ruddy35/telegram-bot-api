@@ -1,0 +1,49 @@
+=== population $SCRATCH/spill/compression/fields_randid.bin: 800000 records, files_dir /var/lib/telegram-bot-api/6676297968~mLwJxVBTkhLK6qbsY-Fynce0qwxPIbOpDO4/, 20 prefixes ===
+
+-- default (id-prefixed names, prefix table, kinds 1-5+7)
+   ok 800000, fail 0, ineligible 0
+   record bytes: mean 69.2  p10 38 p50 71 p90 95 p99 148 max 182
+   glibc chunk (malloc per record): mean 81.1 B (overhead 11.8 B/rec); 665,053 recs = 51.4 MiB
+   packed (arena, 4-B locator): 69.2 B/rec; 665,053 recs = 43.9 MiB (+locator 2.5 MiB)
+   kinds: K0=0.1% K1=22.9% K2=57.4% K3=9.8% K4=9.8%
+   chunk histogram: 48:19.0% 64:0.7% 80:57.3% 96:9.8% 112:9.9% 128:0.7% 144:0.8% 160:1.4% 176:0.4% 192:0.2%
+
+-- no id-prefixed names (literal remote_name)
+   ok 800000, fail 0, ineligible 0
+   record bytes: mean 85.7  p10 56 p50 89 p90 110 p99 167 max 184
+   glibc chunk (malloc per record): mean 103.7 B (overhead 18.0 B/rec); 665,053 recs = 65.8 MiB
+   packed (arena, 4-B locator): 85.7 B/rec; 665,053 recs = 54.3 MiB (+locator 2.5 MiB)
+   kinds: K0=0.1% K1=22.9% K2=57.4% K3=9.8% K4=9.8%
+   chunk histogram: 64:10.7% 80:10.1% 96:18.1% 112:49.8% 128:8.5% 144:0.3% 160:0.7% 176:1.5% 192:0.3%
+
+-- no prefix table (literal local paths)
+   ok 800000, fail 0, ineligible 0
+   record bytes: mean 76.9  p10 38 p50 71 p90 149 p99 183 max 246
+   glibc chunk (malloc per record): mean 88.6 B (overhead 11.7 B/rec); 665,053 recs = 56.2 MiB
+   packed (arena, 4-B locator): 76.9 B/rec; 665,053 recs = 48.8 MiB (+locator 2.5 MiB)
+   kinds: K0=0.1% K1=22.9% K2=57.4% K3=9.8% K4=9.8%
+   chunk histogram: 48:19.0% 64:0.7% 80:57.3% 96:9.8% 112:1.3% 128:0.0% 144:0.7% 160:1.4% 176:0.3% 192:8.6% 208:0.8% 224:0.1% 240:0.0% 256:0.1%
+
+-- no kind 5
+   ok 800000, fail 0, ineligible 0
+   record bytes: mean 69.2  p10 38 p50 71 p90 95 p99 148 max 182
+   glibc chunk (malloc per record): mean 81.1 B (overhead 11.8 B/rec); 665,053 recs = 51.4 MiB
+   packed (arena, 4-B locator): 69.2 B/rec; 665,053 recs = 43.9 MiB (+locator 2.5 MiB)
+   kinds: K0=0.1% K1=22.9% K2=57.4% K3=9.8% K4=9.8%
+   chunk histogram: 48:19.0% 64:0.7% 80:57.3% 96:9.8% 112:9.9% 128:0.7% 144:0.8% 160:1.4% 176:0.4% 192:0.2%
+
+-- remote always TL (kind 7 only)
+   ok 800000, fail 0, ineligible 0
+   record bytes: mean 104.2  p10 77 p50 110 p90 120 p99 187 max 205
+   glibc chunk (malloc per record): mean 121.3 B (overhead 17.1 B/rec); 665,053 recs = 76.9 MiB
+   packed (arena, 4-B locator): 104.2 B/rec; 665,053 recs = 66.1 MiB (+locator 2.5 MiB)
+   kinds: K0=0.1% K7=99.9%
+   chunk histogram: 80:0.0% 96:25.0% 112:13.6% 128:51.4% 144:3.1% 160:4.6% 176:0.6% 192:0.6% 208:1.1% 224:0.0%
+
+-- remote always TL, literal names, literal paths
+   ok 800000, fail 0, ineligible 0
+   record bytes: mean 111.8  p10 77 p50 110 p90 188 p99 221 max 285
+   glibc chunk (malloc per record): mean 128.9 B (overhead 17.1 B/rec); 665,053 recs = 81.8 MiB
+   packed (arena, 4-B locator): 111.8 B/rec; 665,053 recs = 70.9 MiB (+locator 2.5 MiB)
+   kinds: K0=0.1% K7=99.9%
+   chunk histogram: 80:0.0% 96:25.0% 112:13.6% 128:49.4% 160:0.4% 176:0.6% 192:0.6% 208:2.6% 224:3.1% 240:4.6% 272:0.0% 288:0.0% 304:0.0%

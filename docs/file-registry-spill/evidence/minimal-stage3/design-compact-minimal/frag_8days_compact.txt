@@ -1,0 +1,16 @@
+mode blocks-compact
+spill of 665053 nodes: 0.171 s, worst single spill 146.2 us
+after spill (95% cold)             RSS   609.3 MiB | arena   596.1 in use   222.8 free   373.3 MiB | cold 665053 | blocks 44.6 MiB, packed live 44.0 MiB
+after 1 days of churn              RSS   638.0 MiB | arena   619.7 in use   240.5 free   379.1 MiB | cold 665053 | blocks 60.2 MiB, packed live 44.0 MiB
+after 2 days of churn              RSS   639.8 MiB | arena   621.9 in use   244.0 free   377.9 MiB | cold 665053 | blocks 62.2 MiB, packed live 44.0 MiB
+after 3 days of churn              RSS   642.6 MiB | arena   625.9 in use   246.3 free   379.6 MiB | cold 665053 | blocks 62.0 MiB, packed live 44.0 MiB
+after 4 days of churn              RSS   643.2 MiB | arena   625.9 in use   246.3 free   379.6 MiB | cold 665053 | blocks 62.1 MiB, packed live 44.0 MiB
+after 5 days of churn              RSS   643.9 MiB | arena   625.9 in use   246.3 free   379.6 MiB | cold 665053 | blocks 62.1 MiB, packed live 44.0 MiB
+after 6 days of churn              RSS   648.6 MiB | arena   627.9 in use   245.4 free   382.6 MiB | cold 665053 | blocks 62.1 MiB, packed live 44.0 MiB
+after 7 days of churn              RSS   649.3 MiB | arena   627.9 in use   245.3 free   382.6 MiB | cold 665053 | blocks 62.0 MiB, packed live 44.0 MiB
+churn: worst restore 1129.2 us, worst re-spill 2217.4 us
+after the last day of churn        RSS   649.9 MiB | arena   627.9 in use   245.2 free   382.7 MiB | cold 665053 | blocks 61.9 MiB, packed live 44.0 MiB
+records moved by the rewrite: 4724341
+after 35,000 new nodes             RSS   651.3 MiB | arena   627.9 in use   265.1 free   362.9 MiB | cold 665053 | blocks 61.9 MiB, packed live 44.0 MiB
+malloc_trim(0): 0.4 ms
+after malloc_trim                  RSS   640.9 MiB | arena   627.8 in use   265.1 free   362.7 MiB | cold 665053 | blocks 61.9 MiB, packed live 44.0 MiB

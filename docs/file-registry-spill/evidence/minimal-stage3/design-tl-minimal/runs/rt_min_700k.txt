@@ -1,0 +1,75 @@
+sizeof(FileNode)=464
+
+== rt.cpp's 22 crafted nodes ==
+case                                                   | verdict    | record                    | oracle
+L01 document FromServer (defaults)                     | PASS       | rec   84 B chunk   96 | equal
+L02 photo Thumbnail 'x' (Photo)                        | PASS       | rec  124 B chunk  144 | equal
+L03 document thumbnail 'm' (Thumbnail)                 | PASS       | rec   96 B chunk  112 | equal
+L04 DialogPhotoSmall                                   | PASS       | rec   64 B chunk   80 | equal
+L05 DialogPhotoBig                                     | PASS       | rec   64 B chunk   80 | equal
+L06 FullLegacy (old file_id; via TDLib parse)          | PASS       | rec  100 B chunk  112 | equal
+L07 DialogPhotoSmallLegacy                             | PASS       | rec   76 B chunk   96 | equal
+L08 DialogPhotoBigLegacy                               | PASS       | rec   76 B chunk   96 | equal
+L09 StickerSetThumbnailLegacy                          | PASS       | rec   76 B chunk   96 | equal
+L10 StickerSetThumbnailVersion                         | PASS       | rec   68 B chunk   80 | equal
+L11 web file                                           | PASS       | rec   64 B chunk   80 | equal
+L12 local Full only (--local upload)                   | PASS       | rec   52 B chunk   64 | equal
+L13 generate #url# + url_                              | PASS       | rec   88 B chunk   96 | equal
+L14 remote + local Full (downloaded)                   | PASS       | rec  152 B chunk  160 | equal
+L15 deleted file reference ('#')                       | PASS       | rec   56 B chunk   64 | equal
+L16 merged, main_file_id not first                     | PASS       | rec  100 B chunk  112 | equal
+L17 expected_size_ == size_ != 0                       | PASS       | rec   92 B chunk  112 | equal
+L18 can_search_locally_ = false                        | PASS       | rec   84 B chunk   96 | equal
+L19 last_successful_force_reupload_time_               | PASS       | rec   92 B chunk  112 | equal
+L20 generate-only, pmc_changed_flag_ stuck             | PASS       | rec   48 B chunk   64 | equal
+L21 typical bot node (need_load_from_pmc_)             | PASS       | rec   84 B chunk   96 | equal
+L22 download offset/limit/prefix left after getFile    | PASS       | rec  176 B chunk  192 | equal
+L15 persistent file_id equal after round trip: yes
+
+== typical bot nodes ==
+T01 document via getRemoteFile (FromUser)              | PASS       | rec   88 B chunk   96 | equal
+T02 sticker FromServer, private chat (25-B fref)       | PASS       | rec   96 B chunk  112 | equal
+T03 photo size 'y' in a channel (29-B fref)            | PASS       | rec  124 B chunk  144 | equal
+T04 downloaded video (getFile), flags set              | PASS       | rec  228 B chunk  240 | equal
+T05 uploaded by the bot (temp local + remote)          | PASS       | rec  116 B chunk  128 | equal
+T06 merged node with 4 file ids                        | PASS       | rec  104 B chunk  112 | equal
+T07 sent by URL, not merged (generate #url#)           | PASS       | rec  136 B chunk  144 | equal
+T08 '#' + not alive + reupload time (after re-upload)  | PASS       | rec   68 B chunk   80 | equal
+T09 web location with '#'                              | PASS       | rec   68 B chunk   80 | equal
+T10 extreme owner id, odd priority and source          | PASS       | rec   96 B chunk  112 | equal
+
+== ineligible nodes (cold_can_spill == false) ==
+I01 photo source Legacy (no public path builds it)     | INELIGIBLE | rec    0 B chunk    0 | -
+[1;31m[ 0][t 0][1796588596.628577709][PhotoSizeSource.hpp:20]	Check `Unreachable` failed[0m
+    without the eligibility check: process died with signal 6 (I01)
+I02 photo source StickerSetThumbnail                   | INELIGIBLE | rec    0 B chunk    0 | -
+    without the eligibility check: verify rejects           oracle: decode error
+I03 external dc (DcId::external)                       | INELIGIBLE | rec    0 B chunk    0 | -
+    without the eligibility check: verify PASSES            oracle: DIFF remote_.full 
+I04 partial local (interrupted download)               | INELIGIBLE | rec    0 B chunk    0 | -
+    without the eligibility check: verify PASSES            oracle: DIFF local_ 
+I05 partial remote (upload in progress)                | INELIGIBLE | rec    0 B chunk    0 | -
+I06 upload query id                                    | INELIGIBLE | rec    0 B chunk    0 | -
+I07 encryption key (passport)                          | INELIGIBLE | rec    0 B chunk    0 | -
+I08 upload_pause_                                      | INELIGIBLE | rec    0 B chunk    0 | -
+I09 download priority                                  | INELIGIBLE | rec    0 B chunk    0 | -
+I10 FileId with a remote part (users only)             | INELIGIBLE | rec    0 B chunk    0 | -
+    without the eligibility check: verify PASSES            oracle: DIFF file_ids_ 
+
+== mutation test on L22-like node ==
+stored members: 37/37 change the dump and round-trip; default-only members: 20/20 block the spill
+
+== decoder robustness on a 132-B record: 132 truncations (0 decoded), 1056 single-bit flips (927 decoded, 868 of them re-dump to their own bytes = exact dumps of a different node); 261 rejected; 0 crashes ==
+
+crafted/typical/ineligible/mutation: all as expected (0 unexpected)
+
+== population like fm_mem --download=0.30 --upload=0.05, 700056 nodes ==
+built: heap delta 418.0 MiB (626.2 B/node); analytic node+owned heap 618.2 B/node
+eligible 700056/700056, verified 700056/700056, oracle equal on sample 100008/100008
+record (4-B length + TL): avg 133.1 B; glibc chunk avg 147.0 B
+record size histogram (16-B buckets): 80-95:5214 96-111:120809 112-127:440035 128-143:27438 144-159:1821 160-175:9297 176-191:4390 192-207:371 208-223:33787 224-239:41849 240-255:14925 256-271:120
+chunk size histogram: 112:99128 128:272691 144:221442 160:1061 176:5909 192:8537 208:577 224:14836 240:43416 256:31969 272:490
+timing (sequential, warm): eligibility 64 ns/node, encode (calc+malloc+store) 244 ns/node, verify (decode+construct+re-dump+compare) 294 ns/node [700056 ok, 700056 eligible]
+heap: hot registry part 521.7 MiB -> records 109.0 MiB after freeing the nodes (163.2 B per cold node incl. malloc overhead; saved 618.2 B/node)
+restore (decode+construct+free record), shuffled order: mean 970 ns, p50 856, p99 1861, p99.9 16462, max 55479 ns
+heap after restoring all: 431.4 MiB (built 418.0 MiB)

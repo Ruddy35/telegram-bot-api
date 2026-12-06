@@ -1,0 +1,27 @@
+mode SPILL=0, n=150000
+  RSS 249.7 MiB after registration
+P1 registered 155000 files; ids digest 183e5269b47af514; getFile digest ce0a2dc00234651d (0.404 s, hot)
+  [after idle] cold 0 (0 B, 0.0 B/record), spills 0, restores 0, verify failures 0; last pass: hot 0, idle-ineligible 0
+  heap: registered +155.9 MiB vs start; after spill +5.0 MiB vs registered (34.1 B per file)
+  RSS 250.9 MiB after spill
+  burst 0: 240 get_file_object in one event: 0.359 ms (hot)
+  burst 0: 800 get_file_object in one event: 0.655 ms (hot)
+  burst 1: 240 get_file_object in one event: 0.187 ms (hot)
+  burst 1: 800 get_file_object in one event: 0.755 ms (hot)
+  burst 2: 240 get_file_object in one event: 0.204 ms (hot)
+  burst 2: 800 get_file_object in one event: 0.597 ms (hot)
+P3 getFile digest ce0a2dc00234651d (0.363 s, hot)
+  [after getFile] cold 0 (0 B, 0.0 B/record), spills 0, restores 0, verify failures 0; last pass: hot 0, idle-ineligible 0
+  RSS 251.8 MiB after restoring everything
+  [after idle 2] cold 0 (0 B, 0.0 B/record), spills 0, restores 0, verify failures 0; last pass: hot 0, idle-ineligible 0
+P5 register_remote(FromServer) of 50000 known locations: changed ids 0
+  [after hit path] cold 0 (0 B, 0.0 B/record), spills 0, restores 0, verify failures 0; last pass: hot 0, idle-ineligible 0
+  [after idle 3] cold 0 (0 B, 0.0 B/record), spills 0, restores 0, verify failures 0; last pass: hot 0, idle-ineligible 0
+P6 merged 50000 FromServer registrations into cold FromUser nodes; ids digest 50a35488153d7115; getFile digest 4198605c134c2b29
+  [after merges] cold 0 (0 B, 0.0 B/record), spills 0, restores 0, verify failures 0; last pass: hot 0, idle-ineligible 0
+  [after idle 4] cold 0 (0 B, 0.0 B/record), spills 0, restores 0, verify failures 0; last pass: hot 0, idle-ineligible 0
+P7 getFile digest 4198605c134c2b29
+  [before close] cold 0 (0 B, 0.0 B/record), spills 0, restores 0, verify failures 0; last pass: hot 0, idle-ineligible 0
+closed: yes
+heap after destroying the instance: +21.84 MiB vs start; RSS 68.2 MiB
+RESULT ids=183e5269b47af514 d1=ce0a2dc00234651d d2=ce0a2dc00234651d hit_changed=0 merged=50a35488153d7115 d3=4198605c134c2b29 d4=4198605c134c2b29

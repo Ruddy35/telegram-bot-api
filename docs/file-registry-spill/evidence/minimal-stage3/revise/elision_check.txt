@@ -1,0 +1,6 @@
+GCC 13, -O3: calls to malloc/free inside FileManager::run_spill_slice
+== e0 (TD_THREAD_LOCAL void *spill_probe)
+   (no malloc/free call: the pair was elided)
+== e1 (TD_THREAD_LOCAL void *volatile spill_probe)
+			7b: R_X86_64_PLT32	malloc-0x4
+			9d: R_X86_64_PLT32	free-0x4

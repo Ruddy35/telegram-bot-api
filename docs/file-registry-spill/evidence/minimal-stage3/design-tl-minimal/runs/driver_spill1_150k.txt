@@ -1,0 +1,19 @@
+mode SPILL=1, n=150000
+P1 registered 150000 files; ids digest 081b0f4d4f414d3c; getFile digest cefd61840b3dc8ab (0.395 s, hot)
+  all 150000 nodes cold 11.48 s after P1 (first spill after 0.26 s): drain 13219 nodes/s at the 1% budget
+  [after idle] cold 150000 (14568448 B, 97.1 B/record), spills 150000, restores 0, verify failures 0
+  heap: registered +143.9 MiB vs start; after spill -59.5 MiB vs registered (-415.9 B per file)
+P3 getFile digest cefd61840b3dc8ab (0.554 s, restoring cold nodes)
+  [after getFile] cold 0 (0 B, 0.0 B/record), spills 150000, restores 150000, verify failures 0
+  [after idle 2] cold 150000 (14568448 B, 97.1 B/record), spills 300000, restores 150000, verify failures 0
+P5 register_remote(FromServer) of 50000 known locations: changed ids 0
+  [after hit path] cold 100000 (9365784 B, 93.7 B/record), spills 300000, restores 200000, verify failures 0
+  [after idle 3] cold 150000 (14568448 B, 97.1 B/record), spills 350000, restores 200000, verify failures 0
+P6 merged 50000 FromServer registrations into cold FromUser nodes; ids digest 50a35488153d7115; getFile digest 19062121a97a761b
+  [after merges] cold 380 (43704 B, 115.0 B/record), spills 350380, restores 350000, verify failures 0
+  [after idle 4] cold 150000 (16168408 B, 107.8 B/record), spills 500000, restores 350000, verify failures 0
+P7 getFile digest 19062121a97a761b
+  [before close] cold 150000 (16168408 B, 107.8 B/record), spills 650000, restores 500000, verify failures 0
+closed: yes
+heap after destroying the instance: +21.76 MiB vs start
+RESULT ids=081b0f4d4f414d3c d1=cefd61840b3dc8ab d2=cefd61840b3dc8ab hit_changed=0 merged=50a35488153d7115 d3=19062121a97a761b d4=19062121a97a761b

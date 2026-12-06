@@ -1,0 +1,18 @@
+mode SPILL=0, n=150000
+P1 registered 150000 files; ids digest 081b0f4d4f414d3c; getFile digest cefd61840b3dc8ab (0.322 s, hot)
+  [after idle] cold 0 (0 B, 0.0 B/record), spills 0, restores 0, verify failures 0
+  heap: registered +143.9 MiB vs start; after spill +10.6 MiB vs registered (74.1 B per file)
+P3 getFile digest cefd61840b3dc8ab (0.328 s, hot)
+  [after getFile] cold 0 (0 B, 0.0 B/record), spills 0, restores 0, verify failures 0
+  [after idle 2] cold 0 (0 B, 0.0 B/record), spills 0, restores 0, verify failures 0
+P5 register_remote(FromServer) of 50000 known locations: changed ids 0
+  [after hit path] cold 0 (0 B, 0.0 B/record), spills 0, restores 0, verify failures 0
+  [after idle 3] cold 0 (0 B, 0.0 B/record), spills 0, restores 0, verify failures 0
+P6 merged 50000 FromServer registrations into cold FromUser nodes; ids digest 50a35488153d7115; getFile digest 19062121a97a761b
+  [after merges] cold 0 (0 B, 0.0 B/record), spills 0, restores 0, verify failures 0
+  [after idle 4] cold 0 (0 B, 0.0 B/record), spills 0, restores 0, verify failures 0
+P7 getFile digest 19062121a97a761b
+  [before close] cold 0 (0 B, 0.0 B/record), spills 0, restores 0, verify failures 0
+closed: yes
+heap after destroying the instance: +21.76 MiB vs start
+RESULT ids=081b0f4d4f414d3c d1=cefd61840b3dc8ab d2=cefd61840b3dc8ab hit_changed=0 merged=50a35488153d7115 d3=19062121a97a761b d4=19062121a97a761b

@@ -1,0 +1,28 @@
+mode SPILL=1, n=150000
+  RSS 249.8 MiB after registration
+P1 registered 155000 files; ids digest 183e5269b47af514; getFile digest ce0a2dc00234651d (0.378 s, hot)
+  all 155000 nodes cold 16.05 s after P1 (first spill after 0.25 s): drain 9738 nodes/s at the 1% budget
+  [after idle] cold 155000 (16128448 B, 104.1 B/record), spills 155001, restores 1, verify failures 0; last pass: hot 0, idle-ineligible 0
+  heap: registered +155.9 MiB vs start; after spill -67.0 MiB vs registered (-453.5 B per file)
+  RSS 251.1 MiB after spill
+  burst 0: 240 get_file_object in one event: 0.635 ms (cold, restores)
+  burst 0: 800 get_file_object in one event: 2.070 ms (cold, restores)
+  burst 1: 240 get_file_object in one event: 0.707 ms (cold, restores)
+  burst 1: 800 get_file_object in one event: 2.169 ms (cold, restores)
+  burst 2: 240 get_file_object in one event: 0.517 ms (cold, restores)
+  burst 2: 800 get_file_object in one event: 1.684 ms (cold, restores)
+P3 getFile digest ce0a2dc00234651d (0.521 s, restoring cold nodes)
+  [after getFile] cold 0 (0 B, 0.0 B/record), spills 155001, restores 155001, verify failures 0; last pass: hot 0, idle-ineligible 0
+  RSS 257.3 MiB after restoring everything
+  [after idle 2] cold 155000 (16128448 B, 104.1 B/record), spills 310001, restores 155001, verify failures 0; last pass: hot 0, idle-ineligible 0
+P5 register_remote(FromServer) of 50000 known locations: changed ids 0
+  [after hit path] cold 105000 (10185784 B, 97.0 B/record), spills 310001, restores 205001, verify failures 0; last pass: hot 0, idle-ineligible 0
+  [after idle 3] cold 155000 (16128448 B, 104.1 B/record), spills 360001, restores 205001, verify failures 0; last pass: hot 0, idle-ineligible 0
+P6 merged 50000 FromServer registrations into cold FromUser nodes; ids digest 50a35488153d7115; getFile digest 4198605c134c2b29
+  [after merges] cold 0 (0 B, 0.0 B/record), spills 360001, restores 360001, verify failures 0; last pass: hot 0, idle-ineligible 0
+  [after idle 4] cold 155000 (17728408 B, 114.4 B/record), spills 515001, restores 360001, verify failures 0; last pass: hot 0, idle-ineligible 0
+P7 getFile digest 4198605c134c2b29
+  [before close] cold 155000 (17728408 B, 114.4 B/record), spills 670001, restores 515001, verify failures 0; last pass: hot 0, idle-ineligible 0
+closed: yes
+heap after destroying the instance: +21.85 MiB vs start; RSS 69.3 MiB
+RESULT ids=183e5269b47af514 d1=ce0a2dc00234651d d2=ce0a2dc00234651d hit_changed=0 merged=50a35488153d7115 d3=4198605c134c2b29 d4=4198605c134c2b29
