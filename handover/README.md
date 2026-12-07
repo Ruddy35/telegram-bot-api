@@ -267,6 +267,7 @@ python3 handover/slow_http.py /path/to/video.mp4 8099 100000   # 100 kB/s
 | `--cut-timeout=S` | 2 | handover: the longest cut; a cut that isn't committed in time is cancelled |
 | `--successor-delay=S` | 0 | handover: start B S seconds after the commit |
 | `--unconfirmed-ok=1` | 0 | analyze: prompted manual actions that weren't made don't fail the run |
+| `--ignore-session-limit=1` | 0 | overlap, subscribe, handover: run two instances even if the server allows fewer than 2 main sessions for the bot (G0 becomes a warning), to find out whether the limit is enforced; test bots only: the documented result is `AUTH_KEY_DUPLICATED`, which still aborts the run. `run_tests.sh` passes it when `HH_IGNORE_SESSION_LIMIT=1` |
 | `--summary=path` | `<data>/summary-<mode>-<time>.txt` | where the summary is written |
 
 ## Files in the data directory

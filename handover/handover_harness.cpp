@@ -876,11 +876,19 @@ class Harness {
     if (warnings != 0 || main_sessions == 0) {
       abort_run("the instance doesn't run one main session: td-patch 0003 is missing or not applied");
     }
-    if (!bypass_session_count && n < 2) {
+    // --ignore-session-limit=1 runs two instances even without the server's permission, to find out whether the
+    // server enforces the limit for bots; for test bots only: the documented result is AUTH_KEY_DUPLICATED
+    bool ignore_limit = !bypass_session_count && n < 2 && cfg.num("ignore-session-limit", 0) > 0;
+    if (ignore_limit) {
+      Ev("limit_ignored").str("inst", inst.name).num("session_count", n).emit();
+      say("WARNING: the server allows %d main session(s) for this bot; the limit is ignored by "
+          "--ignore-session-limit=1, two instances at once may invalidate the bot's key",
+          n);
+    } else if (!bypass_session_count && n < 2) {
       abort_run(PSTRING() << "NO-GO: the server allows " << n
                           << " main session(s) for this bot; two instances at once would invalidate its key");
     }
-    if (!bypass_session_count && temp_main == 0) {
+    if (!bypass_session_count && !ignore_limit && temp_main == 0) {
       abort_run("the main session doesn't use a temporary key, although the server requires it for parallel sessions");
     }
   }
@@ -1627,6 +1635,9 @@ Report analyze(const vector<string> &lines) {
       p_obs.push_back(e);
     } else if (e.ev == "guard") {
       guards.push_back(e);
+    } else if (e.ev == "limit_ignored") {
+      report.add(PSTRING() << "WARNING: " << e.inst << " ran although the server allows " << e.session_count
+                           << " main session(s) (--ignore-session-limit=1)");
     } else if (e.ev == "phase") {
       phases.push_back(e);
     } else if (e.ev == "prompt") {
@@ -1662,8 +1673,10 @@ Report analyze(const vector<string> &lines) {
     }
     report.add(PSTRING() << "posts sent by the poster: " << posts_sent.size() << ", received: " << posts);
     report.criterion("no AUTH_KEY_*, logout or session error", log_fail + log_abort == 0);
-    report.criterion(PSTRING() << "G0: the server allows at least 2 main sessions (session_count = " << n << ")",
-                     n >= 2);
+    bool ignored = n < 2 && cfg.num("ignore-session-limit", 0) > 0;
+    report.criterion(PSTRING() << "G0: the server allows at least 2 main sessions (session_count = " << n << ")"
+                               << (ignored ? ", ignored by --ignore-session-limit=1" : ""),
+                     n >= 2 || ignored);
     if (!posts_sent.empty()) {
       report.criterion("the bot under test receives the poster's channel posts", posts > 0);
     }
@@ -2676,6 +2689,11 @@ int run_selftest() {
     expect(!criterion(analyze(l), "G0"), "stage 0 with session_count = 1 is NO-GO");
     l[1] = ev(5, "guard").str("inst", "S").num("session_count", 4).num("main_sessions", 4).line();
     expect(criterion(analyze(l), "G0"), "stage 0 with session_count = 4 is GO");
+    l[1] = ev(5, "guard").str("inst", "S").num("session_count", 0).num("main_sessions", 1).line();
+    cfg.args["ignore-session-limit"] = "1";
+    expect(criterion(analyze(l), "G0"), "stage 0 with session_count = 0 passes G0 only with --ignore-session-limit=1");
+    cfg.args.erase("ignore-session-limit");
+    expect(!criterion(analyze(l), "G0"), "stage 0 with session_count = 0 is NO-GO without the option");
   }
   std::printf("selftest: database copy and pointer\n");
   {

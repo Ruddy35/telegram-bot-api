@@ -5,6 +5,8 @@
 # Usage: handover/run_tests.sh <command> [arguments]; handover/run_tests.sh help lists the commands.
 #
 # Environment:
+#   HH_IGNORE_SESSION_LIMIT=1  run live steps even if the server doesn't allow 2 main sessions for the bot
+#             (--ignore-session-limit=1 of the harness); test bots only, the documented result is AUTH_KEY_DUPLICATED
 #   HH_ENV    the environment file with tokens (default ~/handover-harness.env, mode 600)
 #   HH_DATA   the data directory of the harness (default ~/handover-data)
 #   HH_IMAGE  the image name (default handover-harness)
@@ -325,7 +327,12 @@ run_step() {
 live() {
   cmd_check
   lock
-  run_step "$@"
+  if [ "${HH_IGNORE_SESSION_LIMIT:-0}" = 1 ]; then
+    info "WARNING: HH_IGNORE_SESSION_LIMIT=1: the session limit of the server is ignored; test bots only, their keys may be invalidated"
+    run_step "$@" --ignore-session-limit=1
+  else
+    run_step "$@"
+  fi
 }
 
 cmd_offline() {
