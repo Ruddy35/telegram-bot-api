@@ -30,6 +30,12 @@ Bot API в тестах не участвует. Внутри программы
 ## 1. Где взять
 
 ```bash
+git clone --recursive https://github.com/Ruddy35/telegram-bot-api.git hh-src
+```
+
+Если в `master` ещё нет каталога `handover/` (PR #12 не принят), клонировать ветку:
+
+```bash
 git clone --recursive -b claude/tender-ride-pnu1zf https://github.com/Ruddy35/telegram-bot-api.git hh-src
 ```
 
@@ -37,7 +43,7 @@ git clone --recursive -b claude/tender-ride-pnu1zf https://github.com/Ruddy35/te
 cd hh-src
 ```
 
-Ветка: `claude/tender-ride-pnu1zf`, PR Ruddy35/telegram-bot-api#12. Нужные файлы:
+Изменения пришли в PR Ruddy35/telegram-bot-api#12 (ветка `claude/tender-ride-pnu1zf`). Нужные файлы:
 
 | Файл | Назначение |
 |---|---|
