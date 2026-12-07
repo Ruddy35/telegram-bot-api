@@ -583,6 +583,9 @@ See appendix A.
   - `wire_test-cmake.out`: the wire test built by the `wire-test` target of `handover/CMakeLists.txt`.
   - `selftest.out`, `dryrun.out`, `dryrun-cmake.out`: the harness selftest and dry runs.
   - `guard_test.out`, `apply_check.out`, `cmake-build-run.out`, `offline_results.txt`: the guard, patch application and build checks.
+- `evidence/research/`: the reports of the research agents (`official-docs`, `tdlib-sessions`, `botapi-handover`), the first design (`design-v1`), the first prototype (`prototype-v1`) and the two critiques, whose dispositions are in section 15.
+- `evidence/drafts/`: early drafts of the TDLib changes (the first design's patch and the session wrapper probe).
+- `evidence/raw-agent-results/hot-handover-sessions/`: the workflow script, its journal and its structured result.
 
 ---
 
