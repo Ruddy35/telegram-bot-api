@@ -576,6 +576,7 @@ See appendix A.
 - `handover/0003-hot-handover-sessions.patch`: td-patch 0003, +39/-9 in 6 files. It is copied to `td-patches/` only inside the harness image.
 - `handover/wire_test.cpp` (S1-S10) and `handover/fake_dc.h`: the offline wire test (real TDLib against a fake DC that answers and pushes), target `wire-test`.
 - `handover/handover_harness.cpp`, `README.md`, `Dockerfile`, `CMakeLists.txt`, `slow_http.py`: the live harness.
+- `handover/run_tests.sh` and `handover/RUNBOOK.ru.md`: the runner of all live and offline steps and the complete procedure for the owner and a local agent.
 - `stage3/guard.cmake`: the draft of the CMake guard for Stage 3.
 - `evidence/`: offline results.
   - `wire_test.out`, `wire_test_unpatched.out`: the wire test with patched and unpatched TDLib.

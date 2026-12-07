@@ -1,5 +1,8 @@
 # Live harness of hot handovers
 
+For a complete step-by-step procedure (in Russian) see `RUNBOOK.ru.md`; `run_tests.sh` runs every step below in
+order with safety checks and packs the results without secrets (`handover/run_tests.sh help`).
+
 The harness runs the stage 0 and stage 1 experiments of the hot handover design on a real test bot. It doesn't use
 the Bot API server: the instances of the bot under test are TDLib clients inside the harness, built with TDLib and
 `td-patches/0003-hot-handover-sessions.patch` exactly as the server is built. A second bot posts numbered posts
