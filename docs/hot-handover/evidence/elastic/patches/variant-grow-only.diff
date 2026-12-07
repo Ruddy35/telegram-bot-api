@@ -1,0 +1,85 @@
+diff --git a/td/telegram/OptionManager.cpp b/td/telegram/OptionManager.cpp
+index 988e06a..88299b4 100644
+--- a/td/telegram/OptionManager.cpp
++++ b/td/telegram/OptionManager.cpp
+@@ -756,6 +756,9 @@ void OptionManager::on_option_updated(Slice name) {
+       if (name == "xinvoke_without_updates") {
+         td_->updates_manager_->set_retired(get_option_boolean(name));
+       }
++      if (name == "xsingle_main_session" || name == "xreserved_main_session_count") {
++        G()->net_query_dispatcher().update_session_count();
++      }
+       break;
+     default:
+       break;
+diff --git a/td/telegram/net/NetQueryDispatcher.cpp b/td/telegram/net/NetQueryDispatcher.cpp
+index 35a1955..6ea085e 100644
+--- a/td/telegram/net/NetQueryDispatcher.cpp
++++ b/td/telegram/net/NetQueryDispatcher.cpp
+@@ -365,7 +365,10 @@ int32 NetQueryDispatcher::get_session_count() {
+   if (G()->get_option_boolean("xsingle_main_session")) {
+     return 1;  // the other instance of the bot uses another main session during a hot handover
+   }
+-  return max(narrow_cast<int32>(G()->get_option_integer("session_count")), 1);
++  auto session_count = max(narrow_cast<int32>(G()->get_option_integer("session_count")), 1);
++  // main sessions left to the other instance of the bot during a hot handover
++  auto reserved_count = max<int64>(G()->get_option_integer("xreserved_main_session_count"), 0);
++  return static_cast<int32>(max<int64>(session_count - reserved_count, 1));
+ }
+ 
+ bool NetQueryDispatcher::get_use_pfs() {
+diff --git a/td/telegram/net/SessionMultiProxy.cpp b/td/telegram/net/SessionMultiProxy.cpp
+index b431261..54ffcb6 100644
+--- a/td/telegram/net/SessionMultiProxy.cpp
++++ b/td/telegram/net/SessionMultiProxy.cpp
+@@ -91,12 +91,14 @@ void SessionMultiProxy::update_options(int32 session_count, bool use_pfs, bool n
+   }
+ 
+   bool is_changed = false;
++  bool is_grown = false;
+ 
+   session_count = clamp(session_count, 1, 100);
+   if (session_count != session_count_) {
++    LOG(WARNING) << "Change session_count from " << session_count_ << " to " << session_count;
++    is_grown = session_count > session_count_;
++    is_changed = !is_grown;
+     session_count_ = session_count;
+-    LOG(INFO) << "Update session_count to " << session_count_;
+-    is_changed = true;
+   }
+ 
+   if (use_pfs != use_pfs_) {
+@@ -116,6 +118,8 @@ void SessionMultiProxy::update_options(int32 session_count, bool use_pfs, bool n
+ 
+   if (is_changed) {
+     init();
++  } else if (is_grown) {
++    add_sessions();  // existing sessions and their queries in flight are kept
+   }
+ }
+ 
+@@ -139,7 +143,11 @@ void SessionMultiProxy::init() {
+   if (is_main_ && session_count_ > 1) {
+     LOG(WARNING) << tag("session_count", session_count_);
+   }
+-  for (int32 i = 0; i < session_count_; i++) {
++  add_sessions();
++}
++
++void SessionMultiProxy::add_sessions() {
++  for (auto i = static_cast<int32>(sessions_.size()); i < session_count_; i++) {
+     string name = PSTRING() << "Session" << get_name().substr(Slice("SessionMulti").size())
+                             << format::cond(session_count_ > 1, format::concat("#", i));
+ 
+diff --git a/td/telegram/net/SessionMultiProxy.h b/td/telegram/net/SessionMultiProxy.h
+index 6aa8bce..edb761e 100644
+--- a/td/telegram/net/SessionMultiProxy.h
++++ b/td/telegram/net/SessionMultiProxy.h
+@@ -54,6 +54,7 @@ class SessionMultiProxy final : public Actor {
+ 
+   void start_up() final;
+   void init();
++  void add_sessions();
+ 
+   bool get_pfs_flag() const;
+ 
