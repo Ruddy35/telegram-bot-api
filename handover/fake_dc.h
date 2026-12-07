@@ -2,6 +2,11 @@
 // obfuscated transport and decrypts the MTProto messages of a TDLib instance whose database holds known fake keys.
 // It answers only when a test asks it to: send_result() and send_push() encrypt a server message with the key of the
 // connection. Shared by wire_test.cpp and the dry-run mode of the live harness.
+//
+// For the dry run of resizes and of reserve-1 handovers, and for docs/hot-handover/evidence/elastic: the session_id and
+// a tag of every query are recorded, answers can be sent to a session on its latest connection, a query handler is
+// called for every query, pings are answered and queries acknowledged like a real server does (set_auto_service), and
+// the life of each connection is recorded.
 #pragma once
 
 #include "td/telegram/net/Proxy.h"
@@ -109,6 +114,15 @@ struct WireMessage {
   vector<int64> long_args;  // except_auth_keys of auth.dropTempAuthKeys
   vector<int32> int_args;   // pts, date and qts of updates.getDifference
   uint64 msg_id = 0;
+  uint64 session_id = 0;
+  string tag;  // lang_code of bots.setBotCommands, which the tests use to identify their queries
+};
+
+struct ConnectionLife {
+  int id = 0;
+  uint64 session_id = 0;  // the last session_id seen on the connection, 0 if it never carried an encrypted message
+  double open_time = 0;
+  double close_time = 0;  // 0 while the connection is open
 };
 
 // TL serialization of server messages
@@ -152,6 +166,48 @@ inline string tl_updates_too_long() {
 }
 inline string tl_difference_empty(int32 date, int32 seq) {
   return Tl().i32(0x5d75a138).i32(static_cast<uint32>(date)).i32(static_cast<uint32>(seq)).s;
+}
+inline string tl_string(const string &x) {  // short TL strings only
+  string r(1, static_cast<char>(x.size()));
+  r += x;
+  r.append((4 - r.size() % 4) % 4, '\0');
+  return r;
+}
+inline string tl_user(int64 user_id) {  // user#b1b8cc83 with access_hash and first_name only
+  return Tl().i32(0xb1b8cc83).i32(3).i32(0).i64(static_cast<uint64>(user_id)).i64(0x1234).raw(tl_string("User")).s;
+}
+inline string tl_short_sent_message(int32 message_id, int32 pts, int32 date) {  // updateShortSentMessage, out
+  return Tl().i32(0x9015e101).i32(2).i32(static_cast<uint32>(message_id)).i32(static_cast<uint32>(pts)).i32(1)
+      .i32(static_cast<uint32>(date)).s;
+}
+inline string tl_bool_true() {
+  return Tl().i32(0x997275b5).s;
+}
+inline string tl_rpc_error(int32 code, const string &message) {
+  return Tl().i32(0x2144ca19).i32(static_cast<uint32>(code)).raw(tl_string(message)).s;
+}
+inline string tl_updates_state(int32 pts, int32 qts, int32 date) {
+  return Tl().i32(0xa56c2a3e).i32(static_cast<uint32>(pts)).i32(static_cast<uint32>(qts)).i32(static_cast<uint32>(date))
+      .i32(1).i32(0).s;
+}
+inline string tl_nearest_dc() {
+  return Tl().i32(0x8e1a1775).raw(tl_string("NL")).i32(2).i32(2).s;
+}
+// config#cc1a241e for help.getConfig; tmp_sessions is the number of main sessions the server allows (0: absent)
+inline string tl_config(int32 tmp_sessions, int32 date) {
+  Tl t;
+  t.i32(0xcc1a241e).i32(tmp_sessions > 0 ? 1 : 0).i32(static_cast<uint32>(date)).i32(static_cast<uint32>(date + 3600));
+  t.i32(0xbc799737).i32(2).vec({}).raw(tl_string(""));  // test_mode = false, this_dc = 2, no dc_options
+  for (uint32 x : {200u, 200000u, 100u, 210000u, 5000u, 30000u, 300000u, 30000u, 1500u, 60000u, 2u, 172800u,
+                   2147483647u, 2147483647u, 2419200u, 200u, 604800u}) {
+    t.i32(x);  // chat_size_max ... channels_read_media_period
+  }
+  if (tmp_sessions > 0) {
+    t.i32(static_cast<uint32>(tmp_sessions));
+  }
+  t.i32(20000).i32(90000).i32(30000).i32(10000).raw(tl_string("https://t.me/"));  // call timeouts, me_url_prefix
+  t.i32(1024).i32(4096).i32(4);  // caption_length_max, message_length_max, webfile_dc_id
+  return t.s;
 }
 
 class FakeDc {
@@ -214,6 +270,47 @@ class FakeDc {
     return connection_count_.load();
   }
 
+  // answers a query in its session on the latest open connection of the session
+  bool send_result_to_session(uint64 session_id, uint64 req_msg_id, const string &result) {
+    int id = 0;
+    {
+      std::lock_guard<std::mutex> guard(connections_mutex_);
+      for (auto &it : connections_) {
+        std::lock_guard<std::mutex> write_guard(it.second->write_mutex);
+        if (it.second->has_session && it.second->session_id == session_id) {
+          id = std::max(id, it.first);
+        }
+      }
+    }
+    return id != 0 && send_result(id, req_msg_id, result);
+  }
+  // called on a reading thread for every received query
+  void set_query_handler(std::function<void(FakeDc &, const WireMessage &)> handler) {
+    query_handler_ = std::move(handler);
+  }
+  // pings are answered with pong and every query is acknowledged
+  void set_auto_service(bool auto_service) {
+    auto_service_ = auto_service;
+  }
+  vector<ConnectionLife> connection_lives() {
+    std::lock_guard<std::mutex> guard(connections_mutex_);
+    vector<ConnectionLife> result;
+    for (auto &it : lives_) {
+      result.push_back(it.second);
+    }
+    return result;
+  }
+  // session_ids with an open connection
+  std::set<uint64> open_sessions() {
+    std::set<uint64> result;
+    for (auto &life : connection_lives()) {
+      if (life.close_time == 0 && life.session_id != 0) {
+        result.insert(life.session_id);
+      }
+    }
+    return result;
+  }
+
  private:
   std::map<uint64, std::pair<string, string>> keys_;
   int listen_fd_ = -1;
@@ -224,6 +321,9 @@ class FakeDc {
   vector<std::thread> threads_;
   std::mutex mutex_;
   vector<WireMessage> messages_;
+  std::function<void(FakeDc &, const WireMessage &)> query_handler_;
+  std::atomic<bool> auto_service_{false};
+  std::map<int, ConnectionLife> lives_;  // under connections_mutex_
 
   struct Connection {
     int fd = -1;
@@ -290,6 +390,11 @@ class FakeDc {
         continue;
       }
       int id = ++connection_count_;
+      {
+        std::lock_guard<std::mutex> guard(connections_mutex_);
+        lives_[id].id = id;
+        lives_[id].open_time = now();
+      }
       threads_.emplace_back([this, fd, id] {
         serve(fd, id);
         auto connection = get_connection(id);
@@ -298,6 +403,8 @@ class FakeDc {
           connection->has_session = false;
         }
         close(fd);
+        std::lock_guard<std::mutex> guard(connections_mutex_);
+        lives_[id].close_time = now();
       });
     }
   }
@@ -436,13 +543,18 @@ class FakeDc {
       return;
     }
     auto connection_state = get_connection(connection);
+    base.session_id = td::as<uint64>(plain.data() + 8);
     if (connection_state != nullptr) {
       std::lock_guard<std::mutex> guard(connection_state->write_mutex);
       connection_state->key_id = base.key_id;
       connection_state->key = it->second.second;
       connection_state->salt = td::as<uint64>(plain.data());
-      connection_state->session_id = td::as<uint64>(plain.data() + 8);
+      connection_state->session_id = base.session_id;
       connection_state->has_session = true;
+    }
+    {
+      std::lock_guard<std::mutex> guard(connections_mutex_);
+      lives_[connection].session_id = base.session_id;
     }
     process_body(td::Slice(plain).substr(32, length), base, td::as<uint64>(plain.data() + 16));
   }
@@ -466,11 +578,20 @@ class FakeDc {
     message.msg_id = msg_id;
     if (id != 0x3072cfa1 && mtproto_ids.count(id) != 0) {  // service message: ack, ping, msgs_state_req, ...
       message.name = tl_name(id);
+      if (auto_service_ && (id == 0xf3427b8c || id == 0x7abe77ec) && body.size() >= 12) {  // ping(_delay_disconnect)
+        send_message(base.connection, Tl().i32(0x347773c5).i64(msg_id).i64(td::as<uint64>(body.begin() + 4)).s, true);
+      }
       return add(std::move(message));
     }
     message.is_query = true;
     parse_query(td::BufferSlice(body), message);
-    add(std::move(message));
+    if (auto_service_) {
+      send_message(base.connection, Tl().i32(0x62d6b459).vec({Tl().i64(msg_id).s}).s, false);  // msgs_ack
+    }
+    add(WireMessage(message));
+    if (query_handler_) {
+      query_handler_(*this, message);
+    }
   }
 
   static void parse_query(td::BufferSlice data, WireMessage &message) {
@@ -531,6 +652,27 @@ class FakeDc {
         }
         default:
           message.name = tl_name(id);
+          if (message.name == "bots.setBotCommands" && parser.fetch_int() == 0x2f6cb2ab) {  // botCommandScopeDefault
+            message.tag = static_cast<td::TlParser &>(parser).fetch_string<string>();
+          }
+          if (message.name == "messages.sendMessage") {  // flags:# peer:InputPeer reply_to:flags.0? message:string
+            auto flags = parser.fetch_int();
+            if (static_cast<uint32>(parser.fetch_int()) == 0xdde8a54c && (flags & 1) == 0) {  // inputPeerUser
+              message.long_args.push_back(parser.fetch_long());
+              parser.fetch_long();
+              message.tag = static_cast<td::TlParser &>(parser).fetch_string<string>();
+            }
+          }
+          if (message.name == "users.getUsers") {  // id:Vector<InputUser>
+            parser.fetch_int();
+            auto n = parser.fetch_int();
+            for (int i = 0; i < n && !parser.get_error(); i++) {
+              if (static_cast<uint32>(parser.fetch_int()) == 0xf21158c6) {  // inputUser user_id:long access_hash:long
+                message.long_args.push_back(parser.fetch_long());
+                parser.fetch_long();
+              }
+            }
+          }
           if (message.name == "auth.dropTempAuthKeys") {
             parser.fetch_int();
             auto n = parser.fetch_int();

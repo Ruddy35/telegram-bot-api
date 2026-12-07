@@ -4,6 +4,9 @@
 #   docker build -f handover/Dockerfile -t handover-harness .
 #
 # See handover/README.md for the experiments.
+#
+# TDLib in the image gets handover/0003-hot-handover-sessions.patch, handover/0004-elastic-main-sessions.patch and the
+# test-only handover/0006-test-only-fake-session-count.patch after td-patches/0001 and 0002; the server never does.
 
 FROM debian:bookworm-slim AS build
 RUN apt-get update \
@@ -14,7 +17,8 @@ COPY . .
 # compilation of TDLib needs up to 3 GB of memory per job; decrease the number of jobs if the build runs out of memory
 ARG BUILD_JOBS=2
 RUN test -f td/CMakeLists.txt || { echo "td is empty: run git submodule update --init"; exit 1; } \
-  && cp handover/0003-hot-handover-sessions.patch td-patches/ \
+  && cp handover/0003-hot-handover-sessions.patch handover/0004-elastic-main-sessions.patch \
+     handover/0006-test-only-fake-session-count.patch td-patches/ \
   && cmake -S handover -B build -DCMAKE_BUILD_TYPE=Release \
   && cmake --build build --target handover-harness wire-test -j "$BUILD_JOBS"
 

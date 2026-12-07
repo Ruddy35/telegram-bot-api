@@ -9,6 +9,12 @@
 //   subscribe  E4: overlap; then A sends queries in invokeWithoutUpdates and reconnects; then A is offline for a while
 //   handover   E2/E3: repeated hot handovers exactly as the design cuts them, with posts, bursts, load, manual
 //              messages and buttons, and an in-flight request that must complete in the old instance after the cut
+//   resize     one instance shrinks its main sessions at runtime and grows back (td-patch 0004), with requests in
+//              flight
+//
+// --sessions=reserve1 runs every instance with max(Neff - 1, 1) main sessions and a successor with one until its
+// predecessor closed, instead of one main session each (cap1); --fake-session-count=N makes Neff = N on a bot whose
+// server allows fewer (td-patch 0006, test bots only, with --ignore-session-limit=1).
 //   analyze    analyse an events file again
 //   selftest   offline: the analysis on synthetic events and the database copy (no network, no token)
 //   dryrun     offline: real TDLib instances on a fake database behind a local fake DC, 3 handovers (no token)
@@ -491,8 +497,9 @@ const char *FAIL_PATTERNS[] = {"AUTH_KEY_",
                                "PTS changes from",
                                "PTS decreases from",
                                "Receive differenceTooLong"};
-const char *INFO_PATTERNS[] = {"Generate new session_id", "[session_count:", "tmp_auth_key", "auth_dropTempAuthKeys",
-                               "Update auth key",         "BEGIN GET DIFFERENCE"};
+const char *INFO_PATTERNS[] = {"Generate new session_id", "[session_count:",        "tmp_auth_key",
+                               "auth_dropTempAuthKeys",   "Update auth key",         "BEGIN GET DIFFERENCE",
+                               "Change session_count",    "Close idle session"};
 
 string classify_td_log(const string &text) {
   for (auto p : ABORT_PATTERNS) {
@@ -512,6 +519,88 @@ string classify_td_log(const string &text) {
   }
   return string();
 }
+
+// ------------------------------------------------------------------------------------------------ main sessions
+// The main session policy of an instance (--sessions):
+//   cap1      every instance runs one main session (xsingle_main_session of td-patch 0003)
+//   reserve1  every instance runs max(Neff - 1, 1) main sessions (xreserved_main_session_count = 1 of td-patch 0004),
+//             a successor starts with one (xsingle_main_session) and grows when its predecessor has closed
+// Neff is the server's session_count, or --fake-session-count (xtest_session_count of td-patch 0006).
+size_t expected_main_sessions(const string &sessions, bool successor, int64 neff) {
+  if (sessions != "reserve1" || successor) {
+    return 1;
+  }
+  return static_cast<size_t>(std::max<int64>(neff - 1, 1));
+}
+
+// checks --sessions and --fake-session-count; returns an error text
+string check_session_args(const string &mode, const string &sessions, const string &fake, bool ignore_limit) {
+  if (sessions != "cap1" && sessions != "reserve1") {
+    return "--sessions must be cap1 or reserve1";
+  }
+  bool live_mode = mode == "overlap" || mode == "subscribe" || mode == "handover" || mode == "resize";
+  if (sessions != "cap1" && !live_mode) {
+    return "--sessions applies to overlap, subscribe, handover and resize";
+  }
+  if (mode == "resize" && sessions != "reserve1") {
+    return "resize needs --sessions=reserve1";
+  }
+  if (!fake.empty()) {
+    auto n = std::atoi(fake.c_str());
+    if (td::to_string(n) != fake || n < 2 || n > 100) {
+      return "--fake-session-count must be an integer from 2 to 100";
+    }
+    if (!live_mode) {
+      return "--fake-session-count applies to overlap, subscribe, handover and resize";
+    }
+    if (!ignore_limit) {
+      return "--fake-session-count makes the bot open more main sessions than the server allows: it needs "
+             "--ignore-session-limit=1 (test bots only, their keys may be invalidated)";
+    }
+  }
+  return string();
+}
+
+// the main sessions of an instance on its main DC, from TDLib's log: a SessionProxy logs "Generate new session_id ...
+// for main DC<d>" for every new Session, and SessionMultiProxy (td-patch 0004) logs "Close idle session <i>" when it
+// closes a session after its queries finished; a session is named by its SessionProxy: "" if it was created as the
+// only one, "#<i>" otherwise
+struct MainSessions {
+  int dc = 0;
+  std::set<string> slots;
+  int restarts = 0;  // a new Session of an open slot: TDLib recreated it after a failure
+
+  // returns "start", "restart", "close" or an empty string
+  string on_log(const string &text, string &slot) {
+    if (text.find("Generate new session_id") != string::npos) {
+      auto p = text.find("for main DC");
+      if (p == string::npos) {
+        return string();
+      }
+      dc = std::abs(std::atoi(text.c_str() + p + 11)) % 10000;  // test DCs are logged as 10000 + DC
+      string tag = PSTRING() << "[!SessionProxy:" << dc << ":main";
+      auto q = text.find(tag);
+      if (q == string::npos) {
+        return string();
+      }
+      auto begin = q + tag.size();
+      auto end = text.find(']', begin);
+      slot = end == string::npos ? string() : text.substr(begin, end - begin);
+      if (slots.insert(slot).second) {
+        return "start";
+      }
+      restarts++;
+      return "restart";
+    }
+    auto c = text.find("Close idle session ");
+    string actor = PSTRING() << "[!SessionMultiProxy:" << dc << ":main]";
+    if (c != string::npos && dc != 0 && text.find(actor) != string::npos) {
+      slot = "#" + td::to_string(std::atoi(text.c_str() + c + 19));
+      return slots.erase(slot) != 0 ? "close" : string();
+    }
+    return string();
+  }
+};
 
 // ------------------------------------------------------------------------------------------------ TDLib clients
 class Tdlib {
@@ -574,6 +663,13 @@ td_api::object_ptr<td_api::setOption> option(const string &name, int value) {  /
     return td_api::make_object<td_api::setOption>(name, td_api::make_object<td_api::optionValueEmpty>());
   }
   return td_api::make_object<td_api::setOption>(name, td_api::make_object<td_api::optionValueBoolean>(value > 0));
+}
+
+td_api::object_ptr<td_api::setOption> option_int(const string &name, int64 value) {  // <= 0 - empty
+  if (value <= 0) {
+    return td_api::make_object<td_api::setOption>(name, td_api::make_object<td_api::optionValueEmpty>());
+  }
+  return td_api::make_object<td_api::setOption>(name, td_api::make_object<td_api::optionValueInteger>(value));
 }
 
 td_api::object_ptr<td_api::formattedText> text(const string &s) {
@@ -695,7 +791,63 @@ struct Instance {
   int pending_requests = 0;
   std::map<int64, PendingSend> pending_sends;  // temporary message identifier -> what was sent
   string session_count;
+  string sessions = "cap1";  // the main session policy at its start
+  MainSessions main;
   td::unique_ptr<fake_dc::FakeDc> dry_dc;  // dryrun only
+};
+
+// dryrun: answers the start queries of TDLib like a server and holds every bots.setBotCommands, identified by its
+// lang_code, until the test answers it
+struct DryServer {
+  std::mutex mutex;
+  std::map<string, vector<fake_dc::WireMessage>> held;
+
+  void handle(fake_dc::FakeDc &dc, const fake_dc::WireMessage &m) {
+    if (m.key != "temp" && m.key != "main") {
+      return;
+    }
+    if (m.name == "bots.setBotCommands") {
+      std::lock_guard<std::mutex> guard(mutex);
+      held[m.tag].push_back(m);
+      return;
+    }
+    auto date = static_cast<int32>(td::Clocks::system());
+    string answer;
+    if (m.name == "help.getConfig") {
+      answer = fake_dc::tl_config(0, date);  // the server allows no parallel sessions; only the fake count does
+    } else if (m.name == "updates.getState") {
+      answer = fake_dc::tl_updates_state(100, 50, date);
+    } else if (m.name == "updates.getDifference") {
+      answer = fake_dc::tl_difference_empty(date, 1);
+    } else if (m.name == "help.getNearestDc") {
+      answer = fake_dc::tl_nearest_dc();
+    } else if (m.name == "auth.dropTempAuthKeys") {
+      answer = fake_dc::tl_bool_true();
+    } else {
+      answer = fake_dc::tl_rpc_error(400, "FAKE_DC_UNSUPPORTED");
+    }
+    dc.send_result_to_session(m.session_id, m.msg_id, answer);
+  }
+
+  std::map<string, vector<fake_dc::WireMessage>> held_with(const string &prefix) {
+    std::lock_guard<std::mutex> guard(mutex);
+    std::map<string, vector<fake_dc::WireMessage>> result;
+    for (auto &it : held) {
+      if (it.first.compare(0, prefix.size(), prefix) == 0) {
+        result.insert(it);
+      }
+    }
+    return result;
+  }
+
+  // answers every held query whose tag starts with the prefix, in the session that sent it
+  void answer(fake_dc::FakeDc &dc, const string &prefix) {
+    for (auto &it : held_with(prefix)) {
+      for (auto &m : it.second) {
+        dc.send_result_to_session(m.session_id, m.msg_id, fake_dc::tl_bool_true());
+      }
+    }
+  }
 };
 
 struct HeldRequest {
@@ -709,6 +861,8 @@ class Harness {
  public:
   Harness() {
     td_.set_update_handler([this](int client, Object object) { on_update(client, std::move(object)); });
+    sessions_ = cfg.str("sessions", "cap1");
+    fake_session_count_ = static_cast<int64>(cfg.num("fake-session-count", 0));
   }
 
   // ---------------------------------------------------------------- basic loop
@@ -756,6 +910,10 @@ class Harness {
     inst->allow_login = allow_login;
     inst->client = td_.create();
     inst->t_create = now();
+    // reserve1: every instance leaves one main session to the other instance; a successor starts with one session
+    bool reserve = sessions_ == "reserve1" && options != Options::Plain;
+    bool single = options == Options::Successor || (options == Options::Single && !reserve);
+    inst->sessions = reserve ? "reserve1" : "cap1";
     td::mkpath(slot_dir(slot) + "/").ensure();
     td::mkpath(cfg.dir + "/files/").ensure();
     Ev("inst_create")
@@ -765,12 +923,16 @@ class Harness {
         .str("options", options == Options::Plain    ? "plain"
                         : options == Options::Single ? "single"
                                                      : "successor")
+        .str("mode", inst->sessions)
+        .num("size", neff_)
         .emit();
     // the x-options are persistent, so all of them are set explicitly at every start
     auto on_option = [name](Object r) {
       Ev("inst_option").str("inst", name).num("ok", is_ok(r)).str("err", error_text(r)).emit();
     };
-    td_.send(inst->client, option("xsingle_main_session", options == Options::Plain ? -1 : 1), on_option);
+    td_.send(inst->client, option("xsingle_main_session", single ? 1 : -1), on_option);
+    td_.send(inst->client, option_int("xreserved_main_session_count", reserve ? 1 : 0), on_option);
+    td_.send(inst->client, option_int("xtest_session_count", fake_session_count_), on_option);
     td_.send(inst->client, option("xkeep_temp_auth_keys", options == Options::Successor || keep_all_ ? 1 : -1),
              on_option);
     td_.send(inst->client, option("xinvoke_without_updates", -1), on_option);
@@ -819,7 +981,7 @@ class Harness {
   }
 
   // ---------------------------------------------------------------- safety
-  [[noreturn]] void abort_run(const string &reason) {
+  [[noreturn]] void abort_run(const string &reason, int code = 3) {
     say("ABORT: %s", reason.c_str());
     Ev("abort").str("reason", reason).emit();
     aborting_ = true;
@@ -839,11 +1001,12 @@ class Harness {
           return true;
         },
         20);
-    finish(3);
+    finish(code);
   }
 
-  // the instance must have one main session with temporary keys, i.e. td-patch 0003 is in the binary and
-  // the server allows at least 2 main sessions; otherwise an overlap would invalidate the bot's key
+  // the instance must run the main sessions of its policy (1 for cap1 and a successor, max(Neff - 1, 1) for reserve1)
+  // with temporary keys, i.e. the td-patches are in the binary, and the server must allow at least 2 main sessions;
+  // otherwise an overlap would invalidate the bot's key
   void check_guard(Instance &inst, bool bypass_session_count = false) {
     for (int i = 0;
          i < (bypass_session_count ? 1 : 30) && (inst.session_count.empty() || inst.session_count == "empty"); i++) {
@@ -852,45 +1015,67 @@ class Harness {
         pump(1.0);
       }
     }
-    pump(bypass_session_count ? 0.5 : 3.0);  // let the main session start and log
+    pump(bypass_session_count ? 0.5 : 3.0);  // let the main sessions start and log
     drain_td_log();
     auto n = std::atoi(inst.session_count.c_str());
+    neff_ = fake_session_count_ > 0 ? fake_session_count_ : n;
+    auto expected = expected_main_sessions(inst.sessions, inst.successor, neff_);
     size_t warnings = 0;
     size_t temp_main = 0;
-    size_t main_sessions = 0;
     for (auto &line : td_log_by_client_[inst.client]) {
-      warnings += line.find("[session_count:") != string::npos;
+      warnings += line.find("[session_count:") != string::npos;  // TDLib opened more than 1 main session at once
       bool generate = line.find("Generate new session_id") != string::npos && line.find("for main DC") != string::npos;
-      main_sessions += generate;
       temp_main += generate && line.find("temp") != string::npos;
     }
+    auto main_sessions = inst.main.slots.size();
     Ev("guard")
         .str("inst", inst.name)
         .num("session_count", n)
         .num("session_count_warnings", warnings)
         .num("main_sessions", main_sessions)
         .num("temp_main_sessions", temp_main)
+        .str("mode", inst.sessions)
+        .num("size", neff_)
+        .num("code", static_cast<int64>(expected))
         .emit();
-    say("guard: session_count=%d, main sessions=%zu (with temporary keys %zu), session_count warnings=%zu", n,
-        main_sessions, temp_main, warnings);
-    if (warnings != 0 || main_sessions == 0) {
-      abort_run("the instance doesn't run one main session: td-patch 0003 is missing or not applied");
+    say("guard: session_count=%d%s, policy %s, expected main sessions %zu, main sessions=%zu (with temporary keys "
+        "%zu), session_count warnings=%zu",
+        n, fake_session_count_ > 0 ? (PSTRING() << " (fake " << fake_session_count_ << ")").c_str() : "",
+        inst.sessions.c_str(), expected, main_sessions, temp_main, warnings);
+    if (main_sessions != expected) {
+      abort_run(PSTRING() << "the instance runs " << main_sessions << " main session(s), but its policy "
+                          << inst.sessions << " with Neff = " << neff_ << " expects " << expected
+                          << ": a td-patch (0003, 0004 or 0006) is missing or not applied");
+    }
+    if (!bypass_session_count && fake_session_count_ > 0 && fake_session_count_ <= n) {
+      abort_run(PSTRING() << "REFUSED: --fake-session-count=" << fake_session_count_
+                          << " doesn't exceed the server's session_count " << n << "; run without it",
+                2);
+    }
+    if (!bypass_session_count && cfg.mode == "resize" && neff_ < 3) {
+      abort_run(PSTRING() << "REFUSED: resize needs at least 3 main sessions (Neff = " << neff_
+                          << "); pass --fake-session-count=4 with --ignore-session-limit=1",
+                2);
     }
     // --ignore-session-limit=1 runs two instances even without the server's permission, to find out whether the
     // server enforces the limit for bots; for test bots only: the documented result is AUTH_KEY_DUPLICATED
     bool ignore_limit = !bypass_session_count && n < 2 && cfg.num("ignore-session-limit", 0) > 0;
     if (ignore_limit) {
-      Ev("limit_ignored").str("inst", inst.name).num("session_count", n).emit();
+      Ev("limit_ignored").str("inst", inst.name).num("session_count", n).num("size", neff_).emit();
       say("WARNING: the server allows %d main session(s) for this bot; the limit is ignored by "
-          "--ignore-session-limit=1, two instances at once may invalidate the bot's key",
-          n);
+          "--ignore-session-limit=1, %s may invalidate the bot's key",
+          n,
+          fake_session_count_ > 0 ? (PSTRING() << "up to " << fake_session_count_ << " main sessions").c_str()
+                                  : "two instances at once");
     } else if (!bypass_session_count && n < 2) {
       abort_run(PSTRING() << "NO-GO: the server allows " << n
                           << " main session(s) for this bot; two instances at once would invalidate its key");
     }
-    if (!bypass_session_count && !ignore_limit && temp_main == 0) {
+    // TDLib enables Perfect Forward Secrecy if Neff > 1, as the server requires for parallel sessions
+    if (!bypass_session_count && neff_ >= 2 && temp_main == 0) {
       abort_run("the main session doesn't use a temporary key, although the server requires it for parallel sessions");
     }
+    started_ = true;
   }
 
   // ---------------------------------------------------------------- updates
@@ -1085,6 +1270,7 @@ class Harness {
     inst.pending_sends.erase(it);
     auto lat = now() - send.t_enqueue;
     if (send.kind == "inflight") {
+      inflight_finished_.insert(send.k);
       Ev("inflight_done")
           .num("k", send.k)
           .str("inst", inst.name)
@@ -1129,11 +1315,62 @@ class Harness {
         .emit();
     say("%s: retired instance closed %.3f s after the cut", inst.name.c_str(), after);
     if (active_ != nullptr && active_->successor && !active_->closed) {
-      auto &b = *active_;
-      td_.send(b.client, option("xkeep_temp_auth_keys", -1),
-               [name = b.name](Object r) { Ev("keep_cleared").str("inst", name).num("ok", is_ok(r)).emit(); });
+      on_predecessor_closed(*active_);
     }
     draining_ = nullptr;
+  }
+
+  // reserve1: the successor grows to max(Neff - 1, 1) main sessions (td-patch 0004 keeps its session and its queries
+  // in flight) and then lets its watchdog drop the predecessor's temporary keys, in this order: the new sessions
+  // reuse the saved keys of the predecessor's closed sessions, which the watchdog keeps once they are registered
+  void on_predecessor_closed(Instance &b) {
+    auto clear_keep = [this, &b] {
+      td_.send(b.client, option("xkeep_temp_auth_keys", -1),
+               [name = b.name](Object r) { Ev("keep_cleared").str("inst", name).num("ok", is_ok(r)).emit(); });
+    };
+    if (b.sessions != "reserve1") {
+      return clear_keep();
+    }
+    say("%s: the predecessor closed; growing to %zu main sessions", b.name.c_str(),
+        expected_main_sessions(b.sessions, false, neff_));
+    td_.send(b.client, option("xsingle_main_session", -1), [name = b.name, clear_keep](Object r) {
+      Ev("grow").str("inst", name).num("ok", is_ok(r)).str("err", error_text(r)).emit();
+      clear_keep();
+    });
+  }
+
+  // resize: sets xreserved_main_session_count at runtime and waits until the instance runs the expected number of main
+  // sessions; sessions after the first ones close only when their queries in flight finished (td-patch 0004)
+  bool resize_step(Instance &inst, int64 k, int64 reserve, size_t expected, double timeout,
+                   const std::function<void()> &after_option = nullptr) {
+    auto before = inst.main.slots.size();
+    Ev("resize_step")
+        .str("inst", inst.name)
+        .num("k", k)
+        .num("code", reserve)
+        .num("n", static_cast<int64>(expected))
+        .num("size", static_cast<int64>(before))
+        .str("what", expected < before ? "shrink" : "grow")
+        .emit();
+    say("resize %" PRId64 ": %s from %zu to %zu main sessions (xreserved_main_session_count = %" PRId64 ")", k,
+        expected < before ? "shrink" : "grow", before, expected, reserve);
+    auto t0 = now();
+    auto r = call(inst, option_int("xreserved_main_session_count", reserve), 10);
+    if (after_option && is_ok(r)) {
+      after_option();
+    }
+    bool settled = is_ok(r) && pump_until([&] { return inst.main.slots.size() == expected; }, timeout);
+    Ev("resize_settled")
+        .str("inst", inst.name)
+        .num("k", k)
+        .num("n", static_cast<int64>(inst.main.slots.size()))
+        .num("ok", settled)
+        .str("err", error_text(r))
+        .dbl("after", now() - t0)
+        .emit();
+    say("resize %" PRId64 ": %zu main sessions after %.3f s%s", k, inst.main.slots.size(), now() - t0,
+        settled ? "" : " (NOT the expected number)");
+    return settled;
   }
 
   // ---------------------------------------------------------------- requests of the bot
@@ -1231,12 +1468,20 @@ class Harness {
     }
     for (auto &line : lines) {
       td_log_by_client_[line.client].push_back(line.text);
+      track_main_sessions(line);
       auto level = classify_td_log(line.text);
       if (level.empty()) {
         continue;
       }
       auto it = by_client_.find(line.client);
       string name = it == by_client_.end() ? string() : it->second->name;
+      if (level == "fail" && !started_ && line.text.find("Invalidate tmp_key") != string::npos) {
+        // the first instance loaded the saved temporary key of a session #i, which the watchdog of the previous run's
+        // last instance dropped; TDLib creates a new key, as after any restart; no other instance runs yet
+        level = "info";
+        Ev("stale_key").str("inst", name).emit();
+        say("note: %s replaced a saved temporary key that the server no longer knows", name.c_str());
+      }
       auto tab = line.text.find('\t');
       Ev("td_log", line.t)
           .str("inst", name)
@@ -1254,6 +1499,29 @@ class Harness {
 
   void at(double t, std::function<void()> f) {
     timers_.emplace(t, std::move(f));
+  }
+
+  void track_main_sessions(const TdLogLine &line) {
+    auto it = by_client_.find(line.client);
+    if (it == by_client_.end()) {
+      return;
+    }
+    auto &inst = *it->second;
+    string slot;
+    auto what = inst.main.on_log(line.text, slot);
+    if (what.empty()) {
+      return;
+    }
+    Ev("main_session", line.t)
+        .str("inst", inst.name)
+        .str("what", what)
+        .str("field", slot.empty() ? "single" : slot)
+        .num("n", static_cast<int64>(inst.main.slots.size()))
+        .emit();
+    if (what != "restart") {
+      say("%s: %zu main session(s) (%s %s)", inst.name.c_str(), inst.main.slots.size(), what.c_str(),
+          slot.empty() ? "the single session" : slot.c_str());
+    }
   }
 
   // ---------------------------------------------------------------- the cut
@@ -1362,6 +1630,69 @@ class Harness {
     return true;
   }
 
+  // around a cut or a resize at t_trigger: 4 posts, dense probes from -1 s to +2 s and the in-flight request, which
+  // starts --inflight-lead seconds before
+  void schedule_around(int64 k, double t_trigger, const string &inflight, int64 upload_mb) {
+    for (double offset : {-0.2, 0.05, 0.15, 0.4}) {
+      poster_.schedule(t_trigger + offset);
+    }
+    // dense probes from -1 s to +2 s: getMe is answered by TDLib itself (routing and holding), testNetwork needs the
+    // connection of the instance (help.getConfig) and is sent at most 4 times per second
+    for (int i = -20; i <= 40; i++) {
+      at(t_trigger + i * 0.05, [this, i] {
+        if (i % 5 == 0) {
+          route("probe-net", string(), [] { return td_api::make_object<td_api::testNetwork>(); });
+        } else {
+          route("probe", string(), [] { return td_api::make_object<td_api::getMe>(); });
+        }
+      });
+    }
+    if (inflight != "none" && cfg.chat_id != 0) {
+      at(t_trigger - cfg.num("inflight-lead", 2), [this, k, inflight, upload_mb] {
+        auto &inst = *active_;
+        td_api::object_ptr<td_api::InputMessageContent> content;
+        if (inflight == "url") {
+          auto url = cfg.inflight_url + (cfg.inflight_url.find('?') == string::npos ? "?" : "&") +
+                     "k=" + td::to_string(k) + "&r=" + td::to_string(td::Random::secure_uint32());
+          content = td_api::make_object<td_api::inputMessageVideo>(
+              td_api::make_object<td_api::inputVideo>(td_api::make_object<td_api::inputFileRemote>(url), nullptr,
+                                                      nullptr, 0, vector<int32>(), 0, 0, 0, true),
+              text(PSTRING() << 'v' << k), false, nullptr, false);
+        } else {
+          auto path = PSTRING() << cfg.dir << "/upload-" << k << ".bin";
+          string data(static_cast<size_t>(upload_mb) << 20, '\0');
+          td::Random::secure_bytes(td::MutableSlice(data));
+          td::write_file(path, data).ignore();
+          content = td_api::make_object<td_api::inputMessageDocument>(
+              td_api::make_object<td_api::inputDocument>(td_api::make_object<td_api::inputFileLocal>(path), nullptr,
+                                                         true),
+              text(PSTRING() << 'v' << k));
+        }
+        Ev("inflight_start").num("k", k).str("inst", inst.name).str("what", inflight).emit();
+        auto t_start = now();
+        inst.pending_requests++;
+        td_.send(inst.client,
+                 td_api::make_object<td_api::sendMessage>(cfg.chat_id, nullptr, nullptr, nullptr, nullptr,
+                                                          std::move(content)),
+                 [this, &inst, k, t_start](Object r) {
+                   inst.pending_requests--;
+                   if (is_ok(r) && r->get_id() == td_api::message::ID) {
+                     inst.pending_sends[static_cast<td_api::message &>(*r).id_] = {"inflight", k, t_start, false};
+                   } else {
+                     inflight_finished_.insert(k);
+                     Ev("inflight_done")
+                         .num("k", k)
+                         .str("inst", inst.name)
+                         .num("ok", 0)
+                         .str("err", error_text(r))
+                         .dbl("dur", now() - t_start)
+                         .emit();
+                   }
+                 });
+      });
+    }
+  }
+
   string next_name() {
     return PSTRING() << "T" << ++instance_counter_;
   }
@@ -1370,6 +1701,7 @@ class Harness {
   int run_stage0();
   int run_overlap(bool subscribe);
   int run_handover();
+  int run_resize();
   int run_dryrun();
 
   [[noreturn]] void finish(int code);
@@ -1396,6 +1728,12 @@ class Harness {
   int instance_counter_ = 0;
   td::unique_ptr<fake_dc::FakeDc> pending_dc_;  // dryrun only
   string load_kind_ = "action";
+  vector<td::unique_ptr<DryServer>> dry_servers_;  // dryrun only
+  string sessions_ = "cap1";    // --sessions
+  int64 fake_session_count_ = 0;  // --fake-session-count
+  int64 neff_ = 0;  // the session count the instances act on: the fake or the server's one, known after the guard
+  bool started_ = false;  // the first instance passed the guard
+  std::set<int64> inflight_finished_;  // in-flight requests that completed, successfully or not
 
  public:
   Poster poster_;
@@ -1520,7 +1858,158 @@ struct Report {
 struct InstInfo {
   double t_create = 0, t_ready = 0, t_retired = 0, t_closed = 0, t_connected = 0;
   string predecessor;
+  string sessions = "cap1";
+  int64 neff = 0;
+  bool successor = false;
 };
+
+// the in-flight requests: each must complete once, with exactly one copy in the channel if the poster watched it
+size_t check_inflight(Report &report, const vector<E> &inflight_start, const vector<E> &inflight_done,
+                      const vector<E> &p_obs) {
+  size_t inflight_bad = 0;
+  std::map<int64, const E *> done_by_k;
+  for (auto &d : inflight_done) {
+    done_by_k[d.k] = &d;
+  }
+  bool observer = !p_obs.empty();
+  for (auto &s : inflight_start) {
+    auto it = done_by_k.find(s.k);
+    bool ok = it != done_by_k.end() && it->second->ok != 0;
+    size_t copies = 0;
+    for (auto &o : p_obs) {
+      copies += o.field == "channel_post" && o.text == "v" + td::to_string(s.k);
+    }
+    if (!ok || (observer && copies != 1)) {
+      inflight_bad++;
+    }
+    report.add(PSTRING() << "in-flight v" << s.k << " (" << s.what << ") in " << s.inst << ": "
+                         << (it == done_by_k.end() ? string("not completed")
+                                                   : (it->second->ok ? "sent" : "FAILED " + it->second->err))
+                         << (it != done_by_k.end() ? PSTRING() << " after " << it->second->dur << " s"
+                                                               << (it->second->after_retire ? ", after the cut" : "")
+                                                   : string())
+                         << (observer ? PSTRING() << ", channel copies seen by the poster: " << copies : string()));
+  }
+  return inflight_bad;
+}
+
+// main sessions of each instance over time (td-patch 0004 logs, see MainSessions); for each predecessor and its
+// successor: the most main sessions at once, the successor's start with 1 session and, for reserve1, its growth to
+// max(Neff - 1, 1) after the predecessor closed
+void analyze_main_sessions(Report &report, const vector<E> &events, const std::map<string, InstInfo> &insts,
+                           double t_begin) {
+  vector<const E *> changes;
+  for (auto &e : events) {
+    if (e.ev == "main_session" || (e.ev == "auth_state" && e.state == "closed")) {
+      changes.push_back(&e);
+    }
+  }
+  bool any = false;
+  for (auto *e : changes) {
+    any |= e->ev == "main_session";
+  }
+  if (!any) {
+    report.add("main sessions: no data");
+    return;
+  }
+  // the timeline, one line after each burst of changes
+  std::map<string, int64> count;
+  vector<string> timeline;
+  for (size_t i = 0; i < changes.size(); i++) {
+    auto &e = *changes[i];
+    count[e.inst] = e.ev == "main_session" ? e.n : 0;
+    if (i + 1 == changes.size() || changes[i + 1]->t > e.t + 0.2) {
+      string line = PSTRING() << "  +" << td::StringBuilder::FixedDouble(e.t - t_begin, 2) << " s:";
+      int64 total = 0;
+      for (auto &c : count) {
+        if (c.second > 0) {
+          line += PSTRING() << ' ' << c.first << '=' << c.second;
+          total += c.second;
+        }
+      }
+      timeline.push_back(line + (PSTRING() << " (total " << total << ")"));
+    }
+  }
+  report.add(PSTRING() << "main sessions over time (" << timeline.size() << " changes):");
+  for (size_t i = 0; i < timeline.size(); i++) {
+    if (timeline.size() > 60 && i == 30) {
+      report.add(PSTRING() << "  ... " << timeline.size() - 60 << " more");
+      i = timeline.size() - 30;
+    }
+    report.add(timeline[i]);
+  }
+  // pairs of a predecessor and its successor
+  size_t pairs = 0, over_bound = 0, bad_start = 0, reserve_pairs = 0, grown = 0;
+  int64 max_sum_all = 0;
+  for (auto &it : insts) {
+    auto &b_name = it.first;
+    auto &b = it.second;
+    if (b.predecessor.empty() || insts.count(b.predecessor) == 0) {
+      continue;
+    }
+    auto &a_name = b.predecessor;
+    auto &a = insts.at(a_name);
+    pairs++;
+    auto neff = std::max(a.neff, b.neff);
+    bool reserve = a.sessions == "reserve1" || b.sessions == "reserve1";
+    int64 bound = reserve ? std::max<int64>(neff, 2) : 2;
+    double a_closed = a.t_closed > 0 ? a.t_closed : 1e100;
+    int64 na = 0, nb = 0, max_sum = 0, b_before = 0, b_after = 0;
+    double t_grown = 0;
+    auto target = static_cast<int64>(expected_main_sessions(b.sessions, false, neff));
+    for (auto *e : changes) {
+      if (e->inst != a_name && e->inst != b_name) {
+        continue;
+      }
+      auto n = e->ev == "main_session" ? e->n : 0;
+      (e->inst == a_name ? na : nb) = n;
+      if (e->t >= b.t_create && e->t <= a_closed) {
+        max_sum = std::max(max_sum, na + nb);
+      }
+      if (e->inst == b_name && e->ev == "main_session") {
+        if (e->t < a_closed) {
+          b_before = std::max(b_before, n);
+        } else {
+          b_after = std::max(b_after, n);
+          if (n == target && t_grown == 0) {
+            t_grown = e->t;
+          }
+        }
+      }
+    }
+    max_sum_all = std::max(max_sum_all, max_sum);
+    over_bound += max_sum > bound;
+    bad_start += b_before != 1;
+    string grow_text;
+    if (b.sessions == "reserve1") {
+      reserve_pairs++;
+      bool ok = a.t_closed > 0 && b_after == target;
+      grown += ok;
+      grow_text = ok ? PSTRING() << "; " << b_name << " grew to Neff-1 = " << target << " "
+                                 << td::StringBuilder::FixedDouble(t_grown - a.t_closed, 3) << " s after " << a_name
+                                 << " closed"
+                     : PSTRING() << "; " << b_name << " did NOT grow to Neff-1 = " << target << " after " << a_name
+                                 << " closed (max " << b_after << ")";
+    }
+    report.add(PSTRING() << "main sessions " << a_name << " -> " << b_name << ": max A+B " << max_sum << " (bound "
+                         << bound << ", " << (reserve ? "reserve1" : "cap1") << ", Neff " << neff << "); " << b_name
+                         << " started with " << b_before << grow_text);
+  }
+  if (pairs == 0) {
+    return;
+  }
+  report.criterion(PSTRING() << "A+B never ran more main sessions than the policy allows (max " << max_sum_all << ", "
+                             << over_bound << " of " << pairs << " overlaps over the bound)",
+                   over_bound == 0);
+  report.criterion(PSTRING() << "every successor started with 1 main session (" << bad_start << " of " << pairs
+                             << " didn't)",
+                   bad_start == 0);
+  if (reserve_pairs > 0) {
+    report.criterion(PSTRING() << "every reserve1 successor grew to Neff-1 after its predecessor closed (" << grown
+                               << " of " << reserve_pairs << ")",
+                     grown == reserve_pairs);
+  }
+}
 
 // what the Bot API would deliver: the gate of the retired instance and the dedup set of channel updates
 struct Delivery {
@@ -1594,7 +2083,7 @@ Report analyze(const vector<string> &lines) {
   std::map<string, InstInfo> insts;
   vector<E> updates, switches, starts, cancels, reqs, inflight_done, inflight_start, closes, guards, phases, prompts;
   std::map<int64, E> posts_sent;
-  vector<E> td_logs, p_obs, option_results;
+  vector<E> td_logs, p_obs, option_results, resize_steps, resize_settled, main_session_events;
   for (auto &e : events) {
     if (e.ev == "run") {
       mode = e.mode;
@@ -1602,7 +2091,11 @@ Report analyze(const vector<string> &lines) {
       report.aborted = true;
       report.add("ABORT: " + e.reason);
     } else if (e.ev == "inst_create") {
-      insts[e.inst].t_create = e.t;
+      auto &info = insts[e.inst];
+      info.t_create = e.t;
+      info.sessions = e.mode.empty() ? "cap1" : e.mode;
+      info.neff = std::max(info.neff, e.size);
+      info.successor = e.successor != 0;
     } else if (e.ev == "auth_state" && e.state == "ready") {
       insts[e.inst].t_ready = e.t;
     } else if (e.ev == "auth_state" && e.state == "closed") {
@@ -1635,9 +2128,18 @@ Report analyze(const vector<string> &lines) {
       p_obs.push_back(e);
     } else if (e.ev == "guard") {
       guards.push_back(e);
+      insts[e.inst].neff = e.size;  // the guard knows the server's value, the creation only the previous one
+    } else if (e.ev == "resize_step") {
+      resize_steps.push_back(e);
+    } else if (e.ev == "resize_settled") {
+      resize_settled.push_back(e);
+    } else if (e.ev == "main_session") {
+      main_session_events.push_back(e);
     } else if (e.ev == "limit_ignored") {
       report.add(PSTRING() << "WARNING: " << e.inst << " ran although the server allows " << e.session_count
                            << " main session(s) (--ignore-session-limit=1)");
+    } else if (e.ev == "stale_key") {
+      report.add("note: " + e.inst + " replaced a saved temporary key that the server no longer knows, at its start");
     } else if (e.ev == "phase") {
       phases.push_back(e);
     } else if (e.ev == "prompt") {
@@ -1685,6 +2187,17 @@ Report analyze(const vector<string> &lines) {
 
   if (mode == "overlap" || mode == "subscribe") {
     report.criterion("no AUTH_KEY_*, logout or session error during the overlap", log_fail + log_abort == 0);
+    string first;  // the instance on the bot's database; the other one is its successor on the copy
+    for (auto &it : insts) {
+      if (!it.second.successor && (first.empty() || it.second.t_create < insts[first].t_create)) {
+        first = it.first;
+      }
+    }
+    for (auto &it : insts) {
+      if (it.second.successor && !first.empty()) {
+        it.second.predecessor = first;
+      }
+    }
     bool lost_auth = false;
     for (auto &e : events) {
       lost_auth |= e.ev == "auth_state" && (e.state == "loggingOut" || e.state == "closing") && e.t < t_end - 30;
@@ -1791,6 +2304,7 @@ Report analyze(const vector<string> &lines) {
     report.criterion(PSTRING() << "every post was received by at least one instance (lost: " << total_lost << ")",
                      total_lost == 0);
     report.criterion(PSTRING() << "no request failed (" << req_errors << ")", req_errors == 0);
+    analyze_main_sessions(report, events, insts, t_begin);
     return report;
   }
 
@@ -1911,7 +2425,7 @@ Report analyze(const vector<string> &lines) {
         continue;  // never answered by the fake DC; aborted when the retired instance is closed at the deadline
       }
       req_errors += r.ok == 0;
-      if (r.ok != 0) {
+      if (r.ok != 0 && r.kind != "held") {  // dryrun: held by the fake DC on purpose
         (near_trigger(r.te, 1.0, 2.0) ? req_window : req_baseline).push_back(r.lat);
       }
       if (r.ok == 0 && req_errors <= 5) {
@@ -1919,30 +2433,7 @@ Report analyze(const vector<string> &lines) {
       }
     }
     // in-flight requests
-    size_t inflight_bad = 0;
-    std::map<int64, const E *> done_by_k;
-    for (auto &d : inflight_done) {
-      done_by_k[d.k] = &d;
-    }
-    bool observer = !p_obs.empty();
-    for (auto &s : inflight_start) {
-      auto it = done_by_k.find(s.k);
-      bool ok = it != done_by_k.end() && it->second->ok != 0;
-      size_t copies = 0;
-      for (auto &o : p_obs) {
-        copies += o.field == "channel_post" && o.text == "v" + td::to_string(s.k);
-      }
-      if (!ok || (observer && copies != 1)) {
-        inflight_bad++;
-      }
-      report.add(PSTRING() << "in-flight v" << s.k << " (" << s.what << ") in " << s.inst << ": "
-                           << (it == done_by_k.end() ? string("not completed")
-                                                     : (it->second->ok ? "sent" : "FAILED " + it->second->err))
-                           << (it != done_by_k.end() ? PSTRING() << " after " << it->second->dur << " s"
-                                                                 << (it->second->after_retire ? ", after the cut" : "")
-                                                     : string())
-                           << (observer ? PSTRING() << ", channel copies seen by the poster: " << copies : string()));
-    }
+    auto inflight_bad = check_inflight(report, inflight_start, inflight_done, p_obs);
     // handovers
     size_t drain_timeouts = 0;
     for (auto &c : closes) {
@@ -2033,13 +2524,66 @@ Report analyze(const vector<string> &lines) {
     report.criterion(PSTRING() << "all handovers switched (" << switches.size() << " of "
                                << (requested ? requested : starts.size()) << ", cancelled " << cancels.size()
                                << ", max cut " << percentile(cuts, 1.0) << " s)",
-                     mode == "dryrun" ? switches.size() == 3 && cancels.size() == 1
+                     mode == "dryrun" ? switches.size() == 4 && cancels.size() == 1
                                       : cancels.empty() && switches.size() == (requested ? requested : starts.size()));
     report.criterion(PSTRING() << "no AUTH_KEY_*, logout, session or catch-up error (" << log_fail + log_abort << ")",
                      log_fail + log_abort == 0);
     report.criterion(PSTRING() << "retired instances closed before the drain timeout (" << closes.size() << " closed, "
                                << drain_timeouts << " at the timeout)",
                      drain_timeouts == 0 || mode == "dryrun");
+    analyze_main_sessions(report, events, insts, t_begin);
+    return report;
+  }
+
+  if (mode == "resize") {
+    size_t req_errors = 0;
+    for (auto &r : reqs) {
+      req_errors += r.ok == 0;
+      if (r.ok == 0 && req_errors <= 5) {
+        report.add("  request " + r.kind + " in " + r.inst + " failed: " + r.err);
+      }
+    }
+    auto inflight_bad = check_inflight(report, inflight_start, inflight_done, p_obs);
+    size_t bad_count = 0;
+    size_t bad_starts = 0;
+    for (auto &step : resize_steps) {
+      const E *settled = nullptr;
+      for (auto &st : resize_settled) {
+        if (st.k == step.k && st.inst == step.inst) {
+          settled = &st;
+        }
+      }
+      bool ok = settled != nullptr && settled->ok != 0 && settled->n == step.n;
+      bad_count += !ok;
+      // a shrink keeps the first sessions and starts none; a grow starts only the added ones
+      size_t started = 0;
+      double t_end_step = settled != nullptr ? settled->t : t_end;
+      for (auto &m : main_session_events) {
+        started += m.inst == step.inst && m.what == "start" && m.t >= step.t && m.t <= t_end_step;
+      }
+      size_t expected_starts = step.n > step.size ? static_cast<size_t>(step.n - step.size) : 0;
+      bad_starts += started != expected_starts;
+      report.add(PSTRING() << "resize " << step.k << ": " << step.what << " of " << step.inst << " from " << step.size
+                           << " to " << step.n << " main sessions (xreserved_main_session_count = " << step.code
+                           << "): " << (settled == nullptr ? string("not settled")
+                                                           : PSTRING() << settled->n << " after " << settled->after
+                                                                       << " s")
+                           << "; sessions started " << started << " (expected " << expected_starts << ")");
+    }
+    report.criterion(PSTRING() << "every resize step was made (" << resize_steps.size() << ")", !resize_steps.empty());
+    report.criterion(PSTRING() << "the number of main sessions after each step equals the policy (" << bad_count
+                               << " of " << resize_steps.size() << " didn't)",
+                     bad_count == 0);
+    report.criterion(PSTRING() << "a shrink starts no session and a grow starts only the added ones (" << bad_starts
+                               << " steps didn't)",
+                     bad_starts == 0);
+    report.criterion(PSTRING() << "every in-flight request completed once (" << inflight_start.size() << ", "
+                               << inflight_bad << " bad)",
+                     inflight_bad == 0);
+    report.criterion(PSTRING() << "no request failed (" << req_errors << ")", req_errors == 0);
+    report.criterion(PSTRING() << "no AUTH_KEY_*, logout, session or catch-up error (" << log_fail + log_abort << ")",
+                     log_fail + log_abort == 0);
+    analyze_main_sessions(report, events, insts, t_begin);
     return report;
   }
   report.add("unknown mode");
@@ -2079,6 +2623,7 @@ int Harness::run_stage0() {
   }
   pump(5.0);
   drain_td_log();
+  started_ = true;
   size_t warnings = 0, main_sessions = 0, temp_main = 0;
   for (auto &line : td_log_by_client_[inst.client]) {
     warnings += line.find("[session_count:") != string::npos;
@@ -2152,6 +2697,9 @@ int Harness::run_overlap(bool subscribe) {
   int64 upload_seq = 0;
   auto upload_both = [&] {
     for (auto *inst : {&a, &b}) {
+      if (inst->closing) {
+        continue;
+      }
       auto path = PSTRING() << cfg.dir << "/overlap-upload-" << ++upload_seq << ".bin";
       string data(upload_mb << 20, '\0');
       td::Random::secure_bytes(td::MutableSlice(data));
@@ -2223,6 +2771,11 @@ int Harness::run_overlap(bool subscribe) {
     call(a, td_api::make_object<td_api::setNetworkType>(td_api::make_object<td_api::networkTypeOther>()), 5);
     run_phase("a-wrapped-reconnected", 15);
   }
+  if (sessions_ == "reserve1") {  // A closes and B grows to Neff - 1 main sessions, as a successor after a handover
+    close_instance(a);
+    on_predecessor_closed(b);
+    run_phase("b-grown", cfg.num("grow-phase", 30));
+  }
   Ev("phase").str("name", "end").emit();
   poster_.stop_periodic();
   pump(cfg.num("tail", 30));
@@ -2264,20 +2817,7 @@ int Harness::run_handover() {
     }
     pump(1.0);  // let the successor clear xkeep_temp_auth_keys
     auto t_trigger = std::max(now() + 10, last_trigger + interval);
-    for (double offset : {-0.2, 0.05, 0.15, 0.4}) {
-      poster_.schedule(t_trigger + offset);
-    }
-    // dense probes from -1 s to +2 s: getMe is answered by TDLib itself (routing and holding), testNetwork needs the
-    // connection of the instance (help.getConfig) and is sent at most 4 times per second
-    for (int i = -20; i <= 40; i++) {
-      at(t_trigger + i * 0.05, [this, i] {
-        if (i % 5 == 0) {
-          route("probe-net", string(), [] { return td_api::make_object<td_api::testNetwork>(); });
-        } else {
-          route("probe", string(), [] { return td_api::make_object<td_api::getMe>(); });
-        }
-      });
-    }
+    schedule_around(k, t_trigger, inflight, upload_mb);
     if (manual_every > 0 && k % manual_every == 0 && cfg.user_id != 0) {
       at(t_trigger - 8, [this, k] {
         route("prompt", string(), [k] {
@@ -2299,49 +2839,6 @@ int Harness::run_handover() {
         say("NOW: send m%" PRId64 " to the bot, press b%" PRId64 ", then block and unblock the bot", k, k);
       });
     }
-    if (inflight != "none" && cfg.chat_id != 0) {
-      at(t_trigger - cfg.num("inflight-lead", 2), [this, k, inflight, upload_mb] {
-        auto &inst = *active_;
-        td_api::object_ptr<td_api::InputMessageContent> content;
-        if (inflight == "url") {
-          auto url = cfg.inflight_url + (cfg.inflight_url.find('?') == string::npos ? "?" : "&") +
-                     "k=" + td::to_string(k) + "&r=" + td::to_string(td::Random::secure_uint32());
-          content = td_api::make_object<td_api::inputMessageVideo>(
-              td_api::make_object<td_api::inputVideo>(td_api::make_object<td_api::inputFileRemote>(url), nullptr,
-                                                      nullptr, 0, vector<int32>(), 0, 0, 0, true),
-              text(PSTRING() << 'v' << k), false, nullptr, false);
-        } else {
-          auto path = PSTRING() << cfg.dir << "/upload-" << k << ".bin";
-          string data(static_cast<size_t>(upload_mb) << 20, '\0');
-          td::Random::secure_bytes(td::MutableSlice(data));
-          td::write_file(path, data).ignore();
-          content = td_api::make_object<td_api::inputMessageDocument>(
-              td_api::make_object<td_api::inputDocument>(td_api::make_object<td_api::inputFileLocal>(path), nullptr,
-                                                         true),
-              text(PSTRING() << 'v' << k));
-        }
-        Ev("inflight_start").num("k", k).str("inst", inst.name).str("what", inflight).emit();
-        auto t_start = now();
-        inst.pending_requests++;
-        td_.send(inst.client,
-                 td_api::make_object<td_api::sendMessage>(cfg.chat_id, nullptr, nullptr, nullptr, nullptr,
-                                                          std::move(content)),
-                 [&inst, k, t_start](Object r) {
-                   inst.pending_requests--;
-                   if (is_ok(r) && r->get_id() == td_api::message::ID) {
-                     inst.pending_sends[static_cast<td_api::message &>(*r).id_] = {"inflight", k, t_start, false};
-                   } else {
-                     Ev("inflight_done")
-                         .num("k", k)
-                         .str("inst", inst.name)
-                         .num("ok", 0)
-                         .str("err", error_text(r))
-                         .dbl("dur", now() - t_start)
-                         .emit();
-                   }
-                 });
-      });
-    }
     pump_until([&] { return now() >= t_trigger; }, t_trigger - now() + 1);
     last_trigger = t_trigger;
     hot_handover(k);
@@ -2355,6 +2852,56 @@ int Harness::run_handover() {
   close_instance(*active_);
   for (int64 k = 1; k <= count; k++) {
     td::unlink(PSTRING() << cfg.dir << "/upload-" << k << ".bin").ignore();
+  }
+  finish(0);
+}
+
+// one instance with Neff >= 3 changes its number of main sessions at runtime (td-patch 0004) with requests in flight:
+// it shrinks from Neff - 1 to 1 main session and waits for the drain, then grows back to Neff - 1, --count times
+int Harness::run_resize() {
+  drain_timeout_ = cfg.num("drain-timeout", 300);
+  auto count = static_cast<int64>(cfg.num("count", 2));
+  auto interval = cfg.num("interval", 60);
+  auto inflight = cfg.str("inflight", cfg.inflight_url.empty() ? "upload" : "url");
+  auto upload_mb = static_cast<int64>(cfg.num("upload-mb", 20));
+  auto &a = create_instance(next_name(), read_pointer(), Options::Single);
+  if (!pump_until([&] { return a.ready; }, 60)) {
+    abort_run("the instance wasn't authorized in 60 s");
+  }
+  check_guard(a);
+  active_ = &a;
+  if (!cfg.poster_token.empty() && cfg.chat_id != 0) {
+    poster_.start(cfg.num("post-interval", 5));
+    observer_.start();
+  }
+  load_interval_ = cfg.num("load-interval", cfg.user_id != 0 ? 1 : 0);
+  load_send_interval_ = cfg.num("load-send-interval", 10);
+  say("baseline for %.0f s", cfg.num("warmup", 20));
+  pump(cfg.num("warmup", 20));
+  auto full = expected_main_sessions(a.sessions, false, neff_);
+  double last_trigger = 0;
+  int64 k = 0;
+  for (int64 cycle = 1; cycle <= count; cycle++) {
+    for (bool grow : {false, true}) {
+      k++;
+      auto t_trigger = std::max(now() + 10, last_trigger + interval);
+      schedule_around(k, t_trigger, inflight, upload_mb);
+      pump_until([&] { return now() >= t_trigger; }, t_trigger - now() + 1);
+      last_trigger = t_trigger;
+      resize_step(a, k, grow ? 1 : neff_ - 1, grow ? full : 1, drain_timeout_);
+      if (inflight != "none" && cfg.chat_id != 0) {  // the in-flight request of the step completes in the instance
+        pump_until([&] { return inflight_finished_.count(k) != 0; }, drain_timeout_);
+      }
+    }
+  }
+  load_interval_ = 0;
+  load_send_interval_ = 0;
+  poster_.stop_periodic();
+  say("tail for %.0f s", cfg.num("tail", 40));
+  pump(cfg.num("tail", 40));
+  close_instance(a);
+  for (int64 i = 1; i <= k; i++) {
+    td::unlink(PSTRING() << cfg.dir << "/upload-" << i << ".bin").ignore();
   }
   finish(0);
 }
@@ -2494,6 +3041,169 @@ int Harness::run_dryrun() {
     successor_wrapped += m.is_query && m.wrap_count != 0;
   }
   expect(successor_wrapped == 0, "the last successor never wrapped a query");
+
+  // 4. a reserve1 handover with a fake session count: the database has no session_count (the server allows one main
+  // session) and xtest_session_count = 4 (td-patch 0006) makes the instances act on 4. Every main session has a saved
+  // temporary key and the fake DC answers like a server, so that the sessions work; a session without a saved key (the
+  // successor's single one) can't get a key offline, which doesn't matter for the counts
+  sessions_ = "reserve1";
+  fake_session_count_ = 4;
+  drain_timeout_ = 10;
+  vector<fake_dc::TmpKey> keys;
+  for (int i = 0; i < 4; i++) {
+    keys.push_back({PSTRING() << "SessionProxy:2:main#" << i, 0x7000000001 + static_cast<uint64>(i),
+                    string(256, static_cast<char>('A' + i))});
+  }
+  auto make_answering_dc = [&] {
+    std::map<uint64, std::pair<string, string>> key_map;
+    for (int dc_id = 1; dc_id <= 5; dc_id++) {
+      key_map[fake_dc::main_key_id(dc_id)] = {"main", fake_dc::main_key(dc_id)};
+    }
+    for (auto &key : keys) {
+      key_map[key.id] = {"temp", key.key};
+    }
+    dry_servers_.push_back(td::make_unique<DryServer>());
+    auto *server = dry_servers_.back().get();
+    auto fake = td::make_unique<fake_dc::FakeDc>(std::move(key_map));
+    fake->set_auto_service(true);
+    fake->set_query_handler([server](fake_dc::FakeDc &d, const fake_dc::WireMessage &m) { server->handle(d, m); });
+    return fake;
+  };
+  std::map<string, int> held_results;  // lang_code of a held setCommands -> 1 if it succeeded
+  auto send_held = [&](Instance &inst, const string &tag) {
+    vector<td_api::object_ptr<td_api::botCommand>> commands;
+    commands.push_back(td_api::make_object<td_api::botCommand>("start", "Start", false));
+    inst.pending_requests++;
+    auto t = now();
+    td_.send(inst.client, td_api::make_object<td_api::setCommands>(nullptr, tag, std::move(commands)),
+             [&held_results, &inst, tag, t](Object r) {
+               inst.pending_requests--;
+               held_results[tag] = is_ok(r);
+               Ev("req")
+                   .str("inst", inst.name)
+                   .str("kind", "held")
+                   .dbl("te", t)
+                   .dbl("lat", now() - t)
+                   .num("ok", is_ok(r))
+                   .str("err", error_text(r))
+                   .num("held", 0)
+                   .emit();
+             });
+  };
+  auto arrivals = [](DryServer &server, const string &prefix, std::set<uint64> *sessions) {
+    size_t count = 0;
+    for (auto &it : server.held_with(prefix)) {
+      count += it.second.size();
+      if (sessions != nullptr && !it.second.empty()) {
+        sessions->insert(it.second[0].session_id);
+      }
+    }
+    return count;
+  };
+  auto start_dry_instance = [&](const string &what) -> Instance & {
+    for (auto path : {slot_dir(0), slot_dir(1)}) {
+      td::rmrf(path).ignore();
+    }
+    auto fake = make_answering_dc();
+    fake_dc::create_fake_db(slot_dir(0), 0, keys, fake->start());
+    td::write_file(pointer_path(), "0").ensure();
+    auto &inst = create_instance(next_name(), 0, Options::Single);
+    inst.dry_dc = std::move(fake);
+    expect(pump_until([&] { return inst.ready; }, 15), what + ": the reserve1 instance is authorized");
+    check_guard(inst, true);  // aborts unless it runs max(4 - 1, 1) = 3 main sessions
+    return inst;
+  };
+  {
+    auto &ra = start_dry_instance("reserve1 handover");
+    auto *server_a = dry_servers_.back().get();
+    size_t temp_sessions = 0;
+    for (auto &line : td_log_by_client_[ra.client]) {
+      temp_sessions +=
+          line.find("Generate new session_id") != string::npos && line.find("temp auth key") != string::npos;
+    }
+    expect(ra.main.slots.size() == 3 && temp_sessions >= 3,
+           PSTRING() << ra.name << " runs Neff - 1 = 3 main sessions with temporary keys on a database without "
+                     << "session_count (fake Neff 4): " << ra.main.slots.size() << " sessions");
+    active_ = &ra;
+    send_held(ra, "ha");  // in flight in the old instance during the cut
+    pump_until([&] { return arrivals(*server_a, "ha", nullptr) == 1; }, 5);
+    auto ok = hot_handover(5, [&](Instance &retired) {
+      auto next_dc = make_answering_dc();
+      auto port = next_dc->start();
+      fake_dc::with_pmc(slot_dir(1 - retired.slot),
+                        [&](auto &pmc, auto &config) { pmc.set("proxy", fake_dc::serialize_proxy(port)); });
+      pending_dc_ = std::move(next_dc);
+    });
+    expect(ok, "reserve1 handover 5 switched");
+    active_->dry_dc = std::move(pending_dc_);
+    auto &rb = *active_;
+    expect(pump_until([&] { return rb.ready; }, 5), PSTRING() << rb.name << " is authorized from the copy");
+    pump(0.5);
+    expect(rb.main.slots.size() == 1 && ra.main.slots.size() == 3,
+           PSTRING() << "while " << ra.name << " drains with 3 main sessions, " << rb.name << " runs 1 (A + B = "
+                     << ra.main.slots.size() + rb.main.slots.size() << " <= Neff 4)");
+    expect(get_option(rb, "xreserved_main_session_count") == "1" && get_option(rb, "xsingle_main_session") == "true" &&
+               get_option(rb, "xtest_session_count") == "4" && get_option(rb, "xkeep_temp_auth_keys") == "true",
+           "the successor reserves 1 session, starts with one, acts on the fake count and keeps the other's keys");
+    server_a->answer(*ra.dry_dc, "ha");
+    bool a_closed = pump_until([&] { return ra.closed; }, drain_timeout_ + 5);
+    expect(a_closed && held_results["ha"] == 1 && arrivals(*server_a, "ha", nullptr) == 1,
+           PSTRING() << "the request in flight reached the server once and completed in " << ra.name
+                     << ", which closed then");
+    bool grew = pump_until([&] { return rb.main.slots.size() == 3; }, 5);
+    expect(grew, PSTRING() << rb.name << " grew to Neff - 1 = 3 main sessions after its predecessor closed: "
+                           << rb.main.slots.size());
+    pump(0.3);
+    expect(get_option(rb, "xsingle_main_session") == "empty" && get_option(rb, "xkeep_temp_auth_keys") == "empty",
+           "the successor cleared xsingle_main_session and then xkeep_temp_auth_keys");
+    close_instance(rb);
+    rb.dry_dc->stop();
+    ra.dry_dc->stop();
+  }
+
+  // 5. resize: one reserve1 instance with the fake count 4 shrinks from 3 main sessions to 1 while requests are in
+  // flight in all of them, and grows back to 3 while requests are in flight in the remaining one
+  {
+    auto &rz = start_dry_instance("resize");
+    auto *server_z = dry_servers_.back().get();
+    active_ = &rz;
+    pump(0.5);  // the start queries are answered, so that the requests are spread over all sessions
+    for (auto tag : {"ra", "rb", "rc", "rd", "re", "rf"}) {
+      send_held(rz, tag);
+    }
+    std::set<uint64> busy;
+    pump_until([&] { return arrivals(*server_z, "r", nullptr) == 6; }, 5);
+    arrivals(*server_z, "r", &busy);
+    expect(busy.size() == 3, PSTRING() << "6 requests in flight in " << busy.size() << " of 3 sessions");
+    bool still_open = false;
+    bool shrunk = resize_step(rz, 1, 3, 1, 5, [&] {
+      pump(0.5);
+      still_open = rz.main.slots.size() == 3;
+      server_z->answer(*rz.dry_dc, "r");
+    });
+    expect(still_open,
+           "after xreserved_main_session_count = 3 the busy sessions stay open while their requests are in flight");
+    expect(shrunk, "when the requests completed, the instance runs 1 main session");
+    for (auto tag : {"sa", "sb", "sc", "sd"}) {
+      send_held(rz, tag);
+    }
+    pump_until([&] { return arrivals(*server_z, "s", nullptr) == 4; }, 5);
+    auto starts_before = rz.main.slots;
+    bool grown = resize_step(rz, 2, 1, 3, 5);
+    expect(grown && rz.main.slots.count(*starts_before.begin()) != 0,
+           "with xreserved_main_session_count = 1 it grows back to 3 and keeps its session");
+    server_z->answer(*rz.dry_dc, "s");
+    pump_until([&] { return held_results.size() == 11; }, 5);
+    size_t ok_count = 0;
+    for (auto &it : held_results) {
+      ok_count += it.second;
+    }
+    expect(ok_count == 11 && arrivals(*server_z, "r", nullptr) == 6 && arrivals(*server_z, "s", nullptr) == 4,
+           PSTRING() << "every request completed once and reached the server once, without a resend: " << ok_count
+                     << " ok");
+    close_instance(rz);
+    rz.dry_dc->stop();
+  }
   say("dryrun: %d failed checks", failures);
   Ev("dry_result").num("failures", failures).emit();
   if (failures != 0) {
@@ -2695,6 +3405,136 @@ int run_selftest() {
     cfg.args.erase("ignore-session-limit");
     expect(!criterion(analyze(l), "G0"), "stage 0 with session_count = 0 is NO-GO without the option");
   }
+  std::printf("selftest: main session policies\n");
+  {
+    expect(expected_main_sessions("cap1", false, 20) == 1 && expected_main_sessions("cap1", true, 20) == 1,
+           "cap1: every instance runs 1 main session");
+    expect(expected_main_sessions("reserve1", false, 20) == 19 && expected_main_sessions("reserve1", false, 4) == 3,
+           "reserve1: an instance runs Neff - 1 main sessions");
+    expect(expected_main_sessions("reserve1", true, 20) == 1, "reserve1: a successor starts with 1 main session");
+    expect(expected_main_sessions("reserve1", false, 1) == 1 && expected_main_sessions("reserve1", false, 0) == 1,
+           "reserve1 with Neff <= 1 runs 1 main session");
+    expect(check_session_args("handover", "cap1", "", false).empty() &&
+               check_session_args("handover", "reserve1", "4", true).empty() &&
+               check_session_args("resize", "reserve1", "4", true).empty(),
+           "valid --sessions and --fake-session-count are accepted");
+    expect(!check_session_args("handover", "reserve1", "4", false).empty(),
+           "--fake-session-count is refused without --ignore-session-limit=1");
+    expect(!check_session_args("handover", "reserve2", "", false).empty() &&
+               !check_session_args("stage0", "reserve1", "", false).empty() &&
+               !check_session_args("resize", "cap1", "", false).empty() &&
+               !check_session_args("handover", "reserve1", "1", true).empty() &&
+               !check_session_args("handover", "reserve1", "4x", true).empty() &&
+               !check_session_args("stage0", "cap1", "4", true).empty(),
+           "a wrong policy, mode or count is refused");
+  }
+  {
+    MainSessions m;
+    string slot;
+    auto log = [](const char *actor, const char *text) {
+      return PSTRING() << "[ 2][t 1][1.0][Session.cpp:268][#3][!" << actor << "]\t" << text;
+    };
+    bool ok = m.on_log(log("SessionProxy:2:main#0", "Generate new session_id 1 for temp auth key 5 for main DC2"),
+                       slot) == "start" &&
+              slot == "#0";
+    m.on_log(log("SessionProxy:2:main#1", "Generate new session_id 2 for temp auth key 6 for main DC2"), slot);
+    m.on_log(log("SessionProxy:2:main#2", "Generate new session_id 3 for temp auth key 7 for main DC2"), slot);
+    ok &= m.slots.size() == 3 && m.dc == 2;
+    ok &= m.on_log(log("SessionProxy:4:upload#0", "Generate new session_id 4 for temp auth key 8 for DC4"), slot)
+              .empty();
+    ok &= m.on_log(log("SessionProxy:2:main#1", "Generate new session_id 9 for temp auth key 6 for main DC2"), slot) ==
+              "restart" &&
+          m.restarts == 1 && m.slots.size() == 3;
+    ok &= m.on_log(log("SessionMultiProxy:2:main", "Close idle session 2"), slot) == "close" && m.slots.size() == 2;
+    ok &= m.on_log(log("SessionMultiProxy:4:main", "Close idle session 1"), slot).empty() && m.slots.size() == 2;
+    expect(ok, "main sessions are counted from TDLib's log: starts, restarts, closes, only on the main DC");
+    MainSessions single;
+    single.on_log(log("SessionProxy:2:main", "Generate new session_id 1 for temp auth key 5 for main DC10002"), slot);
+    expect(single.slots.size() == 1 && slot.empty() && single.dc == 2,
+           "a single main session and a test DC are recognized");
+  }
+  // a synthetic reserve1 handover with Neff = 4: T1 runs 3 sessions, T2 starts with 1 and grows after T1 closed
+  auto reserve_handover = [&](int64 b_grown, int64 a_sessions) {
+    auto l = base();
+    l[1] = ev(0, "inst_create").str("inst", "T1").str("mode", "reserve1").num("size", 0).line();
+    l.push_back(ev(1, "guard").str("inst", "T1").str("mode", "reserve1").num("size", 4).num("code", 3).line());
+    for (int64 i = 1; i <= a_sessions; i++) {
+      l.push_back(ev(1, "main_session").str("inst", "T1").str("what", "start").num("n", i).line());
+    }
+    l.push_back(
+        ev(10.1, "inst_create").str("inst", "T2").num("successor", 1).str("mode", "reserve1").num("size", 4).line());
+    l.push_back(ev(10.2, "main_session").str("inst", "T2").str("what", "start").num("n", 1).line());
+    l.push_back(ev(13, "auth_state").str("inst", "T1").str("state", "closed").line());
+    for (int64 i = 2; i <= b_grown; i++) {
+      l.push_back(ev(13.1, "main_session").str("inst", "T2").str("what", "start").num("n", i).line());
+    }
+    return analyze(l);
+  };
+  {
+    auto r = reserve_handover(3, 3);
+    expect(criterion(r, "A+B never ran more") && criterion(r, "every successor started with 1") &&
+               criterion(r, "every reserve1 successor grew"),
+           "reserve1 handover: A 3 + B 1 <= Neff 4, B starts with 1 and grows to 3 after A closed");
+    expect(!criterion(reserve_handover(1, 3), "every reserve1 successor grew"),
+           "a successor that doesn't grow after its predecessor closed fails the run");
+    expect(!criterion(reserve_handover(3, 4), "A+B never ran more"),
+           "a predecessor with Neff sessions (A + B = Neff + 1) fails the run");
+  }
+  {
+    vector<string> l{ev(0, "run").str("mode", "overlap").line(),
+                     ev(0, "inst_create").str("inst", "A").str("mode", "reserve1").line(),
+                     ev(1, "guard").str("inst", "A").str("mode", "reserve1").num("size", 4).num("code", 3).line(),
+                     ev(1, "main_session").str("inst", "A").str("what", "start").num("n", 3).line(),
+                     ev(2, "inst_create").str("inst", "B").num("successor", 1).str("mode", "reserve1").num("size", 4)
+                         .line(),
+                     ev(2, "main_session").str("inst", "B").str("what", "start").num("n", 1).line(),
+                     ev(50, "auth_state").str("inst", "A").str("state", "closed").line(),
+                     ev(50.1, "main_session").str("inst", "B").str("what", "start").num("n", 3).line(),
+                     ev(90, "end").line()};
+    auto r = analyze(l);
+    expect(criterion(r, "A+B never ran more") && criterion(r, "every reserve1 successor grew"),
+           "reserve1 overlap: A 3 + B 1, then B grows to 3 after A closed");
+  }
+  // a synthetic resize with Neff = 4: 3 -> 1 after the drain, then 1 -> 3
+  auto resize_run = [&](int64 settled_n, int64 starts_in_shrink, bool fail_request) {
+    vector<string> l{ev(0, "run").str("mode", "resize").line(),
+                     ev(0, "inst_create").str("inst", "T1").str("mode", "reserve1").line(),
+                     ev(1, "main_session").str("inst", "T1").str("what", "start").num("n", 3).line(),
+                     ev(20, "resize_step").str("inst", "T1").num("k", 1).num("code", 3).num("n", 1).num("size", 3)
+                         .str("what", "shrink").line(),
+                     ev(45, "main_session").str("inst", "T1").str("what", "close").num("n", 2).line(),
+                     ev(45, "main_session").str("inst", "T1").str("what", "close").num("n", 1).line(),
+                     ev(45, "resize_settled").str("inst", "T1").num("k", 1).num("n", settled_n).num("ok", 1)
+                         .dbl("after", 25).line(),
+                     ev(80, "resize_step").str("inst", "T1").num("k", 2).num("code", 1).num("n", 3).num("size", 1)
+                         .str("what", "grow").line(),
+                     ev(80.1, "main_session").str("inst", "T1").str("what", "start").num("n", 2).line(),
+                     ev(80.1, "main_session").str("inst", "T1").str("what", "start").num("n", 3).line(),
+                     ev(80.2, "resize_settled").str("inst", "T1").num("k", 2).num("n", 3).num("ok", 1)
+                         .dbl("after", 0.2).line(),
+                     ev(18, "inflight_start").num("k", 1).str("inst", "T1").str("what", "url").line(),
+                     ev(44, "inflight_done").num("k", 1).str("inst", "T1").num("ok", 1).dbl("dur", 26).line(),
+                     ev(120, "end").line()};
+    for (int64 i = 0; i < starts_in_shrink; i++) {
+      l.push_back(ev(30, "main_session").str("inst", "T1").str("what", "start").num("n", 2).line());
+    }
+    if (fail_request) {
+      l.push_back(ev(21, "req").str("inst", "T1").str("kind", "action").dbl("te", 1021).dbl("lat", 0.1).num("ok", 0)
+                      .str("err", "500 x").line());
+    }
+    return analyze(l);
+  };
+  {
+    auto r = resize_run(1, 0, false);
+    expect(criterion(r, "the number of main sessions after each step") && criterion(r, "a shrink starts no session") &&
+               criterion(r, "every in-flight request completed once") && criterion(r, "no request failed"),
+           "resize: 3 -> 1 after the drain and 1 -> 3, the in-flight request completed");
+    expect(!criterion(resize_run(2, 0, false), "the number of main sessions after each step"),
+           "a step that doesn't reach the policy's number fails the run");
+    expect(!criterion(resize_run(1, 1, false), "a shrink starts no session"),
+           "a shrink that starts a session (recreated sessions) fails the run");
+    expect(!criterion(resize_run(1, 0, true), "no request failed"), "a failed request during a resize fails the run");
+  }
   std::printf("selftest: database copy and pointer\n");
   {
     cfg.dir = "selftest-data";
@@ -2731,7 +3571,7 @@ int run_selftest() {
 int main(int argc, char **argv) {
   if (argc < 2) {
     std::printf(
-        "Usage: %s stage0|overlap|subscribe|handover|dryrun|selftest|analyze <events.jsonl> [--key=value ...]\n",
+        "Usage: %s stage0|overlap|subscribe|handover|resize|dryrun|selftest|analyze <events.jsonl> [--key=value ...]\n",
         argv[0]);
     return 2;
   }
@@ -2781,9 +3621,18 @@ int main(int argc, char **argv) {
   } else if (cfg.api_id == 0 || cfg.api_hash.empty() || cfg.bot_token.empty()) {
     std::printf("HARNESS_API_ID, HARNESS_API_HASH and HARNESS_BOT_TOKEN must be set\n");
     return 2;
-  } else if (cfg.mode != "stage0" && cfg.mode != "overlap" && cfg.mode != "subscribe" && cfg.mode != "handover") {
+  } else if (cfg.mode != "stage0" && cfg.mode != "overlap" && cfg.mode != "subscribe" && cfg.mode != "handover" &&
+             cfg.mode != "resize") {
     std::printf("unknown mode %s\n", cfg.mode.c_str());
     return 2;
+  }
+  if (cfg.mode != "dryrun") {
+    auto error = check_session_args(cfg.mode, cfg.str("sessions", "cap1"), cfg.str("fake-session-count", string()),
+                                    cfg.num("ignore-session-limit", 0) > 0);
+    if (!error.empty()) {
+      std::printf("%s\n", error.c_str());
+      return 2;
+    }
   }
   td::mkpath(cfg.dir + "/").ensure();
   auto stamp = PSTRING() << cfg.mode << '-' << static_cast<int64>(now());
@@ -2826,6 +3675,9 @@ int main(int argc, char **argv) {
   }
   if (cfg.mode == "handover") {
     return harness.run_handover();
+  }
+  if (cfg.mode == "resize") {
+    return harness.run_resize();
   }
   return harness.run_dryrun();
 }
