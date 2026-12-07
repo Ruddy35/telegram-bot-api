@@ -1,0 +1,4 @@
+patched: rc=0 expected=0 PASS 
+unpatched: rc=1 expected=1 PASS TDLib sources don't contain td-patches/0003-hot-handover-sessions.patch
+partially-patched: rc=1 expected=1 PASS TDLib sources don't contain td-patches/0003-hot-handover-sessions.patch
+no-patch-file: rc=0 expected=0 PASS 

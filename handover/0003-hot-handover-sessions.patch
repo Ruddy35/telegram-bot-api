@@ -1,0 +1,195 @@
+Patch of TDLib sources needed by hot handovers of a bot between two TDLib instances during graceful restarts.
+
+The options are set by the Bot API server only for hot handovers; without them TDLib works exactly as before.
+
+- xsingle_main_session: the instance opens one main session per DC instead of session_count (the server's
+  tmp_sessions), so the old and the new instance of a bot together don't open more main sessions than the server
+  allows. Perfect forward secrecy, which the server requires if tmp_sessions > 1, and the numbers of file sessions
+  still follow session_count.
+- xinvoke_without_updates: the instance is retired. Queries of main sessions are sent in invokeWithoutUpdates, so
+  that the connections of the old instance aren't subscribed to updates, which the new instance receives;
+  auth.bindTempAuthKey isn't wrapped, and a gzipped query is sent uncompressed. When the option is set, the delayed
+  PTS and QTS are saved at once and aren't saved anymore, because the database is copied for the new instance, and
+  updates.getDifference never passes a QTS bigger than the saved one, because the passed QTS acknowledges the updates
+  to the server, which deletes them, and the new instance must still receive them.
+- xkeep_temp_auth_keys: auth.dropTempAuthKeys, which deletes all other temporary keys of the bot, is postponed while
+  the other instance uses its own temporary key.
+
+The options are persistent, so the server sets all of them at every start of an instance.
+
+The patch is applied automatically by CMake. See td-patches/README.md.
+
+diff --git a/td/telegram/OptionManager.cpp b/td/telegram/OptionManager.cpp
+index 4d441d7..988e06a 100644
+--- a/td/telegram/OptionManager.cpp
++++ b/td/telegram/OptionManager.cpp
+@@ -31,6 +31,7 @@
+ #include "td/telegram/Td.h"
+ #include "td/telegram/TdDb.h"
+ #include "td/telegram/TopDialogManager.h"
++#include "td/telegram/UpdatesManager.h"
+ #include "td/telegram/UserManager.h"
+ 
+ #include "td/db/KeyValueSyncInterface.h"
+@@ -751,6 +752,11 @@ void OptionManager::on_option_updated(Slice name) {
+         }
+       }
+       break;
++    case 'x':
++      if (name == "xinvoke_without_updates") {
++        td_->updates_manager_->set_retired(get_option_boolean(name));
++      }
++      break;
+     default:
+       break;
+   }
+diff --git a/td/telegram/UpdatesManager.cpp b/td/telegram/UpdatesManager.cpp
+index fcd9062..5c15f68 100644
+--- a/td/telegram/UpdatesManager.cpp
++++ b/td/telegram/UpdatesManager.cpp
+@@ -502,7 +502,7 @@ void UpdatesManager::run_get_difference(bool is_recursive, const char *source) {
+ 
+   int32 pts = get_pts();
+   int32 date = get_date();
+-  int32 qts = get_qts();
++  int32 qts = retired_qts_ >= 0 ? retired_qts_ : get_qts();
+   if (pts < 0) {
+     pts = 0;
+   }
+@@ -588,7 +588,7 @@ void UpdatesManager::save_pts(int32 pts) {
+     G()->td_db()->get_binlog_pmc()->erase("updates.pts");
+     last_pts_save_time_ -= 2 * MAX_PTS_SAVE_DELAY;
+     pending_pts_ = 0;
+-  } else if (!td_->ignore_background_updates()) {
++  } else if (!td_->ignore_background_updates() && retired_qts_ < 0) {
+     auto now = Time::now();
+     auto delay = last_pts_save_time_ + MAX_PTS_SAVE_DELAY - now;
+     if (delay <= 0 || !td_->auth_manager_->is_bot()) {
+@@ -605,7 +605,7 @@ void UpdatesManager::save_pts(int32 pts) {
+ }
+ 
+ void UpdatesManager::save_qts(int32 qts) {
+-  if (!td_->ignore_background_updates()) {
++  if (!td_->ignore_background_updates() && retired_qts_ < 0) {
+     auto now = Time::now();
+     auto delay = last_qts_save_time_ + MAX_PTS_SAVE_DELAY - now;
+     if (delay <= 0 || !td_->auth_manager_->is_bot()) {
+@@ -634,6 +634,12 @@ void UpdatesManager::timeout_expired() {
+   }
+ }
+ 
++void UpdatesManager::set_retired(bool is_retired) {
++  // the saved state is copied for another instance of the bot, which will receive all updates after it
++  timeout_expired();
++  retired_qts_ = is_retired ? max(qts_manager_.db_pts(), 0) : -1;
++}
++
+ Promise<> UpdatesManager::set_pts(int32 pts, const char *source) {
+   if (pts == std::numeric_limits<int32>::max()) {
+     LOG(WARNING) << "Update PTS from " << get_pts() << " to -1 from " << source;
+@@ -2273,7 +2279,7 @@ void UpdatesManager::confirm_pts_qts(int32 qts) {
+     pts = 0;
+   }
+ 
+-  td_->create_handler<ConfirmPtsQtsQuery>()->send(pts, qts);
++  td_->create_handler<ConfirmPtsQtsQuery>()->send(pts, retired_qts_ >= 0 ? retired_qts_ : qts);
+ 
+   last_confirmed_pts_ = pts;
+   last_confirmed_qts_ = qts;
+diff --git a/td/telegram/UpdatesManager.h b/td/telegram/UpdatesManager.h
+index c3a1b13..3cfd148 100644
+--- a/td/telegram/UpdatesManager.h
++++ b/td/telegram/UpdatesManager.h
+@@ -149,6 +149,8 @@ class UpdatesManager final : public Actor {
+ 
+   void ping_server();
+ 
++  void set_retired(bool is_retired);
++
+   void notify_speed_limited(bool is_upload);
+ 
+   bool running_get_difference() const {
+@@ -258,6 +260,7 @@ class UpdatesManager final : public Actor {
+   double last_qts_save_time_ = 0;
+   int32 pending_pts_ = 0;
+   int32 pending_qts_ = 0;
++  int32 retired_qts_ = -1;  // QTS of the saved state, if another instance of the bot was started from it
+ 
+   int32 pts_short_gap_ = 0;
+   int32 pts_fixed_short_gap_ = 0;
+diff --git a/td/telegram/net/NetQueryDispatcher.cpp b/td/telegram/net/NetQueryDispatcher.cpp
+index 67e5674..35a1955 100644
+--- a/td/telegram/net/NetQueryDispatcher.cpp
++++ b/td/telegram/net/NetQueryDispatcher.cpp
+@@ -244,7 +244,7 @@ Status NetQueryDispatcher::wait_dc_init(DcId dc_id, bool force) {
+     int32 slow_net_scheduler_id = G()->get_slow_net_scheduler_id();
+ 
+     auto raw_dc_id = dc_id.get_raw_id();
+-    bool is_premium = G()->get_option_boolean("is_premium") || session_count > 1;
++    bool is_premium = G()->get_option_boolean("is_premium") || G()->get_option_integer("session_count") > 1;
+     int32 upload_session_count = (raw_dc_id != 2 && raw_dc_id != 4) || is_premium ? 8 : 4;
+     int32 download_session_count = is_premium ? 8 : 2;
+     int32 download_small_session_count = is_premium ? 8 : 2;
+@@ -362,11 +362,14 @@ bool NetQueryDispatcher::is_dc_inited(int32 raw_dc_id) {
+ }
+ 
+ int32 NetQueryDispatcher::get_session_count() {
++  if (G()->get_option_boolean("xsingle_main_session")) {
++    return 1;  // the other instance of the bot uses another main session during a hot handover
++  }
+   return max(narrow_cast<int32>(G()->get_option_integer("session_count")), 1);
+ }
+ 
+ bool NetQueryDispatcher::get_use_pfs() {
+-  return G()->get_option_boolean("use_pfs") || get_session_count() > 1;
++  return G()->get_option_boolean("use_pfs") || G()->get_option_integer("session_count") > 1;
+ }
+ 
+ NetQueryDispatcher::NetQueryDispatcher(const std::function<ActorShared<>()> &create_reference) {
+diff --git a/td/telegram/net/Session.cpp b/td/telegram/net/Session.cpp
+index d772c45..0be77db 100644
+--- a/td/telegram/net/Session.cpp
++++ b/td/telegram/net/Session.cpp
+@@ -31,6 +31,7 @@
+ #include "td/utils/algorithm.h"
+ #include "td/utils/as.h"
+ #include "td/utils/format.h"
++#include "td/utils/Gzip.h"
+ #include "td/utils/logging.h"
+ #include "td/utils/misc.h"
+ #include "td/utils/port/thread_local.h"
+@@ -1150,9 +1151,17 @@ void Session::connection_send_query(ConnectionInfo *info, NetQueryPtr &&net_quer
+   const bool immediately_fail_query = false;
+   if (!immediately_fail_query) {
+     net_query->debug(PSTRING() << get_name() << ": send to " << info->connection_->get_debug_str());
+-    message_id = info->connection_->send_query(
+-        net_query->query().clone(), net_query->gzip_flag() == NetQuery::GzipFlag::On, message_id,
+-        invoke_after_message_ids, static_cast<bool>(net_query->quick_ack_promise_));
++    auto packet = net_query->query().clone();
++    bool gzip_flag = net_query->gzip_flag() == NetQuery::GzipFlag::On;
++    if (is_primary_ && G()->get_option_boolean("xinvoke_without_updates") &&
++        net_query->tl_constructor() != telegram_api::auth_bindTempAuthKey::ID) {
++      // the instance is being replaced and must not receive updates: invokeWithoutUpdates#bf9459b7 query:!X = X
++      auto query = gzip_flag ? gzdecode(packet.as_slice()) : std::move(packet);
++      packet = BufferSlice(Slice("\xb7\x59\x94\xbf" + query.as_slice().str()));
++      gzip_flag = false;
++    }
++    message_id = info->connection_->send_query(std::move(packet), gzip_flag, message_id, invoke_after_message_ids,
++                                               static_cast<bool>(net_query->quick_ack_promise_));
+ 
+     net_query->on_net_write(net_query->query().size());
+   } else {
+diff --git a/td/telegram/net/TempAuthKeyWatchdog.h b/td/telegram/net/TempAuthKeyWatchdog.h
+index b3d7216..f622818 100644
+--- a/td/telegram/net/TempAuthKeyWatchdog.h
++++ b/td/telegram/net/TempAuthKeyWatchdog.h
+@@ -117,6 +117,9 @@ class TempAuthKeyWatchdog final : public NetQueryCallback {
+       LOG(ERROR) << "Do not need sync..";
+       return;
+     }
++    if (G()->get_option_boolean("xkeep_temp_auth_keys")) {
++      return set_timeout_in(RESYNC_DELAY);  // the other instance of the bot uses its temporary keys
++    }
+     need_sync_ = false;
+     run_sync_ = true;
+     sync_at_ = 0;
