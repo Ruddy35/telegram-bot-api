@@ -1,0 +1,25 @@
+Patch of TDLib sources: new main sessions don't use saved temporary keys while xkeep_temp_auth_keys is set.
+It is applied after 0004-elastic-main-sessions.patch.
+
+While xkeep_temp_auth_keys is set, another instance of the bot runs from a copy of the same database, and its open
+sessions may use the temporary keys saved in it. If Perfect Forward Secrecy is enabled, concurrent sessions must not
+share a temporary key, so a new session drops the saved key and creates its own. This matters when an instance opens
+sessions named SessionProxy:<dc>:main#<i> while the other instance is alive: a successor that starts with
+xreserved_main_session_count < session_count - 1, or grows before the predecessor closed.
+
+The patch is applied automatically by CMake. See td-patches/README.md.
+
+diff --git a/td/telegram/net/SessionProxy.cpp b/td/telegram/net/SessionProxy.cpp
+index 0b9e2b1..faea6ac 100644
+--- a/td/telegram/net/SessionProxy.cpp
++++ b/td/telegram/net/SessionProxy.cpp
+@@ -129,7 +129,8 @@ void SessionProxy::start_up() {
+ 
+   string saved_auth_key = G()->td_db()->get_binlog_pmc()->get(tmp_auth_key_key());
+   if (!saved_auth_key.empty()) {
+-    if (persist_tmp_auth_key_) {
++    // the other instance of the bot may use the saved key, and concurrent sessions must not share a temporary key
++    if (persist_tmp_auth_key_ && !G()->get_option_boolean("xkeep_temp_auth_keys")) {
+       unserialize(tmp_auth_key_, saved_auth_key).ensure();
+       if (tmp_auth_key_.expires_at() < Time::now()) {
+         tmp_auth_key_ = {};

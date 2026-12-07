@@ -1,0 +1,11 @@
+[1/9] Generate TLO files
+[2/9] Generate MTProto API source files
+[3/9] Generate common TL source files
+[4/9] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/SessionMultiProxy.cpp.o
+[5/9] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/SessionProxy.cpp.o
+[6/9] Building CXX object td/CMakeFiles/tdcore.dir/td/telegram/net/NetQueryDispatcher.cpp.o
+[7/9] Linking CXX static library td/libtdcore.a
+[8/9] Linking CXX executable wire-test
+[9/9] Linking CXX executable elastic-test
+restore exit 0
+0

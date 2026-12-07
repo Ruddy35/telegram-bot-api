@@ -1,0 +1,155 @@
+mode: elastic (0004)
+T1 distribution of queries over 4 main sessions; invokeWithoutUpdates on all of them (question 2)
+  open slots 1,3,0,2
+  before xinvoke: 8 requests, 8 arrivals at the server, 0 resent (0 in another session), 0 responses (0 ok, 0 exactly once); first arrivals in 4 sessions (slot 0: 2, slot 1: 2, slot 2: 2, slot 3: 2)
+  after xinvoke: 8 requests, 8 arrivals at the server, 0 resent (0 in another session), 0 responses (0 ok, 0 exactly once); first arrivals in 4 sessions (slot 0: 2, slot 1: 2, slot 2: 2, slot 3: 2)
+  [both] PASS: yes  4 main sessions with the saved temporary keys
+  [both] PASS: yes  8 queries in flight are spread over all 4 sessions (least query_count, random among equal)
+  [both] PASS: yes  after setOption(xinvoke_without_updates) all 8 new queries, in all 4 sessions, are wrapped once, innermost: 8
+  [both] PASS: yes  16 ok responses, each request sent once
+  fake DC t1: 4 connections; answered at once: auth.dropTempAuthKeys x1; help.getConfig x1; updates.getState x1;
+T2 the server lowers tmp_sessions from 4 to 2 while 8 queries are in flight (question 1)
+  2.003 s after the config: 0 new main sessions (0 loaded a saved temporary key), 4 of the 4 old sessions open, open slots 0,2,1,3; first resend 0.000 s after the config
+  in flight, after the change: 8 requests, 8 arrivals at the server, 0 resent (0 in another session), 0 responses (0 ok, 0 exactly once); first arrivals in 4 sessions (slot 0: 2, slot 1: 1, slot 2: 2, slot 3: 3)
+  new queries: 8 requests, 8 arrivals at the server, 0 resent (0 in another session), 0 responses (0 ok, 0 exactly once); first arrivals in 2 sessions (slot 0: 3, slot 1: 5)
+  in flight, final: 8 requests, 8 arrivals at the server, 0 resent (0 in another session), 8 responses (8 ok, 8 exactly once); first arrivals in 4 sessions (slot 0: 2, slot 1: 1, slot 2: 2, slot 3: 3)
+  sessions of slots 2 and 3 closed 0.001 s after their last answer; open slots 0,1
+  [both] PASS: yes  4 sessions, 8 queries in flight in all of them, then the held help.getConfig is answered
+  [elastic] PASS: no  new main sessions are created: 0
+  [elastic] PASS: no  the 4 old sessions are closed at once
+  [elastic] PASS: no  queries in flight are sent again in other sessions: 0 of 8
+  [both] PASS: yes  every request gets exactly one ok response
+  [elastic] PASS: yes  new queries go only to the 2 kept sessions of slots 0 and 1
+  [elastic] PASS: yes  every query in flight reached the server exactly once: 8 arrivals
+  [elastic] PASS: yes  the sessions of slots 2 and 3 stay open while their queries are in flight and close after them
+  fake DC t2: 4 connections; answered at once: auth.dropTempAuthKeys x2; updates.getState x1;
+T3 the server raises tmp_sessions from 2 to 4 while 4 queries are in flight (question 1)
+  before: 2 sessions; after the config: 2 new main sessions, 2 of the old sessions open, open slots 0,1,3,2
+  in flight, after the change: 4 requests, 4 arrivals at the server, 0 resent (0 in another session), 0 responses (0 ok, 0 exactly once); first arrivals in 2 sessions (slot 0: 1, slot 1: 3)
+  new queries: 8 requests, 8 arrivals at the server, 0 resent (0 in another session), 0 responses (0 ok, 0 exactly once); first arrivals in 3 sessions (slot 0: 2, slot 2: 3, slot 3: 3)
+  in flight, final: 4 requests, 4 arrivals at the server, 0 resent (0 in another session), 4 responses (4 ok, 4 exactly once); first arrivals in 2 sessions (slot 0: 1, slot 1: 3)
+  [both] PASS: yes  2 sessions, 4 queries in flight, then help.getConfig is answered with tmp_sessions = 4
+  [elastic] PASS: no  the 2 old sessions are closed
+  [elastic] PASS: no  queries in flight are sent again in other sessions: 0 of 4
+  [elastic] PASS: yes  the 2 old sessions are kept, 2 sessions are added, every query in flight reached the server once
+  [both] PASS: yes  the sessions of slots 2 and 3 get new queries (the least loaded sessions are chosen)
+  [both] PASS: yes  new queries are spread over at least 3 sessions
+  [both] PASS: yes  every request gets exactly one ok response
+  fake DC t3: 4 connections; answered at once: auth.dropTempAuthKeys x2; updates.getState x1;
+T4 xreserved_main_session_count = 2 of 4 at runtime, then empty before the drained sessions finish
+  new queries with 2 sessions reserved: 4 requests, 4 arrivals at the server, 0 resent (0 in another session), 0 responses (0 ok, 0 exactly once); first arrivals in 2 sessions (slot 0: 2, slot 1: 2)
+  new queries without the reserve: 4 requests, 4 arrivals at the server, 0 resent (0 in another session), 0 responses (0 ok, 0 exactly once); first arrivals in 2 sessions (slot 2: 2, slot 3: 2)
+  all: 16 requests, 16 arrivals at the server, 0 resent (0 in another session), 16 responses (16 ok, 16 exactly once); first arrivals in 4 sessions (slot 0: 4, slot 1: 4, slot 2: 4, slot 3: 4)
+  [both] PASS: yes  4 sessions, 8 queries in flight, both setOption calls succeed
+  [elastic] PASS: yes  with 2 of 4 sessions reserved, new queries go only to slots 0 and 1
+  [both] PASS: yes  no session is created or closed: the draining sessions of slots 2 and 3 are taken back: 0
+  [both] PASS: yes  each of the 16 requests reached the server once and got one ok response
+  [both] PASS: yes  after the reserve is removed, new queries use slots 2 and 3
+  fake DC t4: 4 connections; answered at once: auth.dropTempAuthKeys x1; help.getConfig x1; updates.getState x1;
+T5 xsingle_main_session at runtime: 4 -> 1 with queries in flight, then 1 -> 4
+  new queries after xsingle: 4 requests, 4 arrivals at the server, 0 resent (0 in another session), 0 responses (0 ok, 0 exactly once); first arrivals in 1 sessions (slot 0: 4)
+  open slots while draining 2,0,1,3; after the answers in slots 1-3: 0; closed 0.001 s after them
+  new queries after xsingle is cleared: 8 requests, 8 arrivals at the server, 0 resent (0 in another session), 0 responses (0 ok, 0 exactly once); first arrivals in 3 sessions (slot 1: 3, slot 2: 2, slot 3: 3)
+  all: 20 requests, 20 arrivals at the server, 0 resent (0 in another session), 20 responses (20 ok, 20 exactly once); first arrivals in 7 sessions (slot 0: 6, slot 1: 5, slot 2: 4, slot 3: 5)
+  [both] PASS: yes  4 sessions, 8 queries in flight
+  [elastic] PASS: yes  after xsingle new queries go only to slot 0
+  [elastic] PASS: yes  slots 1-3 close after their queries; one session stays
+  [both] PASS: yes  no saved temporary key is dropped and no new key is created
+  [elastic] PASS: yes  clearing xsingle adds 3 sessions with their saved temporary keys; slot 0 keeps its 6 queries in flight, so the least loaded sessions, the 3 new ones, get the new queries
+  [both] PASS: yes  each of the 20 requests reached the server once and got one ok response
+  fake DC t5: 7 connections; answered at once: auth.dropTempAuthKeys x3; help.getConfig x1; updates.getState x1;
+T6 chained queries (messages to one chat, invokeAfterMsg) when their session is drained: 4 -> 1
+  first messages: 8 requests, 8 arrivals at the server, 0 resent (0 in another session), 0 responses (0 ok, 0 exactly once); first arrivals in 4 sessions (slot 0: 2, slot 1: 2, slot 2: 2, slot 3: 2)
+  6 of 8 first messages in drained sessions; 1 s after the second messages: 0 of their children at the server, 2 of 2 children of kept chains at the server (2 with invokeAfterMsg); CPU time of the process in that second: 0.010 s
+  second messages: 8 requests, 8 arrivals at the server, 0 resent (0 in another session), 0 responses (0 ok, 0 exactly once); first arrivals in 1 sessions (slot 0: 8)
+  messages sent: 16, failed: 0; open slots 0
+  [both] PASS: yes  8 private chats, the first message to each is in flight, then xsingle_main_session is set
+  [elastic] PASS: yes  a second message whose first message is in a drained session isn't sent before the first one finishes
+  [both] PASS: yes  the waiting messages aren't resent in a loop (CPU time < 0.2 s in 1 s)
+  [both] PASS: yes  every message reached the server exactly once: 16 arrivals
+  [elastic] PASS: yes  the second messages are sent in slot 0
+  [both] PASS: yes  all 16 messages are sent, none failed
+  fake DC t6: 4 connections; answered at once: auth.dropTempAuthKeys x2; help.getConfig x1; updates.getState x1; users.getUsers x9;
+T7.cap1 hot handover with N = 4: A at 1 (xsingle); B starts at 1 (xsingle); B stays
+  cut and start of B took 0.059 s; A: 8 requests in flight in 0 slots
+  sessions over time (A: open sessions at its fake DC; B: sessions created - closed):
+    +0.08 s: A 1 + B 1 = 2
+  in flight in A: 8 requests, 0 arrivals at the server, 0 resent (0 in another session), 0 responses (0 ok, 0 exactly once); first arrivals in 0 sessions ()
+  A closed -1.00 s after the cut; B: 1 main sessions at the end, 4.01 session-seconds until A closed (mean 0.00 sessions), its final size -1.00 s after the cut; B loaded 0 saved temporary keys (of A), dropped 0; key overlaps with open sessions of A: 0 samples; max A + B = 2
+  [both] PASS: yes  A is up with 8 requests in flight; B starts from the copy
+  (offline limitation: the single sessions can't get a temporary key, so A's requests aren't sent)
+  [both] PASS: yes  B keeps 1 sessions
+  [both] PASS: yes  A + B <= N at every sample
+  [elastic] PASS: no  B uses a saved temporary key of an open session of A at the same time (forbidden by the docs)
+  fake DC B: 1 connections; answered at once:
+  fake DC A: 1 connections; answered at once:
+T7.half hot handover with N = 4: A at 2 (reserve 2); B starts at 2 (reserve 2); B stays
+  cut and start of B took 0.058 s; A: 8 requests in flight in 2 slots
+  fake DC A: 2 connections; answered at once: auth.dropTempAuthKeys x1; help.getConfig x1; updates.getState x1;
+  sessions over time (A: open sessions at its fake DC; B: sessions created - closed):
+    +0.08 s: A 2 + B 2 = 4
+    +0.69 s: A 0 + B 2 = 2
+  in flight in A: 8 requests, 8 arrivals at the server, 0 resent (0 in another session), 8 responses (8 ok, 8 exactly once); first arrivals in 2 sessions (slot 0: 4, slot 1: 4)
+  A closed 0.77 s after the cut; B: 2 main sessions at the end, 1.23 session-seconds until A closed (mean 1.60 sessions), its final size -1.00 s after the cut; B loaded 2 saved temporary keys (of A), dropped 0; key overlaps with open sessions of A: 60 samples; max A + B = 4
+  [both] PASS: yes  A is up with 8 requests in flight; B starts from the copy
+  [both] PASS: yes  A's requests in flight finish in A: each reached the server once and got one ok response
+  [elastic] PASS: yes  B keeps 2 sessions
+  [elastic] PASS: yes  A + B <= N at every sample
+  [elastic] PASS: yes  B uses a saved temporary key of an open session of A at the same time (forbidden by the docs)
+  [elastic] PASS: yes  B loads saved temporary keys while A is alive
+  [elastic] PASS: no  B drops the saved temporary keys and creates its own
+  fake DC B: 2 connections; answered at once: updates.getDifference x1;
+T7.n_plus_1 hot handover with N = 4: A at 4 (reserve 0); B starts at 1 (xsingle); B grows to 4 after A closed
+  cut and start of B took 0.057 s; A: 8 requests in flight in 4 slots
+  fake DC A: 4 connections; answered at once: auth.dropTempAuthKeys x1; help.getConfig x1; updates.getState x1;
+  sessions over time (A: open sessions at its fake DC; B: sessions created - closed):
+    +0.08 s: A 4 + B 1 = 5
+    +1.31 s: A 0 + B 1 = 1
+    +1.43 s: A 0 + B 4 = 4
+  in flight in A: 8 requests, 8 arrivals at the server, 0 resent (0 in another session), 8 responses (8 ok, 8 exactly once); first arrivals in 4 sessions (slot 0: 2, slot 1: 2, slot 2: 2, slot 3: 2)
+  A closed 1.39 s after the cut; B: 4 main sessions at the end, 1.24 session-seconds until A closed (mean 0.89 sessions), its final size 1.41 s after the cut; B loaded 3 saved temporary keys (of A), dropped 0; key overlaps with open sessions of A: 0 samples; max A + B = 5
+  [both] PASS: yes  A is up with 8 requests in flight; B starts from the copy
+  [both] PASS: yes  A's requests in flight finish in A: each reached the server once and got one ok response
+  [elastic] PASS: yes  B grows to 4 sessions
+  [both] PASS: yes  A + B = N + 1 while A drains
+  [elastic] PASS: no  B uses a saved temporary key of an open session of A at the same time (forbidden by the docs)
+  fake DC B: 4 connections; answered at once:
+T7.n_minus_1 hot handover with N = 4: A at 3 (reserve 1); B starts at 1 (xsingle); B grows to 3 after A closed
+  cut and start of B took 0.057 s; A: 8 requests in flight in 3 slots
+  fake DC A: 3 connections; answered at once: auth.dropTempAuthKeys x1; help.getConfig x1; updates.getState x1;
+  sessions over time (A: open sessions at its fake DC; B: sessions created - closed):
+    +0.08 s: A 3 + B 1 = 4
+    +1.00 s: A 0 + B 1 = 1
+    +1.12 s: A 0 + B 3 = 3
+  in flight in A: 8 requests, 8 arrivals at the server, 0 resent (0 in another session), 8 responses (8 ok, 8 exactly once); first arrivals in 3 sessions (slot 0: 2, slot 1: 3, slot 2: 3)
+  A closed 1.08 s after the cut; B: 3 main sessions at the end, 0.92 session-seconds until A closed (mean 0.86 sessions), its final size 1.10 s after the cut; B loaded 2 saved temporary keys (of A), dropped 0; key overlaps with open sessions of A: 0 samples; max A + B = 4
+  [both] PASS: yes  A is up with 8 requests in flight; B starts from the copy
+  [both] PASS: yes  A's requests in flight finish in A: each reached the server once and got one ok response
+  [elastic] PASS: yes  B grows to 3 sessions
+  [elastic] PASS: yes  A + B <= N at every sample
+  [elastic] PASS: no  B uses a saved temporary key of an open session of A at the same time (forbidden by the docs)
+  fake DC B: 3 connections; answered at once:
+T7.elastic hot handover with N = 4: A at 4 (reserve 0); B starts at 1 (xsingle); A shrinks to 1 at the cut and B reserves the open sessions of A; B grows to 4 after A closed
+  cut and start of B took 0.068 s; A: 8 requests in flight in 4 slots
+  fake DC A: 4 connections; answered at once: auth.dropTempAuthKeys x1; help.getConfig x1; updates.getState x1;
+  sessions over time (A: open sessions at its fake DC; B: sessions created - closed):
+    +0.09 s: A 3 + B 1 = 4
+    +0.40 s: A 2 + B 1 = 3
+    +0.44 s: A 2 + B 2 = 4
+    +0.71 s: A 1 + B 2 = 3
+    +0.74 s: A 1 + B 3 = 4
+    +1.02 s: A 0 + B 3 = 3
+    +1.13 s: A 0 + B 4 = 4
+  in flight in A: 8 requests, 8 arrivals at the server, 0 resent (0 in another session), 8 responses (8 ok, 8 exactly once); first arrivals in 4 sessions (slot 0: 2, slot 1: 2, slot 2: 2, slot 3: 2)
+  A closed 1.10 s after the cut; B: 4 main sessions at the end, 1.84 session-seconds until A closed (mean 1.67 sessions), its final size 1.11 s after the cut; B loaded 3 saved temporary keys (of A), dropped 0; key overlaps with open sessions of A: 14 samples; max A + B = 4
+  [both] PASS: yes  A is up with 8 requests in flight; B starts from the copy
+  [both] PASS: yes  A's requests in flight finish in A: each reached the server once and got one ok response
+  [elastic] PASS: yes  B grows to 4 sessions
+  [elastic] PASS: yes  A + B <= N at every sample
+  [elastic] PASS: yes  B uses a saved temporary key of an open session of A at the same time (forbidden by the docs)
+  [elastic] PASS: yes  B loads saved temporary keys while A is alive
+  [elastic] PASS: no  B drops the saved temporary keys and creates its own
+  fake DC B: 4 connections; answered at once:
+checks: 64 passed, 0 failed
+ALL OK (mode elastic)
+exit 0

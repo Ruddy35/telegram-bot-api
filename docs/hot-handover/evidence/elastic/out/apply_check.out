@@ -1,0 +1,13 @@
+== 0004-elastic-main-sessions.patch
+reverse check before: not applied
+applied
+reverse check after: applied, so CMake skips it
+== 0005-fresh-temp-keys-while-kept.patch
+reverse check before: not applied
+applied
+reverse check after: applied, so CMake skips it
+identical to the tested tree: td/telegram/OptionManager.cpp
+identical to the tested tree: td/telegram/net/NetQueryDispatcher.cpp
+identical to the tested tree: td/telegram/net/SessionMultiProxy.cpp
+identical to the tested tree: td/telegram/net/SessionMultiProxy.h
+identical to the tested tree: td/telegram/net/SessionProxy.cpp
