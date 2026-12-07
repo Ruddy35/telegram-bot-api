@@ -1,0 +1,534 @@
+--- a/telegram-bot-api/Client.h	2026-12-07 01:03:22.048010744 +0000
++++ b/telegram-bot-api/Client.h	2026-12-07 01:06:30.870005363 +0000
+@@ -45,7 +45,7 @@
+  public:
+   Client(td::ActorShared<> parent, const td::string &bot_token, bool is_test_dc, td::int64 tqueue_id,
+          std::shared_ptr<const ClientParameters> parameters, td::ActorId<BotStatActor> stat_actor,
+-         std::shared_ptr<BotMetrics> metrics, double first_start_time);
++         std::shared_ptr<BotMetrics> metrics, double first_start_time, bool is_successor);
+   Client(const Client &) = delete;
+   Client &operator=(const Client &) = delete;
+   Client(Client &&) = delete;
+@@ -74,6 +74,14 @@
+ 
+   void continue_restart(td::Promise<td::Unit> promise);
+ 
++  // cancels the restart, because the new TDLib instance failed to start
++  void abort_restart();
++
++  // returns true if the bot will be handed over to a new TDLib instance, while this instance finishes active requests
++  bool is_hot_restart() const {
++    return is_retired_;
++  }
++
+   // for stats
+   ServerBotInfo get_bot_info() const;
+ 
+@@ -333,7 +341,7 @@
+   class JsonCustomJson;
+ 
+   class TdOnOkCallback;
+-  class TdOnRestartNetworkTypeCallback;
++  class TdOnRestartStepCallback;
+   class TdOnGetStorageStatisticsFastCallback;
+   class TdOnGetMemoryObjectCountsCallback;
+   class TdOnAuthorizationCallback;
+@@ -576,6 +584,10 @@
+ 
+   void on_restart_network_disabled(td::uint64 restart_generation, bool is_ok);
+ 
++  void on_restart_updates_retired(td::uint64 restart_generation, bool is_ok);
++
++  void on_restart_database_copied(td::uint64 restart_generation, td::Status status);
++
+   void on_webhook_paused(td::uint64 restart_generation, bool is_ok);
+ 
+   void cancel_restart(td::Slice reason);
+@@ -1681,6 +1693,10 @@
+   double restart_deadline_ = 0.0;  // the restart is cancelled if it isn't ready to close the instance at the time
+   double restart_offline_check_time_ = 0.0;  // GoingOffline: deadline for the answer; Offline: end of the delay
+   bool is_webhook_paused_ = false;
++  double restart_drain_timeout_ = 0.0;
++  bool is_hot_restart_ = false;  // a hot handover is being prepared
++  bool is_retired_ = false;      // updates are received by the new instance, which opens the copy of the database
++  bool is_successor_ = false;    // the instance opens the copy of the database made by the old instance
+   static constexpr double RESTART_CHECK_INTERVAL = 0.05;
+   static constexpr double RESTART_OFFLINE_DELAY = 0.5;
+   static constexpr double RESTART_NETWORK_TIMEOUT = 5.0;
+@@ -1829,6 +1845,7 @@
+   td::FlatHashMap<int64, int64> temp_to_real_bot_user_id_;
+ 
+   td::string dir_;
++  td::string database_dir_;  // dir_ or dir_ + "1/"
+   td::string files_dir_;
+   td::ActorOwn<td::ClientActor> td_client_;
+   td::ActorContext context_;
+--- a/telegram-bot-api/Client.cpp	2026-12-07 01:03:22.047557220 +0000
++++ b/telegram-bot-api/Client.cpp	2026-12-07 01:07:01.171477744 +0000
+@@ -46,8 +46,9 @@
+ 
+ Client::Client(td::ActorShared<> parent, const td::string &bot_token, bool is_test_dc, int64 tqueue_id,
+                std::shared_ptr<const ClientParameters> parameters, td::ActorId<BotStatActor> stat_actor,
+-               std::shared_ptr<BotMetrics> metrics, double first_start_time)
+-    : parent_(std::move(parent))
++               std::shared_ptr<BotMetrics> metrics, double first_start_time, bool is_successor)
++    : is_successor_(is_successor)
++    , parent_(std::move(parent))
+     , bot_token_(bot_token)
+     , bot_token_id_("<unknown>")
+     , is_test_dc_(is_test_dc)
+@@ -6805,22 +6806,23 @@
+   }
+ };
+ 
+-class Client::TdOnRestartNetworkTypeCallback final : public TdQueryCallback {
++class Client::TdOnRestartStepCallback final : public TdQueryCallback {
+  public:
+-  TdOnRestartNetworkTypeCallback(Client *client, td::uint64 restart_generation)
+-      : client_(client), restart_generation_(restart_generation) {
++  TdOnRestartStepCallback(Client *client, td::uint64 restart_generation, void (Client::*on_step)(td::uint64, bool))
++      : client_(client), restart_generation_(restart_generation), on_step_(on_step) {
+   }
+ 
+   void on_result(object_ptr<td_api::Object> result) final {
+     if (result->get_id() == td_api::error::ID) {
+-      LOG(WARNING) << "Failed to disable network before restart: " << td::oneline(to_string(result));
++      LOG(WARNING) << "Failed to prepare TDLib instance for restart: " << td::oneline(to_string(result));
+     }
+-    client_->on_restart_network_disabled(restart_generation_, result->get_id() != td_api::error::ID);
++    (client_->*on_step_)(restart_generation_, result->get_id() != td_api::error::ID);
+   }
+ 
+  private:
+   Client *client_;
+   td::uint64 restart_generation_;
++  void (Client::*on_step_)(td::uint64, bool);
+ };
+ 
+ class Client::TdOnGetStorageStatisticsFastCallback final : public TdQueryCallback {
+@@ -8656,7 +8658,16 @@
+   restart_generation_++;
+   restart_webhook_generation_ = webhook_generation_;
+   restart_deadline_ = td::Time::now() + drain_timeout;
++  restart_drain_timeout_ = drain_timeout;
+   is_webhook_paused_ = false;
++  is_hot_restart_ = parameters_->tdlib_restart_hot_handover_;
++  if (is_hot_restart_) {
++    // stop receiving of updates and save the update state; the new instance will continue from it
++    // PROTOTYPE: testCallEmpty stands for the TDLib request, which must be added by a td-patch
++    do_send_request(make_object<td_api::testCallEmpty>(),
++                    td::make_unique<TdOnRestartStepCallback>(this, restart_generation_,
++                                                             &Client::on_restart_updates_retired));
++  }
+ 
+   if (!webhook_id_.empty()) {
+     // stop sending of new updates; the updates being sent must be answered by the bot before the restart, because
+@@ -8677,6 +8688,56 @@
+   }
+   restart_state_ = RestartState::Draining;
+   restart_promise_ = std::move(promise);
++  if (is_retired_) {
++    // the bot was handed over to the new instance; finish active requests and close the instance
++    webhook_id_.reset();
++    restart_deadline_ = td::Time::now() + restart_drain_timeout_;
++  }
++  check_restart();
++}
++
++void Client::abort_restart() {
++  if (is_restart_in_progress()) {
++    cancel_restart("the new TDLib instance failed to start");
++  }
++}
++
++void Client::on_restart_updates_retired(td::uint64 restart_generation, bool is_ok) {
++  if (restart_generation != restart_generation_ || restart_state_ != RestartState::Pausing) {
++    return;
++  }
++  if (!is_ok) {
++    is_hot_restart_ = false;  // continue as a usual restart
++    return check_restart();
++  }
++  auto binlog_name = PSTRING() << "td" << (is_test_dc_ ? "_test" : "") << ".binlog";
++  auto to_dir = database_dir_ == dir_ ? PSTRING() << dir_ << '1' << TD_DIR_SLASH : dir_;
++  td::Scheduler::instance()->run_on_scheduler(
++      SharedData::get_webhook_certificate_scheduler_id(),
++      [actor_id = actor_id(this), restart_generation, from = database_dir_ + binlog_name, to = to_dir + binlog_name,
++       to_dir](td::Unit) {
++        auto status = td::mkpath(to_dir);
++        if (status.is_ok()) {
++          auto r_content = td::read_file(from);
++          status = r_content.is_error() ? r_content.move_as_error()
++                                        : td::write_file(to + ".tmp", r_content.ok().as_slice(), {true, true});
++        }
++        if (status.is_ok()) {
++          status = td::rename(to + ".tmp", to);
++        }
++        send_closure(actor_id, &Client::on_restart_database_copied, restart_generation, std::move(status));
++      });
++}
++
++void Client::on_restart_database_copied(td::uint64 restart_generation, td::Status status) {
++  if (restart_generation != restart_generation_ || restart_state_ != RestartState::Pausing) {
++    return;
++  }
++  if (status.is_error()) {
++    return cancel_restart(PSLICE() << "failed to copy the database: " << status);
++  }
++  LOG(INFO) << "Copied the database for handover";
++  is_retired_ = true;
+   check_restart();
+ }
+ 
+@@ -8686,8 +8747,13 @@
+ 
+ bool Client::can_finish_restart_pause() const {
+   // there must be no active requests and no updates being sent to the webhook
++  // in a hot handover active requests are finished by the old instance, but received updates must be handled first
+   return !long_poll_query_ && !webhook_set_query_ && !active_webhook_set_query_ &&
+-         (webhook_id_.empty() || is_webhook_paused_) && stat_actor_.get_actor_unsafe()->get_active_request_count() == 0;
++         (webhook_id_.empty() || is_webhook_paused_) &&
++         (is_retired_ ? pending_updates_.empty() && new_message_queues_.empty() &&
++                            new_business_message_queues_.empty() && new_guest_query_queues_.empty() &&
++                            new_callback_query_queues_.empty() && new_business_callback_query_queues_.empty()
++                      : !is_hot_restart_ && stat_actor_.get_actor_unsafe()->get_active_request_count() == 0);
+ }
+ 
+ bool Client::can_close_for_restart() const {
+@@ -8730,6 +8796,17 @@
+       // wait for continue_restart
+       return;
+     case RestartState::Draining:
++      if (is_retired_) {
++        if (!can_close_for_restart() && now < restart_deadline_) {
++          return set_timeout_in(RESTART_CHECK_INTERVAL);
++        }
++        LOG(WARNING) << "Close TDLib instance after handover with " << handlers_.size() << " active TDLib requests";
++        restart_state_ = RestartState::Closing;
++        cancel_timeout();
++        restart_promise_.set_value(td::Unit());
++        need_close_ = true;
++        return do_send_request(make_object<td_api::close>(), td::make_unique<TdOnOkCallback>());
++      }
+       if (now >= restart_deadline_) {
+         return cancel_restart("active requests weren't finished in time");
+       }
+@@ -8743,7 +8820,8 @@
+       restart_offline_check_time_ = now + RESTART_NETWORK_TIMEOUT;
+       set_timeout_at(restart_offline_check_time_);
+       return do_send_request(make_object<td_api::setNetworkType>(make_object<td_api::networkTypeNone>()),
+-                             td::make_unique<TdOnRestartNetworkTypeCallback>(this, restart_generation_));
++                             td::make_unique<TdOnRestartStepCallback>(this, restart_generation_,
++                                                                      &Client::on_restart_network_disabled));
+     case RestartState::GoingOffline:
+       if (now >= restart_offline_check_time_) {
+         return cancel_restart("network wasn't disabled in time");
+@@ -8816,6 +8894,14 @@
+     send_request(make_object<td_api::setNetworkType>(make_object<td_api::networkTypeOther>()),
+                  td::make_unique<TdOnOkCallback>());
+   }
++  if (old_state == RestartState::Pausing || old_state == RestartState::Paused) {
++    if (is_hot_restart_) {
++      // receive updates again; PROTOTYPE: testCallEmpty stands for the TDLib request
++      send_request(make_object<td_api::testCallEmpty>(), td::make_unique<TdOnOkCallback>());
++    }
++    is_hot_restart_ = false;
++    is_retired_ = false;
++  }
+   if (!webhook_id_.empty()) {
+     send_closure(webhook_id_, &WebhookActor::resume);
+   }
+@@ -8944,6 +9030,10 @@
+   }
+   dir_ = parameters_->working_directory_ + suff;
+   files_dir_ = parameters_->files_directory_ + suff;
++  // the database is in dir_, or in dir_ + "1/" if the file "db" contains "1"; a new instance, to which the bot is
++  // handed over, opens the copy of the database in the other directory
++  auto r_db = td::read_file_str(dir_ + "db", 1);
++  database_dir_ = (r_db.is_ok() && r_db.ok() == "1") != is_successor_ ? PSTRING() << dir_ << '1' << TD_DIR_SLASH : dir_;
+ 
+   class TdCallback final : public td::TdCallback {
+    public:
+@@ -9787,7 +9877,7 @@
+ 
+       auto request = make_object<td_api::setTdlibParameters>();
+       request->use_test_dc_ = is_test_dc_;
+-      request->database_directory_ = dir_;
++      request->database_directory_ = database_dir_;
+       request->files_directory_ = files_dir_;
+       //request->use_file_database_ = false;
+       //request->use_chat_info_database_ = false;
+@@ -9815,6 +9905,14 @@
+ 
+       if (!was_authorized_) {
+         LOG(WARNING) << "Logged in as @" << user_info->editable_username;
++        if (is_successor_) {
++          // the copy of the database becomes the current one before any update is handled by the new instance
++          auto status = td::write_file(dir_ + "db.tmp", database_dir_ == dir_ ? "0" : "1");
++          if (status.is_ok()) {
++            status = td::rename(dir_ + "db.tmp", dir_ + "db");
++          }
++          LOG_IF(ERROR, status.is_error()) << "Failed to switch the database: " << status;
++        }
+         was_authorized_ = true;
+         td::send_event(parent_, td::Event::raw(static_cast<void *>(this)));
+         update_shared_unix_time_difference();
+@@ -10387,7 +10485,7 @@
+   download_started_file_ids_.clear();
+   cached_download_file_ids_.clear();
+ 
+-  if (logging_out_) {
++  if (logging_out_ && !is_retired_ && (was_authorized_ || !is_successor_)) {  // the directory is shared during handover
+     parameters_->shared_data_->webhook_db_->erase(bot_token_with_dc_);
+ 
+     td::Scheduler::instance()->run_on_scheduler(
+--- a/telegram-bot-api/ClientManager.h	2026-12-07 01:03:22.048045637 +0000
++++ b/telegram-bot-api/ClientManager.h	2026-12-07 01:07:35.560688981 +0000
+@@ -82,6 +82,8 @@
+     td::string token_;
+     td::int64 tqueue_id_ = 0;
+     td::ActorOwn<Client> client_;
++    td::ActorOwn<Client> handover_client_;  // the new TDLib instance during a hot handover, then the old one
++    td::uint64 client_bit_ = 0;             // the lowest bit of the link token of client_
+ 
+     td::string bot_token_;
+     bool is_test_dc_ = false;
+@@ -95,7 +97,8 @@
+     //  Pausing: getUpdates queries are delayed; the Client is in the state Pausing;
+     //  Draining: all queries are delayed; the Client is in the states Paused, Draining, GoingOffline or Offline;
+     //  Closing: all queries are delayed; the TDLib instance is being closed.
+-    enum class RestartState : td::int8 { None, Pausing, Draining, Closing };
++    //  Starting: the new instance is being opened; getUpdates and queries changing the webhook are delayed.
++    enum class RestartState : td::int8 { None, Pausing, Draining, Closing, Starting };
+     RestartState restart_state_ = RestartState::None;
+     std::queue<PromisedQueryPtr> restart_queries_;  // queries received during the restart
+     double restart_start_time_ = 0.0;
+@@ -196,7 +199,9 @@
+   };
+   TopClients get_top_clients(std::size_t max_count, td::Slice token_filter);
+ 
+-  void create_client_actor(td::uint64 id);
++  void create_client_actor(td::uint64 id, bool is_successor = false);
++
++  void finish_handover(td::uint64 id);
+ 
+   static td::string get_bot_label(const ClientInfo &client_info);
+ 
+--- a/telegram-bot-api/ClientManager.cpp	2026-12-07 01:03:22.047808365 +0000
++++ b/telegram-bot-api/ClientManager.cpp	2026-12-07 01:08:09.996366680 +0000
+@@ -64,6 +64,7 @@
+     auto *client_info = clients_.get(id);
+     CHECK(client_info);
+     send_closure(client_info->client_, &Client::close);
++    send_closure(client_info->handover_client_, &Client::close);
+   }
+   if (ids.empty()) {
+     close_db();
+@@ -166,8 +167,11 @@
+   }
+   auto *client_info = clients_.get(id_it->second);
+   CHECK(client_info != nullptr);
++  auto method = query->method();
+   if (client_info->restart_state_ != ClientInfo::RestartState::None &&
+-      (client_info->restart_state_ != ClientInfo::RestartState::Pausing || query->method() == "getupdates")) {
++      (client_info->restart_state_ != ClientInfo::RestartState::Pausing || method == "getupdates") &&
++      (client_info->restart_state_ != ClientInfo::RestartState::Starting || method == "getupdates" ||
++       method == "setwebhook" || method == "deletewebhook" || method == "logout" || method == "close")) {
+     // the query will be sent to the restarted Client
+     if (client_info->restart_queries_.size() >= MAX_RESTART_QUERIES) {
+       query->set_stat_method_id(Client::get_method_stat_id(query->method()));
+@@ -180,17 +184,19 @@
+   send_closure(client_info->client_, &Client::send, std::move(query));  // will send 429 if the client is already closed
+ }
+ 
+-void ClientManager::create_client_actor(td::uint64 id) {
++void ClientManager::create_client_actor(td::uint64 id, bool is_successor) {
+   auto *client_info = clients_.get(id);
+   CHECK(client_info != nullptr);
+-  CHECK(client_info->client_.empty());
++  auto &client = is_successor ? client_info->handover_client_ : client_info->client_;
++  CHECK(client.empty());
+   auto now = td::Time::now();
+   client_info->start_time_ = now;
+   client_info->scheduled_restart_time_ = get_scheduled_restart_time(now);
+-  client_info->client_ = td::create_actor<Client>(
+-      PSLICE() << "Client/" << client_info->token_, actor_shared(this, id), client_info->bot_token_,
+-      client_info->is_test_dc_, client_info->tqueue_id_, parameters_, client_info->stat_.actor_id(&client_info->stat_),
+-      client_info->metrics_, client_info->first_start_time_);
++  client = td::create_actor<Client>(
++      PSLICE() << "Client/" << client_info->token_, actor_shared(this, id | (client_info->client_bit_ ^ is_successor)),
++      client_info->bot_token_, client_info->is_test_dc_, client_info->tqueue_id_, parameters_,
++      client_info->stat_.actor_id(&client_info->stat_), client_info->metrics_, client_info->first_start_time_,
++      is_successor);
+ }
+ 
+ td::string ClientManager::get_bot_label(const ClientInfo &client_info) {
+@@ -261,6 +267,8 @@
+       return td::Slice("draining");
+     case ClientInfo::RestartState::Closing:
+       return td::Slice("closing");
++    case ClientInfo::RestartState::Starting:
++      return td::Slice("starting");
+     default:
+       UNREACHABLE();
+       return td::Slice();
+@@ -292,9 +300,16 @@
+ 
+   if (restarting_client_id_ != 0) {
+     auto *client_info = clients_.get(restarting_client_id_);
+-    if (client_info == nullptr || client_info->restart_state_ == ClientInfo::RestartState::None) {
++    if (client_info == nullptr ||
++        (client_info->restart_state_ == ClientInfo::RestartState::None && client_info->handover_client_.empty())) {
+       restarting_client_id_ = 0;
++    } else if (client_info->restart_state_ == ClientInfo::RestartState::None) {
++      return;  // the old TDLib instance is finishing its requests
+     } else {
++      if (client_info->restart_state_ == ClientInfo::RestartState::Starting &&
++          now > client_info->restart_start_time_ + parameters_->tdlib_restart_drain_timeout_) {
++        send_closure(client_info->handover_client_, &Client::close);  // the new instance can't start
++      }
+       if (now > client_info->restart_start_time_ + parameters_->tdlib_restart_drain_timeout_ + MAX_RESTART_DURATION &&
+           !client_info->restart_queries_.empty()) {
+         // must never happen; don't keep connections open forever
+@@ -423,6 +438,19 @@
+     return cancel_restart(id, result.error());
+   }
+ 
++  if (client_info->client_.get_actor_unsafe()->is_hot_restart()) {
++    // open the new TDLib instance on the copy of the database; the old instance serves requests till it is ready
++    client_info->restart_state_ = ClientInfo::RestartState::Starting;
++    create_client_actor(id, true);
++    auto bot_token_with_dc = PSTRING() << client_info->bot_token_ << (client_info->is_test_dc_ ? ":T" : "");
++    auto webhook_info = parameters_->shared_data_->webhook_db_->get(bot_token_with_dc);
++    if (!webhook_info.empty()) {
++      send_closure(client_info->handover_client_, &Client::send,
++                   get_webhook_restore_query(bot_token_with_dc, webhook_info, parameters_->shared_data_));
++    }
++    return;
++  }
++
+   // the bot has no active requests; delay all new requests till the end of the restart
+   client_info->restart_state_ = ClientInfo::RestartState::Draining;
+   send_closure(client_info->client_, &Client::continue_restart,
+@@ -461,6 +489,23 @@
+   }
+ }
+ 
++void ClientManager::finish_handover(td::uint64 id) {
++  auto *client_info = clients_.get(id);
++  CHECK(client_info != nullptr);
++  LOG(WARNING) << "Handed over bot " << get_bot_label(*client_info) << " to the new TDLib instance in "
++               << (td::Time::now() - client_info->restart_start_time_) << " seconds; have "
++               << client_info->restart_queries_.size() << " delayed queries";
++  std::swap(client_info->client_, client_info->handover_client_);
++  client_info->client_bit_ ^= 1;
++  client_info->restart_state_ = ClientInfo::RestartState::None;
++  client_info->restart_count_++;
++  client_info->failed_restart_count_ = 0;
++  client_info->restart_retry_time_ = 0.0;
++  total_restart_count_++;
++  send_restart_queries(client_info);
++  send_closure(client_info->handover_client_, &Client::continue_restart, td::Promise<td::Unit>());
++}
++
+ void ClientManager::finish_restart(td::uint64 id) {
+   auto *client_info = clients_.get(id);
+   CHECK(client_info != nullptr);
+@@ -631,6 +676,9 @@
+   for (auto top_client_id : top_clients.top_client_ids) {
+     auto *client_info = clients_.get(top_client_id);
+     CHECK(client_info);
++    if (client_info->client_.empty()) {
++      continue;  // the bot is being closed during a hot handover
++    }
+ 
+     auto bot_info = client_info->client_.get_actor_unsafe()->get_bot_info();
+     auto active_request_count = client_info->stat_.get_active_request_count();
+@@ -884,6 +932,9 @@
+   for (auto top_client_id : top_clients.top_client_ids) {
+     auto *client_info = clients_.get(top_client_id);
+     CHECK(client_info);
++    if (client_info->client_.empty()) {
++      continue;  // the bot is being closed during a hot handover
++    }
+ 
+     auto bot_info = client_info->client_.get_actor_unsafe()->get_bot_info();
+     td::string update_count;
+@@ -912,7 +963,7 @@
+ }
+ 
+ void ClientManager::raw_event(const td::Event::Raw &event) {
+-  auto id = get_link_token();
++  auto id = get_link_token() & ~static_cast<td::uint64>(1);
+   auto *info = clients_.get(id);
+   CHECK(info != nullptr);
+   CHECK(info->tqueue_id_ != 0);
+@@ -920,6 +971,9 @@
+   if (event.ptr != nullptr) {
+     info->was_authorized_ = true;
+     value++;
++    if (info->restart_state_ == ClientInfo::RestartState::Starting && (get_link_token() & 1) != info->client_bit_) {
++      return finish_handover(id);
++    }
+   } else {
+     CHECK(value > 0);
+     if (--value == 0) {
+@@ -958,10 +1012,33 @@
+ }
+ 
+ void ClientManager::hangup_shared() {
+-  auto id = get_link_token();
++  auto id = get_link_token() & ~static_cast<td::uint64>(1);
+   auto *info = clients_.get(id);
+   CHECK(info != nullptr);
+-  info->client_.release();
++  if ((get_link_token() & 1) != info->client_bit_) {
++    info->handover_client_.release();
++    if (info->restart_state_ == ClientInfo::RestartState::Starting) {
++      // the new TDLib instance failed to start; the old instance continues to work
++      send_closure(info->client_, &Client::abort_restart);
++      if (!info->client_.empty()) {
++        cancel_restart(id, td::Status::Error(500, "the new TDLib instance was closed"));
++      }
++    } else if (parameters_->malloc_trim_) {
++      malloc_trim_time_ = td::Time::now() + MALLOC_TRIM_DELAY;  // the old instance was closed after handover
++    }
++    if (!info->client_.empty()) {
++      return;
++    }
++    info->restart_state_ = ClientInfo::RestartState::None;
++  } else {
++    info->client_.release();
++    if (info->restart_state_ == ClientInfo::RestartState::Starting) {
++      send_closure(info->handover_client_, &Client::close);  // the old instance was closed before handover
++    }
++    if (!info->handover_client_.empty()) {
++      return;  // wait for the other TDLib instance
++    }
++  }
+ 
+   if (info->restart_state_ == ClientInfo::RestartState::Closing && !close_flag_) {
+     // the TDLib instance was closed for restart; create a new Client and send it all delayed queries
+--- a/telegram-bot-api/ClientParameters.h	2026-12-07 01:03:22.048059815 +0000
++++ b/telegram-bot-api/ClientParameters.h	2026-12-07 01:03:32.476707212 +0000
+@@ -130,6 +130,7 @@
+   double tdlib_restart_drain_timeout_ = 30.0;  // maximum time to wait for active requests before closing for a restart
+   double tdlib_restart_cooldown_ = 10.0;       // minimum time between starts of restarts
+   bool malloc_trim_ = false;                   // call malloc_trim after restarts
++  bool tdlib_restart_hot_handover_ = false;    // restart by handing a bot over to a new TDLib instance
+ 
+   // number of samples per second of CPU time of a thread used to estimate CPU time consumed by each bot; 0 if disabled
+   td::int32 cpu_sampling_rate_ = 100;
+--- a/telegram-bot-api/telegram-bot-api.cpp	2026-12-07 01:03:22.047980461 +0000
++++ b/telegram-bot-api/telegram-bot-api.cpp	2026-12-07 01:03:32.477506718 +0000
+@@ -304,6 +304,10 @@
+                      "return free memory to the OS using malloc_trim 10 seconds after the last restart of a TDLib "
+                      "instance; works only with the glibc memory allocator",
+                      [&] { parameters->malloc_trim_ = true; });
++  options.add_option('\0', "tdlib-restart-hot-handover",
++                     "restart a TDLib instance by handing the bot over to a new instance, which is opened on a copy of "
++                     "the database, while the old instance finishes its active requests",
++                     [&] { parameters->tdlib_restart_hot_handover_ = true; });
+   options.add_checked_option('\0', "tdlib-restart-cooldown-seconds",
+                              PSLICE() << "minimum delay in seconds between starts of restarts of TDLib instances, "
+                                          "including requested ones (default is "

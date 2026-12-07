@@ -1,0 +1,43 @@
+[238.425] run scenario hot_inflight
+[238.437] start server hot_inflight --tdlib-restart-hot-handover --tdlib-restart-drain-timeout-seconds=4 --tdlib-restart-cooldown-seconds=1
+[240.460] handover finished in 1.00 seconds (including the 1-second tick)
+[244.465] in-flight request of the old instance: {'ok': False, 'error_code': 500, 'description': 'Internal Server Error: request aborted'} after 6.01 seconds
+[247.497] requests: 21565, errors: 0, max latency: 0.01
+[247.497] max latency of requests during handovers: 0.007
+[247.500] metrics: 21568 answered requests are counted exactly
+[247.531] scenario hot_inflight PASSED
+[247.532] run scenario hot_kill
+[247.540] start server hot_kill --tdlib-restart-hot-handover --tdlib-restart-drain-timeout-seconds=60 --tdlib-restart-cooldown-seconds=1
+[249.718] scenario hot_kill PASSED
+[249.718] run scenario hot_pointer
+[249.729] start server hot_pointer --tdlib-restart-hot-handover --tdlib-restart-cooldown-seconds=1
+[250.880] getMe after the server restart: True in 0.01 seconds
+[250.912] scenario hot_pointer PASSED
+[250.912] run scenario hot_polling_pending
+[250.921] start server hot_polling_pending --tdlib-restart-hot-handover --tdlib-restart-cooldown-seconds=1
+[285.367] scenario hot_polling_pending PASSED
+[285.367] run scenario hot_long_poll
+[285.377] start server hot_long_poll --tdlib-restart-hot-handover --tdlib-restart-cooldown-seconds=1
+[288.411] long polling request was answered in 1.90 seconds
+[289.444] scenario hot_long_poll PASSED
+[289.444] run scenario hot_webhook
+[289.455] start server hot_webhook --tdlib-restart-hot-handover --tdlib-restart-drain-timeout-seconds=3 --tdlib-restart-cooldown-seconds=1
+[308.995] requests: 29542, errors: 0, max latency: 0.02
+[308.996] max latency of requests: 0.024
+[309.132] scenario hot_webhook PASSED
+[309.132] run scenario hot_copy_failure
+[309.141] start server hot_copy_failure --tdlib-restart-hot-handover --tdlib-restart-cooldown-seconds=1
+[311.206] scenario hot_copy_failure PASSED
+[311.206] run scenario hot_shutdown
+[311.214] start server hot_shutdown --tdlib-restart-hot-handover --tdlib-restart-drain-timeout-seconds=60 --tdlib-restart-cooldown-seconds=1
+[313.276] the server was stopped in 0.03 seconds
+[313.276] scenario hot_shutdown PASSED
+[313.276] run scenario hot_close
+[313.285] start server hot_close --tdlib-restart-hot-handover --tdlib-restart-drain-timeout-seconds=5 --tdlib-restart-cooldown-seconds=1
+[321.361] scenario hot_close PASSED
+[321.361] run scenario hot_restart_all
+[321.376] start server hot_restart_all --tdlib-restart-hot-handover --tdlib-restart-drain-timeout-seconds=3 --tdlib-restart-cooldown-seconds=1
+[327.455] scenario hot_restart_all PASSED
+
+ALL SCENARIOS PASSED
+exit=0

@@ -584,7 +584,7 @@ See appendix A.
   - `selftest.out`, `dryrun.out`, `dryrun-cmake.out`: the harness selftest and dry runs.
   - `guard_test.out`, `apply_check.out`, `cmake-build-run.out`, `offline_results.txt`: the guard, patch application and build checks.
 - `evidence/research/`: the reports of the research agents (`official-docs`, `tdlib-sessions`, `botapi-handover`), the first design (`design-v1`), the first prototype (`prototype-v1`) and the two critiques, whose dispositions are in section 15.
-- `evidence/drafts/`: early drafts of the TDLib changes (the first design's patch and the session wrapper probe).
+- `evidence/drafts/`: early drafts: the first design's TDLib patch, the session wrapper probe, and `botapi-prototype-v0/`, the Bot API prototype of the first design with its offline test logs (evidence only; Stage 3 starts from this final design).
 - `evidence/raw-agent-results/hot-handover-sessions/`: the workflow script, its journal and its structured result.
 
 ---
