@@ -574,6 +574,7 @@ See appendix A.
 ## 16. Files
 
 - `handover/0003-hot-handover-sessions.patch`: td-patch 0003, +39/-9 in 6 files. It is copied to `td-patches/` only inside the harness image.
+- `handover/0006-test-only-fake-session-count.patch`: a test-only td-patch, +10/-4 in 2 files, applied in the harness image after `handover/0004-elastic-main-sessions.patch` (a copy of the draft in `evidence/elastic/patches/`) and never in the server. Its option `xtest_session_count` makes an instance act as if the server allowed that many main sessions (the main session count, PFS and the file session counts), so that test bots whose server allows 1 can test the reserve-1 policy (`--sessions=reserve1 --fake-session-count=N`, with `--ignore-session-limit=1`).
 - `handover/wire_test.cpp` (S1-S10) and `handover/fake_dc.h`: the offline wire test (real TDLib against a fake DC that answers and pushes), target `wire-test`.
 - `handover/handover_harness.cpp`, `README.md`, `Dockerfile`, `CMakeLists.txt`, `slow_http.py`: the live harness.
 - `handover/run_tests.sh` and `handover/RUNBOOK.ru.md`: the runner of all live and offline steps and the complete procedure for the owner and a local agent.
@@ -586,6 +587,7 @@ See appendix A.
 - `evidence/research/`: the reports of the research agents (`official-docs`, `tdlib-sessions`, `botapi-handover`), the first design (`design-v1`), the first prototype (`prototype-v1`) and the two critiques, whose dispositions are in section 15.
 - `evidence/drafts/`: early drafts: the first design's TDLib patch, the session wrapper probe, and `botapi-prototype-v0/`, the Bot API prototype of the first design with its offline test logs (evidence only; Stage 3 starts from this final design).
 - `evidence/raw-agent-results/hot-handover-sessions/`: the workflow script, its journal and its structured result.
+- `evidence/elastic/`: research and offline experiments on changing the number of main sessions of a running instance (drafts 0004 and 0005); recommends reserving 1 main session per instance instead of the cap of 1 of section 3.
 
 ---
 

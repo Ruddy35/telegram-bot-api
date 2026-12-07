@@ -1,0 +1,69 @@
+Test-only patch of TDLib sources: an instance acts as if the server allowed xtest_session_count main sessions.
+It is applied after 0004-elastic-main-sessions.patch, only in the image of the hot handover harness
+(handover/Dockerfile), never in the server.
+
+The server's tmp_sessions (the option session_count) decides the number of main sessions, whether Perfect Forward
+Secrecy is used and the numbers of file sessions. A test bot whose server value is 1 can't test the hot handover with
+reserved main sessions (0004), because max(1 - 1, 1) = 1. With the option xtest_session_count (an integer > 0) these
+three use its value instead of session_count, and a change of it at runtime is applied like a change of
+session_count. Everything else that depends on how the server treats the bot keeps reading session_count.
+
+Opening more main sessions than the server allows may make the server invalidate the bot's key
+(AUTH_KEY_DUPLICATED), so the harness uses the option only with --ignore-session-limit=1, on test bots.
+
+diff --git a/td/telegram/OptionManager.cpp b/td/telegram/OptionManager.cpp
+index 88299b4..17910c7 100644
+--- a/td/telegram/OptionManager.cpp
++++ b/td/telegram/OptionManager.cpp
+@@ -756,7 +756,7 @@ void OptionManager::on_option_updated(Slice name) {
+       if (name == "xinvoke_without_updates") {
+         td_->updates_manager_->set_retired(get_option_boolean(name));
+       }
+-      if (name == "xsingle_main_session" || name == "xreserved_main_session_count") {
++      if (name == "xsingle_main_session" || name == "xreserved_main_session_count" || name == "xtest_session_count") {
+         G()->net_query_dispatcher().update_session_count();
+       }
+       break;
+diff --git a/td/telegram/net/NetQueryDispatcher.cpp b/td/telegram/net/NetQueryDispatcher.cpp
+index 6ea085e..7fe3027 100644
+--- a/td/telegram/net/NetQueryDispatcher.cpp
++++ b/td/telegram/net/NetQueryDispatcher.cpp
+@@ -198,6 +198,12 @@ void NetQueryDispatcher::dispatch(NetQueryPtr net_query) {
+   }
+ }
+ 
++// the number of main sessions which the server allows; a test may pretend that the server allows more
++static int64 get_server_session_count() {
++  auto test_session_count = G()->get_option_integer("xtest_session_count");
++  return test_session_count > 0 ? test_session_count : G()->get_option_integer("session_count");
++}
++
+ Status NetQueryDispatcher::wait_dc_init(DcId dc_id, bool force) {
+   // TODO: optimize
+   if (!dc_id.is_exact()) {
+@@ -244,7 +250,7 @@ Status NetQueryDispatcher::wait_dc_init(DcId dc_id, bool force) {
+     int32 slow_net_scheduler_id = G()->get_slow_net_scheduler_id();
+ 
+     auto raw_dc_id = dc_id.get_raw_id();
+-    bool is_premium = G()->get_option_boolean("is_premium") || G()->get_option_integer("session_count") > 1;
++    bool is_premium = G()->get_option_boolean("is_premium") || get_server_session_count() > 1;
+     int32 upload_session_count = (raw_dc_id != 2 && raw_dc_id != 4) || is_premium ? 8 : 4;
+     int32 download_session_count = is_premium ? 8 : 2;
+     int32 download_small_session_count = is_premium ? 8 : 2;
+@@ -365,14 +371,14 @@ int32 NetQueryDispatcher::get_session_count() {
+   if (G()->get_option_boolean("xsingle_main_session")) {
+     return 1;  // the other instance of the bot uses another main session during a hot handover
+   }
+-  auto session_count = max(narrow_cast<int32>(G()->get_option_integer("session_count")), 1);
++  auto session_count = max(narrow_cast<int32>(get_server_session_count()), 1);
+   // main sessions left to the other instance of the bot during a hot handover
+   auto reserved_count = max<int64>(G()->get_option_integer("xreserved_main_session_count"), 0);
+   return static_cast<int32>(max<int64>(session_count - reserved_count, 1));
+ }
+ 
+ bool NetQueryDispatcher::get_use_pfs() {
+-  return G()->get_option_boolean("use_pfs") || G()->get_option_integer("session_count") > 1;
++  return G()->get_option_boolean("use_pfs") || get_server_session_count() > 1;
+ }
+ 
+ NetQueryDispatcher::NetQueryDispatcher(const std::function<ActorShared<>()> &create_reference) {

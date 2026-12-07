@@ -7,6 +7,8 @@
 # Environment:
 #   HH_IGNORE_SESSION_LIMIT=1  run live steps even if the server doesn't allow 2 main sessions for the bot
 #             (--ignore-session-limit=1 of the harness); test bots only, the documented result is AUTH_KEY_DUPLICATED
+#   HH_FAKE_SESSION_COUNT  the main session count that the steps overlap-reserve, handover-reserve and resize act on,
+#             whatever the server allows (--fake-session-count of the harness, default 4)
 #   HH_ENV    the environment file with tokens (default ~/handover-harness.env, mode 600)
 #   HH_DATA   the data directory of the harness (default ~/handover-data)
 #   HH_IMAGE  the image name (default handover-harness)
@@ -71,6 +73,13 @@ Tests, in this order (each prints PASS or FAIL and appends to $STATUS):
   soak [seconds] [upload every seconds]  E1 soak: two instances at once with uploads; default 7200 s with
                       uploads every 120 s (the short run); 'soak 86400 600' is the full 24-h run
   all                 check, offline and every test above except soak, stopping at the first failure
+Reserve-1 tests (td-patch 0004): every instance runs N-1 main sessions, a successor 1 until its predecessor closed.
+They act on N = HH_FAKE_SESSION_COUNT (default 4) main sessions whatever the server allows, so the bot may open more
+main sessions than its server allows; test bots only, their keys may be invalidated. Not part of 'all':
+  overlap-reserve     A with N-1 sessions and B with 1 for 10 min, then B grows to N-1 after A closed
+  handover-reserve    10 hot handovers as handover-upload, with N-1 sessions per instance; B grows after A closed
+  resize              one instance shrinks from N-1 main sessions to 1 and grows back, twice, with requests in flight
+                      (sendVideo by URL if HARNESS_INFLIGHT_URL is set, else a 100 MB upload)
 Results:
   status              results so far and the last lines of the latest run
   analyze <events file name> [--unconfirmed-ok=1]  analyse an events file again
@@ -381,6 +390,33 @@ cmd_handover_400() {
   live handover-400 handover --count=3 --interval=120 --drain-timeout=3600 --inflight=upload --upload-mb=400 --inflight-lead=10
 }
 
+# arguments of the reserve-1 steps: N-1 main sessions per instance on a fake count of N
+reserve_args() {
+  local n=${HH_FAKE_SESSION_COUNT:-4}
+  printf '%s' "$n" | grep -Eq '^[0-9]+$' && [ "$n" -ge "${1:-2}" ] && [ "$n" -le 100 ] ||
+    die "HH_FAKE_SESSION_COUNT must be a number from ${1:-2} to 100"
+  info "WARNING: the bot acts as if the server allowed $n main sessions; test bots only, their keys may be invalidated" >&2
+  printf '%s\n' --sessions=reserve1 --fake-session-count="$n" --ignore-session-limit=1
+}
+cmd_overlap_reserve() {
+  local args
+  args=$(reserve_args) || exit 2
+  # shellcheck disable=SC2086
+  live overlap-reserve overlap --duration=600 $args
+}
+cmd_handover_reserve() {
+  local args
+  args=$(reserve_args) || exit 2
+  # shellcheck disable=SC2086
+  live handover-reserve handover --count=10 --interval=60 --drain-timeout=600 --inflight=upload --upload-mb=100 --inflight-lead=3 $args
+}
+cmd_resize() {
+  local args
+  args=$(reserve_args 3) || exit 2
+  # shellcheck disable=SC2086
+  live resize resize --count=2 --interval=60 --drain-timeout=600 --upload-mb=100 --inflight-lead=3 $args
+}
+
 cmd_all() {
   cmd_check || exit 2
   local step url
@@ -496,6 +532,9 @@ case $command in
   handover-url) cmd_handover_url ;;
   handover-delayed) cmd_handover_delayed ;;
   handover-400) cmd_handover_400 ;;
+  overlap-reserve) cmd_overlap_reserve ;;
+  handover-reserve) cmd_handover_reserve ;;
+  resize) cmd_resize ;;
   all) cmd_all ;;
   status) cmd_status ;;
   analyze) cmd_analyze "$@" ;;

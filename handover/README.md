@@ -5,7 +5,11 @@ order with safety checks and packs the results without secrets (`handover/run_te
 
 The harness runs the stage 0 and stage 1 experiments of the hot handover design on a real test bot. It doesn't use
 the Bot API server: the instances of the bot under test are TDLib clients inside the harness, built with TDLib and
-`td-patches/0003-hot-handover-sessions.patch` exactly as the server is built. A second bot posts numbered posts
+the td-patches exactly as the server is built, plus three patches that only the harness image gets:
+`0003-hot-handover-sessions.patch` (the hot handover), `0004-elastic-main-sessions.patch` (a running instance changes
+its number of main sessions without breaking requests in flight, and `xreserved_main_session_count`; see
+`docs/hot-handover/evidence/elastic/`) and the test-only `0006-test-only-fake-session-count.patch`
+(`xtest_session_count`, see "Reserve-1 tests"). A second bot posts numbered posts
 through `api.telegram.org`, and every received update, request, cut step and TDLib warning is written to an events
 file, which is analysed at the end.
 
@@ -15,18 +19,21 @@ file, which is analysed at the end.
 | `overlap` | E1: instance A on the bot's database and instance B on a copy run together, one main session each | whether two instances of one bot run without `AUTH_KEY_*` errors; how pushes are distributed between them; latency of one main session |
 | `subscribe` | E4: overlap; then A wraps its queries in `invokeWithoutUpdates` and reconnects; then A is offline for a while | whether the subscription to updates is per connection or per session; whether pushes queued for an offline session are delivered to its unsubscribed reconnection (E4c) |
 | `handover` | E2/E3: repeated hot handovers, each cut as in the design | loss, duplicates, order, pauses of updates and requests, in-flight requests completing in the retired instance |
+| `resize` | one instance shrinks its main sessions at runtime and grows back, with requests in flight (`--sessions=reserve1`) | whether a running instance changes its number of main sessions without failing, duplicating or delaying requests in flight (td-patch 0004) |
 | `selftest` | offline | the analysis on synthetic events, the database copy and the pointer |
-| `dryrun` | offline | three handovers of real TDLib instances on a fake database behind a local fake DC |
+| `dryrun` | offline | four handovers (three with one main session each, one reserve-1 handover) and a resize of real TDLib instances on fake databases behind local fake DCs |
 | `analyze <file>` | offline | the analysis of an events file again |
 
 ## Safety
 
 * Use only test bots. **Never run the harness with the production bot**: its stage 0 is read from the logs of the
   running server (below).
-* Before `overlap`, `subscribe` and `handover` the harness checks the first instance: it must run one main session
-  (no `[session_count:N]` warning of TDLib, i.e. the patch works) with a temporary key, and the server must allow at
-  least 2 main sessions for the bot (`session_count >= 2`). Otherwise it aborts before the second instance starts,
-  because two instances at once would make the server invalidate the bot's key (`AUTH_KEY_DUPLICATED`).
+* Before `overlap`, `subscribe`, `handover` and `resize` the harness checks the first instance: it must run the main
+  sessions of its policy (1 with `--sessions=cap1`, `max(Neff - 1, 1)` with `reserve1`, where Neff is the server's
+  `session_count` or `--fake-session-count`; counted from TDLib's log, so a missing patch is detected) with temporary
+  keys, and the server must allow at least 2 main sessions for the bot (`session_count >= 2`). Otherwise it aborts
+  before the second instance starts, because two instances at once would make the server invalidate the bot's key
+  (`AUTH_KEY_DUPLICATED`). A `[session_count:N]` warning of TDLib is expected when the policy opens N > 1 sessions.
 * The harness aborts and closes all instances at the first `AUTH_KEY_DUPLICATED`, `SESSION_REVOKED`, loss of
   authorization, `Invalidate main key`, `Drop main key` or `Destroy auth key` line, or when a request fails with an
   `AUTH_KEY_*` error. The evidence stays in the events file and the TDLib log.
@@ -66,9 +73,9 @@ file, which is analysed at the end.
    docker build -f handover/Dockerfile -t handover-harness .
    ```
 
-   The build copies `handover/0003-hot-handover-sessions.patch` to `td-patches/` inside the image only, applies
-   `td-patches/0001`-`0003` through the CMake of the repository and builds TDLib (about the same time as the server
-   image). The server build of the checkout is not changed. Compilation of TDLib needs up to 3 GB of memory per job
+   The build copies `handover/0003-hot-handover-sessions.patch`, `0004-elastic-main-sessions.patch` and
+   `0006-test-only-fake-session-count.patch` to `td-patches/` inside the image only, applies `td-patches/0001`-`0004`
+   and `0006` through the CMake of the repository and builds TDLib (about the same time as the server image). The server build of the checkout is not changed. Compilation of TDLib needs up to 3 GB of memory per job
    (`--build-arg BUILD_JOBS=2` by default): don't build on a host whose memory is needed by a production server.
 
 6. A data directory, which keeps T's harness database between runs:
@@ -95,6 +102,9 @@ Expected: the wire test of td-patch 0003 (real TDLib against a fake DC) ends wit
 handover 1: T1 -> T2, cut 0.106 s (network off 0.000, quiet 0.101, retirement 0.000, barrier 0.002, copy 0.001, 14608 bytes)
 dryrun: PASS  a failed pointer write cancels the handover; A stays active
 dryrun: PASS  T1: every query after the cut is wrapped (1/1)
+dryrun: PASS  while T5 drains with 3 main sessions, T6 runs 1 (A + B = 4 <= Neff 4)
+dryrun: PASS  T6 grew to Neff - 1 = 3 main sessions after its predecessor closed: 3
+dryrun: PASS  when the requests completed, the instance runs 1 main session
 ```
 
 ## Stage 0
@@ -242,6 +252,65 @@ Internet:
 python3 handover/slow_http.py /path/to/video.mp4 8099 100000   # 100 kB/s
 ```
 
+## Reserve-1 tests (td-patch 0004)
+
+With `--sessions=reserve1` every instance runs `max(Neff - 1, 1)` main sessions instead of one
+(`xreserved_main_session_count = 1`), and a successor starts with one (`xsingle_main_session`). When its predecessor
+has closed, the successor clears `xsingle_main_session` and grows to `Neff - 1` sessions, keeping its session and its
+requests in flight, and then clears `xkeep_temp_auth_keys`. So A and B together never run more than Neff main sessions,
+and between handovers the bot has Neff - 1 of them. The default `--sessions=cap1` is the behavior of the design (one
+main session per instance).
+
+The test bots have `session_count = 0` (the server allows one main session), so `Neff - 1` would be 1.
+`--fake-session-count=N` sets `xtest_session_count = N` (td-patch 0006) on every instance: TDLib acts as if the server
+allowed N main sessions (main session count, Perfect Forward Secrecy and file session counts). The bot then opens up
+to N main sessions on a server that allows fewer, which is a stronger test of the limit than `--ignore-session-limit=1`
+alone: the documented result is `AUTH_KEY_DUPLICATED`, which invalidates the key and aborts the run. The harness
+refuses `--fake-session-count` without `--ignore-session-limit=1` and when N doesn't exceed the server's value. Test
+bots only.
+
+The runner passes `--sessions=reserve1 --fake-session-count=${HH_FAKE_SESSION_COUNT:-4} --ignore-session-limit=1`:
+
+```
+handover/run_tests.sh overlap-reserve     # E1 with A at N-1 and B at 1 for 10 min; then A closes and B grows to N-1
+handover/run_tests.sh handover-reserve    # E2 as handover-upload, with N-1 sessions per instance
+handover/run_tests.sh resize              # one instance: N-1 -> 1 -> N-1, twice, with requests in flight
+```
+
+Expected, in addition to the criteria of the base modes (N = 4):
+
+```
+guard: session_count=0 (fake 4), policy reserve1, expected main sessions 3, main sessions=3 (with temporary keys 3), session_count warnings=1
+main sessions T1 -> T2: max A+B 4 (bound 4, reserve1, Neff 4); T2 started with 1; T2 grew to Neff-1 = 3 0.004 s after T1 closed
+  PASS  A+B never ran more main sessions than the policy allows (max 4, 0 of 10 overlaps over the bound)
+  PASS  every successor started with 1 main session (0 of 10 didn't)
+  PASS  every reserve1 successor grew to Neff-1 after its predecessor closed (10 of 10)
+```
+
+and for `resize`:
+
+```
+resize 1: shrink of T1 from 3 to 1 main sessions (xreserved_main_session_count = 3): 1 after 31.2 s; sessions started 0 (expected 0)
+resize 2: grow of T1 from 1 to 3 main sessions (xreserved_main_session_count = 1): 3 after 0.01 s; sessions started 2 (expected 2)
+  PASS  the number of main sessions after each step equals the policy (0 of 4 didn't)
+  PASS  a shrink starts no session and a grow starts only the added ones (0 steps didn't)
+  PASS  every in-flight request completed once (4, 0 bad)
+  PASS  no request failed (0)
+  PASS  no AUTH_KEY_*, logout, session or catch-up error (0)
+```
+
+Sessions `#<i>` save their temporary keys. After a reserve-1 run the last instance's watchdog has dropped the key of
+its predecessor's session `#0` on the server, which is still saved in the databases; the first instance of the next run
+loads it, the server doesn't know it, and TDLib logs `Invalidate tmp_key` and creates a new key, as after any restart.
+Before the guard has passed (no second instance runs yet) this line is only a note
+(`replaced a saved temporary key that the server no longer knows`); later it fails the run as before.
+
+A shrink takes as long as the longest request in flight in a closing session: the in-flight request (a sendVideo by
+URL with `HARNESS_INFLIGHT_URL`, else an upload, whose main-session part comes at its end) lands in a random session,
+so the time to settle shows whether a busy session was drained. The main sessions are counted from TDLib's log lines
+`Generate new session_id ... for main DC<d>` and `Close idle session <i>` (td-patch 0004); the summary shows them over
+time for every instance.
+
 ## Options
 
 | Option | Default | Meaning |
@@ -251,9 +320,8 @@ python3 handover/slow_http.py /path/to/video.mp4 8099 100000   # 100 kB/s
 | `--phase=S` | 40 | subscribe: length of each phase |
 | `--offline=S` | 8 | subscribe: how long A is offline in E4c |
 | `--upload-every=S` | 0 | overlap, subscribe: both instances upload a document into C every S seconds |
-| `--count=N` | 10 | handover: number of handovers |
-| `--interval=S` | 60 | handover: minimum time between handovers (a handover also waits until the previous old instance closed) |
-| `--drain-timeout=S` | 300 | handover: the longest life of a retired instance |
+| `--interval=S` | 60 | handover: minimum time between handovers (a handover also waits until the previous old instance closed); resize: between steps |
+| `--drain-timeout=S` | 300 | handover: the longest life of a retired instance; resize: the longest wait for a step to settle |
 | `--min-drain=S` | 2 | handover: the shortest life of a retired instance |
 | `--inflight=url\|upload\|none` | url if `HARNESS_INFLIGHT_URL` is set, else upload | handover: the in-flight request |
 | `--inflight-lead=S` | 2 | handover: how long before the cut it starts |
@@ -267,7 +335,11 @@ python3 handover/slow_http.py /path/to/video.mp4 8099 100000   # 100 kB/s
 | `--cut-timeout=S` | 2 | handover: the longest cut; a cut that isn't committed in time is cancelled |
 | `--successor-delay=S` | 0 | handover: start B S seconds after the commit |
 | `--unconfirmed-ok=1` | 0 | analyze: prompted manual actions that weren't made don't fail the run |
-| `--ignore-session-limit=1` | 0 | overlap, subscribe, handover: run two instances even if the server allows fewer than 2 main sessions for the bot (G0 becomes a warning), to find out whether the limit is enforced; test bots only: the documented result is `AUTH_KEY_DUPLICATED`, which still aborts the run. `run_tests.sh` passes it when `HH_IGNORE_SESSION_LIMIT=1` |
+| `--ignore-session-limit=1` | 0 | overlap, subscribe, handover, resize: run two instances even if the server allows fewer than 2 main sessions for the bot (G0 becomes a warning), to find out whether the limit is enforced; test bots only: the documented result is `AUTH_KEY_DUPLICATED`, which still aborts the run. `run_tests.sh` passes it when `HH_IGNORE_SESSION_LIMIT=1` |
+| `--sessions=cap1\|reserve1` | cap1 | overlap, subscribe, handover, resize (reserve1 only): the main session policy, see "Reserve-1 tests" |
+| `--fake-session-count=N` | none | overlap, subscribe, handover, resize: act as if the server allowed N main sessions (2-100, `xtest_session_count` of td-patch 0006); only with `--ignore-session-limit=1` and N above the server's `session_count`; test bots only |
+| `--grow-phase=S` | 30 | overlap, subscribe with reserve1: how long B runs after A closed and B grew |
+| `--count=N` | 10 (2 in resize) | handover: number of handovers; resize: number of shrink-and-grow cycles |
 | `--summary=path` | `<data>/summary-<mode>-<time>.txt` | where the summary is written |
 
 ## Files in the data directory
