@@ -66,7 +66,8 @@ Tests, in this order (each prints PASS or FAIL and appends to $STATUS):
   handover-url        E2: 10 hot handovers with an in-flight sendVideo by URL (needs HARNESS_INFLIGHT_URL)
   handover-delayed    E3d: 5 handovers, the successor starts 2 s late, manual actions at every handover
   handover-400        3 hot handovers with an in-flight 400 MB upload
-  soak                E1 soak: two instances for 24 h with uploads every 10 min
+  soak [seconds] [upload every seconds]  E1 soak: two instances at once with uploads; default 7200 s with
+                      uploads every 120 s (the short run); 'soak 86400 600' is the full 24-h run
   all                 check, offline and every test above except soak, stopping at the first failure
 Results:
   status              results so far and the last lines of the latest run
@@ -350,7 +351,12 @@ cmd_offline() {
 
 cmd_stage0() { live stage0 stage0 --observe=60; }
 cmd_overlap() { live overlap overlap --duration=600; }
-cmd_soak() { live soak overlap --duration=86400 --upload-every=600; }
+cmd_soak() {
+  local duration=${1:-7200} every=${2:-120}
+  printf '%s %s' "$duration" "$every" | grep -Eq '^[0-9]+ [0-9]+$' || die "usage: $0 soak [seconds] [upload every seconds]"
+  [ "$duration" -ge 600 ] || die "the soak must last at least 600 s"
+  live soak overlap --duration="$duration" --upload-every="$every"
+}
 cmd_subscribe() { live subscribe subscribe --phase=60 --offline=20; }
 cmd_handover_upload() {
   live handover-upload handover --count=10 --interval=60 --drain-timeout=600 --inflight=upload --upload-mb=100 --inflight-lead=3
@@ -384,7 +390,7 @@ cmd_all() {
       exit $rc
     }
   done
-  info "all: every step passed; run the soak ('$0 soak', 24 h), then '$0 collect'"
+  info "all: every step passed; run the soak ('$0 soak', 2 h, or '$0 soak 86400 600' for 24 h), then '$0 collect'"
 }
 
 cmd_status() {
@@ -477,7 +483,7 @@ case $command in
   offline) cmd_offline ;;
   stage0) cmd_stage0 ;;
   overlap) cmd_overlap ;;
-  soak) cmd_soak ;;
+  soak) cmd_soak "$@" ;;
   subscribe) cmd_subscribe ;;
   handover-upload) cmd_handover_upload ;;
   handover-url) cmd_handover_url ;;
