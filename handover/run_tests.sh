@@ -50,7 +50,9 @@ Preparation:
   check               validate $HH_ENV without printing secrets; refuses production bots
   ids                 print channel and user identifiers seen by the poster bot (for HARNESS_CHAT_ID, HARNESS_USER_ID)
   set <name> <value>  set a non-secret variable of $HH_ENV: HARNESS_CHAT_ID, HARNESS_USER_ID,
-                      HARNESS_PRODUCTION_BOT_IDS or HARNESS_INFLIGHT_URL (tokens are entered with an editor only)
+                      HARNESS_PRODUCTION_BOT_IDS or HARNESS_INFLIGHT_URL
+  set-secret <name>   set HARNESS_API_ID, HARNESS_API_HASH, HARNESS_BOT_TOKEN or HARNESS_POSTER_TOKEN from stdin,
+                      for programs that obtain them (for example, a token from @BotFather); the value isn't shown
   cloud-logout-t      log the bot under test out of the cloud Bot API once (it can't use the cloud for 10 minutes)
   build [jobs]        build the image $HH_IMAGE (default 2 compilation jobs, up to 3 GB of memory each)
   slow-http <video> [port] [bytes/s]  serve a video slowly for the in-flight URL test (run on a public host)
@@ -181,22 +183,45 @@ if not seen:
 '
 }
 
-cmd_set() {
-  [ $# = 2 ] || die "usage: $0 set <name> <value>"
-  case $1 in
-    HARNESS_CHAT_ID | HARNESS_USER_ID | HARNESS_PRODUCTION_BOT_IDS | HARNESS_INFLIGHT_URL) ;;
-    *) die "only non-secret variables can be set this way; edit $HH_ENV for $1" ;;
-  esac
+# writes <name>=<value> into the environment file; the value is passed to awk through its environment, so it never
+# appears on a command line
+write_var() {
   [ -f "$HH_ENV" ] || die "no $HH_ENV: run '$0 init-env'"
   case "$2" in
     *[[:space:]]* | *\"* | *\'* | *\\*) die "the value must not contain spaces, quotes or backslashes" ;;
   esac
   local tmp
   tmp=$(umask 077 && mktemp "$HH_ENV.XXXXXX") || die "can't write next to $HH_ENV"
-  awk -v k="$1" -v v="$2" 'index($0, k "=") == 1 { if (!done) print k "=" v; done = 1; next } { print }
+  HH_K="$1" HH_V="$2" awk 'BEGIN { k = ENVIRON["HH_K"]; v = ENVIRON["HH_V"] }
+    index($0, k "=") == 1 { if (!done) print k "=" v; done = 1; next } { print }
     END { if (!done) print k "=" v }' "$HH_ENV" > "$tmp" && mv "$tmp" "$HH_ENV" || die "can't update $HH_ENV"
   chmod 600 "$HH_ENV"
+}
+
+cmd_set() {
+  [ $# = 2 ] || die "usage: $0 set <name> <value>"
+  case $1 in
+    HARNESS_CHAT_ID | HARNESS_USER_ID | HARNESS_PRODUCTION_BOT_IDS | HARNESS_INFLIGHT_URL) ;;
+    *) die "only non-secret variables can be set this way; use set-secret or an editor for $1" ;;
+  esac
+  write_var "$1" "$2"
   echo "set $1"
+}
+
+cmd_set_secret() {
+  [ $# = 1 ] || die "usage: <value on stdin> | $0 set-secret <name>"
+  case $1 in
+    HARNESS_API_ID | HARNESS_API_HASH | HARNESS_BOT_TOKEN | HARNESS_POSTER_TOKEN) ;;
+    *) die "set-secret takes HARNESS_API_ID, HARNESS_API_HASH, HARNESS_BOT_TOKEN or HARNESS_POSTER_TOKEN" ;;
+  esac
+  [ ! -t 0 ] || die "pass the value on stdin from a program, not on a command line or a terminal"
+  local v=
+  IFS= read -r v || [ -n "$v" ] || die "no value on stdin"
+  v=${v%$'\r'}
+  [ -n "$v" ] || die "empty value"
+  write_var "$1" "$v"
+  v=
+  echo "set $1 (the value isn't shown)"
 }
 
 cmd_cloud_logout_t() {
@@ -444,6 +469,7 @@ case $command in
   check) cmd_check ;;
   ids) cmd_ids ;;
   set) cmd_set "$@" ;;
+  set-secret) cmd_set_secret "$@" ;;
   cloud-logout-t) cmd_cloud_logout_t ;;
   build) cmd_build "$@" ;;
   slow-http) cmd_slow_http "$@" ;;

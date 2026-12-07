@@ -146,6 +146,15 @@ handover/run_tests.sh cloud-logout-t
 
 Ожидается `{"ok":true,"result":true}`.
 
+Если ботов создаёт программа (например, агент через аккаунт владельца и @BotFather), она передаёт токены и
+`api_id`/`api_hash` скрипту через стандартный ввод, не выводя их:
+
+```bash
+printf '%s\n' "$TOKEN" | handover/run_tests.sh set-secret HARNESS_BOT_TOKEN
+```
+
+Так же записываются `HARNESS_POSTER_TOKEN`, `HARNESS_API_ID` и `HARNESS_API_HASH`.
+
 Пути можно поменять переменными: `HH_ENV` (файл окружения), `HH_DATA` (данные, по умолчанию `~/handover-data`),
 `HH_IMAGE` (имя образа).
 
