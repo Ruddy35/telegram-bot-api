@@ -574,6 +574,7 @@ See appendix A.
 ## 16. Files
 
 - `handover/0003-hot-handover-sessions.patch`: td-patch 0003, +39/-9 in 6 files. It is copied to `td-patches/` only inside the harness image.
+- `handover/0006-test-only-fake-session-count.patch`: a test-only td-patch, +10/-4 in 2 files, applied in the harness image after `handover/0004-elastic-main-sessions.patch` (a copy of the draft in `evidence/elastic/patches/`) and never in the server. Its option `xtest_session_count` makes an instance act as if the server allowed that many main sessions (the main session count, PFS and the file session counts), so that test bots whose server allows 1 can test the reserve-1 policy (`--sessions=reserve1 --fake-session-count=N`, with `--ignore-session-limit=1`).
 - `handover/wire_test.cpp` (S1-S10) and `handover/fake_dc.h`: the offline wire test (real TDLib against a fake DC that answers and pushes), target `wire-test`.
 - `handover/handover_harness.cpp`, `README.md`, `Dockerfile`, `CMakeLists.txt`, `slow_http.py`: the live harness.
 - `handover/run_tests.sh` and `handover/RUNBOOK.ru.md`: the runner of all live and offline steps and the complete procedure for the owner and a local agent.
