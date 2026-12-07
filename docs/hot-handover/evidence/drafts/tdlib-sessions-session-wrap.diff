@@ -1,0 +1,43 @@
+--- a/td/telegram/net/Session.cpp
++++ b/td/telegram/net/Session.cpp
+@@ -41,6 +41,7 @@
+ #include "td/utils/Time.h"
+ #include "td/utils/Timer.h"
+ #include "td/utils/tl_parsers.h"
++#include "td/utils/tl_storers.h"
+ #include "td/utils/utf8.h"
+ #include "td/utils/VectorQueue.h"
+ 
+@@ -1150,9 +1151,29 @@
+   const bool immediately_fail_query = false;
+   if (!immediately_fail_query) {
+     net_query->debug(PSTRING() << get_name() << ": send to " << info->connection_->get_debug_str());
+-    message_id = info->connection_->send_query(
+-        net_query->query().clone(), net_query->gzip_flag() == NetQuery::GzipFlag::On, message_id,
+-        invoke_after_message_ids, static_cast<bool>(net_query->quick_ack_promise_));
++    auto packet = net_query->query().clone();
++    bool gzip_flag = net_query->gzip_flag() == NetQuery::GzipFlag::On;
++    if (G()->get_option_boolean("xinvoke_without_updates")) {
++      // invokeWithoutUpdates#bf9459b7 {X:Type} query:!X = X; a gzipped query is gzip_packed#3072cfa1 packed_data:bytes
++      auto wrap = [&](auto &storer) {
++        storer.store_binary(static_cast<int32>(0xbf9459b7));
++        if (gzip_flag) {
++          storer.store_binary(static_cast<int32>(0x3072cfa1));
++          storer.store_string(packet.as_slice());
++        } else {
++          storer.store_slice(packet.as_slice());
++        }
++      };
++      TlStorerCalcLength calc;
++      wrap(calc);
++      BufferSlice wrapped(calc.get_length());
++      TlStorerUnsafe storer(wrapped.as_mutable_slice().ubegin());
++      wrap(storer);
++      packet = std::move(wrapped);
++      gzip_flag = false;
++    }
++    message_id = info->connection_->send_query(std::move(packet), gzip_flag, message_id, invoke_after_message_ids,
++                                               static_cast<bool>(net_query->quick_ack_promise_));
+ 
+     net_query->on_net_write(net_query->query().size());
+   } else {

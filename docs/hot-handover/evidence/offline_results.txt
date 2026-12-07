@@ -1,0 +1,225 @@
+== 1. td-patch 0003 applies like CMake applies it, and is skipped when applied
+ td/telegram/OptionManager.cpp          |    6 ++++++
+ td/telegram/UpdatesManager.cpp         |   14 ++++++++++----
+ td/telegram/UpdatesManager.h           |    3 +++
+ td/telegram/net/NetQueryDispatcher.cpp |    7 +++++--
+ td/telegram/net/Session.cpp            |   15 ++++++++++++---
+ td/telegram/net/TempAuthKeyWatchdog.h  |    3 +++
+ 6 files changed, 39 insertions(+), 9 deletions(-)
+UpdatesManager.cpp identical after git apply
+UpdatesManager.h identical after git apply
+OptionManager.cpp identical after git apply
+net/Session.cpp identical after git apply
+net/NetQueryDispatcher.cpp identical after git apply
+net/TempAuthKeyWatchdog.h identical after git apply
+reverse-check ok (CMake skips an applied patch)
+== 2. patched TDLib files (TDLib warning flags of build-pr3) and the TDLib built by CMake with the patch
+-- Applied <scratch>/handover/prototype/cmake-build/src/td-patches/0003-hot-handover-sessions.patch to TDLib sources
+configured at 1 s
+built at 173 s
+warnings in the build: 0
+selftest rc=0
+exit 0
+Session rc=0 warnings=0 t=8s
+NetQueryDispatcher rc=0 warnings=0 t=6s
+UpdatesManager rc=0 warnings=0 t=20s
+OptionManager rc=0 warnings=0 t=8s
+Td rc=0 warnings=0 t=17s
+CMake-built libtdcore.a: set_retired 2, x-options 4
+warnings in the CMake build: 0
+exit 0
+== 3. other TDLib files including the changed header
+ConfigManager rc=0 warnings=0 emits_timeout_expired=0
+Global rc=0 warnings=0 emits_timeout_expired=0
+SessionProxy rc=0 warnings=0 emits_timeout_expired=0
+objects of the build emitting TempAuthKeyWatchdog::timeout_expired: Td.cpp.o=1 Session.cpp.o=0
+== 4. CMake guard draft
+patched: rc=0 expected=0 PASS 
+unpatched: rc=1 expected=1 PASS TDLib sources don't contain td-patches/0003-hot-handover-sessions.patch
+partially-patched: rc=1 expected=1 PASS TDLib sources don't contain td-patches/0003-hot-handover-sessions.patch
+no-patch-file: rc=0 expected=0 PASS 
+== 5. wire test: real TDLib behind a fake DC (patched, then unpatched TDLib)
+wire_test.cpp rc=0 warnings=0
+S1 control: no x-options, session_count unset
+  [B] PASS  the instance is authorized from the fake database
+  [B] PASS  queries are decrypted with the fake keys: 4 (bots.setBotCommands,help.getConfig,help.getNearestDc,updates.getState)
+  [B] PASS  no query is wrapped in invokeWithoutUpdates
+  [B] PASS  the large query is sent as gzip_packed
+  [B] PASS  one main session on the main DC, without temporary keys
+  [B] PASS  no session_count warning
+S2 xinvoke_without_updates=true before setTdlibParameters
+  [B] PASS  queries are decrypted: 4 (bots.setBotCommands,help.getConfig,help.getNearestDc,updates.getState)
+  [B] PASS  getOption returns the x-option: true
+  [P] PASS  every query is wrapped exactly once: 4/4, unwrapped: 
+  [B] PASS  no double wrapping; the wrapper is innermost, directly around the query; nothing gzipped inside it
+  [P] PASS  the large query is sent uncompressed inside invokeWithoutUpdates
+  [P] PASS  updates.getState/getDifference are wrapped too
+S3 retirement at runtime: setOption, then setNetworkType(None) and (Other)
+  [B] PASS  setOption succeeded at runtime
+  [B] PASS  before the option: 2 queries, none wrapped
+  [B] PASS  queries are sent on new connections after the network toggle: 2
+  [P] PASS  after the option every query is wrapped exactly once: 2/2, unwrapped: 
+  [B] PASS  an unanswered query isn't resent after the reconnection; msgs_state_req is sent instead: 1
+S4 control: session_count=4 without x-options
+  [B] PASS  getOption(session_count) = 4
+  [B] PASS  TDLib warns about 4 main sessions
+  [B] PASS  4 main sessions on the main DC with temporary keys: 4
+S5 xsingle_main_session=true, session_count=4
+  [B] PASS  getOption(session_count) still returns the server value for the guard: 4
+  [P] PASS  no session_count warning
+  [P] PASS  exactly one main session on the main DC: 1
+  [B] PASS  perfect forward secrecy stays on: every main session uses a temporary key
+  [B] PASS  no query is sent with the permanent key: 0
+S6 control: 4 saved bound temporary keys, no x-options: the watchdog drops other keys
+  [B] PASS  the 4 saved temporary keys are loaded
+  [B] PASS  the watchdog starts auth.dropTempAuthKeys within 3 s
+  [B] PASS  auth.dropTempAuthKeys is sent with the temporary key, except exactly the 4 main keys
+S7 xkeep_temp_auth_keys=true: the watchdog postpones auth.dropTempAuthKeys until it is cleared
+  [B] PASS  the saved keys are loaded and used: 2 queries with temporary keys
+  [P] PASS  no auth.dropTempAuthKeys during 12 s while the option is set
+  [P] PASS  after the option is cleared it is sent within 3.076874 s (limit 6 s)
+S8 xsingle_main_session=true with saved keys of 4 sessions and of a single session
+  [P] PASS  no saved temporary key is used
+  [P] PASS  the key saved for the single session is dropped and erased from the database
+  [P] PASS  the single main session starts without a temporary key, so it creates its own
+  [P] PASS  no query is sent with a saved temporary key
+S9 x-options are persistent: reopen the database of S2 without and with resetting the option
+  [B] PASS  the option set in S2 is still set after a restart: true
+  [P] PASS  so the reopened instance still wraps its queries: 3/3
+  [B] PASS  after setOption(empty) before setTdlibParameters nothing is wrapped: 3 queries
+S10 retirement freezes the saved state and caps the acknowledged QTS (the fake DC answers)
+  [B] PASS  the instance starts with updates.getDifference(pts = 100, qts = 50)
+  [B] PASS  pushed updates are applied and their PTS and QTS are saved: pts 101, qts 51
+  [B] PASS  setOption and the binlog barrier succeed
+  [P] PASS  retirement saves the delayed PTS and QTS at once (pts 103, qts 53 before the barrier, 103, 53 in the copy) and nothing after it (pts 103, qts 53)
+  [B] PASS  the retired instance still fills gaps with updates.getDifference from its own PTS: pts 104, qts 53
+  [P] PASS  but it never acknowledges a QTS after the copy (53), although it applied 54: pts 104, qts 53
+  [P] PASS  and the getDifference is sent in invokeWithoutUpdates
+  [B] PASS  after the option is cleared the state is saved again: pts 105, qts 55
+  [B] PASS  TDLib accepts every message of the fake DC
+baseline: 31 passed, 0 failed; patch: 16 passed, 0 failed
+ALL OK (patched TDLib)
+wire_test rc=0
+-- unpatched:
+baseline: 31 passed, 0 failed; patch: 0 passed, 16 failed
+ALL OK (unpatched TDLib expected)
+wire_test_unpatched rc=0
+== 6. harness build, selftest and dry run
+handover_harness.cpp rc=0 warnings=0
+  PASS  clean handover: every post exactly once
+  PASS  clean handover: in order
+  PASS  a lost post is detected
+  PASS  a duplicate of a pre-cut post is detected
+  PASS  a channel post in both instances after the cut is deduplicated
+  PASS  a private message in A after the cut is dropped by the gate
+  PASS  a private message only in A after the cut is reported (the successor must get it)
+  PASS  a button in A after the cut is forwarded once
+  PASS  an AUTH_KEY_ log line fails the run
+  PASS  a failed request fails the run
+  PASS  an update delayed by 2.5 s around a handover fails the pause criterion
+  PASS  a request held for 1.6 s fails the pause criterion
+  PASS  a QTS update in A after the cut is dropped by the gate and delivered by the successor once
+  PASS  a QTS update only in A after the cut is reported as lost
+  PASS  a prompted message nobody received fails the run
+  PASS  unless the operator confirms it wasn't made
+  PASS  a handover without enough posts and requests fails
+  PASS  with 3 posts and 12 requests around it, it passes
+  PASS  a run without option results fails
+  PASS  with successful option results it passes
+  PASS  a failed option fails the run
+  PASS  a getDifference after differenceTooLong fails the run
+  PASS  an ordinary getDifference is only logged
+  PASS  stage 0 with session_count = 1 is NO-GO
+  PASS  stage 0 with session_count = 4 is GO
+  PASS  no pointer means slot 0
+  PASS  the binlog is copied to slot 1
+  PASS  the copy is identical
+  PASS  the pointer refers to slot 1
+  PASS  no temporary files remain
+  PASS  the next copy goes back to slot 0 and overwrites it
+  PASS  a failed copy leaves the pointer unchanged
+selftest: ALL OK (0 failed)
+selftest rc=0
+[   0.007] dryrun: PASS  the instance is authorized from the fake database
+[   0.507] dryrun: PASS  the guard reads session_count = 4
+[   0.516] dryrun: PASS  the first instance is authorized
+[   2.316] handover 1: T1
+[   2.422] handover 1: T1 -> T2, cut 0.106 s (network off 0.001, quiet 0.101, retirement 0.000, barrier 0.002, copy 0.001, 14608 bytes)
+[   2.422] dryrun: PASS  handover 1 switched
+[   2.425] dryrun: PASS  T2 is authorized from the copy within 0.002653 s
+[   2.425] dryrun: PASS  the pointer refers to slot 1
+[   2.425] dryrun: PASS  the retired instance has both retirement options
+[   2.425] dryrun: PASS  the successor has one main session, keeps the other's keys and doesn't wrap
+[   4.931] dryrun: PASS  T1 is closed at the drain deadline
+[   5.231] dryrun: PASS  the successor clears xkeep_temp_auth_keys
+[   5.231] dryrun: PASS  T1: every query after the cut is wrapped (1/1)
+[   5.231] dryrun: PASS  T1: no query before the cut is wrapped (3)
+[   5.531] handover 2: T2
+[   5.637] handover 2: T2 -> T3, cut 0.106 s (network off 0.000, quiet 0.101, retirement 0.000, barrier 0.002, copy 0.001, 14608 bytes)
+[   5.637] dryrun: PASS  handover 2 switched
+[   5.639] dryrun: PASS  T3 is authorized from the copy within 0.001839 s
+[   5.639] dryrun: PASS  the pointer refers to slot 0
+[   5.639] dryrun: PASS  the retired instance has both retirement options
+[   5.639] dryrun: PASS  the successor has one main session, keeps the other's keys and doesn't wrap
+[   8.143] dryrun: PASS  T2 is closed at the drain deadline
+[   8.443] dryrun: PASS  the successor clears xkeep_temp_auth_keys
+[   8.443] dryrun: PASS  T2: every query after the cut is wrapped (1/1)
+[   8.443] dryrun: PASS  T2: no query before the cut is wrapped (3)
+[   8.743] handover 3: T3
+[   8.848] handover 3: T3 -> T4, cut 0.105 s (network off 0.000, quiet 0.101, retirement 0.000, barrier 0.001, copy 0.001, 14608 bytes)
+[   8.848] dryrun: PASS  handover 3 switched
+[   8.854] dryrun: PASS  T4 is authorized from the copy within 0.005615 s
+[   8.854] dryrun: PASS  the pointer refers to slot 1
+[   8.854] dryrun: PASS  the retired instance has both retirement options
+[   8.854] dryrun: PASS  the successor has one main session, keeps the other's keys and doesn't wrap
+[  11.353] dryrun: PASS  T3 is closed at the drain deadline
+[  11.653] dryrun: PASS  the successor clears xkeep_temp_auth_keys
+[  11.654] dryrun: PASS  T3: every query after the cut is wrapped (1/1)
+[  11.654] dryrun: PASS  T3: no query before the cut is wrapped (3)
+[  11.654] handover 4: T4
+[  12.058] dryrun: PASS  a failed pointer write cancels the handover; A stays active
+[  12.058] dryrun: PASS  the pointer is unchanged
+[  12.058] dryrun: PASS  the cancelled retirement is undone in A
+[  12.058] dryrun: PASS  no request is held after the cancellation
+[  13.061] dryrun: PASS  the last successor never wrapped a query
+[  13.061] dryrun: 0 failed checks
+handover 1: T1 -> T2, cut 0.106500 s (network off 0.000790, quiet 0.101349, barrier 0.001581, copy 0.000998, 14608 bytes); T2 authorized after 0.002637 s, connected after -1.000000 s; T1 closed 2.512752 s after the cut
+handover 2: T2 -> T3, cut 0.105847 s (network off 0.000301, quiet 0.101396, barrier 0.001846, copy 0.000923, 14608 bytes); T3 authorized after 0.001825 s, connected after -1.000000 s; T2 closed 2.509372 s after the cut
+handover 3: T3 -> T4, cut 0.105131 s (network off 0.000275, quiet 0.101254, barrier 0.001333, copy 0.000767, 14608 bytes); T4 authorized after 0.005600 s, connected after -1.000000 s; T3 closed 2.507977 s after the cut
+  PASS  every post exactly once (lost 0, duplicates 0)
+  PASS  posts in order (inversions 0)
+  PASS  every manual message and button exactly once (0 keys, 0 bad)
+  PASS  every in-flight request completed once (0, 0 bad)
+  PASS  no request failed (0)
+  PASS  update pause <= 1.0 s (0.000000 s above the baseline median)
+  PASS  request pause <= 1.0 s (0.059545 s above the baseline median)
+  PASS  every instance set its x-options (15 results, 0 errors)
+  PASS  all handovers switched (3 of 4, cancelled 1, max cut 0.106500 s)
+  PASS  no AUTH_KEY_*, logout, session or catch-up error (0)
+  PASS  retired instances closed before the drain timeout (3 closed, 3 at the timeout)
+RESULT: PASS
+dryrun rc=0
+== summary
+      1 ALL OK (patched TDLib)
+      1 ALL OK (unpatched TDLib expected)
+      1 ConfigManager rc=0 warnings=0 emits_timeout_expired=0
+      1 Global rc=0 warnings=0 emits_timeout_expired=0
+      1 NetQueryDispatcher rc=0 warnings=0 t=6s
+      1 OptionManager rc=0 warnings=0 t=8s
+      1 RESULT: PASS
+      1 Session rc=0 warnings=0 t=8s
+      1 SessionProxy rc=0 warnings=0 emits_timeout_expired=0
+      1 Td rc=0 warnings=0 t=17s
+      1 UpdatesManager rc=0 warnings=0 t=20s
+      1 [  13.061] dryrun: 0 failed checks
+      1 dryrun rc=0
+      1 handover_harness.cpp rc=0 warnings=0
+      1 no-patch-file: rc=0 expected=0 PASS 
+      1 partially-patched: rc=1 expected=1 PASS TDLib sources don't contain td-patches/0003-hot-handover-sessions.patch
+      1 patched: rc=0 expected=0 PASS 
+      2 selftest rc=0
+      1 selftest: ALL OK (0 failed)
+      1 unpatched: rc=1 expected=1 PASS TDLib sources don't contain td-patches/0003-hot-handover-sessions.patch
+      1 wire_test rc=0
+      1 wire_test.cpp rc=0 warnings=0
+      1 wire_test_unpatched rc=0

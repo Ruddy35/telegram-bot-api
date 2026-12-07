@@ -1,0 +1,498 @@
+#!/usr/bin/env bash
+# Runner of the hot handover tests on test bots: checks the setup, builds the image, runs every step in order and
+# collects the results without secrets. See handover/RUNBOOK.ru.md.
+#
+# Usage: handover/run_tests.sh <command> [arguments]; handover/run_tests.sh help lists the commands.
+#
+# Environment:
+#   HH_ENV    the environment file with tokens (default ~/handover-harness.env, mode 600)
+#   HH_DATA   the data directory of the harness (default ~/handover-data)
+#   HH_IMAGE  the image name (default handover-harness)
+#
+# The script never prints the values of HH_ENV. Exit code: the exit code of the last harness run (0 pass, 1 a criterion
+# failed, 2 usage or setup error, 3 aborted for safety).
+
+set -u
+
+HH_ENV=${HH_ENV:-$HOME/handover-harness.env}
+HH_DATA=${HH_DATA:-$HOME/handover-data}
+HH_IMAGE=${HH_IMAGE:-handover-harness}
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+CONSOLE=$HH_DATA/console
+STATUS=$HH_DATA/status.tsv
+VARS="HARNESS_API_ID HARNESS_API_HASH HARNESS_BOT_TOKEN HARNESS_POSTER_TOKEN HARNESS_CHAT_ID HARNESS_USER_ID HARNESS_PRODUCTION_BOT_IDS"
+
+die() {
+  echo "ERROR: $*" >&2
+  exit 2
+}
+
+info() {
+  echo "== $*"
+}
+
+# value of a variable of the environment file; it is never printed
+env_get() {
+  [ -f "$HH_ENV" ] || return 1
+  local line
+  line=$(grep -E "^$1=" "$HH_ENV" | tail -n 1) || return 1
+  printf '%s' "${line#*=}"
+}
+
+need() {
+  command -v "$1" > /dev/null 2>&1 || die "$1 is not installed"
+}
+
+cmd_help() {
+  cat << EOF
+Preparation:
+  init-env            create the template of $HH_ENV (mode 600); fill it in with an editor
+  check               validate $HH_ENV without printing secrets; refuses production bots
+  ids                 print channel and user identifiers seen by the poster bot (for HARNESS_CHAT_ID, HARNESS_USER_ID)
+  set <name> <value>  set a non-secret variable of $HH_ENV: HARNESS_CHAT_ID, HARNESS_USER_ID,
+                      HARNESS_PRODUCTION_BOT_IDS or HARNESS_INFLIGHT_URL
+  set-secret <name>   set HARNESS_API_ID, HARNESS_API_HASH, HARNESS_BOT_TOKEN or HARNESS_POSTER_TOKEN from stdin,
+                      for programs that obtain them (for example, a token from @BotFather); the value isn't shown
+  cloud-logout-t      log the bot under test out of the cloud Bot API once (it can't use the cloud for 10 minutes)
+  build [jobs]        build the image $HH_IMAGE (default 2 compilation jobs, up to 3 GB of memory each)
+  slow-http <video> [port] [bytes/s]  serve a video slowly for the in-flight URL test (run on a public host)
+  prod-stage0 <container>  on the production host: read session_count from the logs of the server (read-only)
+Tests, in this order (each prints PASS or FAIL and appends to $STATUS):
+  offline             selftest, dry run and wire test; no tokens, no network
+  stage0              the bot under test: session_count, PFS, channel posts (gate G0), 2 min
+  overlap             E1: two instances for 10 min
+  subscribe           E4: per-connection or per-session subscription, about 5 min, manual buttons b1-b3
+  handover-upload     E2: 10 hot handovers with an in-flight 100 MB upload, about 15 min, manual actions
+  handover-url        E2: 10 hot handovers with an in-flight sendVideo by URL (needs HARNESS_INFLIGHT_URL)
+  handover-delayed    E3d: 5 handovers, the successor starts 2 s late, manual actions at every handover
+  handover-400        3 hot handovers with an in-flight 400 MB upload
+  soak [seconds] [upload every seconds]  E1 soak: two instances at once with uploads; default 7200 s with
+                      uploads every 120 s (the short run); 'soak 86400 600' is the full 24-h run
+  all                 check, offline and every test above except soak, stopping at the first failure
+Results:
+  status              results so far and the last lines of the latest run
+  analyze <events file name> [--unconfirmed-ok=1]  analyse an events file again
+  collect             pack the results without secrets and databases into $HH_DATA/handover-results-<time>.tar.gz
+  reset-bot           move the harness database of the bot under test aside, so that stage0 logs in again
+EOF
+}
+
+cmd_init_env() {
+  [ -e "$HH_ENV" ] && die "$HH_ENV already exists"
+  (
+    umask 077
+    cat > "$HH_ENV" << 'EOF'
+# Environment of the hot handover harness. Test bots only. No quotes, no spaces around '='.
+# api_id and api_hash: the same as TELEGRAM_API_ID and TELEGRAM_API_HASH of the server (my.telegram.org)
+HARNESS_API_ID=
+HARNESS_API_HASH=
+# T, the bot under test (a test bot, used nowhere else while the tests run)
+HARNESS_BOT_TOKEN=
+# P, the poster bot (a test bot on the cloud Bot API, without a webhook)
+HARNESS_POSTER_TOKEN=
+# C, the channel where T and P are administrators: -100...
+HARNESS_CHAT_ID=
+# U, your Telegram account, which pressed Start in the chat with T
+HARNESS_USER_ID=
+# identifiers of all production bots (the number before ':' in their tokens), comma-separated;
+# the runner refuses to run if T or P is one of them
+HARNESS_PRODUCTION_BOT_IDS=
+# optional: the slow URL of a video for the in-flight sendVideo by URL test, see slow-http
+HARNESS_INFLIGHT_URL=
+EOF
+  )
+  echo "created $HH_ENV (mode 600); fill it in with an editor, then run: $0 check"
+}
+
+cmd_check() {
+  [ -f "$HH_ENV" ] || die "no $HH_ENV: run '$0 init-env' and fill it in"
+  if [ -n "$(find "$HH_ENV" \( -perm -040 -o -perm -004 \) 2> /dev/null)" ]; then
+    chmod 600 "$HH_ENV"
+    echo "note: made $HH_ENV readable only by its owner"
+  fi
+  local bad=0 name v
+  for name in $VARS; do
+    v=$(env_get "$name") || v=
+    if [ -z "$v" ]; then
+      echo "missing: $name"
+      bad=1
+      continue
+    fi
+    case "$v" in
+      \"* | \'* | *" "*)
+        echo "$name: remove quotes and spaces"
+        bad=1
+        ;;
+    esac
+  done
+  [ $bad = 0 ] || die "fix $HH_ENV"
+  local t p tid pid id
+  t=$(env_get HARNESS_BOT_TOKEN)
+  p=$(env_get HARNESS_POSTER_TOKEN)
+  printf '%s' "$t" | grep -Eq '^[0-9]{5,}:[A-Za-z0-9_-]{30,}$' || { echo "HARNESS_BOT_TOKEN isn't a bot token"; bad=1; }
+  printf '%s' "$p" | grep -Eq '^[0-9]{5,}:[A-Za-z0-9_-]{30,}$' || { echo "HARNESS_POSTER_TOKEN isn't a bot token"; bad=1; }
+  tid=${t%%:*}
+  pid=${p%%:*}
+  [ "$tid" != "$pid" ] || { echo "the bot under test and the poster must be different bots"; bad=1; }
+  for id in $(env_get HARNESS_PRODUCTION_BOT_IDS | tr ',' ' '); do
+    [ "$id" = none ] && continue
+    printf '%s' "$id" | grep -Eq '^[0-9]+$' || { echo "HARNESS_PRODUCTION_BOT_IDS: '$id' isn't a bot identifier"; bad=1; }
+    [ "$id" != "$tid" ] || { echo "REFUSED: the bot under test $tid is a production bot"; bad=1; }
+    [ "$id" != "$pid" ] || { echo "REFUSED: the poster $pid is a production bot"; bad=1; }
+  done
+  env_get HARNESS_API_ID | grep -Eq '^[0-9]+$' || { echo "HARNESS_API_ID must be a number"; bad=1; }
+  env_get HARNESS_API_HASH | grep -Eq '^[0-9a-f]{32}$' || { echo "HARNESS_API_HASH must be 32 hex digits"; bad=1; }
+  env_get HARNESS_CHAT_ID | grep -Eq '^-100[0-9]+$' || { echo "HARNESS_CHAT_ID must be -100..."; bad=1; }
+  env_get HARNESS_USER_ID | grep -Eq '^[0-9]+$' || { echo "HARNESS_USER_ID must be a number"; bad=1; }
+  [ $bad = 0 ] || die "fix $HH_ENV"
+  local url
+  url=$(env_get HARNESS_INFLIGHT_URL) || url=
+  [ -n "$url" ] && url=set || url="not set (handover-url is skipped)"
+  echo "OK: bot under test $tid, poster $pid, in-flight URL $url"
+}
+
+# curl to the cloud Bot API; the token goes through curl's configuration on stdin, never on a command line
+bot_api() {
+  printf 'url = "https://api.telegram.org/bot%s/%s"\n' "$(env_get "$1")" "$2" | curl -sS --max-time 30 -K -
+}
+
+cmd_ids() {
+  cmd_check
+  need curl
+  need python3
+  bot_api HARNESS_POSTER_TOKEN getUpdates | python3 -I -c '
+import json, sys
+r = json.load(sys.stdin)
+if not r.get("ok"):
+    sys.exit("getUpdates of the poster failed: %s" % r.get("description"))
+seen = set()
+for u in r["result"]:
+    for kind in ("channel_post", "message", "my_chat_member"):
+        m = u.get(kind)
+        if not m:
+            continue
+        c = m["chat"]
+        if c["type"] == "channel" and ("channel", c["id"]) not in seen:
+            seen.add(("channel", c["id"]))
+            print("channel %s: HARNESS_CHAT_ID=%s" % (c.get("title", ""), c["id"]))
+        f = m.get("from")
+        if kind == "message" and f and not f.get("is_bot") and ("user", f["id"]) not in seen:
+            seen.add(("user", f["id"]))
+            print("user %s %s: HARNESS_USER_ID=%s" % (f.get("first_name", ""), "@" + f["username"] if f.get("username") else "", f["id"]))
+if not seen:
+    print("nothing seen: post something in the channel and send any message to the poster bot, then run ids again")
+'
+}
+
+# writes <name>=<value> into the environment file; the value is passed to awk through its environment, so it never
+# appears on a command line
+write_var() {
+  [ -f "$HH_ENV" ] || die "no $HH_ENV: run '$0 init-env'"
+  case "$2" in
+    *[[:space:]]* | *\"* | *\'* | *\\*) die "the value must not contain spaces, quotes or backslashes" ;;
+  esac
+  local tmp
+  tmp=$(umask 077 && mktemp "$HH_ENV.XXXXXX") || die "can't write next to $HH_ENV"
+  HH_K="$1" HH_V="$2" awk 'BEGIN { k = ENVIRON["HH_K"]; v = ENVIRON["HH_V"] }
+    index($0, k "=") == 1 { if (!done) print k "=" v; done = 1; next } { print }
+    END { if (!done) print k "=" v }' "$HH_ENV" > "$tmp" && mv "$tmp" "$HH_ENV" || die "can't update $HH_ENV"
+  chmod 600 "$HH_ENV"
+}
+
+cmd_set() {
+  [ $# = 2 ] || die "usage: $0 set <name> <value>"
+  case $1 in
+    HARNESS_CHAT_ID | HARNESS_USER_ID | HARNESS_PRODUCTION_BOT_IDS | HARNESS_INFLIGHT_URL) ;;
+    *) die "only non-secret variables can be set this way; use set-secret or an editor for $1" ;;
+  esac
+  write_var "$1" "$2"
+  echo "set $1"
+}
+
+cmd_set_secret() {
+  [ $# = 1 ] || die "usage: <value on stdin> | $0 set-secret <name>"
+  case $1 in
+    HARNESS_API_ID | HARNESS_API_HASH | HARNESS_BOT_TOKEN | HARNESS_POSTER_TOKEN) ;;
+    *) die "set-secret takes HARNESS_API_ID, HARNESS_API_HASH, HARNESS_BOT_TOKEN or HARNESS_POSTER_TOKEN" ;;
+  esac
+  [ ! -t 0 ] || die "pass the value on stdin from a program, not on a command line or a terminal"
+  local v=
+  IFS= read -r v || [ -n "$v" ] || die "no value on stdin"
+  v=${v%$'\r'}
+  [ -n "$v" ] || die "empty value"
+  write_var "$1" "$v"
+  v=
+  echo "set $1 (the value isn't shown)"
+}
+
+cmd_cloud_logout_t() {
+  cmd_check
+  need curl
+  bot_api HARNESS_BOT_TOKEN logOut
+  echo
+}
+
+cmd_build() {
+  need docker
+  local jobs=${1:-2}
+  if [ ! -f "$ROOT/td/CMakeLists.txt" ]; then
+    info "checking out the submodule td"
+    git -C "$ROOT" submodule update --init td || die "git submodule update --init td failed"
+  fi
+  info "building $HH_IMAGE with $jobs jobs (15-60 min)"
+  docker build -f "$ROOT/handover/Dockerfile" --build-arg BUILD_JOBS="$jobs" -t "$HH_IMAGE" "$ROOT"
+}
+
+cmd_slow_http() {
+  [ $# -ge 1 ] || die "usage: $0 slow-http <video.mp4> [port] [bytes per second]"
+  need python3
+  echo "serving $1 on port ${2:-8099}; set HARNESS_INFLIGHT_URL=http://<public address>:${2:-8099}/video.mp4"
+  exec python3 "$ROOT/handover/slow_http.py" "$1" "${2:-8099}" "${3:-100000}"
+}
+
+cmd_prod_stage0() {
+  [ $# -ge 1 ] || die "usage: $0 prod-stage0 <container of the production server>"
+  need docker
+  local lines n
+  lines=$(docker logs "$1" 2>&1 | grep -E '\[session_count:|Generate new session_id|Loaded tmp_auth_key|Destroy auth key|AUTH_KEY_')
+  printf '%s\n' "$lines" | tail -n 40
+  n=$(printf '%s\n' "$lines" | sed -n 's/.*\[session_count:\([0-9]*\)\].*/\1/p' | sort -n | tail -n 1)
+  if [ -z "$n" ]; then
+    echo "G0 production: UNKNOWN: no [session_count:N] line (the server needs verbosity >= 2, or the log was rotated)"
+  elif [ "$n" -ge 2 ]; then
+    echo "G0 production: PASS: session_count = $n"
+  else
+    echo "G0 production: FAIL: session_count = $n"
+  fi
+}
+
+lock() {
+  mkdir -p "$HH_DATA" "$CONSOLE" || die "can't create $HH_DATA"
+  if ! mkdir "$HH_DATA/.lock" 2> /dev/null; then
+    local pid
+    pid=$(cat "$HH_DATA/.lock/pid" 2> /dev/null)
+    if [ -n "$pid" ] && kill -0 "$pid" 2> /dev/null; then
+      die "another run is in progress (pid $pid); never run two tests at once"
+    fi
+    rm -rf "$HH_DATA/.lock"
+    mkdir "$HH_DATA/.lock" || die "can't lock $HH_DATA"
+  fi
+  echo $$ > "$HH_DATA/.lock/pid"
+  trap 'rm -rf "$HH_DATA/.lock"' EXIT
+  need docker
+  docker image inspect "$HH_IMAGE" > /dev/null 2>&1 || die "no image $HH_IMAGE: run '$0 build'"
+  if [ -n "$(docker ps -q --filter "ancestor=$HH_IMAGE")" ]; then
+    die "a container of $HH_IMAGE is still running (docker ps); never run two tests at once"
+  fi
+}
+
+# runs the harness and records the result; <name> [--offline] <harness arguments...>
+run_step() {
+  local name=$1
+  shift
+  local mount=$HH_DATA
+  local -a envs=(--env-file "$HH_ENV")
+  if [ "${1:-}" = --offline ]; then
+    shift
+    mount=$HH_DATA/offline
+    envs=()
+    mkdir -p "$mount"
+  fi
+  local out start rc
+  out="$CONSOLE/$name-$(date +%Y%m%d-%H%M%S).out"
+  start=$(date +%s)
+  info "$name: handover-harness $* (console: $out)"
+  docker run --rm --init --user "$(id -u):$(id -g)" ${envs[@]+"${envs[@]}"} -v "$mount:/data" "$HH_IMAGE" "$@" 2>&1 | tee "$out"
+  rc=${PIPESTATUS[0]}
+  printf '%s\t%s\t%s\t%ss\t%s\n' "$(date '+%F %T')" "$name" "$rc" "$(($(date +%s) - start))" "$*" >> "$STATUS"
+  case $rc in
+    0) info "$name: PASS" ;;
+    1) info "$name: FAIL: a criterion failed, see the summary above" ;;
+    3) info "$name: ABORTED for safety: stop all tests, run '$0 collect' and send the archive" ;;
+    *) info "$name: ERROR rc=$rc" ;;
+  esac
+  # an in-flight request that finished before the cut doesn't test the in-flight path
+  local total cut
+  total=$(grep -c 'in-flight v[0-9]* (' "$out")
+  cut=$(grep 'in-flight v[0-9]* (' "$out" | grep -c 'after the cut')
+  if [ "$total" -gt 0 ] && [ "$cut" -lt "$total" ]; then
+    info "$name: WARNING: only $cut of $total in-flight requests completed after the cut; use a bigger --upload-mb or a slower URL"
+  fi
+  rm -f "$HH_DATA"/upload-*.bin
+  return "$rc"
+}
+
+live() {
+  cmd_check
+  lock
+  run_step "$@"
+}
+
+cmd_offline() {
+  lock
+  rm -rf "$HH_DATA/offline"
+  local rc=0
+  run_step selftest --offline selftest || rc=$?
+  [ $rc = 0 ] && { run_step dryrun --offline dryrun || rc=$?; }
+  if [ $rc = 0 ]; then
+    rm -rf "$HH_DATA/offline/wire"
+    local out
+    out="$CONSOLE/wire-test-$(date +%Y%m%d-%H%M%S).out"
+    info "wire-test (console: $out)"
+    docker run --rm --init --user "$(id -u):$(id -g)" -v "$HH_DATA/offline:/data" --entrypoint wire-test "$HH_IMAGE" \
+      /data/wire /usr/local/share/handover/telegram_api.tl /usr/local/share/handover/mtproto_api.tl 2>&1 | tee "$out"
+    rc=${PIPESTATUS[0]}
+    grep -q 'ALL OK (patched TDLib)' "$out" || [ $rc != 0 ] || rc=1
+    printf '%s\t%s\t%s\t-\t%s\n' "$(date '+%F %T')" wire-test "$rc" "wire-test" >> "$STATUS"
+    [ $rc = 0 ] && info "wire-test: PASS" || info "wire-test: FAIL rc=$rc"
+  fi
+  return $rc
+}
+
+cmd_stage0() { live stage0 stage0 --observe=60; }
+cmd_overlap() { live overlap overlap --duration=600; }
+cmd_soak() {
+  local duration=${1:-7200} every=${2:-120}
+  printf '%s %s' "$duration" "$every" | grep -Eq '^[0-9]+ [0-9]+$' || die "usage: $0 soak [seconds] [upload every seconds]"
+  [ "$duration" -ge 600 ] || die "the soak must last at least 600 s"
+  live soak overlap --duration="$duration" --upload-every="$every"
+}
+cmd_subscribe() { live subscribe subscribe --phase=60 --offline=20; }
+cmd_handover_upload() {
+  live handover-upload handover --count=10 --interval=60 --drain-timeout=600 --inflight=upload --upload-mb=100 --inflight-lead=3
+}
+cmd_handover_url() {
+  local url
+  url=$(env_get HARNESS_INFLIGHT_URL) || url=
+  [ -n "$url" ] || die "HARNESS_INFLIGHT_URL isn't set: see slow-http"
+  live handover-url handover --count=10 --interval=60 --drain-timeout=300 --inflight=url
+}
+cmd_handover_delayed() {
+  live handover-delayed handover --count=5 --successor-delay=2 --manual-every=1 --inflight=upload --upload-mb=100 --inflight-lead=3 --drain-timeout=600
+}
+cmd_handover_400() {
+  live handover-400 handover --count=3 --interval=120 --drain-timeout=3600 --inflight=upload --upload-mb=400 --inflight-lead=10
+}
+
+cmd_all() {
+  cmd_check || exit 2
+  local step url
+  url=$(env_get HARNESS_INFLIGHT_URL) || url=
+  for step in offline stage0 overlap subscribe handover_upload handover_url handover_delayed handover_400; do
+    if [ $step = handover_url ] && [ -z "$url" ]; then
+      info "handover-url: skipped, HARNESS_INFLIGHT_URL isn't set"
+      continue
+    fi
+    # each step runs in its own process, so that its lock is released before the next one
+    bash "$0" "$(echo $step | tr _ -)" || {
+      local rc=$?
+      info "all: stopped at $step (rc=$rc); see '$0 status'"
+      exit $rc
+    }
+  done
+  info "all: every step passed; run the soak ('$0 soak', 2 h, or '$0 soak 86400 600' for 24 h), then '$0 collect'"
+}
+
+cmd_status() {
+  [ -f "$STATUS" ] && { echo "time	step	rc	duration	arguments"; cat "$STATUS"; } || echo "no results yet"
+  local last
+  last=$(ls -t "$CONSOLE"/*.out 2> /dev/null | head -n 1)
+  [ -n "$last" ] || return 0
+  echo "== latest console: $last"
+  grep -E 'NOW:' "$last" | tail -n 3
+  tail -n 8 "$last"
+  if [ -d "$HH_DATA/.lock" ]; then
+    echo "== a run is in progress (pid $(cat "$HH_DATA/.lock/pid" 2> /dev/null))"
+  fi
+}
+
+cmd_analyze() {
+  [ $# -ge 1 ] || die "usage: $0 analyze <events-....jsonl in $HH_DATA> [--unconfirmed-ok=1]"
+  local name
+  name=$(basename "$1")
+  shift
+  [ -f "$HH_DATA/$name" ] || die "no $HH_DATA/$name"
+  lock
+  run_step "analyze-${name%.jsonl}" analyze "/data/$name" "$@"
+}
+
+cmd_collect() {
+  need tar
+  [ -d "$HH_DATA" ] || die "no $HH_DATA"
+  local stamp stage name f n total=0
+  stamp=$(date +%Y%m%d-%H%M%S)
+  stage=$(mktemp -d)
+  mkdir -p "$stage/handover-results-$stamp"
+  local dst="$stage/handover-results-$stamp"
+  for f in "$HH_DATA"/summary-* "$HH_DATA"/events-* "$HH_DATA"/tdlib-* "$STATUS"; do
+    [ -f "$f" ] && cp "$f" "$dst/"
+  done
+  [ -d "$CONSOLE" ] && cp -R "$CONSOLE" "$dst/console"
+  {
+    echo "collected: $(date '+%F %T %z')"
+    echo "host: $(uname -srm)"
+    docker version --format 'docker: client {{.Client.Version}}, server {{.Server.Version}}' 2> /dev/null
+    docker image inspect "$HH_IMAGE" --format 'image: {{.Id}} {{.Created}}' 2> /dev/null
+    echo "commit: $(git -C "$ROOT" rev-parse HEAD 2> /dev/null)"
+  } > "$dst/sysinfo.txt"
+  # secrets must never leave this machine: redact them in the copies, if any appear
+  for name in HARNESS_BOT_TOKEN HARNESS_POSTER_TOKEN HARNESS_API_HASH; do
+    S=$(env_get "$name") || S=
+    [ ${#S} -ge 16 ] || continue
+    n=$(grep -rlF -- "$S" "$dst" 2> /dev/null | wc -l | tr -d ' ')
+    if [ "$n" -gt 0 ]; then
+      grep -rlF -- "$S" "$dst" | while read -r f; do S="$S" perl -pi -e 's/\Q$ENV{S}\E/<redacted>/g' "$f"; done
+      total=$((total + n))
+    fi
+  done
+  S=
+  if [ -n "$(grep -rlE '[0-9]{8,10}:[A-Za-z0-9_-]{35}' "$dst" 2> /dev/null)" ]; then
+    echo "WARNING: something that looks like a bot token remains in:"
+    grep -rlE '[0-9]{8,10}:[A-Za-z0-9_-]{35}' "$dst"
+  fi
+  tar -czf "$HH_DATA/handover-results-$stamp.tar.gz" -C "$stage" "handover-results-$stamp"
+  rm -rf "$stage"
+  echo "secrets redacted (files x secrets): $total"
+  echo "archive: $HH_DATA/handover-results-$stamp.tar.gz ($(du -h "$HH_DATA/handover-results-$stamp.tar.gz" | cut -f1))"
+}
+
+cmd_reset_bot() {
+  lock
+  local dst
+  dst="$HH_DATA/reset-$(date +%Y%m%d-%H%M%S)"
+  mkdir -p "$dst"
+  for f in bot-0 bot-1 bot-db files; do
+    [ -e "$HH_DATA/$f" ] && mv "$HH_DATA/$f" "$dst/"
+  done
+  echo "moved the harness database of the bot under test to $dst; the next stage0 logs in again"
+}
+
+command=${1:-help}
+[ $# -gt 0 ] && shift
+case $command in
+  help | -h | --help) cmd_help ;;
+  init-env) cmd_init_env ;;
+  check) cmd_check ;;
+  ids) cmd_ids ;;
+  set) cmd_set "$@" ;;
+  set-secret) cmd_set_secret "$@" ;;
+  cloud-logout-t) cmd_cloud_logout_t ;;
+  build) cmd_build "$@" ;;
+  slow-http) cmd_slow_http "$@" ;;
+  prod-stage0) cmd_prod_stage0 "$@" ;;
+  offline) cmd_offline ;;
+  stage0) cmd_stage0 ;;
+  overlap) cmd_overlap ;;
+  soak) cmd_soak "$@" ;;
+  subscribe) cmd_subscribe ;;
+  handover-upload) cmd_handover_upload ;;
+  handover-url) cmd_handover_url ;;
+  handover-delayed) cmd_handover_delayed ;;
+  handover-400) cmd_handover_400 ;;
+  all) cmd_all ;;
+  status) cmd_status ;;
+  analyze) cmd_analyze "$@" ;;
+  collect) cmd_collect ;;
+  reset-bot) cmd_reset_bot ;;
+  *) die "unknown command $command; see '$0 help'" ;;
+esac

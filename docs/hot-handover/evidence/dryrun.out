@@ -1,0 +1,84 @@
+[   0.000] events: <scratch>/handover/prototype/runs/dryrun-data/events-dryrun-1796616735.jsonl
+[   0.007] G: authorized 0.004 s after creation
+[   0.007] dryrun: PASS  the instance is authorized from the fake database
+[   0.507] guard: session_count=4, main sessions=1 (with temporary keys 1), session_count warnings=0
+[   0.507] dryrun: PASS  the guard reads session_count = 4
+[   0.516] T1: authorized 0.003 s after creation
+[   0.516] dryrun: PASS  the first instance is authorized
+[   2.016] guard: session_count=0, main sessions=1 (with temporary keys 0), session_count warnings=0
+[   2.316] handover 1: T1
+[   2.422] handover 1: T1 -> T2, cut 0.106 s (network off 0.001, quiet 0.101, retirement 0.000, barrier 0.002, copy 0.001, 14608 bytes)
+[   2.422] dryrun: PASS  handover 1 switched
+[   2.425] T2: authorized 0.003 s after creation
+[   2.425] dryrun: PASS  T2 is authorized from the copy within 0.002653 s
+[   2.425] dryrun: PASS  the pointer refers to slot 1
+[   2.425] dryrun: PASS  the retired instance has both retirement options
+[   2.425] dryrun: PASS  the successor has one main session, keeps the other's keys and doesn't wrap
+[   4.929] T1: closing the retired instance (drain timeout)
+[   4.931] T1: retired instance closed 2.513 s after the cut
+[   4.931] dryrun: PASS  T1 is closed at the drain deadline
+[   5.231] dryrun: PASS  the successor clears xkeep_temp_auth_keys
+[   5.231] dryrun: PASS  T1: every query after the cut is wrapped (1/1)
+[   5.231] dryrun: PASS  T1: no query before the cut is wrapped (3)
+[   5.531] handover 2: T2
+[   5.637] handover 2: T2 -> T3, cut 0.106 s (network off 0.000, quiet 0.101, retirement 0.000, barrier 0.002, copy 0.001, 14608 bytes)
+[   5.637] dryrun: PASS  handover 2 switched
+[   5.639] T3: authorized 0.002 s after creation
+[   5.639] dryrun: PASS  T3 is authorized from the copy within 0.001839 s
+[   5.639] dryrun: PASS  the pointer refers to slot 0
+[   5.639] dryrun: PASS  the retired instance has both retirement options
+[   5.639] dryrun: PASS  the successor has one main session, keeps the other's keys and doesn't wrap
+[   8.142] T2: closing the retired instance (drain timeout)
+[   8.143] T2: retired instance closed 2.509 s after the cut
+[   8.143] dryrun: PASS  T2 is closed at the drain deadline
+[   8.443] dryrun: PASS  the successor clears xkeep_temp_auth_keys
+[   8.443] dryrun: PASS  T2: every query after the cut is wrapped (1/1)
+[   8.443] dryrun: PASS  T2: no query before the cut is wrapped (3)
+[   8.743] handover 3: T3
+[   8.848] handover 3: T3 -> T4, cut 0.105 s (network off 0.000, quiet 0.101, retirement 0.000, barrier 0.001, copy 0.001, 14608 bytes)
+[   8.848] dryrun: PASS  handover 3 switched
+[   8.854] T4: authorized 0.006 s after creation
+[   8.854] dryrun: PASS  T4 is authorized from the copy within 0.005615 s
+[   8.854] dryrun: PASS  the pointer refers to slot 1
+[   8.854] dryrun: PASS  the retired instance has both retirement options
+[   8.854] dryrun: PASS  the successor has one main session, keeps the other's keys and doesn't wrap
+[  11.352] T3: closing the retired instance (drain timeout)
+[  11.353] T3: retired instance closed 2.508 s after the cut
+[  11.353] dryrun: PASS  T3 is closed at the drain deadline
+[  11.653] dryrun: PASS  the successor clears xkeep_temp_auth_keys
+[  11.654] dryrun: PASS  T3: every query after the cut is wrapped (1/1)
+[  11.654] dryrun: PASS  T3: no query before the cut is wrapped (3)
+[  11.654] handover 4: T4
+[  11.758] handover 4 cancelled: pointer: File "<scratch>/handover/prototype/runs/dryrun-data/bot-db.tmp" can't be opened/created for writing with truncation
+[  12.058] dryrun: PASS  a failed pointer write cancels the handover; A stays active
+[  12.058] dryrun: PASS  the pointer is unchanged
+[  12.058] dryrun: PASS  the cancelled retirement is undone in A
+[  12.058] dryrun: PASS  no request is held after the cancellation
+[  13.061] dryrun: PASS  the last successor never wrapped a query
+[  13.061] dryrun: 0 failed checks
+
+mode: dryrun, duration 13 s, 162 events
+handover 1: T1 -> T2, cut 0.106500 s (network off 0.000790, quiet 0.101349, barrier 0.001581, copy 0.000998, 14608 bytes); T2 authorized after 0.002637 s, connected after -1.000000 s; T1 closed 2.512752 s after the cut
+handover 2: T2 -> T3, cut 0.105847 s (network off 0.000301, quiet 0.101396, barrier 0.001846, copy 0.000923, 14608 bytes); T3 authorized after 0.001825 s, connected after -1.000000 s; T2 closed 2.509372 s after the cut
+handover 3: T3 -> T4, cut 0.105131 s (network off 0.000275, quiet 0.101254, barrier 0.001333, copy 0.000767, 14608 bytes); T4 authorized after 0.005600 s, connected after -1.000000 s; T3 closed 2.507977 s after the cut
+posts: sent 0, lost 0, duplicates 0, order inversions 0; dropped by the gate 0, skipped by the dedup set 0
+post latency: baseline p50 0.000000 p99 0.000000 s; around handovers p50 0.000000 max 0.000000 s
+request latency: baseline p50 0.000128 p99 0.000158 s; around handovers max 0.059673 s
+  handover 1 has too little evidence: 0 posts, 12 requests around it
+  handover 2 has too little evidence: 0 posts, 15 requests around it
+  handover 3 has too little evidence: 0 posts, 15 requests around it
+criteria:
+  PASS  every post exactly once (lost 0, duplicates 0)
+  PASS  posts in order (inversions 0)
+  PASS  every manual message and button exactly once (0 keys, 0 bad)
+  PASS  every in-flight request completed once (0, 0 bad)
+  PASS  no request failed (0)
+  PASS  update pause <= 1.0 s (0.000000 s above the baseline median)
+  PASS  request pause <= 1.0 s (0.059545 s above the baseline median)
+  PASS  every instance set its x-options (15 results, 0 errors)
+  PASS  all handovers switched (3 of 4, cancelled 1, max cut 0.106500 s)
+  PASS  no AUTH_KEY_*, logout, session or catch-up error (0)
+  PASS  retired instances closed before the drain timeout (3 closed, 3 at the timeout)
+RESULT: PASS
+summary: <scratch>/handover/prototype/runs/dryrun-data/summary-dryrun-1796616735.txt
+dryrun rc=0

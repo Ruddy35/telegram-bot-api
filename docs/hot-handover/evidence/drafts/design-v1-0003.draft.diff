@@ -1,0 +1,84 @@
+--- a/td/telegram/net/Session.cpp	2026-08-24 15:28:34.000000000 +0000
++++ b/td/telegram/net/Session.cpp	2026-12-07 01:56:14.135843531 +0000
+@@ -41,6 +41,7 @@
+ #include "td/utils/Time.h"
+ #include "td/utils/Timer.h"
+ #include "td/utils/tl_parsers.h"
++#include "td/utils/tl_storers.h"
+ #include "td/utils/utf8.h"
+ #include "td/utils/VectorQueue.h"
+ 
+@@ -1150,9 +1151,30 @@
+   const bool immediately_fail_query = false;
+   if (!immediately_fail_query) {
+     net_query->debug(PSTRING() << get_name() << ": send to " << info->connection_->get_debug_str());
+-    message_id = info->connection_->send_query(
+-        net_query->query().clone(), net_query->gzip_flag() == NetQuery::GzipFlag::On, message_id,
+-        invoke_after_message_ids, static_cast<bool>(net_query->quick_ack_promise_));
++    auto packet = net_query->query().clone();
++    bool gzip_flag = net_query->gzip_flag() == NetQuery::GzipFlag::On;
++    if (G()->get_option_boolean("xinvoke_without_updates") &&
++        net_query->tl_constructor() != telegram_api::auth_bindTempAuthKey::ID) {
++      // invokeWithoutUpdates#bf9459b7 {X:Type} query:!X = X; a gzipped query is gzip_packed#3072cfa1 packed_data:bytes
++      auto wrap = [&](auto &storer) {
++        storer.store_binary(static_cast<int32>(0xbf9459b7));
++        if (gzip_flag) {
++          storer.store_binary(static_cast<int32>(0x3072cfa1));
++          storer.store_string(packet.as_slice());
++        } else {
++          storer.store_slice(packet.as_slice());
++        }
++      };
++      TlStorerCalcLength calc;
++      wrap(calc);
++      BufferSlice wrapped(calc.get_length());
++      TlStorerUnsafe storer(wrapped.as_mutable_slice().ubegin());
++      wrap(storer);
++      packet = std::move(wrapped);
++      gzip_flag = false;
++    }
++    message_id = info->connection_->send_query(std::move(packet), gzip_flag, message_id, invoke_after_message_ids,
++                                               static_cast<bool>(net_query->quick_ack_promise_));
+ 
+     net_query->on_net_write(net_query->query().size());
+   } else {
+--- a/td/telegram/net/NetQueryDispatcher.cpp	2026-08-24 15:28:34.000000000 +0000
++++ b/td/telegram/net/NetQueryDispatcher.cpp	2026-12-07 01:56:14.135996733 +0000
+@@ -244,7 +244,7 @@
+     int32 slow_net_scheduler_id = G()->get_slow_net_scheduler_id();
+ 
+     auto raw_dc_id = dc_id.get_raw_id();
+-    bool is_premium = G()->get_option_boolean("is_premium") || session_count > 1;
++    bool is_premium = G()->get_option_boolean("is_premium") || G()->get_option_integer("session_count") > 1;
+     int32 upload_session_count = (raw_dc_id != 2 && raw_dc_id != 4) || is_premium ? 8 : 4;
+     int32 download_session_count = is_premium ? 8 : 2;
+     int32 download_small_session_count = is_premium ? 8 : 2;
+@@ -362,11 +362,14 @@
+ }
+ 
+ int32 NetQueryDispatcher::get_session_count() {
++  if (G()->get_option_boolean("xsingle_main_session")) {
++    return 1;  // leave room for the main session of the other TDLib instance of the bot during a hot handover
++  }
+   return max(narrow_cast<int32>(G()->get_option_integer("session_count")), 1);
+ }
+ 
+ bool NetQueryDispatcher::get_use_pfs() {
+-  return G()->get_option_boolean("use_pfs") || get_session_count() > 1;
++  return G()->get_option_boolean("use_pfs") || G()->get_option_integer("session_count") > 1;
+ }
+ 
+ NetQueryDispatcher::NetQueryDispatcher(const std::function<ActorShared<>()> &create_reference) {
+--- a/td/telegram/net/TempAuthKeyWatchdog.h	2026-08-24 15:28:34.000000000 +0000
++++ b/td/telegram/net/TempAuthKeyWatchdog.h	2026-12-07 01:56:14.136067132 +0000
+@@ -117,6 +117,10 @@
+       LOG(ERROR) << "Do not need sync..";
+       return;
+     }
++    if (G()->get_option_boolean("xkeep_temp_auth_keys")) {
++      // another TDLib instance of the bot uses its own temporary keys during a hot handover
++      return set_timeout_in(RESYNC_DELAY);
++    }
+     need_sync_ = false;
+     run_sync_ = true;
+     sync_at_ = 0;

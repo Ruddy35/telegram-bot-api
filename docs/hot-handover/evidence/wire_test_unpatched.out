@@ -1,0 +1,73 @@
+S1 control: no x-options, session_count unset
+  fake DC: 4 connections; main ping_delay_disconnect x3; main query bots.setBotCommands x1; main query help.getConfig x1; main query help.getNearestDc x1; main query updates.getState x1; none req_pq_multi x3;
+  [B] PASS  the instance is authorized from the fake database
+  [B] PASS  queries are decrypted with the fake keys: 4 (bots.setBotCommands,help.getConfig,help.getNearestDc,updates.getState)
+  [B] PASS  no query is wrapped in invokeWithoutUpdates
+  [B] PASS  the large query is sent as gzip_packed
+  [B] PASS  one main session on the main DC, without temporary keys
+  [B] PASS  no session_count warning
+S2 xinvoke_without_updates=true before setTdlibParameters
+  fake DC: 4 connections; main ping_delay_disconnect x3; main query bots.setBotCommands x1; main query help.getConfig x1; main query help.getNearestDc x1; main query updates.getState x1; none req_pq_multi x3;
+  [B] PASS  queries are decrypted: 4 (bots.setBotCommands,help.getConfig,help.getNearestDc,updates.getState)
+  [B] PASS  getOption returns the x-option: true
+  [P] FAIL  every query is wrapped exactly once: 0/4, unwrapped: bots.setBotCommands,help.getConfig,help.getNearestDc,updates.getState
+  [B] PASS  no double wrapping; the wrapper is innermost, directly around the query; nothing gzipped inside it
+  [P] FAIL  the large query is sent uncompressed inside invokeWithoutUpdates
+  [P] FAIL  updates.getState/getDifference are wrapped too
+S3 retirement at runtime: setOption, then setNetworkType(None) and (Other)
+  fake DC: 2 connections; main msgs_state_req x1; main ping_delay_disconnect x5; main query bots.setBotCommands x1; main query help.getConfig x1; main query help.getNearestDc x1; main query updates.getState x1;
+  [B] PASS  setOption succeeded at runtime
+  [B] PASS  before the option: 2 queries, none wrapped
+  [B] PASS  queries are sent on new connections after the network toggle: 2
+  [P] FAIL  after the option every query is wrapped exactly once: 0/2, unwrapped: bots.setBotCommands,help.getNearestDc
+  [B] PASS  an unanswered query isn't resent after the reconnection; msgs_state_req is sent instead: 1
+S4 control: session_count=4 without x-options
+  fake DC: 4 connections; none req_pq_multi x4;
+  [B] PASS  getOption(session_count) = 4
+  [B] PASS  TDLib warns about 4 main sessions
+  [B] PASS  4 main sessions on the main DC with temporary keys: 4
+S5 xsingle_main_session=true, session_count=4
+  fake DC: 4 connections; none req_pq_multi x4;
+  [B] PASS  getOption(session_count) still returns the server value for the guard: 4
+  [P] FAIL  no session_count warning
+  [P] FAIL  exactly one main session on the main DC: 4
+  [B] PASS  perfect forward secrecy stays on: every main session uses a temporary key
+  [B] PASS  no query is sent with the permanent key: 0
+S6 control: 4 saved bound temporary keys, no x-options: the watchdog drops other keys
+  fake DC: 4 connections; temp ping_delay_disconnect x4; temp query auth.dropTempAuthKeys x1; temp query help.getConfig x1; temp query updates.getState x1;
+  [B] PASS  the 4 saved temporary keys are loaded
+  [B] PASS  the watchdog starts auth.dropTempAuthKeys within 3 s
+  [B] PASS  auth.dropTempAuthKeys is sent with the temporary key, except exactly the 4 main keys
+S7 xkeep_temp_auth_keys=true: the watchdog postpones auth.dropTempAuthKeys until it is cleared
+  fake DC: 4 connections; temp ping_delay_disconnect x4; temp query auth.dropTempAuthKeys x1; temp query help.getConfig x1; temp query updates.getState x1;
+  [B] PASS  the saved keys are loaded and used: 3 queries with temporary keys
+  [P] FAIL  no auth.dropTempAuthKeys during 12 s while the option is set
+  [P] FAIL  after the option is cleared it is sent within 0.000000 s (limit 6 s)
+S8 xsingle_main_session=true with saved keys of 4 sessions and of a single session
+  fake DC: 4 connections; temp ping_delay_disconnect x4; temp query auth.dropTempAuthKeys x1; temp query help.getConfig x1; temp query updates.getState x1;
+  [P] FAIL  no saved temporary key is used
+  [P] FAIL  the key saved for the single session is dropped and erased from the database
+  [P] FAIL  the single main session starts without a temporary key, so it creates its own
+  [P] FAIL  no query is sent with a saved temporary key
+S9 x-options are persistent: reopen the database of S2 without and with resetting the option
+  fake DC: 1 connections; main ping_delay_disconnect x3; main query help.getConfig x1; main query help.getNearestDc x1; main query updates.getState x1;
+  [B] PASS  the option set in S2 is still set after a restart: true
+  [P] FAIL  so the reopened instance still wraps its queries: 0/3
+  fake DC: 1 connections; main ping_delay_disconnect x3; main query help.getConfig x1; main query help.getNearestDc x1; main query updates.getState x1;
+  [B] PASS  after setOption(empty) before setTdlibParameters nothing is wrapped: 3 queries
+S10 retirement freezes the saved state and caps the acknowledged QTS (the fake DC answers)
+  [B] PASS  the instance starts with updates.getDifference(pts = 100, qts = 50)
+  [B] PASS  pushed updates are applied and their PTS and QTS are saved: pts 101, qts 51
+  saved state 0.024 s after setOption, before the barrier: pts 102, qts 52; after the barrier: pts 103, qts 53
+  saved state 0.3 s after two more updates: pts 104, qts 54
+  [B] PASS  setOption and the binlog barrier succeed
+  [P] FAIL  retirement saves the delayed PTS and QTS at once (pts 102, qts 52 before the barrier, 103, 53 in the copy) and nothing after it (pts 104, qts 54)
+  [B] PASS  the retired instance still fills gaps with updates.getDifference from its own PTS: pts 104, qts 54
+  [P] FAIL  but it never acknowledges a QTS after the copy (53), although it applied 54: pts 104, qts 54
+  [P] FAIL  and the getDifference is sent in invokeWithoutUpdates
+  fake DC: 1 connections; main msgs_ack x1; main ping_delay_disconnect x2; main query help.getConfig x1; main query updates.getDifference x2;
+  [B] PASS  after the option is cleared the state is saved again: pts 105, qts 55
+  [B] PASS  TDLib accepts every message of the fake DC
+baseline: 31 passed, 0 failed; patch: 0 passed, 16 failed
+ALL OK (unpatched TDLib expected)
+wire_test_unpatched rc=0

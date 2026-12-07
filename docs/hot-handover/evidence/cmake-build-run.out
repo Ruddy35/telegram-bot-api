@@ -1,0 +1,9 @@
+start 03:53:46
+-- Applied <scratch>/handover/prototype/cmake-build/src/td-patches/0003-hot-handover-sessions.patch to TDLib sources
+configured at 1 s
+built at 173 s
+warnings in the build: 0
+-rwxr-xr-x 1 root root 43380624 Dec  7 03:56 build/handover-harness
+selftest rc=0
+selftest: ALL OK (0 failed)
+exit 0

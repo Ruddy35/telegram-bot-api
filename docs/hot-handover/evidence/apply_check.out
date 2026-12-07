@@ -1,0 +1,14 @@
+ td/telegram/OptionManager.cpp          |    6 ++++++
+ td/telegram/UpdatesManager.cpp         |   14 ++++++++++----
+ td/telegram/UpdatesManager.h           |    3 +++
+ td/telegram/net/NetQueryDispatcher.cpp |    7 +++++--
+ td/telegram/net/Session.cpp            |   15 ++++++++++++---
+ td/telegram/net/TempAuthKeyWatchdog.h  |    3 +++
+ 6 files changed, 39 insertions(+), 9 deletions(-)
+UpdatesManager.cpp identical after git apply
+UpdatesManager.h identical after git apply
+OptionManager.cpp identical after git apply
+net/Session.cpp identical after git apply
+net/NetQueryDispatcher.cpp identical after git apply
+net/TempAuthKeyWatchdog.h identical after git apply
+reverse-check ok (CMake skips an applied patch)
