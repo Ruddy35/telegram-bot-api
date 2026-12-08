@@ -300,6 +300,11 @@ int main(int argc, char *argv[]) {
                   "restart is retried after 5 minutes or more; must be between 1 and 3600 (default is "
                << tdlib_restart_drain_timeout << ")",
       td::OptionParser::parse_integer(tdlib_restart_drain_timeout));
+  options.add_option('\0', "tdlib-restart-hot-handover",
+                     "hand a bot over to a new TDLib instance during a graceful restart, so that its requests and "
+                     "updates pause for less than a second; works only for bots, for which the Telegram server allows "
+                     "at least 2 main sessions; see RESTARTS.md",
+                     [&] { parameters->tdlib_restart_hot_handover_ = true; });
   options.add_option('\0', "malloc-trim",
                      "return free memory to the OS using malloc_trim 10 seconds after the last restart of a TDLib "
                      "instance; works only with the glibc memory allocator",

@@ -9,6 +9,7 @@
 #include "telegram-bot-api/BotMetrics.h"
 #include "telegram-bot-api/Client.h"
 #include "telegram-bot-api/CpuSampler.h"
+#include "telegram-bot-api/Handover.h"
 #include "telegram-bot-api/MetricsWriter.h"
 #include "telegram-bot-api/Query.h"
 #include "telegram-bot-api/Stats.h"
@@ -83,6 +84,14 @@ class ClientManager final : public td::Actor {
     td::int64 tqueue_id_ = 0;
     td::ActorOwn<Client> client_;
 
+    // hot handover: the old instance finishes its active requests, while client_ is the new instance; the lowest bit of
+    // the link token of a Client tells them apart
+    td::ActorOwn<Client> old_client_;
+    td::uint64 client_bit_ = 0;             // the bit of client_
+    bool is_client_authorized_ = false;     // client_ was authorized
+    bool is_successor_recreated_ = false;   // the new instance failed to start and was created again
+    std::shared_ptr<HandoverDedup> dedup_;  // nullptr without --tdlib-restart-hot-handover
+
     td::string bot_token_;
     bool is_test_dc_ = false;
     double first_start_time_ = 0.0;  // creation time of the first Client
@@ -92,10 +101,11 @@ class ClientManager final : public td::Actor {
     bool was_authorized_ = false;
 
     // graceful restart of the TDLib instance
+    //  Preparing: a hot handover is being prepared; queries aren't delayed; the Client is in the state Preparing;
     //  Pausing: getUpdates queries are delayed; the Client is in the state Pausing;
     //  Draining: all queries are delayed; the Client is in the states Paused, Draining, GoingOffline or Offline;
     //  Closing: all queries are delayed; the TDLib instance is being closed.
-    enum class RestartState : td::int8 { None, Pausing, Draining, Closing };
+    enum class RestartState : td::int8 { None, Preparing, Pausing, Draining, Closing };
     RestartState restart_state_ = RestartState::None;
     std::queue<PromisedQueryPtr> restart_queries_;  // queries received during the restart
     double restart_start_time_ = 0.0;
@@ -126,6 +136,7 @@ class ClientManager final : public td::Actor {
   td::int64 last_tqueue_deleted_events_ = 0;
 
   td::uint64 restarting_client_id_ = 0;
+  td::int32 retired_instance_count_ = 0;  // old instances of hot handovers, which aren't closed yet
   double next_restart_time_ = 0.0;  // cooldown of restarts
   double next_memory_check_time_ = 0.0;
   double malloc_trim_time_ = 0.0;
@@ -212,6 +223,8 @@ class ClientManager final : public td::Actor {
 
   void start_restart(td::uint64 id, td::Slice reason);
 
+  void on_restart_prepared(td::uint64 id, td::Result<td::Unit> result);
+
   void on_restart_paused(td::uint64 id, td::Result<td::Unit> result);
 
   void on_restart_closing(td::uint64 id, td::Result<td::Unit> result);
@@ -219,6 +232,8 @@ class ClientManager final : public td::Actor {
   void cancel_restart(td::uint64 id, const td::Status &error);
 
   void finish_restart(td::uint64 id);
+
+  void send_webhook_restore_query(ClientInfo *client_info);
 
   void send_restart_queries(ClientInfo *client_info);
 

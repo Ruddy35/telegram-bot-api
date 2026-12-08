@@ -64,6 +64,7 @@ void ClientManager::close(td::Promise<td::Unit> &&promise) {
     auto *client_info = clients_.get(id);
     CHECK(client_info);
     send_closure(client_info->client_, &Client::close);
+    send_closure(client_info->old_client_, &Client::close);
   }
   if (ids.empty()) {
     close_db();
@@ -150,6 +151,9 @@ void ClientManager::send(PromisedQueryPtr query) {
 
     auto id = clients_.create(ClientInfo(BotStatActor(stat_.actor_id(&stat_)), token, tqueue_id, query->token().str(),
                                          query->is_test_dc(), td::Time::now()));
+    if (parameters_->tdlib_restart_hot_handover_) {
+      clients_.get(id)->dedup_ = std::make_shared<HandoverDedup>();
+    }
     create_client_actor(id);
     auto *client_info = clients_.get(id);
 
@@ -167,6 +171,7 @@ void ClientManager::send(PromisedQueryPtr query) {
   auto *client_info = clients_.get(id_it->second);
   CHECK(client_info != nullptr);
   if (client_info->restart_state_ != ClientInfo::RestartState::None &&
+      client_info->restart_state_ != ClientInfo::RestartState::Preparing &&
       (client_info->restart_state_ != ClientInfo::RestartState::Pausing || query->method() == "getupdates")) {
     // the query will be sent to the restarted Client
     if (client_info->restart_queries_.size() >= MAX_RESTART_QUERIES) {
@@ -187,10 +192,18 @@ void ClientManager::create_client_actor(td::uint64 id) {
   auto now = td::Time::now();
   client_info->start_time_ = now;
   client_info->scheduled_restart_time_ = get_scheduled_restart_time(now);
+  // the bit 0 of identifiers of clients_ is always 0, because their type is 0
+  CHECK((id & 1) == 0);
+  bool is_successor = !client_info->old_client_.empty();
   client_info->client_ = td::create_actor<Client>(
-      PSLICE() << "Client/" << client_info->token_, actor_shared(this, id), client_info->bot_token_,
-      client_info->is_test_dc_, client_info->tqueue_id_, parameters_, client_info->stat_.actor_id(&client_info->stat_),
-      client_info->metrics_, client_info->first_start_time_);
+      PSLICE() << "Client/" << client_info->token_, actor_shared(this, id | client_info->client_bit_),
+      client_info->bot_token_, client_info->is_test_dc_, client_info->tqueue_id_, parameters_,
+      client_info->stat_.actor_id(&client_info->stat_), client_info->metrics_, client_info->first_start_time_,
+      is_successor, client_info->dedup_);
+  client_info->is_client_authorized_ = false;
+  if (is_successor) {
+    send_closure(client_info->old_client_, &Client::set_successor, client_info->client_.get());
+  }
 }
 
 td::string ClientManager::get_bot_label(const ClientInfo &client_info) {
@@ -255,6 +268,8 @@ td::Slice ClientManager::get_restart_state_name(ClientInfo::RestartState state) 
   switch (state) {
     case ClientInfo::RestartState::None:
       return td::Slice("none");
+    case ClientInfo::RestartState::Preparing:
+      return td::Slice("preparing");
     case ClientInfo::RestartState::Pausing:
       return td::Slice("pausing");
     case ClientInfo::RestartState::Draining:
@@ -311,9 +326,10 @@ void ClientManager::check_restarts(double now) {
     return;  // the cooldown applies to all restarts, including requested ones
   }
 
+  // a bot is handed over again only after its old instance was closed
   auto can_restart = [&](const ClientInfo *client_info) {
     return client_info->restart_state_ == ClientInfo::RestartState::None && !client_info->client_.empty() &&
-           client_info->client_.get_actor_unsafe()->can_restart();
+           client_info->old_client_.empty() && client_info->client_.get_actor_unsafe()->can_restart();
   };
 
   td::uint64 requested_client_id = 0;
@@ -368,7 +384,8 @@ void ClientManager::check_restarts(double now) {
   auto bot_memory_limit = parameters_->tdlib_restart_bot_memory_limit_;
   if ((memory_limit > 0 || bot_memory_limit > 0) && now >= next_memory_check_time_) {
     next_memory_check_time_ = now + RESTART_MEMORY_CHECK_PERIOD;
-    if (memory_limit > 0) {
+    // memory of an old instance of a hot handover is released only when it is closed
+    if (memory_limit > 0 && retired_instance_count_ == 0) {
       auto r_mem_stat = td::mem_stat();
       if (r_mem_stat.is_ok() && r_mem_stat.ok().resident_size_ > static_cast<td::uint64>(memory_limit)) {
         auto heaviest_client = find_heaviest_client(0);
@@ -408,6 +425,31 @@ void ClientManager::start_restart(td::uint64 id, td::Slice reason) {
   client_info->is_restart_requested_ = false;
   restarting_client_id_ = id;
   next_restart_time_ = now + parameters_->tdlib_restart_cooldown_;
+  if (parameters_->tdlib_restart_hot_handover_) {
+    // the Client decides whether the restart is a hot handover and prepares it; queries aren't delayed meanwhile
+    client_info->restart_state_ = ClientInfo::RestartState::Preparing;
+    send_closure(client_info->client_, &Client::prepare_restart,
+                 td::PromiseCreator::lambda([actor_id = actor_id(this), id](td::Result<td::Unit> result) {
+                   send_closure(actor_id, &ClientManager::on_restart_prepared, id, std::move(result));
+                 }));
+    return;
+  }
+  send_closure(client_info->client_, &Client::restart, parameters_->tdlib_restart_drain_timeout_,
+               td::PromiseCreator::lambda([actor_id = actor_id(this), id](td::Result<td::Unit> result) {
+                 send_closure(actor_id, &ClientManager::on_restart_paused, id, std::move(result));
+               }));
+}
+
+void ClientManager::on_restart_prepared(td::uint64 id, td::Result<td::Unit> result) {
+  auto *client_info = clients_.get(id);
+  if (client_info == nullptr || client_info->restart_state_ != ClientInfo::RestartState::Preparing) {
+    return;
+  }
+  if (result.is_error()) {
+    return cancel_restart(id, result.error());
+  }
+
+  client_info->restart_state_ = ClientInfo::RestartState::Pausing;
   send_closure(client_info->client_, &Client::restart, parameters_->tdlib_restart_drain_timeout_,
                td::PromiseCreator::lambda([actor_id = actor_id(this), id](td::Result<td::Unit> result) {
                  send_closure(actor_id, &ClientManager::on_restart_paused, id, std::move(result));
@@ -440,6 +482,14 @@ void ClientManager::on_restart_closing(td::uint64 id, td::Result<td::Unit> resul
     return cancel_restart(id, result.error());
   }
   client_info->restart_state_ = ClientInfo::RestartState::Closing;
+  if (!close_flag_ && !client_info->client_.empty() && client_info->client_.get_actor_unsafe()->is_retired()) {
+    // hot handover: the old instance finishes its active requests, and the new one gets all new queries at once
+    client_info->old_client_ = std::move(client_info->client_);
+    client_info->client_bit_ ^= 1;
+    client_info->is_successor_recreated_ = false;
+    retired_instance_count_++;
+    finish_restart(id);
+  }
 }
 
 void ClientManager::cancel_restart(td::uint64 id, const td::Status &error) {
@@ -466,9 +516,16 @@ void ClientManager::finish_restart(td::uint64 id) {
   CHECK(client_info != nullptr);
   CHECK(client_info->restart_state_ == ClientInfo::RestartState::Closing);
   auto now = td::Time::now();
-  LOG(WARNING) << "Closed TDLib instance of bot " << get_bot_label(*client_info) << " for restart in "
-               << (now - client_info->restart_start_time_) << " seconds; have " << client_info->restart_queries_.size()
-               << " delayed queries";
+  bool is_hot = !client_info->old_client_.empty();
+  if (is_hot) {
+    LOG(WARNING) << "Handed over bot " << get_bot_label(*client_info) << " to a new TDLib instance for restart in "
+                 << (now - client_info->restart_start_time_) << " seconds; have "
+                 << client_info->restart_queries_.size() << " delayed queries";
+  } else {
+    LOG(WARNING) << "Closed TDLib instance of bot " << get_bot_label(*client_info) << " for restart in "
+                 << (now - client_info->restart_start_time_) << " seconds; have "
+                 << client_info->restart_queries_.size() << " delayed queries";
+  }
   client_info->restart_state_ = ClientInfo::RestartState::None;
   client_info->restart_count_++;
   client_info->failed_restart_count_ = 0;
@@ -481,18 +538,23 @@ void ClientManager::finish_restart(td::uint64 id) {
   create_client_actor(id);
 
   // the webhook must be restored before any other query is processed
+  send_webhook_restore_query(client_info);
+
+  send_restart_queries(client_info);
+
+  if (parameters_->malloc_trim_ && !is_hot) {
+    // return memory released by the closed TDLib instance to the OS; after a hot handover it is done when the old
+    // instance is closed
+    malloc_trim_time_ = now + MALLOC_TRIM_DELAY;
+  }
+}
+
+void ClientManager::send_webhook_restore_query(ClientInfo *client_info) {
   auto bot_token_with_dc = PSTRING() << client_info->bot_token_ << (client_info->is_test_dc_ ? ":T" : "");
   auto webhook_info = parameters_->shared_data_->webhook_db_->get(bot_token_with_dc);
   if (!webhook_info.empty()) {
     send_closure(client_info->client_, &Client::send,
                  get_webhook_restore_query(bot_token_with_dc, webhook_info, parameters_->shared_data_));
-  }
-
-  send_restart_queries(client_info);
-
-  if (parameters_->malloc_trim_) {
-    // return memory released by the closed TDLib instance to the OS
-    malloc_trim_time_ = now + MALLOC_TRIM_DELAY;
   }
 }
 
@@ -631,6 +693,9 @@ void ClientManager::get_stats(td::Promise<td::BufferSlice> promise,
   for (auto top_client_id : top_clients.top_client_ids) {
     auto *client_info = clients_.get(top_client_id);
     CHECK(client_info);
+    if (client_info->client_.empty()) {
+      continue;  // the bot was closed, while the old instance of a hot handover is still open
+    }
 
     auto bot_info = client_info->client_.get_actor_unsafe()->get_bot_info();
     auto active_request_count = client_info->stat_.get_active_request_count();
@@ -884,6 +949,9 @@ void ClientManager::dump_statistics() {
   for (auto top_client_id : top_clients.top_client_ids) {
     auto *client_info = clients_.get(top_client_id);
     CHECK(client_info);
+    if (client_info->client_.empty()) {
+      continue;
+    }
 
     auto bot_info = client_info->client_.get_actor_unsafe()->get_bot_info();
     td::string update_count;
@@ -912,13 +980,17 @@ void ClientManager::dump_statistics() {
 }
 
 void ClientManager::raw_event(const td::Event::Raw &event) {
-  auto id = get_link_token();
+  auto link_token = get_link_token();
+  auto id = link_token & ~static_cast<td::uint64>(1);
   auto *info = clients_.get(id);
   CHECK(info != nullptr);
   CHECK(info->tqueue_id_ != 0);
   auto &value = active_client_count_[info->tqueue_id_];
   if (event.ptr != nullptr) {
     info->was_authorized_ = true;
+    if ((link_token & 1) == info->client_bit_) {
+      info->is_client_authorized_ = true;
+    }
     value++;
   } else {
     CHECK(value > 0);
@@ -958,14 +1030,45 @@ void ClientManager::timeout_expired() {
 }
 
 void ClientManager::hangup_shared() {
-  auto id = get_link_token();
+  auto link_token = get_link_token();
+  auto id = link_token & ~static_cast<td::uint64>(1);
   auto *info = clients_.get(id);
   CHECK(info != nullptr);
-  info->client_.release();
+  if ((link_token & 1) != info->client_bit_) {
+    // the old instance of a hot handover was closed
+    CHECK(!info->old_client_.empty());
+    info->old_client_.release();
+    retired_instance_count_--;
+    if (!info->client_.empty()) {
+      if (!close_flag_) {
+        send_closure(info->client_, &Client::on_predecessor_closed);
+      }
+      if (parameters_->malloc_trim_) {
+        // return memory released by the closed TDLib instance to the OS
+        malloc_trim_time_ = td::Time::now() + MALLOC_TRIM_DELAY;
+      }
+      return;
+    }
+    // the new instance was already closed
+  } else {
+    info->client_.release();
 
-  if (info->restart_state_ == ClientInfo::RestartState::Closing && !close_flag_) {
-    // the TDLib instance was closed for restart; create a new Client and send it all delayed queries
-    return finish_restart(id);
+    if (info->restart_state_ == ClientInfo::RestartState::Closing && !close_flag_) {
+      // the TDLib instance was closed for restart; create a new Client and send it all delayed queries
+      return finish_restart(id);
+    }
+    if (!info->old_client_.empty()) {
+      if (!close_flag_ && !info->is_client_authorized_ && !info->is_successor_recreated_) {
+        // the new instance of a hot handover failed to start; try once more
+        LOG(WARNING) << "Create the new TDLib instance of bot " << get_bot_label(*info) << " again";
+        info->is_successor_recreated_ = true;
+        create_client_actor(id);
+        send_webhook_restore_query(info);
+        return;
+      }
+      // the bot is removed when the old instance is closed too
+      return;
+    }
   }
   if (restarting_client_id_ == id) {
     restarting_client_id_ = 0;

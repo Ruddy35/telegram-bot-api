@@ -7,6 +7,7 @@
 #pragma once
 
 #include "telegram-bot-api/BotMetrics.h"
+#include "telegram-bot-api/Handover.h"
 #include "telegram-bot-api/Query.h"
 #include "telegram-bot-api/Stats.h"
 #include "telegram-bot-api/WebhookActor.h"
@@ -45,7 +46,8 @@ class Client final : public WebhookActor::Callback {
  public:
   Client(td::ActorShared<> parent, const td::string &bot_token, bool is_test_dc, td::int64 tqueue_id,
          std::shared_ptr<const ClientParameters> parameters, td::ActorId<BotStatActor> stat_actor,
-         std::shared_ptr<BotMetrics> metrics, double first_start_time);
+         std::shared_ptr<BotMetrics> metrics, double first_start_time, bool is_successor,
+         std::shared_ptr<HandoverDedup> dedup);
   Client(const Client &) = delete;
   Client &operator=(const Client &) = delete;
   Client(Client &&) = delete;
@@ -59,7 +61,11 @@ class Client final : public WebhookActor::Callback {
 
   void close();
 
-  // Graceful restart of the TDLib instance to release all memory used by it. It is done in two phases.
+  // Graceful restart of the TDLib instance to release all memory used by it. It is done in two phases, which can be
+  // preceded by a preparation of a hot handover.
+  // 0. prepare_restart, only with --tdlib-restart-hot-handover: the Client decides whether the bot will be handed over
+  //    to a new TDLib instance and asks TDLib to prepare a temporary key for it; requests aren't delayed. The promise
+  //    is resolved when the restart can continue with the phase 1, and fails only if the restart was cancelled.
   // 1. restart: the caller must stop sending getUpdates queries to the Client; the Client answers the active getUpdates
   //    query, pauses the webhook and waits until there are no active requests and no updates being sent to the webhook.
   //    The promise is resolved when the phase is finished.
@@ -70,9 +76,28 @@ class Client final : public WebhookActor::Callback {
   // Both phases must be finished in drain_timeout seconds, excluding the time to disable network in the second phase.
   // If a promise fails, then the restart was cancelled, and the Client continues to work as usual, unless it is being
   // closed or logged out.
+  // In a hot handover the second phase doesn't wait for active requests: the promise is resolved when the database was
+  // copied for the new instance, and the Client is retired: it finishes its active requests and closes the TDLib
+  // instance, while the caller must create the new Client for the bot at once.
+  void prepare_restart(td::Promise<td::Unit> promise);
+
   void restart(double drain_timeout, td::Promise<td::Unit> promise);
 
   void continue_restart(td::Promise<td::Unit> promise);
+
+  // returns true if the bot was handed over to a new Client, and this Client only finishes its active requests
+  bool is_retired() const {
+    return is_retired_;
+  }
+
+  // the Client to which the bot was handed over; updates added by a retired Client wake it up
+  void set_successor(td::ActorId<Client> successor);
+
+  // the previous Client of the bot was stopped after a hot handover
+  void on_predecessor_closed();
+
+  // wakes up the long polling request or the webhook after an update was added to the update queue
+  void wakeup_updates();
 
   // for stats
   ServerBotInfo get_bot_info() const;
@@ -334,6 +359,7 @@ class Client final : public WebhookActor::Callback {
 
   class TdOnOkCallback;
   class TdOnRestartNetworkTypeCallback;
+  class TdOnRestartStepCallback;
   class TdOnGetStorageStatisticsFastCallback;
   class TdOnGetMemoryObjectCountsCallback;
   class TdOnAuthorizationCallback;
@@ -579,6 +605,36 @@ class Client final : public WebhookActor::Callback {
   void on_webhook_paused(td::uint64 restart_generation, bool is_ok);
 
   void cancel_restart(td::Slice reason);
+
+  td::string get_bot_label() const;
+
+  void on_start_option_set(td::uint64 restart_generation, object_ptr<td_api::Object> result);
+
+  void on_restart_session_count(td::uint64 restart_generation, object_ptr<td_api::Object> result);
+
+  void on_successor_key_requested(td::uint64 restart_generation, object_ptr<td_api::Object> result);
+
+  void finish_restart_preparation(td::Slice error);
+
+  void on_restart_retire_step(td::uint64 restart_generation, object_ptr<td_api::Object> result);
+
+  void on_restart_retired(td::uint64 restart_generation, object_ptr<td_api::Object> result);
+
+  void on_restart_database_saved(td::uint64 restart_generation, object_ptr<td_api::Object> result);
+
+  void on_restart_database_copied(td::uint64 restart_generation, td::Result<td::int64> r_size);
+
+  void reset_hot_restart_options(bool need_reset_retirement);
+
+  void process_pending_updates();
+
+  bool is_dropped_by_retirement(const td_api::Object &update) const;
+
+  bool is_duplicate_update(td::string key);
+
+  void check_retired_close();
+
+  void on_successor_single_session_cleared(td::uint64 restart_generation, object_ptr<td_api::Object> result);
 
   bool allow_update_before_authorization(const td_api::Object *update) const;
 
@@ -1667,13 +1723,25 @@ class Client final : public WebhookActor::Callback {
   bool clear_tqueue_ = false;
 
   // graceful restart of the TDLib instance
+  //  Preparing: a hot handover is being prepared; requests aren't delayed;
   //  Pausing: getUpdates is answered, the webhook is being paused, active requests are being finished;
   //  Paused: waiting for continue_restart;
   //  Draining: active requests to TDLib are being finished and received updates are being handled;
   //  GoingOffline: waiting for an answer to setNetworkType(networkTypeNone);
   //  Offline: waiting RESTART_OFFLINE_DELAY for updates, which could have been received before the network was disabled;
-  //  Closing: the TDLib instance is being closed.
-  enum class RestartState : td::int8 { None, Pausing, Paused, Draining, GoingOffline, Offline, Closing };
+  //  Retiring: the TDLib instance stops changing the update state, and the database is copied for the new instance;
+  //  Closing: the TDLib instance is being closed, or it is retired after a hot handover.
+  enum class RestartState : td::int8 {
+    None,
+    Preparing,
+    Pausing,
+    Paused,
+    Draining,
+    GoingOffline,
+    Offline,
+    Retiring,
+    Closing
+  };
   RestartState restart_state_ = RestartState::None;
   td::Promise<td::Unit> restart_promise_;
   td::uint64 restart_generation_ = 0;  // changed when a restart is started or cancelled
@@ -1684,6 +1752,26 @@ class Client final : public WebhookActor::Callback {
   static constexpr double RESTART_CHECK_INTERVAL = 0.05;
   static constexpr double RESTART_OFFLINE_DELAY = 0.5;
   static constexpr double RESTART_NETWORK_TIMEOUT = 5.0;
+
+  // hot handover; see RESTARTS.md, "Hot handover"
+  bool is_successor_ = false;          // the bot was handed over to this Client, and the previous one is still open
+  bool has_hot_option_error_ = false;  // an option of hot handovers wasn't set at start
+  bool is_hot_restart_ = false;        // the current restart is a hot handover
+  bool is_successor_key_requested_ = false;  // TDLib prepares the temporary key for the next instance
+  bool is_update_buffering_ = false;         // updates received after the cut are kept until the commit
+  bool is_copying_ = false;                  // the database is being copied
+  bool is_copy_retried_ = false;
+  bool is_retired_ = false;            // the bot was handed over to the next Client
+  td::string deferred_cancel_reason_;  // a cancel requested while the database is being copied
+  double restart_start_time_ = 0.0;
+  double restart_cut_start_time_ = 0.0;
+  double last_tdlib_update_time_ = 0.0;
+  double retired_time_ = 0.0;
+  td::int64 retired_dropped_update_count_ = 0;
+  td::int64 retired_forwarded_update_count_ = 0;
+  std::shared_ptr<HandoverDedup> dedup_;  // nullptr without --tdlib-restart-hot-handover
+  td::int32 dedup_instance_id_ = 0;
+  td::ActorId<Client> successor_;
 
   td::int64 tdlib_update_count_ = 0;
 
@@ -1829,6 +1917,7 @@ class Client final : public WebhookActor::Callback {
   td::FlatHashMap<int64, int64> temp_to_real_bot_user_id_;
 
   td::string dir_;
+  td::string database_dir_;  // dir_, or dir_ + "1/" if the file dir_ + "db" contains '1' after a hot handover
   td::string files_dir_;
   td::ActorOwn<td::ClientActor> td_client_;
   td::ActorContext context_;

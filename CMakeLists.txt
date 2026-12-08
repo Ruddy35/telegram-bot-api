@@ -124,6 +124,7 @@ set(TELEGRAM_BOT_API_SOURCE
   telegram-bot-api/ClientManager.cpp
   telegram-bot-api/ClientManagerMetrics.cpp
   telegram-bot-api/CpuSampler.cpp
+  telegram-bot-api/Handover.cpp
   telegram-bot-api/HeapSampler.cpp
   telegram-bot-api/HttpConnection.cpp
   telegram-bot-api/HttpStatConnection.cpp
@@ -138,6 +139,7 @@ set(TELEGRAM_BOT_API_SOURCE
   telegram-bot-api/ClientManager.h
   telegram-bot-api/ClientParameters.h
   telegram-bot-api/CpuSampler.h
+  telegram-bot-api/Handover.h
   telegram-bot-api/HeapSampler.h
   telegram-bot-api/HttpConnection.h
   telegram-bot-api/HttpServer.h
