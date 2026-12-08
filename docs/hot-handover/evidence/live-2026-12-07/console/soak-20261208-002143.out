@@ -1,0 +1,93 @@
+[   0.001] events: /data/events-overlap-1796678503.jsonl
+[   0.027] A: authorized 0.024 s after creation
+[  33.086] guard: session_count=0, main sessions=1 (with temporary keys 0), session_count warnings=0
+[  33.086] WARNING: the server allows 0 main session(s) for this bot; the limit is ignored by --ignore-session-limit=1, two instances at once may invalidate the bot's key
+[  33.265] B: authorized 0.015 s after creation
+[  33.266] phase overlap for 5855 s
+curl: (28) Connection timed out after 15011 milliseconds
+[3329.327] poster: #657 failed: HTTP 0 Unexpected string end
+curl: (28) Connection timed out after 15010 milliseconds
+[3364.388] poster: #663 failed: HTTP 0 Unexpected string end
+curl: (28) Connection timed out after 15008 milliseconds
+[3379.436] poster: #664 failed: HTTP 0 Unexpected string end
+curl: (28) Resolving timed out after 15006 milliseconds
+[3394.477] poster: #665 failed: HTTP 0 Unexpected string end
+curl: (28) Resolving timed out after 15001 milliseconds
+[3409.521] poster: #666 failed: HTTP 0 Unexpected string end
+curl: (28) Resolving timed out after 15007 milliseconds
+[3424.582] poster: #667 failed: HTTP 0 Unexpected string end
+curl: (6) Could not resolve host: api.telegram.org
+[3438.386] poster: #668 failed: HTTP 0 Unexpected string end
+curl: (6) Could not resolve host: api.telegram.org
+[3438.408] poster: #669 failed: HTTP 0 Unexpected string end
+curl: (6) Could not resolve host: api.telegram.org
+[3438.420] poster: #670 failed: HTTP 0 Unexpected string end
+curl: (6) Could not resolve host: api.telegram.org
+[3443.453] poster: #671 failed: HTTP 0 Unexpected string end
+curl: (6) Could not resolve host: api.telegram.org
+[3448.435] poster: #672 failed: HTTP 0 Unexpected string end
+curl: (6) Could not resolve host: api.telegram.org
+[3453.430] poster: #673 failed: HTTP 0 Unexpected string end
+curl: (6) Could not resolve host: api.telegram.org
+[3458.560] poster: #674 failed: HTTP 0 Unexpected string end
+curl: (6) Could not resolve host: api.telegram.org
+[3463.466] poster: #675 failed: HTTP 0 Unexpected string end
+curl: (6) Could not resolve host: api.telegram.org
+[3468.442] poster: #676 failed: HTTP 0 Unexpected string end
+curl: (6) Could not resolve host: api.telegram.org
+[3473.416] poster: #677 failed: HTTP 0 Unexpected string end
+curl: (6) Could not resolve host: api.telegram.org
+[3478.426] poster: #678 failed: HTTP 0 Unexpected string end
+curl: (6) Could not resolve host: api.telegram.org
+[3483.412] poster: #679 failed: HTTP 0 Unexpected string end
+curl: (28) Connection timed out after 15004 milliseconds
+[4855.055] poster: #950 failed: HTTP 0 Unexpected string end
+curl: (28) Connection timed out after 15001 milliseconds
+[4870.109] poster: #951 failed: HTTP 0 Unexpected string end
+curl: (28) Connection timed out after 15001 milliseconds
+[4885.158] poster: #952 failed: HTTP 0 Unexpected string end
+curl: (6) Could not resolve host: api.telegram.org
+[4885.191] poster: #953 failed: HTTP 0 Unexpected string end
+curl: (6) Could not resolve host: api.telegram.org
+[4885.201] poster: #954 failed: HTTP 0 Unexpected string end
+curl: (6) Could not resolve host: api.telegram.org
+[4890.221] poster: #955 failed: HTTP 0 Unexpected string end
+curl: (6) Could not resolve host: api.telegram.org
+[4895.204] poster: #956 failed: HTTP 0 Unexpected string end
+curl: (6) Could not resolve host: api.telegram.org
+[4900.224] poster: #957 failed: HTTP 0 Unexpected string end
+curl: (6) Could not resolve host: api.telegram.org
+[4905.195] poster: #958 failed: HTTP 0 Unexpected string end
+curl: (6) Could not resolve host: api.telegram.org
+[4910.201] poster: #959 failed: HTTP 0 Unexpected string end
+curl: (6) Could not resolve host: api.telegram.org
+[4915.210] poster: #960 failed: HTTP 0 Unexpected string end
+curl: (6) Could not resolve host: api.telegram.org
+[4920.225] poster: #961 failed: HTTP 0 Unexpected string end
+curl: (6) Could not resolve host: api.telegram.org
+[4925.188] poster: #962 failed: HTTP 0 Unexpected string end
+curl: (6) Could not resolve host: api.telegram.org
+[4930.185] poster: #963 failed: HTTP 0 Unexpected string end
+curl: (6) Could not resolve host: api.telegram.org
+[4935.271] poster: #964 failed: HTTP 0 Unexpected string end
+curl: (6) Could not resolve host: api.telegram.org
+[4940.212] poster: #965 failed: HTTP 0 Unexpected string end
+curl: (6) Could not resolve host: api.telegram.org
+[4945.203] poster: #966 failed: HTTP 0 Unexpected string end
+curl: (6) Could not resolve host: api.telegram.org
+[4950.241] poster: #967 failed: HTTP 0 Unexpected string end
+curl: (6) Could not resolve host: api.telegram.org
+[4955.182] poster: #968 failed: HTTP 0 Unexpected string end
+
+WARNING: A ran although the server allows 0 main session(s) (--ignore-session-limit=1)
+mode: overlap, duration 5918 s, 9405 events
+phase overlap: posts 1117, lost 0; first received by: A=521 B=596; pushed to: A=523 B=596; second receipt after p50 5.415505 s, max 136.078964 s; buttons by: none
+requests of A: 2969, latency p50 0.242771 s, p99 81.585964 s
+requests of B: 2969, latency p50 0.241780 s, p99 81.543920 s
+criteria:
+  PASS  no AUTH_KEY_*, logout or session error during the overlap
+  PASS  both instances stayed authorized
+  PASS  every post was received by at least one instance (lost: 0)
+  FAIL  no request failed (191)
+RESULT: FAIL
+summary: /data/summary-overlap-1796678503.txt

@@ -1,0 +1,11 @@
+WARNING: A ran although the server allows 0 main session(s) (--ignore-session-limit=1)
+mode: overlap, duration 5918 s, 9405 events
+phase overlap: posts 1117, lost 0; first received by: A=521 B=596; pushed to: A=523 B=596; second receipt after p50 5.415505 s, max 136.078964 s; buttons by: none
+requests of A: 2969, latency p50 0.242771 s, p99 81.585964 s
+requests of B: 2969, latency p50 0.241780 s, p99 81.543920 s
+criteria:
+  PASS  no AUTH_KEY_*, logout or session error during the overlap
+  PASS  both instances stayed authorized
+  PASS  every post was received by at least one instance (lost: 0)
+  FAIL  no request failed (191)
+RESULT: FAIL

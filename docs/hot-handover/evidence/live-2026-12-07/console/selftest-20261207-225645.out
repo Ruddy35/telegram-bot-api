@@ -1,0 +1,37 @@
+selftest: analysis
+  PASS  clean handover: every post exactly once
+  PASS  clean handover: in order
+  PASS  a lost post is detected
+  PASS  a duplicate of a pre-cut post is detected
+  PASS  a channel post in both instances after the cut is deduplicated
+  PASS  a private message in A after the cut is dropped by the gate
+  PASS  a private message only in A after the cut is reported (the successor must get it)
+  PASS  a button in A after the cut is forwarded once
+  PASS  an AUTH_KEY_ log line fails the run
+  PASS  a failed request fails the run
+  PASS  an update delayed by 2.5 s around a handover fails the pause criterion
+  PASS  a request held for 1.6 s fails the pause criterion
+  PASS  a QTS update in A after the cut is dropped by the gate and delivered by the successor once
+  PASS  a QTS update only in A after the cut is reported as lost
+  PASS  a prompted message nobody received fails the run
+  PASS  unless the operator confirms it wasn't made
+  PASS  a handover without enough posts and requests fails
+  PASS  with 3 posts and 12 requests around it, it passes
+  PASS  a run without option results fails
+  PASS  with successful option results it passes
+  PASS  a failed option fails the run
+  PASS  a getDifference after differenceTooLong fails the run
+  PASS  an ordinary getDifference is only logged
+  PASS  stage 0 with session_count = 1 is NO-GO
+  PASS  stage 0 with session_count = 4 is GO
+  PASS  stage 0 with session_count = 0 passes G0 only with --ignore-session-limit=1
+  PASS  stage 0 with session_count = 0 is NO-GO without the option
+selftest: database copy and pointer
+  PASS  no pointer means slot 0
+  PASS  the binlog is copied to slot 1
+  PASS  the copy is identical
+  PASS  the pointer refers to slot 1
+  PASS  no temporary files remain
+  PASS  the next copy goes back to slot 0 and overwrites it
+  PASS  a failed copy leaves the pointer unchanged
+selftest: ALL OK (0 failed)

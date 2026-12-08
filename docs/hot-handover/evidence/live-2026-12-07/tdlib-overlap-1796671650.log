@@ -1,0 +1,17 @@
+[ 2][t 4][1796671650.291247367][UpdatesManager.cpp:510][#1][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 2, QTS = 0, date = 1796670555
+[ 2][t 4][1796671650.294660806][AuthDataShared.cpp:118][#1][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 3][1796671650.297850131][Session.cpp:268][#1][!SessionProxy:1:main]	Generate new session_id 16249917188460886290 for auth key 12175768058999059873 for main DC1
+[ 2][t 4][1796671650.757992267][UpdatesManager.cpp:489][#1][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 4][1796671650.762470722][UpdatesManager.cpp:204][#1][!Td][&get_difference]	Receive getDifference result of size 336
+[ 2][t 4][1796671650.764587163][UpdatesManager.cpp:2051][#1][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 4][1796671650.764809608][UpdatesManager.cpp:2088][#1][!UpdatesManager][&get_difference]	In get difference receive 2 users and 1 chats
+[ 2][t 4][1796671650.769620418][UpdatesManager.cpp:1967][#1][!UpdatesManager][&get_difference]	In get difference receive 1 messages, 0 encrypted messages and 1 other updates
+[ 2][t 4][1796671650.774432182][UpdatesManager.cpp:1363][#1][!UpdatesManager][&get_difference]	Receive updates.state { pts = 3 qts = 0 date = 1796671650 seq = 1 unread_count = 2 } from get difference
+[ 2][t 8][1796671683.530712366][UpdatesManager.cpp:510][#2][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 3, QTS = 0, date = 1796671650
+[ 2][t 8][1796671683.531100749][AuthDataShared.cpp:118][#2][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 5][1796671683.531893253][Session.cpp:268][#2][!SessionProxy:1:main]	Generate new session_id 12719017081137764268 for auth key 12175768058999059873 for main DC1
+[ 2][t 8][1796671684.010012865][UpdatesManager.cpp:489][#2][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 8][1796671684.031069993][UpdatesManager.cpp:204][#2][!Td][&get_difference]	Receive getDifference result of size 12
+[ 2][t 8][1796671684.031501770][UpdatesManager.cpp:2051][#2][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 4][1796672313.542090177][Td.cpp:782][#1][!Td]	Close Td in state 1
+[ 2][t 8][1796672313.569696903][Td.cpp:782][#2][!Td]	Close Td in state 1

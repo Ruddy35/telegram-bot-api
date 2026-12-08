@@ -1,0 +1,87 @@
+WARNING: T1 ran although the server allows 0 main session(s) (--ignore-session-limit=1)
+mode: handover, duration 677 s, 2629 events
+  DUPLICATE post #121 delivered 2 times
+  DUPLICATE post #122 delivered 2 times
+  DUPLICATE post #123 delivered 2 times
+  DUPLICATE post #124 delivered 2 times
+  DUPLICATE post #125 delivered 2 times
+  DUPLICATE post #126 delivered 2 times
+  request action in T6 failed: 400 USER_IS_BLOCKED
+  request action in T6 failed: 400 USER_IS_BLOCKED
+  request action in T6 failed: 400 USER_IS_BLOCKED
+  request action in T11 failed: 400 USER_IS_BLOCKED
+  request action in T11 failed: 400 USER_IS_BLOCKED
+in-flight v1 (upload) in T1: sent after 28.356940 s, after the cut, channel copies seen by the poster: 1
+in-flight v2 (upload) in T2: sent after 27.723689 s, after the cut, channel copies seen by the poster: 1
+in-flight v3 (upload) in T3: sent after 27.294393 s, after the cut, channel copies seen by the poster: 1
+in-flight v4 (upload) in T4: sent after 30.582371 s, after the cut, channel copies seen by the poster: 1
+in-flight v5 (upload) in T5: sent after 28.121564 s, after the cut, channel copies seen by the poster: 1
+in-flight v6 (upload) in T6: sent after 33.377484 s, after the cut, channel copies seen by the poster: 1
+in-flight v7 (upload) in T7: sent after 28.583447 s, after the cut, channel copies seen by the poster: 1
+in-flight v8 (upload) in T8: sent after 29.269454 s, after the cut, channel copies seen by the poster: 1
+in-flight v9 (upload) in T9: sent after 31.378959 s, after the cut, channel copies seen by the poster: 1
+in-flight v10 (upload) in T10: sent after 31.768177 s, after the cut, channel copies seen by the poster: 1
+handover 1: T1 -> T2, cut 0.114802 s (network off 0.001581, quiet 0.101801, barrier 0.005499, copy 0.003136, 18096 bytes); T2 authorized after 0.015367 s, connected after 2.720588 s; T1 closed 25.584482 s after the cut
+handover 2: T2 -> T3, cut 0.117337 s (network off 0.004301, quiet 0.106453, barrier 0.002746, copy 0.001403, 18096 bytes); T3 authorized after 0.006383 s, connected after 2.181222 s; T2 closed 24.992465 s after the cut
+handover 3: T3 -> T4, cut 0.117629 s (network off 0.000548, quiet 0.108526, barrier 0.003766, copy 0.002031, 18096 bytes); T4 authorized after 0.019000 s, connected after 2.315885 s; T3 closed 24.432260 s after the cut
+handover 4: T4 -> T5, cut 0.118610 s (network off 0.000741, quiet 0.107031, barrier 0.005950, copy 0.001832, 18096 bytes); T5 authorized after 0.018340 s, connected after 2.377091 s; T4 closed 27.773176 s after the cut
+handover 5: T5 -> T6, cut 0.123842 s (network off 0.001030, quiet 0.112287, barrier 0.005600, copy 0.001617, 18096 bytes); T6 authorized after 0.015038 s, connected after 2.347748 s; T5 closed 25.278396 s after the cut
+handover 6: T6 -> T7, cut 0.114356 s (network off 0.000563, quiet 0.103113, barrier 0.004391, copy 0.001974, 18096 bytes); T7 authorized after 0.016452 s, connected after 2.278637 s; T6 closed 30.536241 s after the cut
+handover 7: T7 -> T8, cut 0.117066 s (network off 0.001026, quiet 0.102371, barrier 0.009161, copy 0.001794, 18096 bytes); T8 authorized after 0.012500 s, connected after 2.340482 s; T7 closed 25.864547 s after the cut
+handover 8: T8 -> T9, cut 0.113593 s (network off 0.000579, quiet 0.105370, barrier 0.003044, copy 0.001803, 18096 bytes); T9 authorized after 0.023247 s, connected after 2.272341 s; T8 closed 26.446899 s after the cut
+handover 9: T9 -> T10, cut 0.122171 s (network off 0.006801, quiet 0.102869, barrier 0.007539, copy 0.001460, 18096 bytes); T10 authorized after 0.013308 s, connected after 2.254990 s; T9 closed 28.755497 s after the cut
+handover 10: T10 -> T11, cut 0.118397 s (network off 0.001617, quiet 0.109386, barrier 0.002888, copy 0.001780, 18096 bytes); T11 authorized after 0.015524 s, connected after 2.462478 s; T10 closed 29.050622 s after the cut
+posts: sent 160, lost 0, duplicates 6, order inversions 1; dropped by the gate 2, skipped by the dedup set 98
+post latency: baseline p50 0.647083 p99 2.389619 s; around handovers p50 0.744023 max 3.787934 s
+request latency: baseline p50 0.265415 p99 0.503547 s; around handovers max 2.781306 s
+main sessions over time (22 changes):
+  +0.01 s: T1=3 (total 3)
+  +64.27 s: T1=3 T2=1 (total 4)
+  +89.83 s: T2=3 (total 3)
+  +124.26 s: T2=3 T3=1 (total 4)
+  +149.25 s: T3=3 (total 3)
+  +184.28 s: T3=3 T4=1 (total 4)
+  +208.69 s: T4=3 (total 3)
+  +244.28 s: T4=3 T5=1 (total 4)
+  +272.03 s: T5=3 (total 3)
+  +304.29 s: T5=3 T6=1 (total 4)
+  +329.54 s: T6=3 (total 3)
+  +364.28 s: T6=3 T7=1 (total 4)
+  +394.79 s: T7=3 (total 3)
+  +424.27 s: T7=3 T8=1 (total 4)
+  +450.11 s: T8=3 (total 3)
+  +484.28 s: T8=3 T9=1 (total 4)
+  +510.71 s: T9=3 (total 3)
+  +544.28 s: T10=1 T9=3 (total 4)
+  +573.01 s: T10=3 (total 3)
+  +604.27 s: T10=3 T11=1 (total 4)
+  +633.30 s: T11=3 (total 3)
+  +673.31 s: (total 0)
+main sessions T9 -> T10: max A+B 4 (bound 4, reserve1, Neff 4); T10 started with 1; T10 grew to Neff-1 = 3 0.001 s after T9 closed
+main sessions T10 -> T11: max A+B 4 (bound 4, reserve1, Neff 4); T11 started with 1; T11 grew to Neff-1 = 3 0.002 s after T10 closed
+main sessions T1 -> T2: max A+B 4 (bound 4, reserve1, Neff 4); T2 started with 1; T2 grew to Neff-1 = 3 0.002 s after T1 closed
+main sessions T2 -> T3: max A+B 4 (bound 4, reserve1, Neff 4); T3 started with 1; T3 grew to Neff-1 = 3 0.001 s after T2 closed
+main sessions T3 -> T4: max A+B 4 (bound 4, reserve1, Neff 4); T4 started with 1; T4 grew to Neff-1 = 3 0.001 s after T3 closed
+main sessions T4 -> T5: max A+B 4 (bound 4, reserve1, Neff 4); T5 started with 1; T5 grew to Neff-1 = 3 0.002 s after T4 closed
+main sessions T5 -> T6: max A+B 4 (bound 4, reserve1, Neff 4); T6 started with 1; T6 grew to Neff-1 = 3 0.002 s after T5 closed
+main sessions T6 -> T7: max A+B 4 (bound 4, reserve1, Neff 4); T7 started with 1; T7 grew to Neff-1 = 3 0.002 s after T6 closed
+main sessions T7 -> T8: max A+B 4 (bound 4, reserve1, Neff 4); T8 started with 1; T8 grew to Neff-1 = 3 0.001 s after T7 closed
+main sessions T8 -> T9: max A+B 4 (bound 4, reserve1, Neff 4); T9 started with 1; T9 grew to Neff-1 = 3 0.001 s after T8 closed
+criteria:
+  FAIL  every post exactly once (lost 0, duplicates 6)
+  FAIL  posts in order (inversions 1)
+  PASS  every manual message and button exactly once (8 keys, 0 bad)
+  PASS  every in-flight request completed once (10, 0 bad)
+  FAIL  no request failed (5)
+  FAIL  update pause <= 1.0 s (3.140851 s above the baseline median)
+  FAIL  request pause <= 1.0 s (2.515891 s above the baseline median)
+  PASS  every handover has at least 3 posts and 10 requests around it (0 without)
+  PASS  every prompted manual action was received (missing: none)
+  PASS  every instance set its x-options (55 results, 0 errors)
+  PASS  all handovers switched (10 of 10, cancelled 0, max cut 0.123842 s)
+  PASS  no AUTH_KEY_*, logout, session or catch-up error (0)
+  PASS  retired instances closed before the drain timeout (10 closed, 0 at the timeout)
+  PASS  A+B never ran more main sessions than the policy allows (max 4, 0 of 10 overlaps over the bound)
+  PASS  every successor started with 1 main session (0 of 10 didn't)
+  PASS  every reserve1 successor grew to Neff-1 after its predecessor closed (10 of 10)
+RESULT: FAIL

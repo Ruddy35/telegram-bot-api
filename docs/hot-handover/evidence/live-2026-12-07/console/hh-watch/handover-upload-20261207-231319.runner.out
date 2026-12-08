@@ -1,0 +1,138 @@
+OK: bot under test 1000000001, poster 1000000002, in-flight URL not set (handover-url is skipped)
+== WARNING: HH_IGNORE_SESSION_LIMIT=1: the session limit of the server is ignored; test bots only, their keys may be invalidated
+== handover-upload: handover-harness handover --count=10 --interval=60 --drain-timeout=600 --inflight=upload --upload-mb=100 --inflight-lead=3 --ignore-session-limit=1 (console: /Users/owner/handover-data/console/handover-upload-20261207-231320.out)
+[   0.001] events: /data/events-handover-1796674400.jsonl
+[   0.016] T1: authorized 0.013 s after creation
+[  33.074] guard: session_count=0, main sessions=1 (with temporary keys 0), session_count warnings=0
+[  33.074] WARNING: the server allows 0 main session(s) for this bot; the limit is ignored by --ignore-session-limit=1, two instances at once may invalidate the bot's key
+[  33.076] baseline for 20 s
+[  64.086] handover 1: T1
+[  64.208] handover 1: T1 -> T2, cut 0.122 s (network off 0.001, quiet 0.108, retirement 0.001, barrier 0.006, copy 0.003, 16884 bytes)
+[  64.224] T2: authorized 0.017 s after creation
+[  99.700] T1: in-flight v1 sent after 38.2 s (in the retired instance)
+[  99.700] T1: closing the retired instance (idle)
+[  99.725] T1: retired instance closed 35.529 s after the cut
+[ 124.086] handover 2: T2
+[ 124.197] handover 2: T2 -> T3, cut 0.109 s (network off 0.000, quiet 0.103, retirement 0.000, barrier 0.002, copy 0.002, 16884 bytes)
+[ 124.206] T3: authorized 0.012 s after creation
+[ 187.804] T2: in-flight v2 sent after 66.0 s (in the retired instance)
+[ 187.804] T2: closing the retired instance (idle)
+[ 187.809] T2: retired instance closed 63.619 s after the cut
+[ 198.822] handover 3: T3
+[ 198.946] handover 3: T3 -> T4, cut 0.124 s (network off 0.001, quiet 0.106, retirement 0.001, barrier 0.004, copy 0.004, 16884 bytes)
+[ 198.963] T4: authorized 0.021 s after creation
+[ 225.181] T3: in-flight v3 sent after 29.0 s (in the retired instance)
+[ 225.181] T3: closing the retired instance (idle)
+[ 225.185] T3: retired instance closed 26.256 s after the cut
+[ 258.816] handover 4: T4
+[ 258.935] handover 4: T4 -> T5, cut 0.119 s (network off 0.001, quiet 0.110, retirement 0.001, barrier 0.003, copy 0.002, 16884 bytes)
+[ 258.950] T5: authorized 0.017 s after creation
+[ 326.517] T4: in-flight v4 sent after 70.4 s (in the retired instance)
+[ 326.517] T4: closing the retired instance (idle)
+[ 326.524] T4: retired instance closed 67.596 s after the cut
+[ 337.529] handover 5: T5
+[ 337.641] handover 5: T5 -> T6, cut 0.111 s (network off 0.001, quiet 0.101, retirement 0.001, barrier 0.004, copy 0.003, 16884 bytes)
+[ 337.652] T6: authorized 0.012 s after creation
+[ 337.832] NOW: send m5 to the bot, press b5, then block and unblock the bot
+[ 338.675] T6: private message m5
+[ 340.817] T6: button b5 pressed
+[ 341.788] T6: chat member update in 1000000003
+[ 344.193] T6: chat member update in 1000000003
+[ 399.653] T5: in-flight v5 sent after 64.6 s (in the retired instance)
+[ 399.653] T5: closing the retired instance (idle)
+[ 399.665] T5: retired instance closed 62.033 s after the cut
+[ 410.671] handover 6: T6
+[ 410.795] handover 6: T6 -> T7, cut 0.123 s (network off 0.001, quiet 0.112, retirement 0.000, barrier 0.007, copy 0.001, 16940 bytes)
+[ 410.804] T7: authorized 0.010 s after creation
+[ 440.033] T6: in-flight v6 sent after 31.8 s (in the retired instance)
+[ 440.033] T6: closing the retired instance (idle)
+[ 440.043] T6: retired instance closed 29.259 s after the cut
+[ 470.673] handover 7: T7
+[ 470.796] handover 7: T7 -> T8, cut 0.124 s (network off 0.006, quiet 0.105, retirement 0.001, barrier 0.007, copy 0.003, 16940 bytes)
+[ 470.810] T8: authorized 0.016 s after creation
+[ 533.538] T7: in-flight v7 sent after 65.5 s (in the retired instance)
+[ 533.538] T7: closing the retired instance (idle)
+[ 533.559] T7: retired instance closed 62.776 s after the cut
+[ 544.570] handover 8: T8
+[ 544.686] handover 8: T8 -> T9, cut 0.116 s (network off 0.001, quiet 0.105, retirement 0.000, barrier 0.005, copy 0.002, 16940 bytes)
+[ 544.703] T9: authorized 0.018 s after creation
+[ 582.097] T8: in-flight v8 sent after 40.2 s (in the retired instance)
+[ 582.097] T8: closing the retired instance (idle)
+[ 582.102] T8: retired instance closed 37.426 s after the cut
+[ 604.570] handover 9: T9
+[ 604.686] handover 9: T9 -> T10, cut 0.116 s (network off 0.001, quiet 0.104, retirement 0.001, barrier 0.003, copy 0.002, 16940 bytes)
+[ 604.712] T10: authorized 0.030 s after creation
+[ 668.221] T9: in-flight v9 sent after 66.3 s (in the retired instance)
+[ 668.221] T9: closing the retired instance (idle)
+[ 668.228] T9: retired instance closed 63.553 s after the cut
+[ 679.239] handover 10: T10
+[ 679.354] handover 10: T10 -> T11, cut 0.115 s (network off 0.000, quiet 0.106, retirement 0.000, barrier 0.003, copy 0.002, 16940 bytes)
+[ 679.371] T11: authorized 0.018 s after creation
+[ 679.534] NOW: send m10 to the bot, press b10, then block and unblock the bot
+[ 680.664] T11: private message m10
+[ 682.686] T11: button b10 pressed
+[ 683.665] T11: chat member update in 1000000003
+[ 686.007] T11: chat member update in 1000000003
+[ 743.366] T10: in-flight v10 sent after 65.8 s (in the retired instance)
+[ 743.366] T10: closing the retired instance (idle)
+[ 743.370] T10: retired instance closed 64.024 s after the cut
+[ 743.370] tail for 40 s
+curl: (28) Operation timed out after 15001 milliseconds with 0 bytes received
+
+WARNING: T1 ran although the server allows 0 main session(s) (--ignore-session-limit=1)
+mode: handover, duration 786 s, 2272 events
+  DUPLICATE post #12 delivered 2 times
+  DUPLICATE post #13 delivered 2 times
+  DUPLICATE post #14 delivered 2 times
+  DUPLICATE post #15 delivered 2 times
+  DUPLICATE post #16 delivered 2 times
+  DUPLICATE post #17 delivered 2 times
+  DUPLICATE post #18 delivered 2 times
+  DUPLICATE post #19 delivered 2 times
+  DUPLICATE post #20 delivered 2 times
+  DUPLICATE post #21 delivered 2 times
+  request probe-net in T1 failed: 400 BOT_METHOD_INVALID
+  request probe-net in T1 failed: 400 BOT_METHOD_INVALID
+  request probe-net in T1 failed: 400 BOT_METHOD_INVALID
+  request probe-net in T1 failed: 400 BOT_METHOD_INVALID
+  request probe-net in T2 failed: 400 BOT_METHOD_INVALID
+in-flight v1 (upload) in T1: sent after 38.173563 s, after the cut, channel copies seen by the poster: 1
+in-flight v2 (upload) in T2: sent after 66.043685 s, after the cut, channel copies seen by the poster: 1
+in-flight v3 (upload) in T3: sent after 29.030355 s, after the cut, channel copies seen by the poster: 1
+in-flight v4 (upload) in T4: sent after 70.376998 s, after the cut, channel copies seen by the poster: 1
+in-flight v5 (upload) in T5: sent after 64.588808 s, after the cut, channel copies seen by the poster: 1
+in-flight v6 (upload) in T6: sent after 31.835150 s, after the cut, channel copies seen by the poster: 1
+in-flight v7 (upload) in T7: sent after 65.478576 s, after the cut, channel copies seen by the poster: 1
+in-flight v8 (upload) in T8: sent after 40.156977 s, after the cut, channel copies seen by the poster: 1
+in-flight v9 (upload) in T9: sent after 66.263680 s, after the cut, channel copies seen by the poster: 1
+in-flight v10 (upload) in T10: sent after 65.849193 s, after the cut, channel copies seen by the poster: 1
+handover 1: T1 -> T2, cut 0.121933 s (network off 0.001022, quiet 0.107771, barrier 0.006067, copy 0.003226, 16884 bytes); T2 authorized after 0.016938 s, connected after 0.761759 s; T1 closed 35.528618 s after the cut
+handover 2: T2 -> T3, cut 0.109447 s (network off 0.000458, quiet 0.102870, barrier 0.002123, copy 0.001614, 16884 bytes); T3 authorized after 0.011631 s, connected after 0.593708 s; T2 closed 63.619204 s after the cut
+handover 3: T3 -> T4, cut 0.123794 s (network off 0.000634, quiet 0.105512, barrier 0.004264, copy 0.003655, 16884 bytes); T4 authorized after 0.020193 s, connected after 0.635928 s; T3 closed 26.255964 s after the cut
+handover 4: T4 -> T5, cut 0.119449 s (network off 0.000843, quiet 0.110330, barrier 0.003008, copy 0.001904, 16884 bytes); T5 authorized after 0.016573 s, connected after 0.499919 s; T4 closed 67.596298 s after the cut
+handover 5: T5 -> T6, cut 0.111333 s (network off 0.000578, quiet 0.101354, barrier 0.004240, copy 0.002521, 16884 bytes); T6 authorized after 0.012006 s, connected after 0.696657 s; T5 closed 62.032383 s after the cut
+handover 6: T6 -> T7, cut 0.123455 s (network off 0.000530, quiet 0.111623, barrier 0.007226, copy 0.001389, 16940 bytes); T7 authorized after 0.010005 s, connected after 0.471112 s; T6 closed 29.258089 s after the cut
+handover 7: T7 -> T8, cut 0.124479 s (network off 0.006110, quiet 0.105407, barrier 0.007084, copy 0.002739, 16940 bytes); T8 authorized after 0.016133 s, connected after 0.594164 s; T7 closed 62.775962 s after the cut
+handover 8: T8 -> T9, cut 0.116335 s (network off 0.001190, quiet 0.105454, barrier 0.004861, copy 0.002216, 16940 bytes); T9 authorized after 0.018041 s, connected after 0.698104 s; T8 closed 37.425421 s after the cut
+handover 9: T9 -> T10, cut 0.115754 s (network off 0.001058, quiet 0.103592, barrier 0.002604, copy 0.002177, 16940 bytes); T10 authorized after 0.029524 s, connected after 0.567754 s; T9 closed 63.552705 s after the cut
+handover 10: T10 -> T11, cut 0.114815 s (network off 0.000477, quiet 0.106168, barrier 0.003167, copy 0.002038, 16940 bytes); T11 authorized after 0.018183 s, connected after 0.633013 s; T10 closed 64.023571 s after the cut
+posts: sent 182, lost 0, duplicates 23, order inversions 1; dropped by the gate 0, skipped by the dedup set 144
+post latency: baseline p50 0.629830 p99 1.993091 s; around handovers p50 0.820928 max 3.910442 s
+request latency: baseline p50 0.277411 p99 1.280583 s; around handovers max 0.879787 s
+criteria:
+  FAIL  every post exactly once (lost 0, duplicates 23)
+  FAIL  posts in order (inversions 1)
+  PASS  every manual message and button exactly once (8 keys, 0 bad)
+  PASS  every in-flight request completed once (10, 0 bad)
+  FAIL  no request failed (137)
+  FAIL  update pause <= 1.0 s (3.280612 s above the baseline median)
+  PASS  request pause <= 1.0 s (0.602376 s above the baseline median)
+  PASS  every handover has at least 3 posts and 10 requests around it (0 without)
+  PASS  every prompted manual action was received (missing: none)
+  PASS  every instance set its x-options (33 results, 0 errors)
+  PASS  all handovers switched (10 of 10, cancelled 0, max cut 0.124479 s)
+  PASS  no AUTH_KEY_*, logout, session or catch-up error (0)
+  PASS  retired instances closed before the drain timeout (10 closed, 0 at the timeout)
+RESULT: FAIL
+summary: /data/summary-handover-1796674400.txt
+== handover-upload: FAIL: a criterion failed, see the summary above

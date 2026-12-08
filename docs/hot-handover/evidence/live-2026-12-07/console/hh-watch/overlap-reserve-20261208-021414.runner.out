@@ -1,0 +1,41 @@
+== WARNING: the bot acts as if the server allowed 4 main sessions; test bots only, their keys may be invalidated
+OK: bot under test 1000000001, poster 1000000002, in-flight URL set
+== overlap-reserve: handover-harness overlap --duration=600 --sessions=reserve1 --fake-session-count=4 --ignore-session-limit=1 (console: /Users/owner/handover-data/console/overlap-reserve-20261208-021414.out)
+[   0.003] events: /data/events-overlap-1796685254.jsonl
+[   0.017] A: 1 main session(s) (start #0)
+[   0.017] A: 2 main session(s) (start #1)
+[   0.017] A: 3 main session(s) (start #2)
+[   0.017] A: authorized 0.013 s after creation
+[  33.074] guard: session_count=0 (fake 4), policy reserve1, expected main sessions 3, main sessions=3 (with temporary keys 3), session_count warnings=1
+[  33.074] WARNING: the server allows 0 main session(s) for this bot; the limit is ignored by --ignore-session-limit=1, up to 4 main sessions may invalidate the bot's key
+[  33.270] B: authorized 0.027 s after creation
+[  33.271] phase overlap for 600 s
+[  33.272] B: 1 main session(s) (start the single session)
+[ 633.305] B: the predecessor closed; growing to 3 main sessions
+[ 633.305] phase b-grown for 30 s
+[ 633.314] B: 2 main session(s) (start #1)
+[ 633.314] B: 3 main session(s) (start #2)
+
+WARNING: A ran although the server allows 0 main session(s) (--ignore-session-limit=1)
+mode: overlap, duration 693 s, 1074 events
+phase overlap: posts 120, lost 0; first received by: A=79 B=41; pushed to: A=79 B=42; second receipt after p50 5.330016 s, max 35.247737 s; buttons by: none
+phase b-grown: posts 6, lost 0; first received by: B=6; pushed to: B=6; second receipt after p50 0.000000 s, max 0.000000 s; buttons by: none
+requests of A: 300, latency p50 0.239111 s, p99 1.587384 s
+requests of B: 315, latency p50 0.237537 s, p99 1.566462 s
+main sessions over time (4 changes):
+  +0.01 s: A=3 (total 3)
+  +33.27 s: A=3 B=1 (total 4)
+  +633.31 s: B=3 (total 3)
+  +693.32 s: (total 0)
+main sessions A -> B: max A+B 4 (bound 4, reserve1, Neff 4); B started with 1; B grew to Neff-1 = 3 0.009 s after A closed
+criteria:
+  PASS  no AUTH_KEY_*, logout or session error during the overlap
+  FAIL  both instances stayed authorized
+  PASS  every post was received by at least one instance (lost: 0)
+  FAIL  no request failed (1)
+  PASS  A+B never ran more main sessions than the policy allows (max 4, 0 of 1 overlaps over the bound)
+  PASS  every successor started with 1 main session (0 of 1 didn't)
+  PASS  every reserve1 successor grew to Neff-1 after its predecessor closed (1 of 1)
+RESULT: FAIL
+summary: /data/summary-overlap-1796685254.txt
+== overlap-reserve: FAIL: a criterion failed, see the summary above

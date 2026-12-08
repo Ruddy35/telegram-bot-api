@@ -1,0 +1,61 @@
+OK: bot under test 1000000001, poster 1000000002, in-flight URL set
+== WARNING: HH_IGNORE_SESSION_LIMIT=1: the session limit of the server is ignored; test bots only, their keys may be invalidated
+== handover-400: handover-harness handover --count=3 --interval=120 --drain-timeout=3600 --inflight=upload --upload-mb=400 --inflight-lead=10 --ignore-session-limit=1 (console: /Users/owner/handover-data/console/handover-400-20261208-001336.out)
+[   0.001] events: /data/events-handover-1796678017.jsonl
+[   0.016] T1: authorized 0.013 s after creation
+[  33.077] guard: session_count=0, main sessions=1 (with temporary keys 0), session_count warnings=0
+[  33.077] WARNING: the server allows 0 main session(s) for this bot; the limit is ignored by --ignore-session-limit=1, two instances at once may invalidate the bot's key
+[  33.081] baseline for 20 s
+[  64.086] handover 1: T1
+[  64.204] handover 1: T1 -> T2, cut 0.118 s (network off 0.003, quiet 0.102, retirement 0.000, barrier 0.008, copy 0.002, 16944 bytes)
+[  64.217] T2: authorized 0.014 s after creation
+[ 160.764] T1: in-flight v1 sent after 103.9 s (in the retired instance)
+[ 160.764] T1: closing the retired instance (idle)
+[ 160.770] T1: retired instance closed 96.578 s after the cut
+[ 184.085] handover 2: T2
+[ 184.209] handover 2: T2 -> T3, cut 0.124 s (network off 0.002, quiet 0.113, retirement 0.001, barrier 0.004, copy 0.003, 16944 bytes)
+[ 184.221] T3: authorized 0.013 s after creation
+[ 293.878] T2: in-flight v2 sent after 117.2 s (in the retired instance)
+[ 293.878] T2: closing the retired instance (idle)
+[ 293.885] T2: retired instance closed 109.685 s after the cut
+[ 304.888] handover 3: T3
+[ 305.014] handover 3: T3 -> T4, cut 0.126 s (network off 0.004, quiet 0.111, retirement 0.001, barrier 0.006, copy 0.003, 16944 bytes)
+[ 305.027] T4: authorized 0.015 s after creation
+[ 418.246] T3: in-flight v3 sent after 121.6 s (in the retired instance)
+[ 418.246] T3: closing the retired instance (idle)
+[ 418.257] T3: retired instance closed 113.254 s after the cut
+[ 418.257] tail for 40 s
+
+WARNING: T1 ran although the server allows 0 main session(s) (--ignore-session-limit=1)
+mode: handover, duration 462 s, 968 events
+  request probe-net in T1 failed: 400 BOT_METHOD_INVALID
+  request probe-net in T1 failed: 400 BOT_METHOD_INVALID
+  request probe-net in T1 failed: 400 BOT_METHOD_INVALID
+  request probe-net in T1 failed: 400 BOT_METHOD_INVALID
+  request probe-net in T1 failed: 400 BOT_METHOD_INVALID
+in-flight v1 (upload) in T1: sent after 103.851430 s, after the cut, channel copies seen by the poster: 1
+in-flight v2 (upload) in T2: sent after 117.227703 s, after the cut, channel copies seen by the poster: 1
+in-flight v3 (upload) in T3: sent after 121.635388 s, after the cut, channel copies seen by the poster: 1
+handover 1: T1 -> T2, cut 0.118227 s (network off 0.003187, quiet 0.102461, barrier 0.007819, copy 0.002436, 16944 bytes); T2 authorized after 0.013749 s, connected after 0.599485 s; T1 closed 96.577464 s after the cut
+handover 2: T2 -> T3, cut 0.124426 s (network off 0.001758, quiet 0.112761, barrier 0.003788, copy 0.002595, 16944 bytes); T3 authorized after 0.012486 s, connected after 0.537807 s; T2 closed 109.684558 s after the cut
+handover 3: T3 -> T4, cut 0.125768 s (network off 0.003937, quiet 0.110604, barrier 0.005918, copy 0.002843, 16944 bytes); T4 authorized after 0.014429 s, connected after 0.551734 s; T3 closed 113.253907 s after the cut
+posts: sent 89, lost 0, duplicates 0, order inversions 0; dropped by the gate 0, skipped by the dedup set 76
+post latency: baseline p50 0.804924 p99 3.096039 s; around handovers p50 0.761472 max 3.885102 s
+request latency: baseline p50 0.321517 p99 0.468719 s; around handovers max 1.037138 s
+criteria:
+  PASS  every post exactly once (lost 0, duplicates 0)
+  PASS  posts in order (inversions 0)
+  PASS  every manual message and button exactly once (0 keys, 0 bad)
+  PASS  every in-flight request completed once (3, 0 bad)
+  FAIL  no request failed (39)
+  FAIL  update pause <= 1.0 s (3.080178 s above the baseline median)
+  PASS  request pause <= 1.0 s (0.715621 s above the baseline median)
+  PASS  every handover has at least 3 posts and 10 requests around it (0 without)
+  PASS  every prompted manual action was received (missing: none)
+  PASS  every instance set its x-options (12 results, 0 errors)
+  PASS  all handovers switched (3 of 3, cancelled 0, max cut 0.125768 s)
+  PASS  no AUTH_KEY_*, logout, session or catch-up error (0)
+  PASS  retired instances closed before the drain timeout (3 closed, 0 at the timeout)
+RESULT: FAIL
+summary: /data/summary-handover-1796678017.txt
+== handover-400: FAIL: a criterion failed, see the summary above

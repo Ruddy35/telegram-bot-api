@@ -1,0 +1,18 @@
+OK: bot under test 1000000001, poster 1000000002, in-flight URL not set (handover-url is skipped)
+== stage0: handover-harness stage0 --observe=60 (console: /Users/owner/handover-data/console/stage0-20261207-212906.out)
+[   0.001] events: /data/events-stage0-1796668146.jsonl
+[   0.027] S: logging in with the bot token
+[   2.309] S: authorized 2.306 s after creation
+[  67.414] stage 0: session_count=0 (use_pfs=empty), main session starts=1, with temporary keys=0, warnings=0
+[  67.417] observing posts for 60 s
+
+mode: stage0, duration 137 s, 41 events
+session_count (tmp_sessions of the server) = 0, main sessions = 1, with temporary keys = 0, [session_count:N] warnings = 0
+posts sent by the poster: 12, received: 12
+criteria:
+  PASS  no AUTH_KEY_*, logout or session error
+  FAIL  G0: the server allows at least 2 main sessions (session_count = 0)
+  PASS  the bot under test receives the poster's channel posts
+RESULT: FAIL
+summary: /data/summary-stage0-1796668146.txt
+== stage0: FAIL: a criterion failed, see the summary above

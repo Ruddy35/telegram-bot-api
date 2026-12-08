@@ -1,0 +1,46 @@
+23:09:29.486 start: handover/run_tests.sh subscribe
+23:09:29.795 console: /Users/owner/handover-data/console/subscribe-20261207-230929.out
+23:09:30.005 | [   0.001] events: /data/events-subscribe-1796674169.jsonl
+23:10:03.058 | [  33.069] guard: session_count=0, main sessions=1 (with temporary keys 0), session_count warnings=0
+23:10:03.059 | [  33.070] WARNING: the server allows 0 main session(s) for this bot; the limit is ignored by --ignore-session-limit=1, two instances at once may invalidate the bot's key
+23:10:03.267 | [  33.259] NOW: press button b1 in the private chat with the bot 3 times during this phase
+23:10:03.269 ACTION start press 1 3 15s (NOW seen 23:10:03.269, queued 0.00 s)
+23:10:34.840   hh-user: 23:10:04.341 press b1 #1 (message 32)
+23:10:34.840   hh-user: 23:10:05.637 press b1 #1 answered
+23:10:34.840   hh-user: 23:10:19.342 press b1 #2 (message 32)
+23:10:34.841   hh-user: 23:10:19.835 press b1 #2 answered
+23:10:34.841   hh-user: 23:10:34.342 press b1 #3 (message 32)
+23:10:34.841   hh-user: 23:10:34.837 press b1 #3 answered
+23:10:34.841 ACTION end press 1 3 15s rc=0 in 31.6 s
+23:11:03.596 | [  93.578] NOW: press button b2 3 times during this phase
+23:11:03.597 ACTION start press 2 3 15s (NOW seen 23:11:03.597, queued 0.00 s)
+23:11:35.648   hh-user: 23:11:05.087 press b2 #1 (message 33)
+23:11:35.648   hh-user: 23:11:05.721 press b2 #1 answered
+23:11:35.648   hh-user: 23:11:20.087 press b2 #2 (message 33)
+23:11:35.649   hh-user: 23:11:20.608 press b2 #2 answered
+23:11:35.649   hh-user: 23:11:35.088 press b2 #3 (message 33)
+23:11:35.649   hh-user: 23:11:35.644 press b2 #3 answered
+23:11:35.649 ACTION end press 2 3 15s rc=0 in 32.1 s
+23:12:03.586 | [ 153.585] NOW: press button b3 now, while A is offline
+23:12:03.587 ACTION start press 3 1 (NOW seen 23:12:03.587, queued 0.00 s)
+23:12:05.594   hh-user: 23:12:04.336 press b3 #1 (message 34)
+23:12:05.595   hh-user: 23:12:05.592 press b3 #1 answered
+23:12:05.595 ACTION end press 3 1 rc=0 in 2.0 s
+23:13:08.718 | WARNING: A ran although the server allows 0 main session(s) (--ignore-session-limit=1)
+23:13:08.719 | phase both-subscribed: posts 12, lost 0; first received by: A=8 B=4; pushed to: A=8 B=4; second receipt after p50 6.830534 s, max 23.367112 s; buttons by: A=1 B=2
+23:13:08.719 | phase a-wrapped: posts 12, lost 0; first received by: B=12; pushed to: B=12; second receipt after p50 0.000000 s, max 0.000000 s; buttons by: B=3
+23:13:08.720 |   E4: after invokeWithoutUpdates and a reconnection A receives no pushes: the subscription is per connection
+23:13:08.720 | phase a-offline: posts 7, lost 0; first received by: B=7; pushed to: B=7; second receipt after p50 0.000000 s, max 0.000000 s; buttons by: B=1
+23:13:08.720 | phase a-wrapped-reconnected: posts 3, lost 0; first received by: B=3; pushed to: B=3; second receipt after p50 0.000000 s, max 0.000000 s; buttons by: none
+23:13:08.720 |   PASS  no AUTH_KEY_*, logout or session error during the overlap
+23:13:08.720 |   PASS  both instances stayed authorized
+23:13:08.720 |   PASS  every post was received by at least one instance (lost: 0)
+23:13:08.720 |   PASS  no request failed (0)
+23:13:08.720 | RESULT: PASS
+23:13:09.532 runner: == WARNING: HH_IGNORE_SESSION_LIMIT=1: the session limit of the server is ignored; test bots only, their keys may be invalidated
+23:13:09.532 runner: == subscribe: handover-harness subscribe --phase=60 --offline=20 --ignore-session-limit=1 (console: /Users/owner/handover-data/console/subscribe-20261207-230929.out)
+23:13:09.532 runner: == subscribe: PASS
+23:13:09.533 done: rc=0 duration=220 s
+23:13:09.533 summary action: NOW 23:10:03.269 press 1 3 15s rc=0 delay=0.0 s
+23:13:09.533 summary action: NOW 23:11:03.597 press 2 3 15s rc=0 delay=0.0 s
+23:13:09.533 summary action: NOW 23:12:03.587 press 3 1 rc=0 delay=0.0 s

@@ -1,0 +1,55 @@
+WARNING: T1 ran although the server allows 0 main session(s) (--ignore-session-limit=1)
+mode: handover, duration 786 s, 2272 events
+  DUPLICATE post #12 delivered 2 times
+  DUPLICATE post #13 delivered 2 times
+  DUPLICATE post #14 delivered 2 times
+  DUPLICATE post #15 delivered 2 times
+  DUPLICATE post #16 delivered 2 times
+  DUPLICATE post #17 delivered 2 times
+  DUPLICATE post #18 delivered 2 times
+  DUPLICATE post #19 delivered 2 times
+  DUPLICATE post #20 delivered 2 times
+  DUPLICATE post #21 delivered 2 times
+  request probe-net in T1 failed: 400 BOT_METHOD_INVALID
+  request probe-net in T1 failed: 400 BOT_METHOD_INVALID
+  request probe-net in T1 failed: 400 BOT_METHOD_INVALID
+  request probe-net in T1 failed: 400 BOT_METHOD_INVALID
+  request probe-net in T2 failed: 400 BOT_METHOD_INVALID
+in-flight v1 (upload) in T1: sent after 38.173563 s, after the cut, channel copies seen by the poster: 1
+in-flight v2 (upload) in T2: sent after 66.043685 s, after the cut, channel copies seen by the poster: 1
+in-flight v3 (upload) in T3: sent after 29.030355 s, after the cut, channel copies seen by the poster: 1
+in-flight v4 (upload) in T4: sent after 70.376998 s, after the cut, channel copies seen by the poster: 1
+in-flight v5 (upload) in T5: sent after 64.588808 s, after the cut, channel copies seen by the poster: 1
+in-flight v6 (upload) in T6: sent after 31.835150 s, after the cut, channel copies seen by the poster: 1
+in-flight v7 (upload) in T7: sent after 65.478576 s, after the cut, channel copies seen by the poster: 1
+in-flight v8 (upload) in T8: sent after 40.156977 s, after the cut, channel copies seen by the poster: 1
+in-flight v9 (upload) in T9: sent after 66.263680 s, after the cut, channel copies seen by the poster: 1
+in-flight v10 (upload) in T10: sent after 65.849193 s, after the cut, channel copies seen by the poster: 1
+handover 1: T1 -> T2, cut 0.121933 s (network off 0.001022, quiet 0.107771, barrier 0.006067, copy 0.003226, 16884 bytes); T2 authorized after 0.016938 s, connected after 0.761759 s; T1 closed 35.528618 s after the cut
+handover 2: T2 -> T3, cut 0.109447 s (network off 0.000458, quiet 0.102870, barrier 0.002123, copy 0.001614, 16884 bytes); T3 authorized after 0.011631 s, connected after 0.593708 s; T2 closed 63.619204 s after the cut
+handover 3: T3 -> T4, cut 0.123794 s (network off 0.000634, quiet 0.105512, barrier 0.004264, copy 0.003655, 16884 bytes); T4 authorized after 0.020193 s, connected after 0.635928 s; T3 closed 26.255964 s after the cut
+handover 4: T4 -> T5, cut 0.119449 s (network off 0.000843, quiet 0.110330, barrier 0.003008, copy 0.001904, 16884 bytes); T5 authorized after 0.016573 s, connected after 0.499919 s; T4 closed 67.596298 s after the cut
+handover 5: T5 -> T6, cut 0.111333 s (network off 0.000578, quiet 0.101354, barrier 0.004240, copy 0.002521, 16884 bytes); T6 authorized after 0.012006 s, connected after 0.696657 s; T5 closed 62.032383 s after the cut
+handover 6: T6 -> T7, cut 0.123455 s (network off 0.000530, quiet 0.111623, barrier 0.007226, copy 0.001389, 16940 bytes); T7 authorized after 0.010005 s, connected after 0.471112 s; T6 closed 29.258089 s after the cut
+handover 7: T7 -> T8, cut 0.124479 s (network off 0.006110, quiet 0.105407, barrier 0.007084, copy 0.002739, 16940 bytes); T8 authorized after 0.016133 s, connected after 0.594164 s; T7 closed 62.775962 s after the cut
+handover 8: T8 -> T9, cut 0.116335 s (network off 0.001190, quiet 0.105454, barrier 0.004861, copy 0.002216, 16940 bytes); T9 authorized after 0.018041 s, connected after 0.698104 s; T8 closed 37.425421 s after the cut
+handover 9: T9 -> T10, cut 0.115754 s (network off 0.001058, quiet 0.103592, barrier 0.002604, copy 0.002177, 16940 bytes); T10 authorized after 0.029524 s, connected after 0.567754 s; T9 closed 63.552705 s after the cut
+handover 10: T10 -> T11, cut 0.114815 s (network off 0.000477, quiet 0.106168, barrier 0.003167, copy 0.002038, 16940 bytes); T11 authorized after 0.018183 s, connected after 0.633013 s; T10 closed 64.023571 s after the cut
+posts: sent 182, lost 0, duplicates 23, order inversions 1; dropped by the gate 0, skipped by the dedup set 144
+post latency: baseline p50 0.629830 p99 1.993091 s; around handovers p50 0.820928 max 3.910442 s
+request latency: baseline p50 0.277411 p99 1.280583 s; around handovers max 0.879787 s
+criteria:
+  FAIL  every post exactly once (lost 0, duplicates 23)
+  FAIL  posts in order (inversions 1)
+  PASS  every manual message and button exactly once (8 keys, 0 bad)
+  PASS  every in-flight request completed once (10, 0 bad)
+  FAIL  no request failed (137)
+  FAIL  update pause <= 1.0 s (3.280612 s above the baseline median)
+  PASS  request pause <= 1.0 s (0.602376 s above the baseline median)
+  PASS  every handover has at least 3 posts and 10 requests around it (0 without)
+  PASS  every prompted manual action was received (missing: none)
+  PASS  every instance set its x-options (33 results, 0 errors)
+  PASS  all handovers switched (10 of 10, cancelled 0, max cut 0.124479 s)
+  PASS  no AUTH_KEY_*, logout, session or catch-up error (0)
+  PASS  retired instances closed before the drain timeout (10 closed, 0 at the timeout)
+RESULT: FAIL

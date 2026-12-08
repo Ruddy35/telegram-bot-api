@@ -1,0 +1,21 @@
+[   0.001] events: /data/events-overlap-1796670554.jsonl
+[   0.017] A: authorized 0.014 s after creation
+[  33.081] guard: session_count=0, main sessions=1 (with temporary keys 0), session_count warnings=0
+[  33.081] WARNING: the server allows 0 main session(s) for this bot; the limit is ignored by --ignore-session-limit=1, two instances at once may invalidate the bot's key
+[  33.292] B: authorized 0.050 s after creation
+[  33.295] phase overlap for 600 s
+curl: (28) Connection timed out after 15003 milliseconds
+[  49.405] poster: #1 failed: HTTP 0 Unexpected string end
+
+WARNING: A ran although the server allows 0 main session(s) (--ignore-session-limit=1)
+mode: overlap, duration 663 s, 932 events
+phase overlap: posts 118, lost 0; first received by: A=61 B=57; pushed to: A=61 B=57; second receipt after p50 145.355576 s, max 280.316547 s; buttons by: none
+requests of A: 300, latency p50 0.000698 s, p99 0.008090 s
+requests of B: 300, latency p50 0.000577 s, p99 0.006582 s
+criteria:
+  PASS  no AUTH_KEY_*, logout or session error during the overlap
+  PASS  both instances stayed authorized
+  PASS  every post was received by at least one instance (lost: 0)
+  FAIL  no request failed (600)
+RESULT: FAIL
+summary: /data/summary-overlap-1796670554.txt

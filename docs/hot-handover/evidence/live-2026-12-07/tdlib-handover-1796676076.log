@@ -1,0 +1,121 @@
+[ 2][t 3][1796676076.964273691][UpdatesManager.cpp:510][#1][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 141, QTS = 186455071, date = 1796676011
+[ 2][t 3][1796676076.965451002][AuthDataShared.cpp:118][#1][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 1][1796676076.967911005][Session.cpp:268][#1][!SessionProxy:1:main]	Generate new session_id 11618678543062565221 for auth key 12175768058999059873 for main DC1
+[ 2][t 3][1796676077.487973451][UpdatesManager.cpp:489][#1][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 3][1796676077.503690958][UpdatesManager.cpp:204][#1][!Td][&get_difference]	Receive getDifference result of size 508
+[ 2][t 3][1796676077.507195472][UpdatesManager.cpp:2051][#1][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 3][1796676077.507323026][UpdatesManager.cpp:2088][#1][!UpdatesManager][&get_difference]	In get difference receive 1 users and 1 chats
+[ 2][t 3][1796676077.507756233][UpdatesManager.cpp:1967][#1][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 4 other updates
+[ 2][t 3][1796676077.508508682][UpdatesManager.cpp:1363][#1][!UpdatesManager][&get_difference]	Receive updates.state { pts = 141 qts = 186455071 date = 1796676077 seq = 1 unread_count = 6 } from get difference
+[ 1][t 3][1796676110.091901540][UserManager.cpp:10281][#1][!Td]	Have no information about user 1000000001 from send_message
+[ 2][t 3][1796676139.342764139][MessagesManager.cpp:28244][#1][!Td]	Failed to send yet unsent message 1.1 in chat -1001000000009 with the error [Error : 400 : WEBPAGE_MEDIA_EMPTY]
+[ 2][t 7][1796676141.200647115][UpdatesManager.cpp:510][#2][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 145, QTS = 186455071, date = 1796676077
+[ 2][t 7][1796676141.200852155][AuthDataShared.cpp:118][#2][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 5][1796676141.203228473][Session.cpp:268][#2][!SessionProxy:1:main]	Generate new session_id 6339716329626071563 for auth key 12175768058999059873 for main DC1
+[ 2][t 7][1796676141.645164489][UpdatesManager.cpp:489][#2][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 7][1796676141.652295589][UpdatesManager.cpp:204][#2][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 7][1796676141.652600288][UpdatesManager.cpp:2051][#2][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 7][1796676141.652773380][UpdatesManager.cpp:2088][#2][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 7][1796676141.652962684][UpdatesManager.cpp:1967][#2][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 7][1796676141.653283357][UpdatesManager.cpp:1363][#2][!UpdatesManager][&get_difference]	Receive updates.state { pts = 145 qts = 186455071 date = 1796676141 seq = 1 unread_count = 6 } from get difference
+[ 2][t 3][1796676143.189105749][Td.cpp:782][#1][!Td]	Close Td in state 1
+[ 2][t 7][1796676199.327909231][MessagesManager.cpp:28244][#2][!Td]	Failed to send yet unsent message 1.1 in chat -1001000000009 with the error [Error : 400 : WEBPAGE_MEDIA_EMPTY]
+[ 2][t 3][1796676201.194430112][UpdatesManager.cpp:510][#3][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 151, QTS = 186455071, date = 1796676141
+[ 2][t 3][1796676201.194656848][AuthDataShared.cpp:118][#3][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 1][1796676201.196607828][Session.cpp:268][#3][!SessionProxy:1:main]	Generate new session_id 14268311823176730447 for auth key 12175768058999059873 for main DC1
+[ 2][t 3][1796676201.635495901][UpdatesManager.cpp:489][#3][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 3][1796676201.639573812][UpdatesManager.cpp:204][#3][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 3][1796676201.640241622][UpdatesManager.cpp:2051][#3][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 3][1796676201.640686035][UpdatesManager.cpp:2088][#3][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 3][1796676201.640995264][UpdatesManager.cpp:1967][#3][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 3][1796676201.641727685][UpdatesManager.cpp:1363][#3][!UpdatesManager][&get_difference]	Receive updates.state { pts = 151 qts = 186455071 date = 1796676201 seq = 1 unread_count = 6 } from get difference
+[ 2][t 7][1796676203.173261642][Td.cpp:782][#2][!Td]	Close Td in state 1
+[ 2][t 3][1796676259.331217527][MessagesManager.cpp:28244][#3][!Td]	Failed to send yet unsent message 1.1 in chat -1001000000009 with the error [Error : 400 : WEBPAGE_MEDIA_EMPTY]
+[ 2][t 8][1796676261.212058067][UpdatesManager.cpp:510][#4][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 157, QTS = 186455071, date = 1796676201
+[ 2][t 8][1796676261.212235450][AuthDataShared.cpp:118][#4][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 5][1796676261.213460922][Session.cpp:268][#4][!SessionProxy:1:main]	Generate new session_id 5604669548223192102 for auth key 12175768058999059873 for main DC1
+[ 2][t 8][1796676261.637633800][UpdatesManager.cpp:489][#4][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 8][1796676261.642807483][UpdatesManager.cpp:204][#4][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 8][1796676261.642947196][UpdatesManager.cpp:2051][#4][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 8][1796676261.643028020][UpdatesManager.cpp:2088][#4][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 8][1796676261.643109321][UpdatesManager.cpp:1967][#4][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 8][1796676261.643287420][UpdatesManager.cpp:1363][#4][!UpdatesManager][&get_difference]	Receive updates.state { pts = 157 qts = 186455071 date = 1796676261 seq = 1 unread_count = 6 } from get difference
+[ 2][t 3][1796676263.184128046][Td.cpp:782][#3][!Td]	Close Td in state 1
+[ 2][t 8][1796676319.315939903][MessagesManager.cpp:28244][#4][!Td]	Failed to send yet unsent message 1.1 in chat -1001000000009 with the error [Error : 400 : WEBPAGE_MEDIA_EMPTY]
+[ 2][t 2][1796676321.203761339][UpdatesManager.cpp:510][#5][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 163, QTS = 186455071, date = 1796676261
+[ 2][t 2][1796676321.203992128][AuthDataShared.cpp:118][#5][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 1][1796676321.208944559][Session.cpp:268][#5][!SessionProxy:1:main]	Generate new session_id 5452421546324965695 for auth key 12175768058999059873 for main DC1
+[ 2][t 2][1796676321.645823240][UpdatesManager.cpp:489][#5][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 2][1796676321.658706426][UpdatesManager.cpp:204][#5][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 2][1796676321.658958673][UpdatesManager.cpp:2051][#5][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 2][1796676321.659022092][UpdatesManager.cpp:2088][#5][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 2][1796676321.659262657][UpdatesManager.cpp:1967][#5][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 2][1796676321.659980058][UpdatesManager.cpp:1363][#5][!UpdatesManager][&get_difference]	Receive updates.state { pts = 163 qts = 186455071 date = 1796676321 seq = 1 unread_count = 6 } from get difference
+[ 2][t 8][1796676323.180723667][Td.cpp:782][#4][!Td]	Close Td in state 1
+[ 2][t 2][1796676379.328707456][MessagesManager.cpp:28244][#5][!Td]	Failed to send yet unsent message 1.1 in chat -1001000000009 with the error [Error : 400 : WEBPAGE_MEDIA_EMPTY]
+[ 2][t 7][1796676381.220934867][UpdatesManager.cpp:510][#6][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 170, QTS = 186455071, date = 1796676321
+[ 2][t 7][1796676381.221749544][AuthDataShared.cpp:118][#6][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 5][1796676381.225868225][Session.cpp:268][#6][!SessionProxy:1:main]	Generate new session_id 5042067238415174650 for auth key 12175768058999059873 for main DC1
+[ 2][t 7][1796676381.718956470][UpdatesManager.cpp:489][#6][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 7][1796676381.728680372][UpdatesManager.cpp:204][#6][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 7][1796676381.728817701][UpdatesManager.cpp:2051][#6][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 7][1796676381.728871583][UpdatesManager.cpp:2088][#6][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 7][1796676381.728944778][UpdatesManager.cpp:1967][#6][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 7][1796676381.729087352][UpdatesManager.cpp:1363][#6][!UpdatesManager][&get_difference]	Receive updates.state { pts = 170 qts = 186455071 date = 1796676381 seq = 1 unread_count = 6 } from get difference
+[ 2][t 2][1796676383.195038318][Td.cpp:782][#5][!Td]	Close Td in state 1
+[ 2][t 7][1796676439.356777429][MessagesManager.cpp:28244][#6][!Td]	Failed to send yet unsent message 1.1 in chat -1001000000009 with the error [Error : 400 : WEBPAGE_MEDIA_EMPTY]
+[ 2][t 3][1796676441.195392131][UpdatesManager.cpp:510][#7][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 177, QTS = 186455073, date = 1796676381
+[ 2][t 3][1796676441.195645570][AuthDataShared.cpp:118][#7][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 1][1796676441.197870969][Session.cpp:268][#7][!SessionProxy:1:main]	Generate new session_id 410357546933697210 for auth key 12175768058999059873 for main DC1
+[ 2][t 3][1796676441.621330022][UpdatesManager.cpp:489][#7][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 3][1796676441.636317968][UpdatesManager.cpp:204][#7][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 3][1796676441.636802911][UpdatesManager.cpp:2051][#7][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 3][1796676441.636938571][UpdatesManager.cpp:2088][#7][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 3][1796676441.637118816][UpdatesManager.cpp:1967][#7][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 3][1796676441.637439489][UpdatesManager.cpp:1363][#7][!UpdatesManager][&get_difference]	Receive updates.state { pts = 177 qts = 186455073 date = 1796676441 seq = 1 unread_count = 7 } from get difference
+[ 2][t 7][1796676443.179601669][Td.cpp:782][#6][!Td]	Close Td in state 1
+[ 2][t 3][1796676499.304982423][MessagesManager.cpp:28244][#7][!Td]	Failed to send yet unsent message 1.1 in chat -1001000000009 with the error [Error : 400 : WEBPAGE_MEDIA_EMPTY]
+[ 2][t 8][1796676501.203526973][UpdatesManager.cpp:510][#8][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 183, QTS = 186455073, date = 1796676441
+[ 2][t 8][1796676501.203809022][AuthDataShared.cpp:118][#8][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 5][1796676501.206263303][Session.cpp:268][#8][!SessionProxy:1:main]	Generate new session_id 5682546163495002691 for auth key 12175768058999059873 for main DC1
+[ 2][t 8][1796676501.653850317][UpdatesManager.cpp:489][#8][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 8][1796676501.677522897][UpdatesManager.cpp:204][#8][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 8][1796676501.677736759][UpdatesManager.cpp:2051][#8][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 8][1796676501.677801609][UpdatesManager.cpp:2088][#8][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 8][1796676501.677889347][UpdatesManager.cpp:1967][#8][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 8][1796676501.678049087][UpdatesManager.cpp:1363][#8][!UpdatesManager][&get_difference]	Receive updates.state { pts = 183 qts = 186455073 date = 1796676501 seq = 1 unread_count = 7 } from get difference
+[ 2][t 3][1796676503.181214570][Td.cpp:782][#7][!Td]	Close Td in state 1
+[ 2][t 8][1796676559.340440273][MessagesManager.cpp:28244][#8][!Td]	Failed to send yet unsent message 1.1 in chat -1001000000009 with the error [Error : 400 : WEBPAGE_MEDIA_EMPTY]
+[ 2][t 4][1796676561.200895786][UpdatesManager.cpp:510][#9][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 189, QTS = 186455073, date = 1796676501
+[ 2][t 4][1796676561.201075077][AuthDataShared.cpp:118][#9][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 1][1796676561.203439474][Session.cpp:268][#9][!SessionProxy:1:main]	Generate new session_id 16339562919955609615 for auth key 12175768058999059873 for main DC1
+[ 2][t 4][1796676561.699784994][UpdatesManager.cpp:489][#9][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 4][1796676561.715956687][UpdatesManager.cpp:204][#9][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 4][1796676561.716355800][UpdatesManager.cpp:2051][#9][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 4][1796676561.716444253][UpdatesManager.cpp:2088][#9][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 4][1796676561.716681480][UpdatesManager.cpp:1967][#9][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 4][1796676561.717244863][UpdatesManager.cpp:1363][#9][!UpdatesManager][&get_difference]	Receive updates.state { pts = 189 qts = 186455073 date = 1796676561 seq = 1 unread_count = 7 } from get difference
+[ 2][t 8][1796676563.184769868][Td.cpp:782][#8][!Td]	Close Td in state 1
+[ 2][t 4][1796676619.360666751][MessagesManager.cpp:28244][#9][!Td]	Failed to send yet unsent message 1.1 in chat -1001000000009 with the error [Error : 400 : WEBPAGE_MEDIA_EMPTY]
+[ 2][t 7][1796676621.215145349][UpdatesManager.cpp:510][#10][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 195, QTS = 186455073, date = 1796676561
+[ 2][t 7][1796676621.215406894][AuthDataShared.cpp:118][#10][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 5][1796676621.228829860][Session.cpp:268][#10][!SessionProxy:1:main]	Generate new session_id 5181775958411163508 for auth key 12175768058999059873 for main DC1
+[ 2][t 7][1796676621.653026103][UpdatesManager.cpp:489][#10][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 7][1796676621.661420106][UpdatesManager.cpp:204][#10][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 7][1796676621.661664009][UpdatesManager.cpp:2051][#10][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 7][1796676621.661794185][UpdatesManager.cpp:2088][#10][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 7][1796676621.662308216][UpdatesManager.cpp:1967][#10][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 7][1796676621.663248062][UpdatesManager.cpp:1363][#10][!UpdatesManager][&get_difference]	Receive updates.state { pts = 195 qts = 186455073 date = 1796676621 seq = 1 unread_count = 7 } from get difference
+[ 2][t 4][1796676623.187789201][Td.cpp:782][#9][!Td]	Close Td in state 1
+[ 2][t 7][1796676679.341891288][MessagesManager.cpp:28244][#10][!Td]	Failed to send yet unsent message 1.1 in chat -1001000000009 with the error [Error : 400 : WEBPAGE_MEDIA_EMPTY]
+[ 2][t 4][1796676681.207165956][UpdatesManager.cpp:510][#11][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 202, QTS = 186455073, date = 1796676621
+[ 2][t 4][1796676681.207403182][AuthDataShared.cpp:118][#11][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 1][1796676681.213096857][Session.cpp:268][#11][!SessionProxy:1:main]	Generate new session_id 12879525438088695238 for auth key 12175768058999059873 for main DC1
+[ 2][t 4][1796676681.653127908][UpdatesManager.cpp:489][#11][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 4][1796676681.661604166][UpdatesManager.cpp:204][#11][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 4][1796676681.662095308][UpdatesManager.cpp:2051][#11][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 4][1796676681.662162065][UpdatesManager.cpp:2088][#11][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 4][1796676681.662276983][UpdatesManager.cpp:1967][#11][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 4][1796676681.663483619][UpdatesManager.cpp:1363][#11][!UpdatesManager][&get_difference]	Receive updates.state { pts = 202 qts = 186455073 date = 1796676681 seq = 1 unread_count = 7 } from get difference
+[ 2][t 7][1796676683.186262369][Td.cpp:782][#10][!Td]	Close Td in state 1
+[ 2][t 4][1796676723.201500177][Td.cpp:782][#11][!Td]	Close Td in state 1

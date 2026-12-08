@@ -1,0 +1,96 @@
+diff --git a/handover/handover_harness.cpp b/handover/handover_harness.cpp
+index f8cae8d..2458520 100644
+--- a/handover/handover_harness.cpp
++++ b/handover/handover_harness.cpp
+@@ -675,6 +675,14 @@ struct PendingSend {
+   bool held = false;
+ };
+ 
++// local fix: a request to a chat that waits for getChat of the instance (see Harness::load_chats)
++struct DeferredRequest {
++  string kind;
++  td_api::object_ptr<td_api::Function> f;
++  double t_enqueue;
++  bool held;
++};
++
+ struct Instance {
+   string name;
+   int client = 0;
+@@ -696,6 +704,9 @@ struct Instance {
+   std::map<int64, PendingSend> pending_sends;  // temporary message identifier -> what was sent
+   string session_count;
+   td::unique_ptr<fake_dc::FakeDc> dry_dc;  // dryrun only
++  bool chats_ready = false;                // local fix: getChat of the owner's chat and the channel answered
++  int chats_pending = 0;
++  vector<DeferredRequest> deferred;        // local fix: requests to chats sent before that
+ };
+ 
+ struct HeldRequest {
+@@ -919,6 +930,7 @@ class Harness {
+           inst.ready = true;
+           inst.t_ready = now();
+           say("%s: authorized %.3f s after creation", inst.name.c_str(), inst.t_ready - inst.t_create);
++          load_chats(inst);
+         } else if (id == td_api::authorizationStateLoggingOut::ID || id == td_api::authorizationStateClosing::ID ||
+                    id == td_api::authorizationStateClosed::ID) {
+           if (id == td_api::authorizationStateClosed::ID) {
+@@ -1146,7 +1158,58 @@ class Harness {
+     send_request(*active_, kind, make(), now(), false);
+   }
+ 
++  // local fix (not in the repository): like the Bot API server, which calls getChat for a chat it doesn't know
++  // (telegram-bot-api/Client.cpp:9261), every instance loads the owner's private chat and the channel once it is
++  // authorized, and its requests to chats wait for that. Without the chat info database a new instance (B, every
++  // successor) doesn't know these chats, and sendChatAction or sendMessage fail with "Chat not found".
++  void load_chats(Instance &inst) {
++    vector<int64> chats;
++    if (cfg.user_id != 0) {
++      chats.push_back(cfg.user_id);
++    }
++    if (cfg.chat_id != 0) {
++      chats.push_back(cfg.chat_id);
++    }
++    inst.chats_pending = static_cast<int>(chats.size());
++    if (chats.empty()) {
++      return chats_loaded(inst);
++    }
++    for (auto chat : chats) {
++      auto t_start = now();
++      td_.send(inst.client, td_api::make_object<td_api::getChat>(chat), [this, &inst, chat, t_start](Object r) {
++        auto error = error_text(r);
++        Ev("get_chat")
++            .str("inst", inst.name)
++            .num("chat", chat)
++            .num("ok", error.empty())
++            .str("err", error)
++            .dbl("lat", now() - t_start)
++            .emit();
++        if (!error.empty()) {
++          say("%s: getChat(%lld) failed: %s", inst.name.c_str(), static_cast<long long>(chat), error.c_str());
++        }
++        check_error_text(error);
++        if (--inst.chats_pending == 0) {
++          chats_loaded(inst);
++        }
++      });
++    }
++  }
++
++  void chats_loaded(Instance &inst) {
++    inst.chats_ready = true;
++    auto deferred = std::move(inst.deferred);
++    inst.deferred.clear();
++    for (auto &d : deferred) {
++      send_request(inst, d.kind, std::move(d.f), d.t_enqueue, d.held);
++    }
++  }
++
+   void send_request(Instance &inst, const string &kind, Function f, double t_enqueue, bool held) {
++    if (!inst.chats_ready && (f->get_id() == td_api::sendChatAction::ID || f->get_id() == td_api::sendMessage::ID)) {
++      inst.deferred.push_back({kind, std::move(f), t_enqueue, held});
++      return;
++    }
+     bool is_send = f->get_id() == td_api::sendMessage::ID;
+     inst.pending_requests++;
+     td_.send(inst.client, std::move(f), [this, &inst, kind, t_enqueue, held, is_send](Object r) {

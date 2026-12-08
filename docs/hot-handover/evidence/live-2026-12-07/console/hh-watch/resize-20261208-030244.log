@@ -1,0 +1,26 @@
+03:02:44.100 start: handover/run_tests.sh resize
+03:02:44.305 console: /Users/owner/handover-data/console/resize-20261208-030244.out
+03:02:44.509 | [   0.006] events: /data/events-resize-1796688164.jsonl
+03:03:17.694 | [  33.138] guard: session_count=0 (fake 4), policy reserve1, expected main sessions 3, main sessions=3 (with temporary keys 3), session_count warnings=1
+03:03:17.695 | [  33.138] WARNING: the server allows 0 main session(s) for this bot; the limit is ignored by --ignore-session-limit=1, up to 4 main sessions may invalidate the bot's key
+03:03:47.711 | [  63.149] resize 1: shrink from 3 to 1 main sessions (xreserved_main_session_count = 3)
+03:04:47.620 | [ 123.147] resize 2: grow from 1 to 3 main sessions (xreserved_main_session_count = 1)
+03:05:47.701 | [ 183.144] resize 3: shrink from 3 to 1 main sessions (xreserved_main_session_count = 3)
+03:06:47.630 | [ 243.142] resize 4: grow from 1 to 3 main sessions (xreserved_main_session_count = 1)
+03:07:40.209 | WARNING: T1 ran although the server allows 0 main session(s) (--ignore-session-limit=1)
+03:07:40.210 | resize 1: shrink of T1 from 3 to 1 main sessions (xreserved_main_session_count = 3): 1 after 4.844822 s; sessions started 0 (expected 0)
+03:07:40.210 | resize 2: grow of T1 from 1 to 3 main sessions (xreserved_main_session_count = 1): 3 after 0.012283 s; sessions started 2 (expected 2)
+03:07:40.211 | resize 3: shrink of T1 from 3 to 1 main sessions (xreserved_main_session_count = 3): 1 after 0.232780 s; sessions started 0 (expected 0)
+03:07:40.211 | resize 4: grow of T1 from 1 to 3 main sessions (xreserved_main_session_count = 1): 3 after 0.011619 s; sessions started 2 (expected 2)
+03:07:40.211 |   PASS  every resize step was made (4)
+03:07:40.211 |   PASS  the number of main sessions after each step equals the policy (0 of 4 didn't)
+03:07:40.211 |   PASS  a shrink starts no session and a grow starts only the added ones (0 steps didn't)
+03:07:40.211 |   PASS  every in-flight request completed once (4, 0 bad)
+03:07:40.211 |   PASS  no request failed (0)
+03:07:40.211 |   PASS  no AUTH_KEY_*, logout, session or catch-up error (0)
+03:07:40.211 | RESULT: PASS
+03:07:41.141 runner: == WARNING: the bot acts as if the server allowed 4 main sessions; test bots only, their keys may be invalidated
+03:07:41.141 runner: == resize: handover-harness resize --count=2 --interval=60 --drain-timeout=600 --upload-mb=100 --inflight-lead=3 --sessions=reserve1 --fake-session-count=4 --ignore-session-limit=1 (console: /Users/owner/handover-data/console/resize-20261208-030244.out)
+03:07:41.142 runner: == resize: PASS
+03:07:41.142 runner: == resize: WARNING: only 0 of 4 in-flight requests completed after the cut; use a bigger --upload-mb or a slower URL
+03:07:41.142 done: rc=0 duration=297 s

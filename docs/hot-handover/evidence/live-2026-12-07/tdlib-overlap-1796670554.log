@@ -1,0 +1,21 @@
+[ 2][t 4][1796670554.436239719][UpdatesManager.cpp:510][#1][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 2, QTS = 0, date = 1796668149
+[ 2][t 4][1796670554.436858892][AuthDataShared.cpp:118][#1][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 1][1796670554.443164587][Session.cpp:268][#1][!SessionProxy:1:main]	Generate new session_id 6487686832733884019 for auth key 12175768058999059873 for main DC1
+[ 2][t 4][1796670554.970250368][UpdatesManager.cpp:489][#1][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 4][1796670554.983942031][UpdatesManager.cpp:204][#1][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 4][1796670554.985441446][UpdatesManager.cpp:2051][#1][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 4][1796670554.985856294][UpdatesManager.cpp:2088][#1][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 4][1796670554.988067865][UpdatesManager.cpp:1967][#1][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 4][1796670554.989476203][UpdatesManager.cpp:1363][#1][!UpdatesManager][&get_difference]	Receive updates.state { pts = 2 qts = 0 date = 1796670555 seq = 1 unread_count = 1 } from get difference
+[ 2][t 8][1796670587.708763360][UpdatesManager.cpp:510][#2][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 2, QTS = 0, date = 1796670555
+[ 2][t 8][1796670587.709702730][AuthDataShared.cpp:118][#2][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 5][1796670587.712857484][Session.cpp:268][#2][!SessionProxy:1:main]	Generate new session_id 4831083836620502558 for auth key 12175768058999059873 for main DC1
+[ 2][t 8][1796670588.211855888][UpdatesManager.cpp:489][#2][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 8][1796670588.218367099][UpdatesManager.cpp:204][#2][!Td][&get_difference]	Receive getDifference result of size 12
+[ 2][t 8][1796670588.218532562][UpdatesManager.cpp:2051][#2][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 1][1796670759.401982069][Session.cpp:668][#1][!Session:1:main]	Session connection with 0 pending requests was closed: [Error : 0 : Ping timeout of 5.000000 seconds expired; last pong was received 5010.4ms ago] Session:1:main::Connect::TCP::[149.154.175.51:443] to DcId{1} from [172.17.0.2:57148]
+[ 2][t 4][1796670759.406829118][ConnectionCreator.cpp:868][#1][!ConnectionCreator]	[[2001:b28:f23d:f001::a]:443] to DcId{1}: [PosixError : Network is unreachable : 101 : Failed to connect to [[2001:b28:f23d:f001::a]:443]]
+[ 2][t 5][1796670759.461136341][Session.cpp:668][#2][!Session:1:main]	Session connection with 0 pending requests was closed: [Error : 0 : Ping timeout of 5.000000 seconds expired; last pong was received 5007.4ms ago] Session:1:main::Connect::TCP::[149.154.175.51:443] to DcId{1} from [172.17.0.2:57164]
+[ 2][t 8][1796670759.462346076][ConnectionCreator.cpp:868][#2][!ConnectionCreator]	[[2001:b28:f23d:f001::a]:443] to DcId{1}: [PosixError : Network is unreachable : 101 : Failed to connect to [[2001:b28:f23d:f001::a]:443]]
+[ 2][t 4][1796671217.722649097][Td.cpp:782][#1][!Td]	Close Td in state 1
+[ 2][t 8][1796671217.744357824][Td.cpp:782][#2][!Td]	Close Td in state 1

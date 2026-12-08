@@ -1,0 +1,20 @@
+02:14:14.140 start: handover/run_tests.sh overlap-reserve
+02:14:14.456 console: /Users/owner/handover-data/console/overlap-reserve-20261208-021414.out
+02:14:14.658 | [   0.003] events: /data/events-overlap-1796685254.jsonl
+02:14:47.736 | [  33.074] guard: session_count=0 (fake 4), policy reserve1, expected main sessions 3, main sessions=3 (with temporary keys 3), session_count warnings=1
+02:14:47.739 | [  33.074] WARNING: the server allows 0 main session(s) for this bot; the limit is ignored by --ignore-session-limit=1, up to 4 main sessions may invalidate the bot's key
+02:25:47.970 | WARNING: A ran although the server allows 0 main session(s) (--ignore-session-limit=1)
+02:25:47.971 | phase overlap: posts 120, lost 0; first received by: A=79 B=41; pushed to: A=79 B=42; second receipt after p50 5.330016 s, max 35.247737 s; buttons by: none
+02:25:47.971 | phase b-grown: posts 6, lost 0; first received by: B=6; pushed to: B=6; second receipt after p50 0.000000 s, max 0.000000 s; buttons by: none
+02:25:47.972 |   PASS  no AUTH_KEY_*, logout or session error during the overlap
+02:25:47.972 |   FAIL  both instances stayed authorized
+02:25:47.972 |   PASS  every post was received by at least one instance (lost: 0)
+02:25:47.972 |   FAIL  no request failed (1)
+02:25:47.972 |   PASS  A+B never ran more main sessions than the policy allows (max 4, 0 of 1 overlaps over the bound)
+02:25:47.972 |   PASS  every successor started with 1 main session (0 of 1 didn't)
+02:25:47.972 |   PASS  every reserve1 successor grew to Neff-1 after its predecessor closed (1 of 1)
+02:25:47.972 | RESULT: FAIL
+02:25:48.792 runner: == WARNING: the bot acts as if the server allowed 4 main sessions; test bots only, their keys may be invalidated
+02:25:48.793 runner: == overlap-reserve: handover-harness overlap --duration=600 --sessions=reserve1 --fake-session-count=4 --ignore-session-limit=1 (console: /Users/owner/handover-data/console/overlap-reserve-20261208-021414.out)
+02:25:48.793 runner: == overlap-reserve: FAIL: a criterion failed, see the summary above
+02:25:48.793 done: rc=1 duration=695 s

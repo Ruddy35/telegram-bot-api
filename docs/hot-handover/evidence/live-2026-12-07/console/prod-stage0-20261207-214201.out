@@ -1,0 +1,8 @@
+prod-stage0: run manually on the production host by the person responsible for it (section 8 of RUNBOOK.ru.md,
+the docker logs | grep variant without a clone); only the final line was reported back to the local agent:
+
+G0 production: session_count = 20
+
+Note for the developer: stage0 of the test bot T gave session_count = 0 (no tmp_sessions in its config). The test bots
+used HARNESS_API_ID/HARNESS_API_HASH of the owner's client app (from the owner's account manifest, by the owner's
+choice), not TELEGRAM_API_ID/TELEGRAM_API_HASH of the production server; T is a bot created minutes before stage0.

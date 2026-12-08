@@ -1,0 +1,5 @@
+collected: 2026-12-08 22:29:57 +0300
+host: Darwin 25.6.0 arm64
+docker: client 29.7.2, server 29.7.2
+
+commit: 9cbac055c975a57a50b17bea7e1ddef6b2cf2b07

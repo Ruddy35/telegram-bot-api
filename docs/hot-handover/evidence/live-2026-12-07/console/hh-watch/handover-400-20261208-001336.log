@@ -1,0 +1,24 @@
+00:13:36.652 start: handover/run_tests.sh handover-400
+00:13:36.959 console: /Users/owner/handover-data/console/handover-400-20261208-001336.out
+00:13:37.166 | [   0.001] events: /data/events-handover-1796678017.jsonl
+00:14:10.187 | [  33.077] guard: session_count=0, main sessions=1 (with temporary keys 0), session_count warnings=0
+00:14:10.188 | [  33.077] WARNING: the server allows 0 main session(s) for this bot; the limit is ignored by --ignore-session-limit=1, two instances at once may invalidate the bot's key
+00:21:19.645 | WARNING: T1 ran although the server allows 0 main session(s) (--ignore-session-limit=1)
+00:21:19.646 |   PASS  every post exactly once (lost 0, duplicates 0)
+00:21:19.646 |   PASS  posts in order (inversions 0)
+00:21:19.646 |   PASS  every manual message and button exactly once (0 keys, 0 bad)
+00:21:19.646 |   PASS  every in-flight request completed once (3, 0 bad)
+00:21:19.646 |   FAIL  no request failed (39)
+00:21:19.646 |   FAIL  update pause <= 1.0 s (3.080178 s above the baseline median)
+00:21:19.646 |   PASS  request pause <= 1.0 s (0.715621 s above the baseline median)
+00:21:19.646 |   PASS  every handover has at least 3 posts and 10 requests around it (0 without)
+00:21:19.646 |   PASS  every prompted manual action was received (missing: none)
+00:21:19.646 |   PASS  every instance set its x-options (12 results, 0 errors)
+00:21:19.646 |   PASS  all handovers switched (3 of 3, cancelled 0, max cut 0.125768 s)
+00:21:19.646 |   PASS  no AUTH_KEY_*, logout, session or catch-up error (0)
+00:21:19.646 |   PASS  retired instances closed before the drain timeout (3 closed, 0 at the timeout)
+00:21:19.646 | RESULT: FAIL
+00:21:20.563 runner: == WARNING: HH_IGNORE_SESSION_LIMIT=1: the session limit of the server is ignored; test bots only, their keys may be invalidated
+00:21:20.563 runner: == handover-400: handover-harness handover --count=3 --interval=120 --drain-timeout=3600 --inflight=upload --upload-mb=400 --inflight-lead=10 --ignore-session-limit=1 (console: /Users/owner/handover-data/console/handover-400-20261208-001336.out)
+00:21:20.563 runner: == handover-400: FAIL: a criterion failed, see the summary above
+00:21:20.564 done: rc=1 duration=464 s

@@ -1,0 +1,67 @@
+00:06:01.269 start: handover/run_tests.sh handover-delayed
+00:06:01.680 console: /Users/owner/handover-data/console/handover-delayed-20261208-000601.out
+00:06:01.889 | [   0.004] events: /data/events-handover-1796677561.jsonl
+00:06:35.072 | [  33.097] guard: session_count=0, main sessions=1 (with temporary keys 0), session_count warnings=0
+00:06:35.073 | [  33.097] WARNING: the server allows 0 main session(s) for this bot; the limit is ignored by --ignore-session-limit=1, two instances at once may invalidate the bot's key
+00:07:06.318 | [  64.412] NOW: send m1 to the bot, press b1, then block and unblock the bot
+00:07:06.321 ACTION start act 1 (NOW seen 00:07:06.320, queued 0.00 s)
+00:07:12.572   hh-user: 00:07:06.976 act 1: send m1
+00:07:12.572   hh-user: 00:07:08.394 act 1: press b1 (message 298)
+00:07:12.572   hh-user: 00:07:09.632 act 1: block
+00:07:12.572   hh-user: 00:07:12.291 act 1: unblock
+00:07:12.572   hh-user: 00:07:12.567 act 1: done
+00:07:12.573 ACTION end act 1 rc=0 in 6.3 s
+00:08:06.339 | [ 124.410] NOW: send m2 to the bot, press b2, then block and unblock the bot
+00:08:06.340 ACTION start act 2 (NOW seen 00:08:06.339, queued 0.00 s)
+00:08:12.762   hh-user: 00:08:07.046 act 2: send m2
+00:08:12.762   hh-user: 00:08:08.327 act 2: press b2 (message 306)
+00:08:12.762   hh-user: 00:08:09.750 act 2: block
+00:08:12.762   hh-user: 00:08:12.362 act 2: unblock
+00:08:12.762   hh-user: 00:08:12.755 act 2: done
+00:08:12.762 ACTION end act 2 rc=0 in 6.4 s
+00:09:20.634 | [ 198.703] NOW: send m3 to the bot, press b3, then block and unblock the bot
+00:09:20.635 ACTION start act 3 (NOW seen 00:09:20.635, queued 0.00 s)
+00:09:26.843   hh-user: 00:09:21.162 act 3: send m3
+00:09:26.843   hh-user: 00:09:22.552 act 3: press b3 (message 315)
+00:09:26.844   hh-user: 00:09:23.757 act 3: block
+00:09:26.844   hh-user: 00:09:26.475 act 3: unblock
+00:09:26.844   hh-user: 00:09:26.841 act 3: done
+00:09:26.844 ACTION end act 3 rc=0 in 6.2 s
+00:10:20.651 | [ 258.710] NOW: send m4 to the bot, press b4, then block and unblock the bot
+00:10:20.653 ACTION start act 4 (NOW seen 00:10:20.652, queued 0.00 s)
+00:10:26.827   hh-user: 00:10:21.223 act 4: send m4
+00:10:26.827   hh-user: 00:10:22.564 act 4: press b4 (message 322)
+00:10:26.827   hh-user: 00:10:23.918 act 4: block
+00:10:26.827   hh-user: 00:10:26.504 act 4: unblock
+00:10:26.827   hh-user: 00:10:26.823 act 4: done
+00:10:26.827 ACTION end act 4 rc=0 in 6.2 s
+00:11:34.717 | [ 332.718] NOW: send m5 to the bot, press b5, then block and unblock the bot
+00:11:34.728 ACTION start act 5 (NOW seen 00:11:34.721, queued 0.01 s)
+00:11:41.095   hh-user: 00:11:35.355 act 5: send m5
+00:11:41.097   hh-user: 00:11:36.715 act 5: press b5 (message 331)
+00:11:41.097   hh-user: 00:11:38.035 act 5: block
+00:11:41.097   hh-user: 00:11:40.702 act 5: unblock
+00:11:41.097   hh-user: 00:11:41.087 act 5: done
+00:11:41.097 ACTION end act 5 rc=0 in 6.4 s
+00:13:20.828 | WARNING: T1 ran although the server allows 0 main session(s) (--ignore-session-limit=1)
+00:13:20.829 |   PASS  every post exactly once (lost 0, duplicates 0)
+00:13:20.829 |   PASS  posts in order (inversions 0)
+00:13:20.829 |   PASS  every manual message and button exactly once (20 keys, 0 bad)
+00:13:20.829 |   PASS  every in-flight request completed once (5, 0 bad)
+00:13:20.829 |   FAIL  no request failed (78)
+00:13:20.829 |   PASS  every handover has at least 3 posts and 10 requests around it (0 without)
+00:13:20.829 |   PASS  every prompted manual action was received (missing: none)
+00:13:20.829 |   PASS  every instance set its x-options (18 results, 0 errors)
+00:13:20.830 |   PASS  all handovers switched (5 of 5, cancelled 0, max cut 2.124498 s)
+00:13:20.830 |   PASS  no AUTH_KEY_*, logout, session or catch-up error (0)
+00:13:20.830 |   PASS  retired instances closed before the drain timeout (5 closed, 0 at the timeout)
+00:13:20.830 | RESULT: FAIL
+00:13:21.849 runner: == WARNING: HH_IGNORE_SESSION_LIMIT=1: the session limit of the server is ignored; test bots only, their keys may be invalidated
+00:13:21.850 runner: == handover-delayed: handover-harness handover --count=5 --successor-delay=2 --manual-every=1 --inflight=upload --upload-mb=100 --inflight-lead=3 --drain-timeout=600 --ignore-session-limit=1 (console: /Users/owner/handover-data/console/handover-delayed-20261208-000601.out)
+00:13:21.850 runner: == handover-delayed: FAIL: a criterion failed, see the summary above
+00:13:21.850 done: rc=1 duration=441 s
+00:13:21.851 summary action: NOW 00:07:06.320 act 1 rc=0 delay=0.0 s
+00:13:21.851 summary action: NOW 00:08:06.339 act 2 rc=0 delay=0.0 s
+00:13:21.851 summary action: NOW 00:09:20.635 act 3 rc=0 delay=0.0 s
+00:13:21.851 summary action: NOW 00:10:20.652 act 4 rc=0 delay=0.0 s
+00:13:21.851 summary action: NOW 00:11:34.721 act 5 rc=0 delay=0.01 s

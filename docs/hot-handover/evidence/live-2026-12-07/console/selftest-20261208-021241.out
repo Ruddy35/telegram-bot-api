@@ -1,0 +1,55 @@
+selftest: analysis
+  PASS  clean handover: every post exactly once
+  PASS  clean handover: in order
+  PASS  a lost post is detected
+  PASS  a duplicate of a pre-cut post is detected
+  PASS  a channel post in both instances after the cut is deduplicated
+  PASS  a private message in A after the cut is dropped by the gate
+  PASS  a private message only in A after the cut is reported (the successor must get it)
+  PASS  a button in A after the cut is forwarded once
+  PASS  an AUTH_KEY_ log line fails the run
+  PASS  a failed request fails the run
+  PASS  an update delayed by 2.5 s around a handover fails the pause criterion
+  PASS  a request held for 1.6 s fails the pause criterion
+  PASS  a QTS update in A after the cut is dropped by the gate and delivered by the successor once
+  PASS  a QTS update only in A after the cut is reported as lost
+  PASS  a prompted message nobody received fails the run
+  PASS  unless the operator confirms it wasn't made
+  PASS  a handover without enough posts and requests fails
+  PASS  with 3 posts and 12 requests around it, it passes
+  PASS  a run without option results fails
+  PASS  with successful option results it passes
+  PASS  a failed option fails the run
+  PASS  a getDifference after differenceTooLong fails the run
+  PASS  an ordinary getDifference is only logged
+  PASS  stage 0 with session_count = 1 is NO-GO
+  PASS  stage 0 with session_count = 4 is GO
+  PASS  stage 0 with session_count = 0 passes G0 only with --ignore-session-limit=1
+  PASS  stage 0 with session_count = 0 is NO-GO without the option
+selftest: main session policies
+  PASS  cap1: every instance runs 1 main session
+  PASS  reserve1: an instance runs Neff - 1 main sessions
+  PASS  reserve1: a successor starts with 1 main session
+  PASS  reserve1 with Neff <= 1 runs 1 main session
+  PASS  valid --sessions and --fake-session-count are accepted
+  PASS  --fake-session-count is refused without --ignore-session-limit=1
+  PASS  a wrong policy, mode or count is refused
+  PASS  main sessions are counted from TDLib's log: starts, restarts, closes, only on the main DC
+  PASS  a single main session and a test DC are recognized
+  PASS  reserve1 handover: A 3 + B 1 <= Neff 4, B starts with 1 and grows to 3 after A closed
+  PASS  a successor that doesn't grow after its predecessor closed fails the run
+  PASS  a predecessor with Neff sessions (A + B = Neff + 1) fails the run
+  PASS  reserve1 overlap: A 3 + B 1, then B grows to 3 after A closed
+  PASS  resize: 3 -> 1 after the drain and 1 -> 3, the in-flight request completed
+  PASS  a step that doesn't reach the policy's number fails the run
+  PASS  a shrink that starts a session (recreated sessions) fails the run
+  PASS  a failed request during a resize fails the run
+selftest: database copy and pointer
+  PASS  no pointer means slot 0
+  PASS  the binlog is copied to slot 1
+  PASS  the copy is identical
+  PASS  the pointer refers to slot 1
+  PASS  no temporary files remain
+  PASS  the next copy goes back to slot 0 and overwrites it
+  PASS  a failed copy leaves the pointer unchanged
+selftest: ALL OK (0 failed)

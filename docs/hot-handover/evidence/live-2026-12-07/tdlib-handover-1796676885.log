@@ -1,0 +1,111 @@
+[ 2][t 4][1796676885.279009580][UpdatesManager.cpp:510][#1][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 203, QTS = 186455075, date = 1796676681
+[ 2][t 4][1796676885.279889345][AuthDataShared.cpp:118][#1][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 1][1796676885.280555486][Session.cpp:268][#1][!SessionProxy:1:main]	Generate new session_id 5495435693965356228 for auth key 12175768058999059873 for main DC1
+[ 2][t 4][1796676885.810596704][UpdatesManager.cpp:489][#1][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 4][1796676885.812360048][UpdatesManager.cpp:204][#1][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 4][1796676885.812575578][UpdatesManager.cpp:2051][#1][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 4][1796676885.812702894][UpdatesManager.cpp:2088][#1][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 4][1796676885.815683603][UpdatesManager.cpp:1967][#1][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 4][1796676885.815987586][UpdatesManager.cpp:1363][#1][!UpdatesManager][&get_difference]	Receive updates.state { pts = 203 qts = 186455075 date = 1796676885 seq = 1 unread_count = 8 } from get difference
+[ 1][t 4][1796676918.354226350][UserManager.cpp:10281][#1][!Td]	Have no information about user 1000000001 from send_message
+[ 2][t 8][1796676949.466826438][UpdatesManager.cpp:510][#2][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 207, QTS = 186455075, date = 1796676885
+[ 2][t 8][1796676949.467235803][AuthDataShared.cpp:118][#2][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 5][1796676949.470465898][Session.cpp:268][#2][!SessionProxy:1:main]	Generate new session_id 10727144523020308788 for auth key 12175768058999059873 for main DC1
+[ 2][t 8][1796676949.914392948][UpdatesManager.cpp:489][#2][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 8][1796676949.969367742][UpdatesManager.cpp:204][#2][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 8][1796676949.969701528][UpdatesManager.cpp:2051][#2][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 8][1796676949.969848632][UpdatesManager.cpp:2088][#2][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 8][1796676949.970147609][UpdatesManager.cpp:1967][#2][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 8][1796676949.970824241][UpdatesManager.cpp:1363][#2][!UpdatesManager][&get_difference]	Receive updates.state { pts = 207 qts = 186455075 date = 1796676950 seq = 1 unread_count = 8 } from get difference
+[ 2][t 4][1796676959.233142375][Td.cpp:782][#1][!Td]	Close Td in state 1
+[ 2][t 4][1796677009.459383487][UpdatesManager.cpp:510][#3][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 213, QTS = 186455075, date = 1796676950
+[ 2][t 4][1796677009.459762334][AuthDataShared.cpp:118][#3][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 1][1796677009.461885213][Session.cpp:268][#3][!SessionProxy:1:main]	Generate new session_id 6825278033272565189 for auth key 12175768058999059873 for main DC1
+[ 2][t 4][1796677009.911073446][UpdatesManager.cpp:489][#3][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 4][1796677009.918387413][UpdatesManager.cpp:204][#3][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 4][1796677009.918469429][UpdatesManager.cpp:2051][#3][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 4][1796677009.918509006][UpdatesManager.cpp:2088][#3][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 4][1796677009.918591499][UpdatesManager.cpp:1967][#3][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 4][1796677009.918673276][UpdatesManager.cpp:1363][#3][!UpdatesManager][&get_difference]	Receive updates.state { pts = 213 qts = 186455075 date = 1796677009 seq = 1 unread_count = 8 } from get difference
+[ 2][t 8][1796677018.899468183][Td.cpp:782][#2][!Td]	Close Td in state 1
+[ 2][t 6][1796677069.466366291][UpdatesManager.cpp:510][#4][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 219, QTS = 186455075, date = 1796677009
+[ 2][t 6][1796677069.466738939][AuthDataShared.cpp:118][#4][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 5][1796677069.468297243][Session.cpp:268][#4][!SessionProxy:1:main]	Generate new session_id 5591622478272296920 for auth key 12175768058999059873 for main DC1
+[ 2][t 6][1796677069.976764440][UpdatesManager.cpp:489][#4][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 6][1796677070.036412239][UpdatesManager.cpp:204][#4][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 6][1796677070.036731481][UpdatesManager.cpp:2051][#4][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 6][1796677070.036824703][UpdatesManager.cpp:2088][#4][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 6][1796677070.036943912][UpdatesManager.cpp:1967][#4][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 6][1796677070.037632942][UpdatesManager.cpp:1363][#4][!UpdatesManager][&get_difference]	Receive updates.state { pts = 219 qts = 186455075 date = 1796677070 seq = 1 unread_count = 8 } from get difference
+[ 2][t 4][1796677078.791837215][Td.cpp:782][#3][!Td]	Close Td in state 1
+[ 2][t 4][1796677129.460535764][UpdatesManager.cpp:510][#5][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 225, QTS = 186455075, date = 1796677070
+[ 2][t 4][1796677129.460914611][AuthDataShared.cpp:118][#5][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 1][1796677129.462849855][Session.cpp:268][#5][!SessionProxy:1:main]	Generate new session_id 14498852123277040147 for auth key 12175768058999059873 for main DC1
+[ 2][t 4][1796677129.940308809][UpdatesManager.cpp:489][#5][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 4][1796677129.945918321][UpdatesManager.cpp:204][#5][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 4][1796677129.946116924][UpdatesManager.cpp:2051][#5][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 4][1796677129.946198463][UpdatesManager.cpp:2088][#5][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 4][1796677129.946298837][UpdatesManager.cpp:1967][#5][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 4][1796677129.946502923][UpdatesManager.cpp:1363][#5][!UpdatesManager][&get_difference]	Receive updates.state { pts = 225 qts = 186455075 date = 1796677130 seq = 1 unread_count = 8 } from get difference
+[ 2][t 6][1796677139.131706953][Td.cpp:782][#4][!Td]	Close Td in state 1
+[ 2][t 7][1796677189.470965623][UpdatesManager.cpp:510][#6][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 232, QTS = 186455075, date = 1796677130
+[ 2][t 7][1796677189.471758365][AuthDataShared.cpp:118][#6][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 5][1796677189.477047920][Session.cpp:268][#6][!SessionProxy:1:main]	Generate new session_id 6222575989122063940 for auth key 12175768058999059873 for main DC1
+[ 2][t 7][1796677189.981940507][UpdatesManager.cpp:489][#6][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 7][1796677190.005428791][UpdatesManager.cpp:204][#6][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 7][1796677190.005662679][UpdatesManager.cpp:2051][#6][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 7][1796677190.005748271][UpdatesManager.cpp:2088][#6][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 7][1796677190.006265640][UpdatesManager.cpp:1967][#6][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 7][1796677190.008274078][UpdatesManager.cpp:1363][#6][!UpdatesManager][&get_difference]	Receive updates.state { pts = 232 qts = 186455075 date = 1796677190 seq = 1 unread_count = 8 } from get difference
+[ 2][t 4][1796677198.818399190][Td.cpp:782][#5][!Td]	Close Td in state 1
+[ 2][t 4][1796677249.461322069][UpdatesManager.cpp:510][#7][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 239, QTS = 186455077, date = 1796677190
+[ 2][t 4][1796677249.462005376][AuthDataShared.cpp:118][#7][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 1][1796677249.469455003][Session.cpp:268][#7][!SessionProxy:1:main]	Generate new session_id 14727428949280735870 for auth key 12175768058999059873 for main DC1
+[ 2][t 4][1796677249.965988159][UpdatesManager.cpp:489][#7][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 4][1796677249.974624872][UpdatesManager.cpp:204][#7][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 4][1796677249.974771261][UpdatesManager.cpp:2051][#7][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 4][1796677249.974831581][UpdatesManager.cpp:2088][#7][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 4][1796677249.974910020][UpdatesManager.cpp:1967][#7][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 4][1796677249.975061655][UpdatesManager.cpp:1363][#7][!UpdatesManager][&get_difference]	Receive updates.state { pts = 239 qts = 186455077 date = 1796677250 seq = 1 unread_count = 9 } from get difference
+[ 2][t 7][1796677259.099290847][Td.cpp:782][#6][!Td]	Close Td in state 1
+[ 2][t 7][1796677309.639506101][UpdatesManager.cpp:510][#8][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 245, QTS = 186455077, date = 1796677250
+[ 2][t 7][1796677309.639901876][AuthDataShared.cpp:118][#8][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 5][1796677309.642840862][Session.cpp:268][#8][!SessionProxy:1:main]	Generate new session_id 16760437617976295819 for auth key 12175768058999059873 for main DC1
+[ 2][t 7][1796677310.078361511][UpdatesManager.cpp:489][#8][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 7][1796677310.085915088][UpdatesManager.cpp:204][#8][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 7][1796677310.086082935][UpdatesManager.cpp:2051][#8][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 7][1796677310.086155414][UpdatesManager.cpp:2088][#8][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 7][1796677310.086220741][UpdatesManager.cpp:1967][#8][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 7][1796677310.086432933][UpdatesManager.cpp:1363][#8][!UpdatesManager][&get_difference]	Receive updates.state { pts = 245 qts = 186455077 date = 1796677310 seq = 1 unread_count = 9 } from get difference
+[ 2][t 4][1796677319.568460464][Td.cpp:782][#7][!Td]	Close Td in state 1
+[ 2][t 2][1796677369.464107990][UpdatesManager.cpp:510][#9][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 251, QTS = 186455077, date = 1796677310
+[ 2][t 2][1796677369.464570283][AuthDataShared.cpp:118][#9][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 1][1796677369.466531991][Session.cpp:268][#9][!SessionProxy:1:main]	Generate new session_id 11314215670651874889 for auth key 12175768058999059873 for main DC1
+[ 2][t 2][1796677369.932123661][UpdatesManager.cpp:489][#9][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 2][1796677369.940065622][UpdatesManager.cpp:204][#9][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 2][1796677369.940323114][UpdatesManager.cpp:2051][#9][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 2][1796677369.940504074][UpdatesManager.cpp:2088][#9][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 2][1796677369.940696477][UpdatesManager.cpp:1967][#9][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 2][1796677369.941006898][UpdatesManager.cpp:1363][#9][!UpdatesManager][&get_difference]	Receive updates.state { pts = 251 qts = 186455077 date = 1796677370 seq = 1 unread_count = 9 } from get difference
+[ 2][t 7][1796677378.959066390][Td.cpp:782][#8][!Td]	Close Td in state 1
+[ 2][t 8][1796677429.473575353][UpdatesManager.cpp:510][#10][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 257, QTS = 186455077, date = 1796677370
+[ 2][t 8][1796677429.474267244][AuthDataShared.cpp:118][#10][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 5][1796677429.477824449][Session.cpp:268][#10][!SessionProxy:1:main]	Generate new session_id 8105430843361857353 for auth key 12175768058999059873 for main DC1
+[ 2][t 8][1796677429.984580278][UpdatesManager.cpp:489][#10][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 8][1796677429.992855072][UpdatesManager.cpp:204][#10][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 8][1796677429.993070363][UpdatesManager.cpp:2051][#10][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 8][1796677429.993175745][UpdatesManager.cpp:2088][#10][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 8][1796677429.993392705][UpdatesManager.cpp:1967][#10][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 8][1796677429.993783473][UpdatesManager.cpp:1363][#10][!UpdatesManager][&get_difference]	Receive updates.state { pts = 257 qts = 186455077 date = 1796677430 seq = 1 unread_count = 9 } from get difference
+[ 2][t 2][1796677439.030574798][Td.cpp:782][#9][!Td]	Close Td in state 1
+[ 2][t 4][1796677489.494261503][UpdatesManager.cpp:510][#11][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 264, QTS = 186455077, date = 1796677430
+[ 2][t 4][1796677489.494950771][AuthDataShared.cpp:118][#11][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 1][1796677489.498901844][Session.cpp:268][#11][!SessionProxy:1:main]	Generate new session_id 5527883066289568950 for auth key 12175768058999059873 for main DC1
+[ 2][t 4][1796677489.951582670][UpdatesManager.cpp:489][#11][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 4][1796677489.970178604][UpdatesManager.cpp:204][#11][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 4][1796677489.970370054][UpdatesManager.cpp:2051][#11][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 4][1796677489.970439195][UpdatesManager.cpp:2088][#11][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 4][1796677489.970709800][UpdatesManager.cpp:1967][#11][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 4][1796677489.971016407][UpdatesManager.cpp:1363][#11][!UpdatesManager][&get_difference]	Receive updates.state { pts = 264 qts = 186455077 date = 1796677490 seq = 1 unread_count = 9 } from get difference
+[ 2][t 8][1796677498.806406736][Td.cpp:782][#10][!Td]	Close Td in state 1
+[ 2][t 4][1796677538.813109397][Td.cpp:782][#11][!Td]	Close Td in state 1

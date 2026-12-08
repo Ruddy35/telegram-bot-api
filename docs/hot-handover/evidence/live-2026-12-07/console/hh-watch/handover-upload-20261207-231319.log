@@ -1,0 +1,42 @@
+23:13:19.909 start: handover/run_tests.sh handover-upload
+23:13:20.225 console: /Users/owner/handover-data/console/handover-upload-20261207-231320.out
+23:13:20.430 | [   0.001] events: /data/events-handover-1796674400.jsonl
+23:13:53.459 | [  33.074] guard: session_count=0, main sessions=1 (with temporary keys 0), session_count warnings=0
+23:13:53.459 | [  33.074] WARNING: the server allows 0 main session(s) for this bot; the limit is ignored by --ignore-session-limit=1, two instances at once may invalidate the bot's key
+23:18:58.233 | [ 337.832] NOW: send m5 to the bot, press b5, then block and unblock the bot
+23:18:58.237 ACTION start act 5 (NOW seen 23:18:58.236, queued 0.00 s)
+23:19:04.538   hh-user: 23:18:58.759 act 5: send m5
+23:19:04.538   hh-user: 23:18:59.994 act 5: press b5 (message 65)
+23:19:04.538   hh-user: 23:19:01.476 act 5: block
+23:19:04.538   hh-user: 23:19:04.125 act 5: unblock
+23:19:04.538   hh-user: 23:19:04.534 act 5: done
+23:19:04.539 ACTION end act 5 rc=0 in 6.3 s
+23:24:39.898 | [ 679.534] NOW: send m10 to the bot, press b10, then block and unblock the bot
+23:24:39.900 ACTION start act 10 (NOW seen 23:24:39.899, queued 0.00 s)
+23:24:46.352   hh-user: 23:24:40.601 act 10: send m10
+23:24:46.352   hh-user: 23:24:42.065 act 10: press b10 (message 100)
+23:24:46.353   hh-user: 23:24:43.424 act 10: block
+23:24:46.353   hh-user: 23:24:46.005 act 10: unblock
+23:24:46.353   hh-user: 23:24:46.348 act 10: done
+23:24:46.353 ACTION end act 10 rc=0 in 6.5 s
+23:26:27.378 | WARNING: T1 ran although the server allows 0 main session(s) (--ignore-session-limit=1)
+23:26:27.379 |   FAIL  every post exactly once (lost 0, duplicates 23)
+23:26:27.379 |   FAIL  posts in order (inversions 1)
+23:26:27.379 |   PASS  every manual message and button exactly once (8 keys, 0 bad)
+23:26:27.379 |   PASS  every in-flight request completed once (10, 0 bad)
+23:26:27.379 |   FAIL  no request failed (137)
+23:26:27.379 |   FAIL  update pause <= 1.0 s (3.280612 s above the baseline median)
+23:26:27.379 |   PASS  request pause <= 1.0 s (0.602376 s above the baseline median)
+23:26:27.379 |   PASS  every handover has at least 3 posts and 10 requests around it (0 without)
+23:26:27.379 |   PASS  every prompted manual action was received (missing: none)
+23:26:27.379 |   PASS  every instance set its x-options (33 results, 0 errors)
+23:26:27.379 |   PASS  all handovers switched (10 of 10, cancelled 0, max cut 0.124479 s)
+23:26:27.379 |   PASS  no AUTH_KEY_*, logout, session or catch-up error (0)
+23:26:27.379 |   PASS  retired instances closed before the drain timeout (10 closed, 0 at the timeout)
+23:26:27.380 | RESULT: FAIL
+23:26:28.506 runner: == WARNING: HH_IGNORE_SESSION_LIMIT=1: the session limit of the server is ignored; test bots only, their keys may be invalidated
+23:26:28.506 runner: == handover-upload: handover-harness handover --count=10 --interval=60 --drain-timeout=600 --inflight=upload --upload-mb=100 --inflight-lead=3 --ignore-session-limit=1 (console: /Users/owner/handover-data/console/handover-upload-20261207-231320.out)
+23:26:28.507 runner: == handover-upload: FAIL: a criterion failed, see the summary above
+23:26:28.507 done: rc=1 duration=789 s
+23:26:28.507 summary action: NOW 23:18:58.236 act 5 rc=0 delay=0.0 s
+23:26:28.508 summary action: NOW 23:24:39.899 act 10 rc=0 delay=0.0 s

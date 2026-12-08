@@ -1,0 +1,31 @@
+WARNING: T1 ran although the server allows 0 main session(s) (--ignore-session-limit=1)
+mode: handover, duration 462 s, 968 events
+  request probe-net in T1 failed: 400 BOT_METHOD_INVALID
+  request probe-net in T1 failed: 400 BOT_METHOD_INVALID
+  request probe-net in T1 failed: 400 BOT_METHOD_INVALID
+  request probe-net in T1 failed: 400 BOT_METHOD_INVALID
+  request probe-net in T1 failed: 400 BOT_METHOD_INVALID
+in-flight v1 (upload) in T1: sent after 103.851430 s, after the cut, channel copies seen by the poster: 1
+in-flight v2 (upload) in T2: sent after 117.227703 s, after the cut, channel copies seen by the poster: 1
+in-flight v3 (upload) in T3: sent after 121.635388 s, after the cut, channel copies seen by the poster: 1
+handover 1: T1 -> T2, cut 0.118227 s (network off 0.003187, quiet 0.102461, barrier 0.007819, copy 0.002436, 16944 bytes); T2 authorized after 0.013749 s, connected after 0.599485 s; T1 closed 96.577464 s after the cut
+handover 2: T2 -> T3, cut 0.124426 s (network off 0.001758, quiet 0.112761, barrier 0.003788, copy 0.002595, 16944 bytes); T3 authorized after 0.012486 s, connected after 0.537807 s; T2 closed 109.684558 s after the cut
+handover 3: T3 -> T4, cut 0.125768 s (network off 0.003937, quiet 0.110604, barrier 0.005918, copy 0.002843, 16944 bytes); T4 authorized after 0.014429 s, connected after 0.551734 s; T3 closed 113.253907 s after the cut
+posts: sent 89, lost 0, duplicates 0, order inversions 0; dropped by the gate 0, skipped by the dedup set 76
+post latency: baseline p50 0.804924 p99 3.096039 s; around handovers p50 0.761472 max 3.885102 s
+request latency: baseline p50 0.321517 p99 0.468719 s; around handovers max 1.037138 s
+criteria:
+  PASS  every post exactly once (lost 0, duplicates 0)
+  PASS  posts in order (inversions 0)
+  PASS  every manual message and button exactly once (0 keys, 0 bad)
+  PASS  every in-flight request completed once (3, 0 bad)
+  FAIL  no request failed (39)
+  FAIL  update pause <= 1.0 s (3.080178 s above the baseline median)
+  PASS  request pause <= 1.0 s (0.715621 s above the baseline median)
+  PASS  every handover has at least 3 posts and 10 requests around it (0 without)
+  PASS  every prompted manual action was received (missing: none)
+  PASS  every instance set its x-options (12 results, 0 errors)
+  PASS  all handovers switched (3 of 3, cancelled 0, max cut 0.125768 s)
+  PASS  no AUTH_KEY_*, logout, session or catch-up error (0)
+  PASS  retired instances closed before the drain timeout (3 closed, 0 at the timeout)
+RESULT: FAIL

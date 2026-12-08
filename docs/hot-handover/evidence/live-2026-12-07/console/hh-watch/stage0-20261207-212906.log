@@ -1,0 +1,12 @@
+21:29:06.233 start: handover/run_tests.sh stage0
+21:29:06.446 console: /Users/owner/handover-data/console/stage0-20261207-212906.out
+21:29:06.753 | [   0.001] events: /data/events-stage0-1796668146.jsonl
+21:30:14.223 | [  67.414] stage 0: session_count=0 (use_pfs=empty), main session starts=1, with temporary keys=0, warnings=0
+21:31:24.182 | session_count (tmp_sessions of the server) = 0, main sessions = 1, with temporary keys = 0, [session_count:N] warnings = 0
+21:31:24.182 |   PASS  no AUTH_KEY_*, logout or session error
+21:31:24.183 |   FAIL  G0: the server allows at least 2 main sessions (session_count = 0)
+21:31:24.183 |   PASS  the bot under test receives the poster's channel posts
+21:31:24.183 | RESULT: FAIL
+21:31:25.208 runner: == stage0: handover-harness stage0 --observe=60 (console: /Users/owner/handover-data/console/stage0-20261207-212906.out)
+21:31:25.208 runner: == stage0: FAIL: a criterion failed, see the summary above
+21:31:25.209 done: rc=1 duration=139 s

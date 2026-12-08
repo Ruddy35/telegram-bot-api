@@ -1,0 +1,41 @@
+{"t":1796668146.703063,"ev":"run","mode":"stage0","args":" --observe=60 --summary=/data/summary-stage0-1796668146.txt","chat":-1001000000009,"user":1000000003}
+{"t":1796668146.704332,"ev":"inst_create","inst":"S","slot":0,"successor":0,"options":"plain"}
+{"t":1796668146.708776,"ev":"auth_state","inst":"S","state":"waitTdlibParameters"}
+{"t":1796668146.728224,"ev":"td_log","inst":"S","level":"info","text":"Generate new session_id 5186113719802106475 for auth key 0 for main DC1\u000a"}
+{"t":1796668146.728422,"ev":"inst_option","inst":"S","ok":1,"err":""}
+{"t":1796668146.728517,"ev":"inst_option","inst":"S","ok":1,"err":""}
+{"t":1796668146.728588,"ev":"inst_option","inst":"S","ok":1,"err":""}
+{"t":1796668146.728649,"ev":"auth_state","inst":"S","state":"waitPhoneNumber"}
+{"t":1796668146.728774,"ev":"conn_state","inst":"S","state":"connecting"}
+{"t":1796668148.721056,"ev":"td_log","inst":"S","level":"info","text":"Update auth key in session_id 5186113719802106475 to 12175768058999059873\u000a"}
+{"t":1796668149.009646,"ev":"auth_state","inst":"S","state":"ready"}
+{"t":1796668149.057822,"ev":"conn_state","inst":"S","state":"updating"}
+{"t":1796668149.314257,"ev":"conn_state","inst":"S","state":"ready"}
+{"t":1796668214.111919,"ev":"guard","inst":"S","session_count":0,"session_count_warnings":0,"main_sessions":1,"temp_main_sessions":0}
+{"t":1796668217.678181,"ev":"p_send","n":1,"mid":2,"code":200,"ts":1796668215.123353,"lat":2.554925,"burst":0,"err":""}
+{"t":1796668217.696118,"ev":"upd","inst":"S","kind":"post","box":"channel","chat":-1001000000009,"mid":2,"n":1,"date":1796668217,"text":"#1 t=1796668215123"}
+{"t":1796668220.678164,"ev":"upd","inst":"S","kind":"post","box":"channel","chat":-1001000000009,"mid":3,"n":2,"date":1796668220,"text":"#2 t=1796668220118"}
+{"t":1796668220.686029,"ev":"p_send","n":2,"mid":3,"code":200,"ts":1796668220.118900,"lat":0.567144,"burst":0,"err":""}
+{"t":1796668225.724914,"ev":"upd","inst":"S","kind":"post","box":"channel","chat":-1001000000009,"mid":4,"n":3,"date":1796668225,"text":"#3 t=1796668225120"}
+{"t":1796668225.729846,"ev":"p_send","n":3,"mid":4,"code":200,"ts":1796668225.120946,"lat":0.608920,"burst":0,"err":""}
+{"t":1796668230.861740,"ev":"upd","inst":"S","kind":"post","box":"channel","chat":-1001000000009,"mid":5,"n":4,"date":1796668230,"text":"#4 t=1796668230120"}
+{"t":1796668230.874805,"ev":"p_send","n":4,"mid":5,"code":200,"ts":1796668230.120975,"lat":0.753856,"burst":0,"err":""}
+{"t":1796668235.731513,"ev":"upd","inst":"S","kind":"post","box":"channel","chat":-1001000000009,"mid":6,"n":5,"date":1796668235,"text":"#5 t=1796668235121"}
+{"t":1796668235.736903,"ev":"p_send","n":5,"mid":6,"code":200,"ts":1796668235.121069,"lat":0.615853,"burst":0,"err":""}
+{"t":1796668240.734938,"ev":"upd","inst":"S","kind":"post","box":"channel","chat":-1001000000009,"mid":7,"n":6,"date":1796668240,"text":"#6 t=1796668240122"}
+{"t":1796668240.736328,"ev":"p_send","n":6,"mid":7,"code":200,"ts":1796668240.122930,"lat":0.613436,"burst":0,"err":""}
+{"t":1796668245.781429,"ev":"upd","inst":"S","kind":"post","box":"channel","chat":-1001000000009,"mid":8,"n":7,"date":1796668245,"text":"#7 t=1796668245123"}
+{"t":1796668245.795322,"ev":"p_send","n":7,"mid":8,"code":200,"ts":1796668245.123009,"lat":0.672343,"burst":0,"err":""}
+{"t":1796668250.711765,"ev":"upd","inst":"S","kind":"post","box":"channel","chat":-1001000000009,"mid":9,"n":8,"date":1796668250,"text":"#8 t=1796668250119"}
+{"t":1796668250.718854,"ev":"p_send","n":8,"mid":9,"code":200,"ts":1796668250.119596,"lat":0.599283,"burst":0,"err":""}
+{"t":1796668255.744669,"ev":"upd","inst":"S","kind":"post","box":"channel","chat":-1001000000009,"mid":10,"n":9,"date":1796668255,"text":"#9 t=1796668255121"}
+{"t":1796668255.757614,"ev":"p_send","n":9,"mid":10,"code":200,"ts":1796668255.121990,"lat":0.635669,"burst":0,"err":""}
+{"t":1796668260.740043,"ev":"upd","inst":"S","kind":"post","box":"channel","chat":-1001000000009,"mid":11,"n":10,"date":1796668260,"text":"#10 t=1796668260123"}
+{"t":1796668260.753142,"ev":"p_send","n":10,"mid":11,"code":200,"ts":1796668260.123179,"lat":0.629989,"burst":0,"err":""}
+{"t":1796668265.763941,"ev":"upd","inst":"S","kind":"post","box":"channel","chat":-1001000000009,"mid":12,"n":11,"date":1796668265,"text":"#11 t=1796668265124"}
+{"t":1796668265.765354,"ev":"p_send","n":11,"mid":12,"code":200,"ts":1796668265.124089,"lat":0.641287,"burst":0,"err":""}
+{"t":1796668270.767481,"ev":"upd","inst":"S","kind":"post","box":"channel","chat":-1001000000009,"mid":13,"n":12,"date":1796668270,"text":"#12 t=1796668270123"}
+{"t":1796668270.771487,"ev":"p_send","n":12,"mid":13,"code":200,"ts":1796668270.123725,"lat":0.647773,"burst":0,"err":""}
+{"t":1796668284.126406,"ev":"auth_state","inst":"S","state":"closing"}
+{"t":1796668284.144634,"ev":"auth_state","inst":"S","state":"closed"}
+{"t":1796668284.145212,"ev":"end"}

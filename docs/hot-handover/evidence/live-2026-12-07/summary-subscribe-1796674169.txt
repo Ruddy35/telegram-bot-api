@@ -1,0 +1,16 @@
+WARNING: A ran although the server allows 0 main session(s) (--ignore-session-limit=1)
+mode: subscribe, duration 218 s, 305 events
+phase both-subscribed: posts 12, lost 0; first received by: A=8 B=4; pushed to: A=8 B=4; second receipt after p50 6.830534 s, max 23.367112 s; buttons by: A=1 B=2
+phase a-wrapped: posts 12, lost 0; first received by: B=12; pushed to: B=12; second receipt after p50 0.000000 s, max 0.000000 s; buttons by: B=3
+  E4: after invokeWithoutUpdates and a reconnection A receives no pushes: the subscription is per connection
+phase a-offline: posts 7, lost 0; first received by: B=7; pushed to: B=7; second receipt after p50 0.000000 s, max 0.000000 s; buttons by: B=1
+  E4c: see which instance received the posts sent while A was offline, and when
+phase a-wrapped-reconnected: posts 3, lost 0; first received by: B=3; pushed to: B=3; second receipt after p50 0.000000 s, max 0.000000 s; buttons by: none
+requests of A: 78, latency p50 0.270544 s, p99 20.541838 s
+requests of B: 88, latency p50 0.260453 s, p99 0.937313 s
+criteria:
+  PASS  no AUTH_KEY_*, logout or session error during the overlap
+  PASS  both instances stayed authorized
+  PASS  every post was received by at least one instance (lost: 0)
+  PASS  no request failed (0)
+RESULT: PASS

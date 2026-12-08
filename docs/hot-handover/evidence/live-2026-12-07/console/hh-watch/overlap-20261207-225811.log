@@ -1,0 +1,16 @@
+22:58:11.818 start: handover/run_tests.sh overlap
+22:58:12.132 console: /Users/owner/handover-data/console/overlap-20261207-225812.out
+22:58:12.339 | [   0.001] events: /data/events-overlap-1796673492.jsonl
+22:58:45.418 | [  33.058] guard: session_count=0, main sessions=1 (with temporary keys 0), session_count warnings=0
+22:58:45.418 | [  33.059] WARNING: the server allows 0 main session(s) for this bot; the limit is ignored by --ignore-session-limit=1, two instances at once may invalidate the bot's key
+23:09:15.696 | WARNING: A ran although the server allows 0 main session(s) (--ignore-session-limit=1)
+23:09:15.697 | phase overlap: posts 120, lost 0; first received by: A=60 B=60; pushed to: A=60 B=60; second receipt after p50 5.863088 s, max 28.784157 s; buttons by: none
+23:09:15.697 |   PASS  no AUTH_KEY_*, logout or session error during the overlap
+23:09:15.697 |   PASS  both instances stayed authorized
+23:09:15.697 |   PASS  every post was received by at least one instance (lost: 0)
+23:09:15.697 |   PASS  no request failed (0)
+23:09:15.698 | RESULT: PASS
+23:09:16.619 runner: == WARNING: HH_IGNORE_SESSION_LIMIT=1: the session limit of the server is ignored; test bots only, their keys may be invalidated
+23:09:16.619 runner: == overlap: handover-harness overlap --duration=600 --ignore-session-limit=1 (console: /Users/owner/handover-data/console/overlap-20261207-225812.out)
+23:09:16.619 runner: == overlap: PASS
+23:09:16.619 done: rc=0 duration=665 s
