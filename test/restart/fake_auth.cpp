@@ -4,7 +4,8 @@
 //
 
 // Test-only tool: marks a TDLib database as one of an authorized bot, so the TDLib instance becomes ready without
-// network access. Must never be used with real bot databases.
+// network access; optionally sets the option session_count, as if the server allowed that many main sessions. Must
+// never be used with real bot databases.
 
 #include "td/mtproto/AuthKey.h"
 
@@ -21,26 +22,36 @@
 #include <memory>
 
 int main(int argc, char **argv) {
-  if (argc != 3) {
-    LOG(PLAIN) << "Usage: " << argv[0] << " <path to td.binlog> <bot user identifier>";
+  if (argc != 3 && argc != 4) {
+    LOG(PLAIN) << "Usage: " << argv[0] << " <path to td.binlog> <bot user identifier> [<session_count>]";
     return 1;
   }
 
   constexpr td::int32 BINLOG_PMC_MAGIC = 0x4327;  // LogEvent::HandlerType::BinlogPmcMagic
+  constexpr td::int32 CONFIG_PMC_MAGIC = 0x1f18;  // LogEvent::HandlerType::ConfigPmcMagic, which keeps the options
   auto binlog = std::make_shared<td::Binlog>();
   td::BinlogKeyValue<td::Binlog> pmc;
+  td::BinlogKeyValue<td::Binlog> config_pmc;
   pmc.external_init_begin(BINLOG_PMC_MAGIC);
+  config_pmc.external_init_begin(CONFIG_PMC_MAGIC);
   binlog
       ->init(
           argv[1],
           [&](const td::BinlogEvent &event) {
             if (event.type_ == BINLOG_PMC_MAGIC) {
               pmc.external_init_handle(event);
+            } else if (event.type_ == CONFIG_PMC_MAGIC) {
+              config_pmc.external_init_handle(event);
             }
           },
           td::DbKey::raw_key("cucumber"))
       .ensure();
   pmc.external_init_finish(binlog);
+  config_pmc.external_init_finish(binlog);
+  if (argc == 4) {
+    // an integer option is stored with the prefix 'I'
+    config_pmc.set("session_count", td::string("I") + argv[3]);
+  }
   pmc.set("auth", "ok");
   pmc.set("auth_is_bot", "true");
   pmc.set("my_id", argv[2]);

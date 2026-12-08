@@ -1,0 +1,629 @@
+#!/usr/bin/env python3
+#
+# Distributed under the Boost Software License, Version 1.0. (See accompanying
+# file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+#
+"""Offline integration tests of hot handovers of bots to a new TDLib instance during graceful restarts
+(--tdlib-restart-hot-handover; RESTARTS.md, "Hot handover").
+
+The databases of the test bots are marked as databases of bots, for which the Telegram server allows 4 main sessions
+(restart-test-fake-auth with session_count), so their restarts are hot handovers. Without network access the old
+instance can't prepare the temporary key of the new one, so every handover continues without it after the timeout of
+the key step, which the test hook successor_key_timeout_seconds of TELEGRAM_BOT_API_TEST_HOOKS shortens; a prepared
+key is tested only live. Every scenario also has the checks of restart_test.TestServer: the server exits with the code
+0 and logs no errors.
+
+Usage:
+  cmake --build <build dir> --target telegram-bot-api restart-test-fake-auth restart-test-fake-updates
+  python3 test/restart/hot_handover_test.py <build dir> [scenario]...
+"""
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+import restart_test  # noqa: E402
+import testlib  # noqa: E402
+from restart_test import Hook, Load, call_in_thread, log, start_hanging_request  # noqa: E402
+from testlib import BOT2_ID, BOT_ID, TOKEN, TOKEN2, metric_sum, wait_for  # noqa: E402
+
+# log lines of a hot handover (RESTARTS.md, "Hot handover")
+L0 = 'Start graceful restart of TDLib instance of bot'
+L1 = 'Prepared temporary key for the next TDLib instance of bot'
+L2 = 'Failed to prepare temporary key for the next TDLib instance of bot'
+L3 = 'to a new TDLib instance: cut in'
+L4 = 'to a new TDLib instance for restart in'
+L5 = 'Close retired TDLib instance of bot'
+L6 = 'Previous TDLib instance of bot'
+L7 = 'without hot handover: '
+COLD = 'Closed TDLib instance of bot'
+RECREATED = 'Create the new TDLib instance of bot'
+
+KEY_TIMEOUT_HOOK = 'successor_key_timeout_seconds=0.5'
+
+
+def line_time(line):
+    return float(line.split('][')[2])
+
+
+class HotServer(restart_test.TestServer):
+    """A server with --tdlib-restart-hot-handover and test bots, which may open 4 main sessions."""
+
+    def __init__(self, name, args=(), update_count=0, hooks=KEY_TIMEOUT_HOOK, session_count=4, hot=True, **kwargs):
+        env = dict(kwargs.pop('env', None) or {})
+        if hooks:
+            env['TELEGRAM_BOT_API_TEST_HOOKS'] = hooks
+        args = (['--tdlib-restart-hot-handover'] if hot else []) + ['--tdlib-restart-cooldown-seconds=1'] + list(args)
+        super().__init__(name, args, update_count, env=env, session_count=session_count, **kwargs)
+        self.killed = False
+
+    def __exit__(self, *exc):
+        if self.killed and exc[0] is None:
+            return  # the test killed the server
+        super().__exit__(*exc)
+        if exc[0] is None:
+            # every commit is followed by the switch, unless the server was stopped
+            assert self.count(L4) <= self.count(L3), (self.count(L3), self.count(L4))
+
+    def lines(self, text):
+        return [line for line in self.log_lines() if text in line]
+
+    def count(self, text):
+        return len(self.lines(text))
+
+    def wait_handovers(self, count, timeout=60):
+        wait_for(lambda: self.count(L4) >= count and self.restart_count() >= count, timeout, '%d handovers' % count)
+
+    def wait_retired_closed(self, count, timeout=60):
+        wait_for(lambda: self.count(L6) >= count, timeout, '%d closed old instances' % count)
+
+    def bot_dir(self, token=TOKEN):
+        return os.path.join(self.work, token)
+
+    def pointer(self, token=TOKEN):
+        path = os.path.join(self.bot_dir(token), 'db')
+        if not os.path.isfile(path):
+            return None
+        with open(path) as f:
+            return f.read()
+
+    def cut_times(self):
+        return [float(re.search(r'cut in ([0-9.e-]+) seconds', line).group(1)) for line in self.lines(L3)]
+
+    def wait_preparing(self):
+        wait_for(lambda: self.stats().get('tdlib_restart_state') == 'preparing', 30, 'the key step')
+
+
+def get_updates_once(server, first, count, timeout=60):
+    """Receives updates from first by small requests until count updates are received."""
+    received = []
+    offset = first
+    deadline = time.time() + timeout
+    while len(received) < count and time.time() < deadline:
+        result, _ = server.api('getUpdates', offset=offset, limit=3, timeout=1)
+        assert result['ok'], result
+        received.extend(u['update_id'] for u in result['result'])
+        if result['result']:
+            offset = result['result'][-1]['update_id'] + 1
+    return received
+
+
+def scenario_hot_key_timeout():
+    """The key step with the production timeout of 10 seconds doesn't pause the bot: requests are answered at once and a
+    long polling request isn't answered early; then the handover continues without the key."""
+    with HotServer('hot_key_timeout', hooks=None) as server:
+        assert server.api('getMe')[0]['ok']
+        thread, holder = call_in_thread(server.api, 'getUpdates', timeout=3)
+        time.sleep(0.2)
+        start_time = time.time()
+        assert server.request_restart() == 1
+        server.wait_preparing()
+        assert metric_sum(server.metrics(), 'tgbotapi_bot_tdlib_restart_in_progress') == 1
+        latencies = []
+        while time.time() < start_time + 6:
+            result, latency = server.api('getMe')
+            assert result['ok'], result
+            latencies.append(latency)
+            time.sleep(0.05)
+        assert server.stats().get('tdlib_restart_state') == 'preparing'
+        thread.join(10)
+        result, latency = holder['result']
+        log('getMe during the key step: %d requests, max latency %.3f; long polling answered in %.2f seconds' %
+            (len(latencies), max(latencies), latency))
+        assert result['ok'] and result['result'] == [] and 2.5 < latency < 4.5, (result, latency)
+        assert max(latencies) < 0.5, max(latencies)
+        server.wait_handovers(1, 30)
+        line = server.lines(L2)[0]
+        key_time = float(re.search(r' in ([0-9.e-]+) seconds: timeout$', line).group(1))
+        log('the key step timed out in %.2f seconds' % key_time)
+        assert 9.9 < key_time < 11, line
+        assert server.count(L1) == 0 and server.count(L7) == 0
+        server.wait_retired_closed(1)
+        assert server.pointer() == '1' and os.path.isfile(os.path.join(server.bot_dir(), '1', 'td.binlog'))
+        assert server.api('getMe')[0]['ok']
+        values = server.check_request_metrics()
+        assert metric_sum(values, 'tgbotapi_bot_tdlib_restarts_total') == 1
+        assert metric_sum(values, 'tgbotapi_tdlib_failed_restarts_total') == 0
+        assert metric_sum(values, 'tgbotapi_bot_tdlib_restart_in_progress') == 0
+
+
+def scenario_hot_key_cancel():
+    """close and the server shutdown cancel the key step; setWebhook during it doesn't."""
+    with HotServer('hot_key_cancel_close', hooks='successor_key_timeout_seconds=5') as server:
+        assert server.api('getMe')[0]['ok']
+        server.request_restart()
+        server.wait_preparing()
+        result, _ = server.api('close')
+        assert result['ok'], result
+        wait_for(lambda: server.failed_restart_count() >= 1, 30, 'cancelled restart')
+        assert server.count('Failed to restart TDLib instance of bot %d: closing' % BOT_ID) == 1
+        assert server.restart_count() == 0 and server.count(L3) == 0
+        wait_for(lambda: server.api('getMe')[0]['ok'], 30, 'getMe after close')
+
+    hook = Hook()
+    try:
+        with HotServer('hot_key_cancel_webhook', hooks='successor_key_timeout_seconds=3', update_count=5) as server:
+            assert server.api('getMe')[0]['ok']
+            server.request_restart()
+            server.wait_preparing()
+            assert server.api('setWebhook', url=hook.url, secret_token='secret')[0]['ok']
+            server.wait_handovers(1)
+            wait_for(lambda: len(hook.received) >= 5, 30, 'updates delivered by the new instance')
+            assert all(count == 1 for count in hook.received.values()), hook.received
+            info = server.api('getWebhookInfo')[0]['result']
+            assert info['url'] == hook.url and info['pending_update_count'] == 0, info
+            assert hook.secret_tokens == {'secret'}, hook.secret_tokens
+            assert server.failed_restart_count() == 0
+    finally:
+        hook.close()
+
+    with HotServer('hot_key_cancel_shutdown', hooks='successor_key_timeout_seconds=30') as server:
+        assert server.api('getMe')[0]['ok']
+        server.request_restart()
+        server.wait_preparing()
+        start_time = time.time()
+        assert server.stop() == 0
+        log('the server was stopped in %.2f seconds' % (time.time() - start_time))
+        assert time.time() - start_time < 15
+
+
+def scenario_hot_inflight():
+    """An active request is finished by the old instance, which is closed by its lifetime limit, while requests are
+    served by the new one; a second handover of the bot starts only after the old instance is closed."""
+    with HotServer('hot_inflight', hooks=KEY_TIMEOUT_HOOK + ',retired_lifetime_seconds=4') as server:
+        assert server.api('getMe')[0]['ok']
+        thread, holder = call_in_thread(server.api, 'sendMessage', http_timeout=300, chat_id=123456789, text='test')
+        time.sleep(1)
+        load = Load(server, ['getMe'], threads=4)
+        assert server.request_restart() == 1
+        server.wait_handovers(1)
+        assert server.pointer() == '1' and os.path.isfile(os.path.join(server.bot_dir(), '1', 'td.binlog'))
+        time.sleep(0.5)
+        assert server.count(L5) == 0, 'the old instance was closed with an active request'
+        assert server.request_restart() == 1
+        wait_for(lambda: server.count(L5) >= 1, 15, 'the lifetime limit')
+        assert 'because of the lifetime limit' in server.lines(L5)[0], server.lines(L5)
+        thread.join(30)
+        result = holder['result'][0]
+        log('the active request was finished with', result)
+        assert not result['ok'] and 'error_code' in result, result
+        server.wait_retired_closed(1)
+        server.wait_handovers(2)
+        starts = server.lines(L0)
+        assert line_time(starts[1]) >= line_time(server.lines(L5)[0]), 'one handover of a bot at a time'
+        server.wait_retired_closed(2)
+        assert server.pointer() == '0'
+        assert 'because of the lifetime limit' not in server.lines(L5)[1]
+        load.finish()
+        assert max(load.latencies) < 1.0, max(load.latencies)
+        assert server.failed_restart_count() == 0
+        log('cuts took %s seconds' % ', '.join('%.3f' % t for t in server.cut_times()))
+        time.sleep(0.5)
+        server.check_request_metrics()
+
+
+def scenario_hot_polling_pending():
+    """Updates, which weren't confirmed before handovers, and getUpdates requests delayed by them are served by the new
+    instances: every update is received exactly once and in order; the new instance uses all main sessions except the
+    reserved one after the old instance is closed."""
+    with HotServer('hot_polling_pending', update_count=50) as server:
+        result, _ = server.api('getUpdates', limit=10)  # the updates aren't confirmed
+        first = result['result'][0]['update_id']
+        received = []
+        stop = [False]
+
+        def poll():
+            offset = first
+            while not stop[0]:
+                result, _ = server.api('getUpdates', offset=offset, limit=2, timeout=1)
+                assert result['ok'], result
+                received.extend(u['update_id'] for u in result['result'])
+                if result['result']:
+                    offset = result['result'][-1]['update_id'] + 1
+                time.sleep(0.2)
+
+        thread, _ = call_in_thread(poll)
+        time.sleep(0.5)
+        for i in range(2):
+            server.request_restart()
+            server.wait_handovers(i + 1)
+            server.wait_retired_closed(i + 1)
+        restart_received = len(received)
+        wait_for(lambda: len(received) >= 50, 60, 'all updates')
+        stop[0] = True
+        thread.join(10)
+        log('%d of 50 updates were received before the end of the handovers' % restart_received)
+        assert restart_received < 50, 'the handovers were too late'
+        assert received == list(range(first, first + 50)), received
+        assert server.failed_restart_count() == 0
+        # the new instance starts with one main session and uses 3 of 4 after the old one is closed (td-patch 0003)
+        assert server.count('Change session_count from 1 to 3') >= 2, server.lines('session_count')
+        time.sleep(0.5)
+        server.check_request_metrics()
+
+
+def scenario_hot_long_poll():
+    """An active long polling request is answered after the key step, when requests are paused, and the next one is
+    served by the new instance."""
+    with HotServer('hot_long_poll', hooks='successor_key_timeout_seconds=2') as server:
+        assert server.api('getMe')[0]['ok']
+        thread, holder = call_in_thread(server.api, 'getUpdates', timeout=50)
+        time.sleep(0.5)
+        server.request_restart()
+        thread.join(30)
+        result, latency = holder['result']
+        log('the long polling request was answered in %.2f seconds' % latency)
+        assert result['ok'] and result['result'] == [] and 1.5 < latency < 10, (result, latency)
+        server.wait_handovers(1)
+        result, latency = server.api('getUpdates', timeout=1)
+        assert result['ok'] and result['result'] == [] and latency > 0.5, (result, latency)
+        server.check_request_metrics()
+
+
+def scenario_hot_webhook():
+    """Handovers while webhook updates are being delivered and the webhook handler calls API methods before answering:
+    no duplicates, no losses, no failed requests; the webhook is kept."""
+    update_count = 300
+    hook = Hook(delay=0.3)
+    try:
+        with HotServer('hot_webhook', ['--tdlib-restart-drain-timeout-seconds=10'], update_count) as server:
+            hook.server = server
+            result, _ = server.api('setWebhook', url=hook.url, max_connections=10, secret_token='secret',
+                                   allowed_updates=['message'])
+            assert result['ok'], result
+            info = server.api('getWebhookInfo')[0]['result']
+            wait_for(lambda: sum(hook.received.values()) >= 20, 30, 'first updates')
+            load = Load(server, ['getMe', 'getWebhookInfo'])
+            for i in range(3):
+                log('request handover %d after %d delivered updates' % (i + 1, sum(hook.received.values())))
+                assert server.request_restart() == 1
+                server.wait_handovers(i + 1)
+                server.wait_retired_closed(i + 1)
+                new_info = server.api('getWebhookInfo')[0]['result']
+                for key in ['url', 'max_connections', 'allowed_updates']:
+                    assert new_info.get(key) == info.get(key), (key, info, new_info)
+                time.sleep(1.5)
+            wait_for(lambda: len(hook.received) >= update_count, 120, 'all updates')
+            time.sleep(2)
+            load.finish()
+            assert not hook.api_errors, hook.api_errors[:5]
+            assert hook.secret_tokens == {'secret'}, hook.secret_tokens
+            assert server.failed_restart_count() == 0
+            log('cuts took %s seconds' % ', '.join('%.3f' % t for t in server.cut_times()))
+            assert max(server.cut_times()) < 1.0, server.cut_times()
+            duplicates = {k: v for k, v in hook.received.items() if v != 1}
+            log('delivered %d unique updates, duplicates: %s' % (len(hook.received), duplicates))
+            assert not duplicates, duplicates
+            ids = sorted(hook.received)
+            assert ids == list(range(ids[0], ids[0] + update_count)), 'lost updates'
+            assert server.api('getWebhookInfo')[0]['result']['pending_update_count'] == 0
+            time.sleep(0.5)
+            values = server.check_request_metrics()
+            assert metric_sum(values, 'tgbotapi_bot_webhook_deliveries_total', result='ok') == update_count
+            assert metric_sum(values, 'tgbotapi_bot_tdlib_restarts_total') == 3
+            assert metric_sum(values, 'tgbotapi_tdlib_failed_restarts_total') == 0
+    finally:
+        hook.close()
+
+
+def scenario_hot_cut_failures():
+    """A failed copy, a failed switch of the database and an expired cut deadline cancel the handover: the old
+    instance works on as before, and after the obstacle is removed the next handover succeeds."""
+    for name, reason in [('copy', 'failed to copy the database'), ('switch', 'failed to switch the database')]:
+        with HotServer('hot_cut_failures_' + name, update_count=20) as server:
+            result, _ = server.api('getUpdates', limit=5)  # the updates aren't confirmed
+            first = result['result'][0]['update_id']
+            obstacle = os.path.join(server.bot_dir(), '1' if name == 'copy' else 'db')
+            if name == 'copy':
+                with open(obstacle, 'w') as f:
+                    f.write('a file instead of the slot')
+            else:
+                os.makedirs(obstacle)
+            server.request_restart()
+            wait_for(lambda: server.failed_restart_count() >= 1, 30, 'cancelled handover')
+            assert server.count('Cancel graceful restart of TDLib instance: ' + reason) == 1, server.lines('Cancel')
+            assert server.restart_count() == 0 and server.count(L4) == 0
+            assert server.api('getMe')[0]['ok']
+            received = get_updates_once(server, first, 10)
+            if name == 'copy':
+                os.remove(obstacle)
+            else:
+                os.rmdir(obstacle)
+            server.request_restart()
+            server.wait_handovers(1)
+            server.wait_retired_closed(1)
+            assert server.pointer() == '1'
+            received += get_updates_once(server, first + len(received), 20 - len(received))
+            assert received == list(range(first, first + 20)), received
+            assert server.api('getMe')[0]['ok']
+            server.check_request_metrics()
+
+    with HotServer('hot_cut_failures_deadline', hooks=KEY_TIMEOUT_HOOK + ',cut_timeout_seconds=0.05') as server:
+        assert server.api('getMe')[0]['ok']
+        server.request_restart()
+        wait_for(lambda: server.failed_restart_count() >= 1, 30, 'cancelled handover')
+        assert server.count('Cancel graceful restart of TDLib instance: the cut wasn\'t finished in time') == 1
+        assert server.restart_count() == 0 and server.pointer() is None
+        assert server.api('getMe')[0]['ok']
+
+
+def move_other_slot(server, is_slot_1):
+    """Moves the database of the slot, which isn't in the pointer, away, so that a server, which opened it, couldn't
+    authorize the bot without network access."""
+    other = os.path.join(server.bot_dir(), 'td.binlog' if is_slot_1 else os.path.join('1', 'td.binlog'))
+    if os.path.exists(other):
+        os.rename(other, other + '.moved')
+
+
+def scenario_hot_kill():
+    """The server is killed in each phase of a handover: after a restart the bot works from the slot of the pointer,
+    no pending update is lost, and the next handover works."""
+    for phase in ['key_step', 'commit', 'drain', 'closed']:
+        hooks = 'successor_key_timeout_seconds=%s,retired_lifetime_seconds=30' % (5 if phase == 'key_step' else 0.5)
+        server = HotServer('hot_kill_' + phase, update_count=10, hooks=hooks)
+        with server:
+            result, _ = server.api('getUpdates', limit=3)
+            first = result['result'][0]['update_id']
+            assert server.api('getUpdates', offset=first + 3, limit=1, timeout=0)[0]['ok']  # confirms 3 updates
+            time.sleep(2)  # the confirmation is written to the update queue binlog
+            if phase == 'drain':
+                start_hanging_request(server)
+            server.request_restart()
+            if phase == 'key_step':
+                server.wait_preparing()
+            elif phase == 'commit':
+                wait_for(lambda: server.count(L3) >= 1, 30, 'the commit')
+            elif phase == 'drain':
+                server.wait_handovers(1)
+            else:
+                server.wait_retired_closed(1)
+            server.proc.send_signal(signal.SIGKILL)
+            server.proc.wait()
+            server.killed = True
+        expected_pointer = None if phase == 'key_step' else '1'
+        assert server.pointer() == expected_pointer, (phase, server.pointer())
+        move_other_slot(server, expected_pointer == '1')
+        line_count = len(server.log_lines())
+        restarted = testlib.Server(server.binary, server.work, server.args, env=server.env)
+        with restarted:
+            assert restarted.api('getMe')[0]['ok'], phase
+            received = get_updates_once(restarted, first + 3, 7)
+            assert received == list(range(first + 3, first + 10)), (phase, received)
+            assert int(restarted.stats('?restart=%d' % BOT_ID)['tdlib_restart_requested']) == 1
+            wait_for(lambda: sum(L6 in line for line in server.log_lines()[line_count:]) >= 1, 60,
+                     'handover after the restart')
+            assert restarted.api('getMe')[0]['ok']
+        new_lines = server.log_lines()[line_count:]
+        errors = [line for line in new_lines if line.startswith(('[ 0]', '[ 1]')) or 'Logging out' in line]
+        assert not errors, errors[:5]
+        assert restarted.proc.returncode == 0
+        assert server.pointer() == ('0' if expected_pointer == '1' else '1'), (phase, server.pointer())
+        log('phase %s: the bot was restored from the slot %s' % (phase, expected_pointer or '0'))
+
+
+def scenario_hot_without_flag_after_handover():
+    """After a handover to the slot 1 the server works without --tdlib-restart-hot-handover from the slot 1, and its
+    cold restarts keep the slot."""
+    with HotServer('hot_without_flag', update_count=5) as server:
+        assert server.api('getMe')[0]['ok']
+        server.request_restart()
+        server.wait_handovers(1)
+        server.wait_retired_closed(1)
+    assert server.pointer() == '1'
+    move_other_slot(server, True)
+    line_count = len(server.log_lines())
+    cold = testlib.Server(server.binary, server.work, ['--tdlib-restart-cooldown-seconds=1'])
+    with cold:
+        assert cold.api('getMe')[0]['ok']
+        result, _ = cold.api('getUpdates')
+        assert result['ok'] and len(result['result']) == 5, result
+        assert int(cold.stats('?restart=%d' % BOT_ID)['tdlib_restart_requested']) == 1
+        wait_for(lambda: any(COLD in line for line in server.log_lines()[line_count:]), 30, 'cold restart')
+        assert cold.api('getMe')[0]['ok']
+    new_lines = server.log_lines()[line_count:]
+    assert not [line for line in new_lines if line.startswith(('[ 0]', '[ 1]')) or L3 in line], new_lines[-5:]
+    assert server.pointer() == '1' and cold.proc.returncode == 0
+
+
+def scenario_hot_restart_all():
+    """All bots are handed over on request; the next bot starts while the old instance of the previous one is still
+    finishing its active request."""
+    hooks = KEY_TIMEOUT_HOOK + ',retired_lifetime_seconds=8'
+    with HotServer('hot_restart_all', hooks=hooks, second_bot=True) as server:
+        assert server.api('getMe')[0]['ok'] and server.api('getMe', token=TOKEN2)[0]['ok']
+        threads = [call_in_thread(server.api, 'sendMessage', token=token, http_timeout=300, chat_id=123456789,
+                                  text='test')[0] for token in [TOKEN, TOKEN2]]
+        time.sleep(1)
+        assert server.request_restart('all') == 2
+        server.wait_handovers(2)
+        starts = server.lines(L0)
+        assert len(starts) == 2 and server.count(L5) == 0, (starts, server.lines(L5))
+        server.wait_retired_closed(2, 30)
+        for thread in threads:
+            thread.join(30)
+        time.sleep(3)
+        assert server.restart_count() == 2
+        values = server.metrics()
+        for bot_id in [BOT_ID, BOT2_ID]:
+            assert metric_sum(values, 'tgbotapi_bot_tdlib_restarts_total', bot=bot_id) == 1
+        assert server.api('getMe')[0]['ok'] and server.api('getMe', token=TOKEN2)[0]['ok']
+
+
+def scenario_hot_successor_failure():
+    """A new instance, which fails to start, is created once more and restores the webhook by itself; if it fails again,
+    the bot is removed after the old instance is closed and works again on the next request."""
+    hook = Hook()
+    try:
+        with HotServer('hot_successor_failure', hooks=KEY_TIMEOUT_HOOK + ',fail_successor_init=1') as server:
+            assert server.api('setWebhook', url=hook.url)[0]['ok']
+            server.request_restart()
+            server.wait_handovers(1)
+            wait_for(lambda: server.count(RECREATED) >= 1, 30, 'recreated instance')
+            wait_for(lambda: server.stats().get('webhook') == hook.url, 30, 'restored webhook')
+            assert server.api('getWebhookInfo')[0]['result']['url'] == hook.url
+            server.wait_retired_closed(1)
+            assert server.count(RECREATED) == 1
+    finally:
+        hook.close()
+
+    with HotServer('hot_successor_failure_twice', hooks=KEY_TIMEOUT_HOOK + ',fail_successor_init=2') as server:
+        assert server.api('getMe')[0]['ok']
+        server.request_restart()
+        server.wait_handovers(1)
+        wait_for(lambda: server.count('Close the new TDLib instance because of a test hook') >= 2, 30, 'failures')
+        time.sleep(1)
+        assert server.count(RECREATED) == 1
+        wait_for(lambda: server.api('getMe')[0]['ok'], 30, 'getMe after the failures')
+
+
+def scenario_hot_close_during_drain():
+    """The method close after the switch closes the new instance, while the old one finishes its active request; then
+    the bot works again."""
+    with HotServer('hot_close_during_drain', hooks=KEY_TIMEOUT_HOOK + ',retired_lifetime_seconds=5') as server:
+        assert server.api('getMe')[0]['ok']
+        start_hanging_request(server)
+        server.request_restart()
+        server.wait_handovers(1)
+        result, _ = server.api('close')
+        assert result['ok'], result
+        time.sleep(1)
+        result, _ = server.api('getMe')
+        log('a request between the close and the end of the old instance:', result)
+        assert server.count(L5) == 0
+        wait_for(lambda: server.count(L5) >= 1, 15, 'the end of the old instance')
+        wait_for(lambda: server.api('getMe')[0]['ok'], 30, 'getMe after the close')
+        assert server.count(L6) == 0, 'the new instance was closed before'
+
+
+def scenario_hot_metrics_stats_shutdown():
+    """While the old instance finishes its active request, the metrics and the statistics list the bot once; the server
+    is stopped in time with two instances of the bot."""
+    hooks = KEY_TIMEOUT_HOOK + ',retired_lifetime_seconds=60'
+    with HotServer('hot_metrics_stats_shutdown', hooks=hooks) as server:
+        assert server.api('getMe')[0]['ok']
+        start_hanging_request(server)
+        server.request_restart()
+        server.wait_handovers(1)
+        values = server.metrics()  # checked by testlib.check_metrics_page
+        assert metric_sum(values, 'tgbotapi_bots', state='authorized') == 1
+        assert metric_sum(values, 'tgbotapi_bot_tdlib_restart_in_progress') == 0
+        assert metric_sum(values, 'tgbotapi_bot_instance_uptime_seconds') < 5
+        _, _, text = server.stat_request('')
+        assert text.count('\nid\t') == 1, text
+        bot_uptime = float(text.split('\nid\t', 1)[1].split('\nuptime\t', 1)[1].split('\n', 1)[0])
+        assert bot_uptime < 5, text
+        assert server.count(L5) == 0
+        start_time = time.time()
+        assert server.stop() == 0
+        log('the server was stopped in %.2f seconds' % (time.time() - start_time))
+        assert time.time() - start_time < 15
+
+
+def scenario_hot_malloc_trim():
+    """Free memory is returned to the OS after the old instance is closed, not at the switch."""
+    with HotServer('hot_malloc_trim', ['--malloc-trim'], hooks=KEY_TIMEOUT_HOOK + ',retired_lifetime_seconds=4') as server:
+        assert server.api('getMe')[0]['ok']
+        start_hanging_request(server)
+        server.request_restart()
+        server.wait_handovers(1)
+        wait_for(lambda: server.count('Released free memory') >= 1, 30, 'malloc_trim')
+        time.sleep(1)
+        assert server.count('Released free memory') == 1
+        released = line_time(server.lines('Released free memory')[0])
+        closed = line_time(server.lines(L5)[0])
+        assert released > closed + 9, (released, closed)
+
+
+def scenario_hot_guard():
+    """A bot, for which the Telegram server allows only one main session, is restarted cold."""
+    for session_count, expected in [(1, 'session_count is 1'), (None, 'session_count is 0')]:
+        with HotServer('hot_guard_%s' % session_count, session_count=session_count) as server:
+            assert server.api('getMe')[0]['ok']
+            server.request_restart()
+            wait_for(lambda: server.restart_count() >= 1, 30, 'restart')
+            assert server.count(L7 + expected) == 1, server.lines(L7)
+            assert server.count(COLD) == 1 and server.count(L2) == 0 and server.count(L3) == 0
+            assert server.pointer() is None
+            assert server.api('getMe')[0]['ok']
+
+
+def scenario_hot_test_dc():
+    """A bot of the test DC is handed over with its database td_test.binlog."""
+    # @GroupAnonymousBot of the test DC, which is known to TDLib without network access
+    bot_id = 552888
+    token = '%d:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw' % bot_id
+    server = HotServer('hot_test_dc')
+    test_dir = server.bot_dir(token + ':T')
+    os.makedirs(test_dir)
+    subprocess.run([os.path.join(restart_test.BUILD_DIR, 'restart-test-fake-auth'),
+                    os.path.join(test_dir, 'td_test.binlog'), str(bot_id), '4'], check=True, capture_output=True)
+    with server:
+        assert server.api('test/getMe', token=token)[0]['ok']
+        assert server.request_restart(bot_id) == 1
+        server.wait_handovers(1)
+        server.wait_retired_closed(1)
+        assert server.api('test/getMe', token=token)[0]['ok']
+        assert server.count('Hand over bot %d_test to a new TDLib instance' % bot_id) == 1, server.lines(L3)
+        assert server.pointer(token + ':T') == '1'
+        assert os.path.isfile(os.path.join(test_dir, '1', 'td_test.binlog'))
+
+
+SCENARIOS = ['hot_key_timeout', 'hot_key_cancel', 'hot_inflight', 'hot_polling_pending', 'hot_long_poll', 'hot_webhook',
+             'hot_cut_failures', 'hot_kill', 'hot_without_flag_after_handover', 'hot_restart_all',
+             'hot_successor_failure', 'hot_close_during_drain', 'hot_metrics_stats_shutdown', 'hot_malloc_trim',
+             'hot_guard', 'hot_test_dc']
+
+
+def main():
+    if len(sys.argv) < 2 or any(name not in SCENARIOS for name in sys.argv[2:]):
+        print(__doc__ + '\nScenarios: ' + ' '.join(SCENARIOS))
+        sys.exit(2)
+    restart_test.BUILD_DIR = os.path.abspath(sys.argv[1])
+    restart_test.WORK_ROOT = tempfile.mkdtemp(prefix='telegram-bot-api-hot-handover-test-')
+    failed = []
+    try:
+        for name in sys.argv[2:] or SCENARIOS:
+            log('run scenario', name)
+            try:
+                globals()['scenario_' + name]()
+                log('scenario', name, 'PASSED')
+            except Exception as e:
+                traceback.print_exc()
+                log('scenario', name, 'FAILED:', repr(e))
+                failed.append(name)
+    finally:
+        shutil.rmtree(restart_test.WORK_ROOT, ignore_errors=True)
+    print('\nALL SCENARIOS PASSED' if not failed else '\nFAILED SCENARIOS: ' + ' '.join(failed))
+    sys.exit(0 if not failed else 1)
+
+
+if __name__ == '__main__':
+    main()

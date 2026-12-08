@@ -124,14 +124,15 @@ def free_port():
         return s.getsockname()[1]
 
 
-def prepare_work_dir(build_dir, work, bots=BOTS, update_count=0):
+def prepare_work_dir(build_dir, work, bots=BOTS, update_count=0, session_count=None):
     """Creates a working directory with authorized databases of the bots and optionally update_count pending updates
-    of the first bot."""
+    of the first bot; session_count is the number of main sessions, which the server allows to the bots."""
     os.makedirs(work, exist_ok=True)
     for token, bot_id in bots:
         os.makedirs(os.path.join(work, token), exist_ok=True)
         subprocess.run([os.path.join(build_dir, 'restart-test-fake-auth'), os.path.join(work, token, 'td.binlog'),
-                        str(bot_id)], check=True, capture_output=True)
+                        str(bot_id)] + ([] if session_count is None else [str(session_count)]), check=True,
+                       capture_output=True)
     if update_count:
         subprocess.run([os.path.join(build_dir, 'restart-test-fake-updates'), os.path.join(work, 'tqueue.binlog'),
                         str(bots[0][1]), str(update_count)], check=True, capture_output=True)
