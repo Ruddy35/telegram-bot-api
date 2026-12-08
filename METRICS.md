@@ -32,7 +32,8 @@ scrape_configs:
   numbers of events for any interval regardless of the scrape interval.
 * Metrics of a bot are kept by `ClientManager`, so they aren't reset by graceful restarts of the TDLib instance of the
   bot ([RESTARTS.md](RESTARTS.md)). They are removed together with the bot after `logOut`, `close` or closing of an
-  inactive bot; counters start from zero if the bot returns, which `increase()` handles as any counter reset.
+  inactive bot; counters start from zero if the bot returns, which `increase()` handles as any counter reset. During
+  a hot handover the old and the new TDLib instance of a bot count into the same metrics of the bot.
 * Metrics are exported only for bots, which were authorized, to avoid series of invalid tokens. If several tokens of
   the same bot are in use, then only metrics of the newest one are exported.
 * The label `bot` is the bot identifier, which is the part of the token before the colon, with the suffix `_test` for
@@ -100,11 +101,11 @@ Values of `reason`:
 | `tgbotapi_bot_info` | `username`, `webhook` | Always 1; `webhook` is 1 if a webhook is set |
 | `tgbotapi_bot_instance_uptime_seconds` | | Time since the start of the current TDLib instance |
 | `tgbotapi_bot_tdlib_updates_total` | | Updates received from TDLib |
-| `tgbotapi_bot_tdlib_restarts_total` | | Graceful restarts of the TDLib instance |
-| `tgbotapi_bot_tdlib_restart_in_progress` | | 1 during a restart, otherwise 0 |
+| `tgbotapi_bot_tdlib_restarts_total` | | Graceful restarts of the TDLib instance, including hot handovers |
+| `tgbotapi_bot_tdlib_restart_in_progress` | | 1 during a restart, including the preparation of a hot handover, otherwise 0 |
 | `tgbotapi_bot_tdlib_restart_delayed_requests` | | Requests delayed by the current restart |
 | `tgbotapi_bot_tdlib_objects` | `type` | Objects in memory of the TDLib instance, which are never deleted or deleted only after some time; updated once a minute, see below |
-| `tgbotapi_bot_storage_bytes` | `type` | Size of `files` and `database` of the bot on the disk; updated once a minute |
+| `tgbotapi_bot_storage_bytes` | `type` | Size of `files` and `database` of the bot on the disk; `database` is the current slot of a hot handover; updated once a minute |
 | `tgbotapi_bot_storage_files` | | Number of files of the bot on the disk; updated once a minute |
 | `tgbotapi_bot_cached_objects` | `type` | Objects in the Bot API cache: `message`, `user`, `group`, `supergroup`, `chat`, `community`, `business_connection`, `sticker_set_name` |
 | `tgbotapi_bot_pending_update_chats` | | Chats with partially handled updates |

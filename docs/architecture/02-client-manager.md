@@ -145,6 +145,7 @@ parent_` and delivers `hangup_shared` with the link token. Paths that lead there
 | Auth failure / revoked token / malformed token (`Client::start_up` "Wrong bot token") | `logging_out_`; `finish_closing` sets a timeout: without `next_authorization_time_` 1 s if the bot was authorized and `authorization_date_` is > 1800 s old, else 1800 s; with it `min(next_authorization_time_ - now, 1800)`. Meanwhile every request gets `get_closing_error()` (401 `Unauthorized: invalid api-id/api-hash`, 429 retry after, 400 `Logged out` after `logOut`, else 401 `Unauthorized`); then `stop()` from `Client::timeout_expired` (logs `Stop client`) | Acts as a negative cache: the token keeps its `ClientInfo` and does not hit new-bot flood control again |
 | `Client::close()` from `ClientManager::close` | cancels a restart in progress (`cancel_restart("closing")`), `need_close_ = true`, TDLib `close`; if TDLib is already gone, `set_timeout_in(0)` -> `timeout_expired` -> `stop()` | |
 | Graceful restart (state `Closing`) | TDLib `close` after draining | handled by `finish_restart`, record kept |
+| Hot handover | the old instance closes TDLib when it has no work left or after 3600 s | handled by `hangup_shared` of the old bit, record kept |
 
 `hangup_shared`: `client_.release()` (the `ActorOwn` must not send a hangup to a dead actor); if `restart_state_ ==
 Closing && !close_flag_` -> `finish_restart(id)` and return. Otherwise: clear `restarting_client_id_`, fail queued
@@ -213,6 +214,36 @@ Selection in `check_restarts` (~L288), once per second:
 
 `ClientInfo` (statistics, metrics, `first_start_time_`, `token_to_id_` entry, Container id) survives a restart; only
 the `Client` and its TDLib instance are replaced. The new `Client` reuses the same database directory, so no new login.
+
+#### Hot handover glue (fork, `--tdlib-restart-hot-handover`; semantics in `RESTARTS.md`, "Hot handover")
+
+```
+start_restart (flag on) ──────────►  Preparing          everything -> Client       Preparing (getOption session_count;
+     Client::prepare_restart(P0)                                                     key step up to 10 s)
+ P0 ok -> on_restart_prepared ─────► Pausing            as above                   cold or hot, decided by the Client
+     Client::restart(drain, P1)      ... as above ...
+ P2 ok, Client::is_retired() ──────► finish_restart     -                          old: Closing (retired);
+     old_client_ = client_; client_bit_ ^= 1;                                       new Client: successor
+     retired_instance_count_++; new Client created with is_successor and set_successor() on the old one;
+     log "Handed over bot ..."; no malloc_trim yet
+ P0 error -> cancel_restart ───────► None (as a cancelled restart)
+```
+
+* `ClientInfo` gains `old_client_` (the retired instance while it finishes its requests), `client_bit_`,
+  `is_client_authorized_`, `is_successor_recreated_` and `dedup_` (`HandoverDedup`, created for every bot only with
+  the flag). The link token of a `Client` is `id | client_bit_`: Container ids keep the 8 low bits for the type, which
+  is 0 here, so bit 0 is free; `raw_event` and `hangup_shared` mask it and compare it with `client_bit_` to tell the
+  old instance from the current one.
+* `hangup_shared` of the old instance: `old_client_.release()`, `retired_instance_count_--`; if `client_` exists,
+  `Client::on_predecessor_closed` (the new instance grows to all its main sessions) and `malloc_trim` in 10 s; otherwise
+  the record is erased as usual.
+* `hangup_shared` of the current instance while `old_client_` is alive: a new instance, which was never authorized, is
+  created once more (`is_successor_recreated_`) with the webhook restore query; otherwise the record waits for the old
+  instance, and requests meanwhile get `429 retry after 5` from the dropped query.
+* `check_restarts`: a bot with `old_client_` isn't selected (one handover per bot at a time), while other bots may be
+  restarted, because `restarting_client_id_` is cleared at the switch; the RSS memory limit isn't checked while
+  `retired_instance_count_ > 0`, because the memory of an old instance is released only when it is closed.
+* `close` closes `old_client_` too; `get_stats` and `dump_statistics` skip a record without `client_`.
 
 #### Statistics page (`get_stats`, ~L553)
 

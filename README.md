@@ -100,6 +100,9 @@ and continue sending requests to the new server as usual.
 * **Graceful restarts of TDLib instances.** Memory of the TDLib instance of a bot grows with every user, chat and file
   the bot has seen. The server can close and reopen the instance of a bot on the fly, which releases its memory, without
   failing requests, losing or duplicating updates or affecting other bots. See [RESTARTS.md](RESTARTS.md).
+* **Hot handovers.** With `--tdlib-restart-hot-handover` a restart hands the bot over to a new TDLib instance, while
+  the old one finishes its active requests, so requests and updates pause for less than a second; only for bots, for
+  which Telegram allows at least 2 main sessions. See [RESTARTS.md](RESTARTS.md#hot-handover).
 * **Metrics.** `GET http://<stat address>:<stat port>/metrics` returns metrics of every bot and of the server in the
   Prometheus text format: requests, updates, webhook deliveries, files, CPU time, memory, disk usage, objects in memory
   of TDLib instances and restarts. See [METRICS.md](METRICS.md).
@@ -123,6 +126,7 @@ and continue sending requests to the new server as usual.
 | `--tdlib-restart-drain-timeout-seconds=<seconds>` | 30 | Maximum time to wait for active requests of a bot before a restart is cancelled |
 | `--tdlib-restart-cooldown-seconds=<seconds>` | 10 | Minimum delay between starts of restarts |
 | `--malloc-trim` | disabled | Return free memory to the OS after restarts; only for glibc |
+| `--tdlib-restart-hot-handover` | disabled | Hand a bot over to a new TDLib instance during a restart: requests and updates pause for less than a second; only bots with at least 2 main sessions; see [RESTARTS.md](RESTARTS.md#hot-handover) |
 | `--message-unload-delay-seconds=<seconds>` | TDLib default | Delay after which unused messages are unloaded from memory of TDLib instances |
 | `--cpu-sampling-rate-hz=<Hz>` | 100 | Samples per second of CPU time of a thread; 0 disables CPU accounting |
 | `--memory-sampling-interval-kib=<KiB>` | 64 | Mean size of allocated memory between samples; 0 disables memory accounting |
@@ -137,9 +141,9 @@ for lines added to the statistics page; metrics have their units in their names 
 
 Memory accounting replaces memory allocation functions and works only on Linux with dynamically linked glibc; build with
 `-DTELEGRAM_BOT_API_HEAP_SAMPLING=OFF` to keep the original functions. CPU accounting works only on Linux. Numbers of
-objects in memory of TDLib instances, and graceful restarts and webhooks of long-running bots require small patches of
-TDLib from [td-patches](td-patches/README.md), which are applied by CMake automatically, so `git` is needed for the
-build.
+objects in memory of TDLib instances, graceful restarts and webhooks of long-running bots, and hot handovers require
+small patches of TDLib from [td-patches](td-patches/README.md), which are applied by CMake automatically, so `git` is
+needed for the build.
 
 <a name="security"></a>
 ### Security

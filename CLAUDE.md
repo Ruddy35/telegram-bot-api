@@ -19,9 +19,9 @@ This repository is `Ruddy35/telegram-bot-api`, a fork of `tdlib/telegram-bot-api
 | [td-patches/](td-patches/README.md) | patches of TDLib, applied by CMake at configuration; TDLib sources in `td/` are changed only through them |
 | [docs/architecture/](docs/architecture/README.md) | architecture reference of the server for developers |
 | [docs/file-registry-spill/](docs/file-registry-spill/README.md) | FileNode RAM spill: specification and evidence, frozen; to resume, see `RESUME.md` |
-| [docs/hot-handover/](docs/hot-handover/README.md) | hot handover of a bot between two TDLib instances during restarts: design, stages, evidence and the agents' research |
-| [handover/](handover/README.md) | td-patch 0003 of the hot handover, the live test harness, the offline wire test, the runner `run_tests.sh` and the procedure `RUNBOOK.ru.md` |
-| `test/` | tests of the fork; `test/run_all.sh <build dir>` runs all of them, including `test/test_docs.py`, which checks that the documentation matches the code |
+| [docs/hot-handover/](docs/hot-handover/README.md) | hot handover of a bot between two TDLib instances during restarts (`--tdlib-restart-hot-handover`, implemented in Stage 3; user documentation in RESTARTS.md): design, stages, evidence and the agents' research |
+| [handover/](handover/README.md) | test-only TDLib patches of the hot handover, the live test harness, the offline wire test, the runner `run_tests.sh` and the procedure `RUNBOOK.ru.md` |
+| `test/` | tests of the fork; `test/run_all.sh <build dir>` runs all of them, including `test/test_docs.py`, which checks that the documentation matches the code, and the offline hot handover tests `test/restart/hot_handover_test.py` and `test/handover/` |
 
 ## Conventions
 

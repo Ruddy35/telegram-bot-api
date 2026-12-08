@@ -8,7 +8,7 @@
 |---|---|
 | `BA/` | the root of this repository (the state of master at image sha-c77a2a1 for the line numbers) |
 | `TD/` | `td/` with `td-patches/0001` and `0002` applied |
-| `handover/` | the live harness, the offline wire test and td-patch 0003 (`handover/0003-hot-handover-sessions.patch`) |
+| `handover/` | the live harness, the offline wire test and the test-only TDLib patches; until Stage 3 also the drafts of td-patch 0003 (`handover/0003-hot-handover-sessions.patch`) and 0004 (`handover/0004-elastic-main-sessions.patch`) |
 | `evidence/` | `docs/hot-handover/evidence/`: outputs of the offline runs |
 
 ### Claim tags
@@ -20,7 +20,33 @@ Every claim carries one of these tags:
 - **measured**: a file.
 - **est.**: an estimate.
 
-The design was made offline: no token was used, and nothing connected to Telegram. The Bot API part (Stage 3) is not implemented yet; td-patch 0003 is not in `td-patches/`, so the server build is unchanged.
+The design was made offline: no token was used, and nothing connected to Telegram.
+
+### Status: Stage 3 implemented
+
+The Bot API part is implemented behind `--tdlib-restart-hot-handover` (user documentation: `BA/RESTARTS.md`, "Hot
+handover"; tests: `BA/VERIFICATION.md`, "Hot handovers"). The TDLib patches are in `td-patches/`: td-patch 0003
+contains the drafts 0003 and 0004 of this document, and td-patch 0004 is the successor key; `BA/td-patches/README.md`
+explains the numbering. Sections 1-11 below are the design v2, from which the implementation deviates as follows.
+
+| # | Design v2 | Implementation | Reason |
+|---|---|---|---|
+| V1 | Cap of 1 main session per instance | Reserve 1: every instance with the flag sets `xreserved_main_session_count=1`; only the new instance starts with `xsingle_main_session=true` and grows after the old one is closed | `evidence/elastic/README.md`, section 4; live: max A+B = 4 with N = 4, grow 0.001-0.009 s after A closed (measured `evidence/live-2026-12-07/summary-handover-1796685988.txt`) |
+| V2 | Guard evaluated in Pausing | Evaluated by the first request of the new state Preparing | The key step must know whether the restart is hot before Pausing |
+| V3 | No key step | Preparing: the old instance prepares the temporary key of the new one (td-patch 0004) for up to 10 s; the bot isn't paused | Live: the new instance's own key costs about 1.6-2 s of pause (measured `evidence/live-2026-12-07/README.md`) |
+| V4 | Dedup keys with a hash of the content | Fields, which don't depend on the instance: message `chat_id:message_id:edit_date:content type`, poll `poll_id:is_closed:total_voter_count:voter counts` | `to_string` of a content contains file identifiers of the instance (code `TD/td/generate/scheme/td_api.tl:305-311`) |
+| V5 | A failing new instance is recreated at once, unconditionally | Recreated once, only if it never authorized | Unconditional recreation loops on a copy, which can't be opened, and reopens a bot after `close` |
+| V6 | Gate drops counted as `filtered` | Not counted in metrics; counted in the log line of the closed old instance | The new instance delivers and counts the same updates |
+| V7 | Dedup switched on by ClientManager at the switch | Switched on by the old instance at its commit, before it replays its buffer | Keys inserted by the replay would be missed otherwise |
+| V8 | Wakeup through a ClientManager method | The old instance wakes the new one directly (`Client::set_successor`) | Fewer lines; all Clients run on one scheduler (F14) |
+| V9 | CMake guard only if the patch file exists | Markers of td-patches 0003 and 0004 are always required (`BA/CMakeLists.txt`, after the guard of 0002) | The server always sets their options |
+| V10 | — | The RSS memory limit doesn't restart bots while an old instance is alive | Its memory is released only when it closes |
+| V11 | Cancel allowed until the pointer write | A cancel during the copy is deferred until the copy reports; a written pointer always means a commit | A cancel racing with the rename could leave the pointer on the copy while the old instance saves state again |
+| V12 | — | The successor-key hook of `OptionManager::on_option_updated` is at the top of the function instead of inside its `case 'x'` | The reverse check of the merged td-patch 0003, which makes CMake skip an applied patch, failed on a second configuration otherwise (measured during Stage 3) |
+| V13 | An env-gated update-injection hook for the offline tests of the gate, dedup and forwarding | No injection hook; the gate table and dedup are unit-tested by `handover-test`, the forwarding only live | Test hooks only where a scenario can't be tested otherwise; the hooks are limited to timeouts, the lifetime and a failing start of the new instance |
+
+Not adopted: a client opt-in for bots with `session_count < 2` (a follow-up; the production bot has `session_count = 20`,
+measured `evidence/live-2026-12-07/console/prod-stage0-20261207-214201.out`).
 
 ---
 
@@ -217,6 +243,8 @@ The table shows that the cap and the frozen state work. It also shows that witho
 ### 3.6 CMake guard (`stage3/guard.cmake`, 13 lines)
 
 It requires both markers, `"xsingle_main_session"` and `retired_qts_`. Results: patched PASS, unpatched FAIL, partially patched FAIL, no patch file PASS (measured `evidence/guard_test.out`).
+
+Stage 3: the guard is in `BA/CMakeLists.txt`, unconditional (V9), with markers of td-patches 0003 and 0004; `stage3/guard.cmake` is the superseded draft.
 
 ---
 
@@ -573,12 +601,13 @@ See appendix A.
 
 ## 16. Files
 
-- `handover/0003-hot-handover-sessions.patch`: td-patch 0003, +39/-9 in 6 files. It is copied to `td-patches/` only inside the harness image.
-- `handover/0006-test-only-fake-session-count.patch`: a test-only td-patch, +10/-4 in 2 files, applied in the harness image after `handover/0004-elastic-main-sessions.patch` (a copy of the draft in `evidence/elastic/patches/`) and never in the server. Its option `xtest_session_count` makes an instance act as if the server allowed that many main sessions (the main session count, PFS and the file session counts), so that test bots whose server allows 1 can test the reserve-1 policy (`--sessions=reserve1 --fake-session-count=N`, with `--ignore-session-limit=1`).
+- `td-patches/0003-hot-handover-sessions.patch` (the drafts `handover/0003-hot-handover-sessions.patch`, +39/-9 in 6 files, and `handover/0004-elastic-main-sessions.patch` merged) and `td-patches/0004-successor-temp-key.patch`: the production TDLib patches since Stage 3.
+- `telegram-bot-api/Handover.h/.cpp` and the hot handover code in `Client` and `ClientManager`: Stage 3; tests `test/restart/hot_handover_test.py` and `test/handover/handover_test.cpp`.
+- `handover/0006-test-only-fake-session-count.patch`: a test-only td-patch, applied in the harness image after the td-patches of the repository (before Stage 3: after `handover/0004-elastic-main-sessions.patch`, a copy of the draft in `evidence/elastic/patches/`) and never in the server; its current form is described in `handover/README.md`. Its option `xtest_session_count` makes an instance act as if the server allowed that many main sessions (the main session count, PFS and the file session counts), so that test bots whose server allows 1 can test the reserve-1 policy (`--sessions=reserve1 --fake-session-count=N`, with `--ignore-session-limit=1`).
 - `handover/wire_test.cpp` (S1-S10) and `handover/fake_dc.h`: the offline wire test (real TDLib against a fake DC that answers and pushes), target `wire-test`.
 - `handover/handover_harness.cpp`, `README.md`, `Dockerfile`, `CMakeLists.txt`, `slow_http.py`: the live harness.
 - `handover/run_tests.sh` and `handover/RUNBOOK.ru.md`: the runner of all live and offline steps and the complete procedure for the owner and a local agent.
-- `stage3/guard.cmake`: the draft of the CMake guard for Stage 3.
+- `stage3/guard.cmake`: the draft of the CMake guard for Stage 3, superseded by `CMakeLists.txt`.
 - `evidence/`: offline results.
   - `wire_test.out`, `wire_test_unpatched.out`: the wire test with patched and unpatched TDLib.
   - `wire_test-cmake.out`: the wire test built by the `wire-test` target of `handover/CMakeLists.txt`.
@@ -597,7 +626,7 @@ See appendix A.
 - Stage 0 (zero risk, production): read the running server's log, `docker logs <container> 2>&1 | grep -E '\[session_count:|Generate new session_id|Destroy auth key|AUTH_KEY_'`. Gate G0: the text '[session_count:N]' with N >= 2 for the production bot, and harness stage0 PASS for the test bot T, including that T receives P's channel posts. If N < 2, stop: the bot stays on today's cold restart, and the alternatives in section 14 apply.
 - Stage 1 (done offline as a prototype; measured): TDLib td-patch 0003 (+39/-9, 6 files). CMake applies it automatically, and a CMake guard checks both of its parts. Offline wire test S1-S10 (31 baseline + 16 patch checks); harness selftest 32/32; dryrun with 3 hot handovers and 1 cancelled handover, 35 checks. Gate G1a: all green (met).
 - Stage 2 (live, the owner's server, test bots only, harness from handover/): E0 stage0; E1 overlap for 10 min, then a 24-h soak with --upload-every=600; E4 subscribe, a hard gate that must report per-connection subscription; E2/E3 handover --count=10 with manual prompts (m<k>, b<k>, block and unblock), once with --inflight=url, once with --inflight=upload, and once with --successor-delay=2. Gate G1: no AUTH_KEY_*, session or catch-up error; RESULT: PASS for each run; E4 per connection.
-- Stage 3 (code, behind --tdlib-restart-hot-handover): the Bot API patch, about +320/-20 lines (est.), per the code_sites. With the flag off, the 18 existing restart scenarios must pass unchanged, and again with the flag on but the guard false. Then the new offline scenarios of section 10.2, with an env-gated update-injection hook for testing the gate, dedup and forwarding. Gate G2: test/run_all.sh is green, the new scenarios are green, and a code review is done.
+- Stage 3 (code, behind --tdlib-restart-hot-handover; implemented, see "Status" at the beginning): the Bot API patch, about +320/-20 lines (est.), per the code_sites. With the flag off, the 18 existing restart scenarios must pass unchanged, and again with the flag on but the guard false. Then the new offline scenarios of section 10.2, with an env-gated update-injection hook for testing the gate, dedup and forwarding. Gate G2: test/run_all.sh is green, the new scenarios are green, and a code review is done.
 - Stage 4 (live, server level, test bots): server mode of the harness. Its consumer and load go over HTTP to the patched server, and handovers are triggered through the stat port. Runs: polling with 200 handovers in a soak; a webhook run (a delivery pause equal to the handler time is expected); kill -9 in every phase; ?restart=all with 3 bots; 5-20 concurrent slow requests across every cut. Gate G3: all pass criteria of section 11.4.
 - Stage 5 (production canary): enable the flag on the production server, which affects only bots with session_count >= 2; others stay cold. Watch the alert strings of section 9 and the restart metrics for 7 days. Gate G4: 0 forbidden lines, 0 failed restarts caused by the handover, and the update pause stays below 1 s in the logs.
 - Stage 6 (optional): move the live WebhookActor into the successor so that webhook bots also switch in a fraction of a second (about 40 lines, est.). Make hot handover the default for bots with session_count >= 2.
