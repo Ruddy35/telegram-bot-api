@@ -1,0 +1,21 @@
+WARNING: A ran although the server allows 0 main session(s) (--ignore-session-limit=1)
+mode: overlap, duration 693 s, 1074 events
+phase overlap: posts 120, lost 0; first received by: A=79 B=41; pushed to: A=79 B=42; second receipt after p50 5.330016 s, max 35.247737 s; buttons by: none
+phase b-grown: posts 6, lost 0; first received by: B=6; pushed to: B=6; second receipt after p50 0.000000 s, max 0.000000 s; buttons by: none
+requests of A: 300, latency p50 0.239111 s, p99 1.587384 s
+requests of B: 315, latency p50 0.237537 s, p99 1.566462 s
+main sessions over time (4 changes):
+  +0.01 s: A=3 (total 3)
+  +33.27 s: A=3 B=1 (total 4)
+  +633.31 s: B=3 (total 3)
+  +693.32 s: (total 0)
+main sessions A -> B: max A+B 4 (bound 4, reserve1, Neff 4); B started with 1; B grew to Neff-1 = 3 0.009 s after A closed
+criteria:
+  PASS  no AUTH_KEY_*, logout or session error during the overlap
+  FAIL  both instances stayed authorized
+  PASS  every post was received by at least one instance (lost: 0)
+  FAIL  no request failed (1)
+  PASS  A+B never ran more main sessions than the policy allows (max 4, 0 of 1 overlaps over the bound)
+  PASS  every successor started with 1 main session (0 of 1 didn't)
+  PASS  every reserve1 successor grew to Neff-1 after its predecessor closed (1 of 1)
+RESULT: FAIL

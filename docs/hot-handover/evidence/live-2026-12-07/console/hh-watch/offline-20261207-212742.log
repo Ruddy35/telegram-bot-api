@@ -1,0 +1,143 @@
+21:27:42.478 start: handover/run_tests.sh offline
+21:27:42.689 console: /Users/owner/handover-data/console/selftest-20261207-212742.out
+21:27:43.101 |   PASS  clean handover: every post exactly once
+21:27:43.101 |   PASS  clean handover: in order
+21:27:43.101 |   PASS  a lost post is detected
+21:27:43.101 |   PASS  a duplicate of a pre-cut post is detected
+21:27:43.101 |   PASS  a channel post in both instances after the cut is deduplicated
+21:27:43.101 |   PASS  a private message in A after the cut is dropped by the gate
+21:27:43.101 |   PASS  a private message only in A after the cut is reported (the successor must get it)
+21:27:43.101 |   PASS  a button in A after the cut is forwarded once
+21:27:43.102 |   PASS  an AUTH_KEY_ log line fails the run
+21:27:43.102 |   PASS  a failed request fails the run
+21:27:43.102 |   PASS  an update delayed by 2.5 s around a handover fails the pause criterion
+21:27:43.102 |   PASS  a request held for 1.6 s fails the pause criterion
+21:27:43.102 |   PASS  a QTS update in A after the cut is dropped by the gate and delivered by the successor once
+21:27:43.102 |   PASS  a QTS update only in A after the cut is reported as lost
+21:27:43.102 |   PASS  a prompted message nobody received fails the run
+21:27:43.102 |   PASS  unless the operator confirms it wasn't made
+21:27:43.102 |   PASS  a handover without enough posts and requests fails
+21:27:43.102 |   PASS  with 3 posts and 12 requests around it, it passes
+21:27:43.102 |   PASS  a run without option results fails
+21:27:43.102 |   PASS  with successful option results it passes
+21:27:43.102 |   PASS  a failed option fails the run
+21:27:43.102 |   PASS  a getDifference after differenceTooLong fails the run
+21:27:43.102 |   PASS  an ordinary getDifference is only logged
+21:27:43.103 |   PASS  stage 0 with session_count = 1 is NO-GO
+21:27:43.103 |   PASS  stage 0 with session_count = 4 is GO
+21:27:43.103 |   PASS  no pointer means slot 0
+21:27:43.103 |   PASS  the binlog is copied to slot 1
+21:27:43.104 |   PASS  the copy is identical
+21:27:43.104 |   PASS  the pointer refers to slot 1
+21:27:43.104 |   PASS  no temporary files remain
+21:27:43.104 |   PASS  the next copy goes back to slot 0 and overwrites it
+21:27:43.104 |   PASS  a failed copy leaves the pointer unchanged
+21:27:43.206 console: /Users/owner/handover-data/console/dryrun-20261207-212743.out
+21:27:43.413 | [   0.005] events: dryrun-data/events-dryrun-1796668063.jsonl
+21:27:43.413 | [   0.037] dryrun: PASS  the instance is authorized from the fake database
+21:27:43.931 | [   0.540] guard: session_count=4, main sessions=1 (with temporary keys 1), session_count warnings=0
+21:27:43.931 | [   0.540] dryrun: PASS  the guard reads session_count = 4
+21:27:43.931 | [   0.547] dryrun: PASS  the first instance is authorized
+21:27:45.484 | [   2.052] guard: session_count=0, main sessions=1 (with temporary keys 0), session_count warnings=0
+21:27:45.900 | [   2.472] dryrun: PASS  handover 1 switched
+21:27:45.900 | [   2.477] dryrun: PASS  T2 is authorized from the copy within 0.006122 s
+21:27:45.900 | [   2.478] dryrun: PASS  the pointer refers to slot 1
+21:27:45.900 | [   2.478] dryrun: PASS  the retired instance has both retirement options
+21:27:45.900 | [   2.479] dryrun: PASS  the successor has one main session, keeps the other's keys and doesn't wrap
+21:27:48.417 | [   4.991] dryrun: PASS  T1 is closed at the drain deadline
+21:27:48.729 | [   5.292] dryrun: PASS  the successor clears xkeep_temp_auth_keys
+21:27:48.729 | [   5.293] dryrun: PASS  T1: every query after the cut is wrapped (1/1)
+21:27:48.729 | [   5.293] dryrun: PASS  T1: no query before the cut is wrapped (3)
+21:27:49.142 | [   5.716] dryrun: PASS  handover 2 switched
+21:27:49.142 | [   5.725] dryrun: PASS  T3 is authorized from the copy within 0.009831 s
+21:27:49.142 | [   5.726] dryrun: PASS  the pointer refers to slot 0
+21:27:49.142 | [   5.726] dryrun: PASS  the retired instance has both retirement options
+21:27:49.142 | [   5.727] dryrun: PASS  the successor has one main session, keeps the other's keys and doesn't wrap
+21:27:51.660 | [   8.227] dryrun: PASS  T2 is closed at the drain deadline
+21:27:51.968 | [   8.530] dryrun: PASS  the successor clears xkeep_temp_auth_keys
+21:27:51.968 | [   8.533] dryrun: PASS  T2: every query after the cut is wrapped (1/1)
+21:27:51.968 | [   8.533] dryrun: PASS  T2: no query before the cut is wrapped (3)
+21:27:52.379 | [   8.950] dryrun: PASS  handover 3 switched
+21:27:52.379 | [   8.955] dryrun: PASS  T4 is authorized from the copy within 0.006290 s
+21:27:52.379 | [   8.957] dryrun: PASS  the pointer refers to slot 1
+21:27:52.379 | [   8.958] dryrun: PASS  the retired instance has both retirement options
+21:27:52.379 | [   8.958] dryrun: PASS  the successor has one main session, keeps the other's keys and doesn't wrap
+21:27:54.889 | [  11.453] dryrun: PASS  T3 is closed at the drain deadline
+21:27:55.195 | [  11.755] dryrun: PASS  the successor clears xkeep_temp_auth_keys
+21:27:55.195 | [  11.757] dryrun: PASS  T3: every query after the cut is wrapped (1/1)
+21:27:55.195 | [  11.757] dryrun: PASS  T3: no query before the cut is wrapped (3)
+21:27:55.611 | [  12.167] dryrun: PASS  a failed pointer write cancels the handover; A stays active
+21:27:55.611 | [  12.168] dryrun: PASS  the pointer is unchanged
+21:27:55.611 | [  12.168] dryrun: PASS  the cancelled retirement is undone in A
+21:27:55.611 | [  12.168] dryrun: PASS  no request is held after the cancellation
+21:27:56.538 | [  13.176] dryrun: PASS  the last successor never wrapped a query
+21:27:56.538 |   PASS  every post exactly once (lost 0, duplicates 0)
+21:27:56.538 |   PASS  posts in order (inversions 0)
+21:27:56.539 |   PASS  every manual message and button exactly once (0 keys, 0 bad)
+21:27:56.539 |   PASS  every in-flight request completed once (0, 0 bad)
+21:27:56.539 |   PASS  no request failed (0)
+21:27:56.539 |   PASS  update pause <= 1.0 s (0.000000 s above the baseline median)
+21:27:56.539 |   PASS  request pause <= 1.0 s (0.086622 s above the baseline median)
+21:27:56.539 |   PASS  every instance set its x-options (15 results, 0 errors)
+21:27:56.539 |   PASS  all handovers switched (3 of 4, cancelled 1, max cut 0.119178 s)
+21:27:56.539 |   PASS  no AUTH_KEY_*, logout, session or catch-up error (0)
+21:27:56.539 |   PASS  retired instances closed before the drain timeout (3 closed, 3 at the timeout)
+21:27:56.539 | RESULT: PASS
+21:27:56.744 console: /Users/owner/handover-data/console/wire-test-20261207-212756.out
+21:28:47.337 | S1 control: no x-options, session_count unset
+21:28:47.340 |   [B] PASS  the instance is authorized from the fake database
+21:28:47.341 |   [B] PASS  queries are decrypted with the fake keys: 4 (bots.setBotCommands,help.getConfig,help.getNearestDc,updates.getState)
+21:28:47.341 |   [B] PASS  no query is wrapped in invokeWithoutUpdates
+21:28:47.341 |   [B] PASS  the large query is sent as gzip_packed
+21:28:47.341 |   [B] PASS  one main session on the main DC, without temporary keys
+21:28:47.341 |   [B] PASS  no session_count warning
+21:28:47.341 |   [B] PASS  queries are decrypted: 4 (bots.setBotCommands,help.getConfig,help.getNearestDc,updates.getState)
+21:28:47.341 |   [B] PASS  getOption returns the x-option: true
+21:28:47.341 |   [P] PASS  every query is wrapped exactly once: 4/4, unwrapped: 
+21:28:47.341 |   [B] PASS  no double wrapping; the wrapper is innermost, directly around the query; nothing gzipped inside it
+21:28:47.341 |   [P] PASS  the large query is sent uncompressed inside invokeWithoutUpdates
+21:28:47.341 |   [P] PASS  updates.getState/getDifference are wrapped too
+21:28:47.341 |   [B] PASS  setOption succeeded at runtime
+21:28:47.342 |   [B] PASS  before the option: 2 queries, none wrapped
+21:28:47.342 |   [B] PASS  queries are sent on new connections after the network toggle: 2
+21:28:47.342 |   [P] PASS  after the option every query is wrapped exactly once: 2/2, unwrapped: 
+21:28:47.342 |   [B] PASS  an unanswered query isn't resent after the reconnection; msgs_state_req is sent instead: 1
+21:28:47.342 | S4 control: session_count=4 without x-options
+21:28:47.342 |   [B] PASS  getOption(session_count) = 4
+21:28:47.342 |   [B] PASS  TDLib warns about 4 main sessions
+21:28:47.342 |   [B] PASS  4 main sessions on the main DC with temporary keys: 4
+21:28:47.342 | S5 xsingle_main_session=true, session_count=4
+21:28:47.342 |   [B] PASS  getOption(session_count) still returns the server value for the guard: 4
+21:28:47.342 |   [P] PASS  no session_count warning
+21:28:47.342 |   [P] PASS  exactly one main session on the main DC: 1
+21:28:47.343 |   [B] PASS  perfect forward secrecy stays on: every main session uses a temporary key
+21:28:47.343 |   [B] PASS  no query is sent with the permanent key: 0
+21:28:47.343 |   [B] PASS  the 4 saved temporary keys are loaded
+21:28:47.343 |   [B] PASS  the watchdog starts auth.dropTempAuthKeys within 3 s
+21:28:47.343 |   [B] PASS  auth.dropTempAuthKeys is sent with the temporary key, except exactly the 4 main keys
+21:28:47.343 |   [B] PASS  the saved keys are loaded and used: 2 queries with temporary keys
+21:28:47.343 |   [P] PASS  no auth.dropTempAuthKeys during 12 s while the option is set
+21:28:47.343 |   [P] PASS  after the option is cleared it is sent within 3.094693 s (limit 6 s)
+21:28:47.343 |   [P] PASS  no saved temporary key is used
+21:28:47.343 |   [P] PASS  the key saved for the single session is dropped and erased from the database
+21:28:47.343 |   [P] PASS  the single main session starts without a temporary key, so it creates its own
+21:28:57.086 |   [P] PASS  no query is sent with a saved temporary key
+21:28:57.087 |   [B] PASS  the option set in S2 is still set after a restart: true
+21:28:57.087 |   [P] PASS  so the reopened instance still wraps its queries: 3/3
+21:28:57.087 |   [B] PASS  after setOption(empty) before setTdlibParameters nothing is wrapped: 3 queries
+21:28:57.087 |   [B] PASS  the instance starts with updates.getDifference(pts = 100, qts = 50)
+21:28:57.088 |   [B] PASS  pushed updates are applied and their PTS and QTS are saved: pts 101, qts 51
+21:28:57.088 |   [B] PASS  setOption and the binlog barrier succeed
+21:28:57.088 |   [P] PASS  retirement saves the delayed PTS and QTS at once (pts 103, qts 53 before the barrier, 103, 53 in the copy) and nothing after it (pts 103, qts 53)
+21:28:57.088 |   [B] PASS  the retired instance still fills gaps with updates.getDifference from its own PTS: pts 104, qts 53
+21:28:57.088 |   [P] PASS  but it never acknowledges a QTS after the copy (53), although it applied 54: pts 104, qts 53
+21:28:57.088 |   [P] PASS  and the getDifference is sent in invokeWithoutUpdates
+21:28:57.088 |   [B] PASS  after the option is cleared the state is saved again: pts 105, qts 55
+21:28:57.088 |   [B] PASS  TDLib accepts every message of the fake DC
+21:28:57.996 runner: == selftest: handover-harness selftest (console: /Users/owner/handover-data/console/selftest-20261207-212742.out)
+21:28:57.996 runner: == selftest: PASS
+21:28:57.996 runner: == dryrun: handover-harness dryrun (console: /Users/owner/handover-data/console/dryrun-20261207-212743.out)
+21:28:57.996 runner: == dryrun: PASS
+21:28:57.996 runner: == wire-test (console: /Users/owner/handover-data/console/wire-test-20261207-212756.out)
+21:28:57.996 runner: == wire-test: PASS
+21:28:57.996 done: rc=0 duration=76 s

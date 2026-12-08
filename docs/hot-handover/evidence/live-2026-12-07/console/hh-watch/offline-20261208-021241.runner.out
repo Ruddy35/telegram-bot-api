@@ -1,0 +1,286 @@
+== selftest: handover-harness selftest (console: /Users/owner/handover-data/console/selftest-20261208-021241.out)
+selftest: analysis
+  PASS  clean handover: every post exactly once
+  PASS  clean handover: in order
+  PASS  a lost post is detected
+  PASS  a duplicate of a pre-cut post is detected
+  PASS  a channel post in both instances after the cut is deduplicated
+  PASS  a private message in A after the cut is dropped by the gate
+  PASS  a private message only in A after the cut is reported (the successor must get it)
+  PASS  a button in A after the cut is forwarded once
+  PASS  an AUTH_KEY_ log line fails the run
+  PASS  a failed request fails the run
+  PASS  an update delayed by 2.5 s around a handover fails the pause criterion
+  PASS  a request held for 1.6 s fails the pause criterion
+  PASS  a QTS update in A after the cut is dropped by the gate and delivered by the successor once
+  PASS  a QTS update only in A after the cut is reported as lost
+  PASS  a prompted message nobody received fails the run
+  PASS  unless the operator confirms it wasn't made
+  PASS  a handover without enough posts and requests fails
+  PASS  with 3 posts and 12 requests around it, it passes
+  PASS  a run without option results fails
+  PASS  with successful option results it passes
+  PASS  a failed option fails the run
+  PASS  a getDifference after differenceTooLong fails the run
+  PASS  an ordinary getDifference is only logged
+  PASS  stage 0 with session_count = 1 is NO-GO
+  PASS  stage 0 with session_count = 4 is GO
+  PASS  stage 0 with session_count = 0 passes G0 only with --ignore-session-limit=1
+  PASS  stage 0 with session_count = 0 is NO-GO without the option
+selftest: main session policies
+  PASS  cap1: every instance runs 1 main session
+  PASS  reserve1: an instance runs Neff - 1 main sessions
+  PASS  reserve1: a successor starts with 1 main session
+  PASS  reserve1 with Neff <= 1 runs 1 main session
+  PASS  valid --sessions and --fake-session-count are accepted
+  PASS  --fake-session-count is refused without --ignore-session-limit=1
+  PASS  a wrong policy, mode or count is refused
+  PASS  main sessions are counted from TDLib's log: starts, restarts, closes, only on the main DC
+  PASS  a single main session and a test DC are recognized
+  PASS  reserve1 handover: A 3 + B 1 <= Neff 4, B starts with 1 and grows to 3 after A closed
+  PASS  a successor that doesn't grow after its predecessor closed fails the run
+  PASS  a predecessor with Neff sessions (A + B = Neff + 1) fails the run
+  PASS  reserve1 overlap: A 3 + B 1, then B grows to 3 after A closed
+  PASS  resize: 3 -> 1 after the drain and 1 -> 3, the in-flight request completed
+  PASS  a step that doesn't reach the policy's number fails the run
+  PASS  a shrink that starts a session (recreated sessions) fails the run
+  PASS  a failed request during a resize fails the run
+selftest: database copy and pointer
+  PASS  no pointer means slot 0
+  PASS  the binlog is copied to slot 1
+  PASS  the copy is identical
+  PASS  the pointer refers to slot 1
+  PASS  no temporary files remain
+  PASS  the next copy goes back to slot 0 and overwrites it
+  PASS  a failed copy leaves the pointer unchanged
+selftest: ALL OK (0 failed)
+== selftest: PASS
+== dryrun: handover-harness dryrun (console: /Users/owner/handover-data/console/dryrun-20261208-021242.out)
+[   0.002] events: dryrun-data/events-dryrun-1796685162.jsonl
+[   0.022] G: 1 main session(s) (start the single session)
+[   0.023] G: authorized 0.012 s after creation
+[   0.023] dryrun: PASS  the instance is authorized from the fake database
+[   0.523] guard: session_count=4, policy cap1, expected main sessions 1, main sessions=1 (with temporary keys 1), session_count warnings=0
+[   0.523] dryrun: PASS  the guard reads session_count = 4
+[   0.530] T1: 1 main session(s) (start the single session)
+[   0.531] T1: authorized 0.003 s after creation
+[   0.531] dryrun: PASS  the first instance is authorized
+[   2.040] guard: session_count=0, policy cap1, expected main sessions 1, main sessions=1 (with temporary keys 0), session_count warnings=0
+[   2.344] handover 1: T1
+[   2.470] handover 1: T1 -> T2, cut 0.125 s (network off 0.003, quiet 0.108, retirement 0.001, barrier 0.004, copy 0.002, 14608 bytes)
+[   2.470] dryrun: PASS  handover 1 switched
+[   2.491] T2: authorized 0.023 s after creation
+[   2.491] dryrun: PASS  T2 is authorized from the copy within 0.022666 s
+[   2.491] dryrun: PASS  the pointer refers to slot 1
+[   2.492] dryrun: PASS  the retired instance has both retirement options
+[   2.492] dryrun: PASS  the successor has one main session, keeps the other's keys and doesn't wrap
+[   2.494] T2: 1 main session(s) (start the single session)
+[   4.964] T1: closing the retired instance (drain timeout)
+[   4.971] T1: retired instance closed 2.514 s after the cut
+[   4.971] dryrun: PASS  T1 is closed at the drain deadline
+[   5.271] dryrun: PASS  the successor clears xkeep_temp_auth_keys
+[   5.275] dryrun: PASS  T1: every query after the cut is wrapped (1/1)
+[   5.276] dryrun: PASS  T1: no query before the cut is wrapped (3)
+[   5.576] handover 2: T2
+[   5.700] handover 2: T2 -> T3, cut 0.124 s (network off 0.001, quiet 0.112, retirement 0.003, barrier 0.004, copy 0.002, 14608 bytes)
+[   5.700] dryrun: PASS  handover 2 switched
+[   5.715] T3: authorized 0.016 s after creation
+[   5.715] dryrun: PASS  T3 is authorized from the copy within 0.015702 s
+[   5.716] dryrun: PASS  the pointer refers to slot 0
+[   5.716] T3: 1 main session(s) (start the single session)
+[   5.716] dryrun: PASS  the retired instance has both retirement options
+[   5.717] dryrun: PASS  the successor has one main session, keeps the other's keys and doesn't wrap
+[   8.202] T2: closing the retired instance (drain timeout)
+[   8.207] T2: retired instance closed 2.515 s after the cut
+[   8.207] dryrun: PASS  T2 is closed at the drain deadline
+[   8.507] dryrun: PASS  the successor clears xkeep_temp_auth_keys
+[   8.508] dryrun: PASS  T2: every query after the cut is wrapped (1/1)
+[   8.509] dryrun: PASS  T2: no query before the cut is wrapped (3)
+[   8.811] handover 3: T3
+[   8.927] handover 3: T3 -> T4, cut 0.116 s (network off 0.001, quiet 0.107, retirement 0.000, barrier 0.003, copy 0.002, 14608 bytes)
+[   8.927] dryrun: PASS  handover 3 switched
+[   8.930] T4: authorized 0.004 s after creation
+[   8.930] dryrun: PASS  T4 is authorized from the copy within 0.004291 s
+[   8.931] dryrun: PASS  the pointer refers to slot 1
+[   8.932] dryrun: PASS  the retired instance has both retirement options
+[   8.932] T4: 1 main session(s) (start the single session)
+[   8.933] dryrun: PASS  the successor has one main session, keeps the other's keys and doesn't wrap
+[  11.428] T3: closing the retired instance (drain timeout)
+[  11.430] T3: retired instance closed 2.511 s after the cut
+[  11.430] dryrun: PASS  T3 is closed at the drain deadline
+[  11.733] dryrun: PASS  the successor clears xkeep_temp_auth_keys
+[  11.733] dryrun: PASS  T3: every query after the cut is wrapped (1/1)
+[  11.733] dryrun: PASS  T3: no query before the cut is wrapped (3)
+[  11.734] handover 4: T4
+[  11.846] handover 4 cancelled: pointer: File "dryrun-data/bot-db.tmp" can't be opened/created for writing with truncation
+[  12.149] dryrun: PASS  a failed pointer write cancels the handover; A stays active
+[  12.150] dryrun: PASS  the pointer is unchanged
+[  12.150] dryrun: PASS  the cancelled retirement is undone in A
+[  12.151] dryrun: PASS  no request is held after the cancellation
+[  13.160] dryrun: PASS  the last successor never wrapped a query
+[  13.171] T5: authorized 0.005 s after creation
+[  13.171] dryrun: PASS  reserve1 handover: the reserve1 instance is authorized
+[  13.174] T5: 1 main session(s) (start #1)
+[  13.174] T5: 2 main session(s) (start #2)
+[  13.174] T5: 3 main session(s) (start #0)
+[  14.672] guard: session_count=0 (fake 4), policy reserve1, expected main sessions 3, main sessions=3 (with temporary keys 3), session_count warnings=1
+[  14.672] dryrun: PASS  T5 runs Neff - 1 = 3 main sessions with temporary keys on a database without session_count (fake Neff 4): 3 sessions
+[  14.684] handover 5: T5
+[  14.798] handover 5: T5 -> T6, cut 0.114 s (network off 0.001, quiet 0.105, retirement 0.000, barrier 0.004, copy 0.002, 17900 bytes)
+[  14.798] dryrun: PASS  reserve1 handover 5 switched
+[  14.808] T6: 1 main session(s) (start the single session)
+[  14.808] T6: authorized 0.011 s after creation
+[  14.808] dryrun: PASS  T6 is authorized from the copy
+[  15.312] dryrun: PASS  while T5 drains with 3 main sessions, T6 runs 1 (A + B = 4 <= Neff 4)
+[  15.314] dryrun: PASS  the successor reserves 1 session, starts with one, acts on the fake count and keeps the other's keys
+[  15.315] T5: closing the retired instance (idle)
+[  15.318] T5: retired instance closed 0.529 s after the cut
+[  15.318] T6: the predecessor closed; growing to 3 main sessions
+[  15.318] dryrun: PASS  the request in flight reached the server once and completed in T5, which closed then
+[  15.321] T6: 2 main session(s) (start #1)
+[  15.321] T6: 3 main session(s) (start #2)
+[  15.321] dryrun: PASS  T6 grew to Neff - 1 = 3 main sessions after its predecessor closed: 3
+[  15.622] dryrun: PASS  the successor cleared xsingle_main_session and then xkeep_temp_auth_keys
+[  15.646] T7: authorized 0.011 s after creation
+[  15.646] dryrun: PASS  resize: the reserve1 instance is authorized
+[  15.654] T7: 1 main session(s) (start #1)
+[  15.654] T7: 2 main session(s) (start #2)
+[  15.655] T7: 3 main session(s) (start #0)
+[  17.149] guard: session_count=0 (fake 4), policy reserve1, expected main sessions 3, main sessions=3 (with temporary keys 3), session_count warnings=1
+[  17.664] dryrun: PASS  6 requests in flight in 3 of 3 sessions
+[  17.665] resize 1: shrink from 3 to 1 main sessions (xreserved_main_session_count = 3)
+[  18.170] T7: 2 main session(s) (close #2)
+[  18.171] T7: 1 main session(s) (close #1)
+[  18.171] resize 1: 1 main sessions after 0.506 s
+[  18.171] dryrun: PASS  after xreserved_main_session_count = 3 the busy sessions stay open while their requests are in flight
+[  18.172] dryrun: PASS  when the requests completed, the instance runs 1 main session
+[  18.183] resize 2: grow from 1 to 3 main sessions (xreserved_main_session_count = 1)
+[  18.194] T7: 2 main session(s) (start #1)
+[  18.195] T7: 3 main session(s) (start #2)
+[  18.195] resize 2: 3 main sessions after 0.012 s
+[  18.195] dryrun: PASS  with xreserved_main_session_count = 1 it grows back to 3 and keeps its session
+[  18.217] dryrun: PASS  every request completed once and reached the server once, without a resend: 11 ok
+[  18.221] dryrun: 0 failed checks
+
+mode: dryrun, duration 18 s, 299 events
+handover 1: T1 -> T2, cut 0.125369 s (network off 0.003052, quiet 0.108335, barrier 0.004397, copy 0.002075, 14608 bytes); T2 authorized after 0.022378 s, connected after -1.000000 s; T1 closed 2.514304 s after the cut
+handover 2: T2 -> T3, cut 0.124215 s (network off 0.000859, quiet 0.112389, barrier 0.003932, copy 0.001503, 14608 bytes); T3 authorized after 0.015454 s, connected after -1.000000 s; T2 closed 2.514657 s after the cut
+handover 3: T3 -> T4, cut 0.115923 s (network off 0.000717, quiet 0.107188, barrier 0.002810, copy 0.002021, 14608 bytes); T4 authorized after 0.004050 s, connected after -1.000000 s; T3 closed 2.510885 s after the cut
+handover 5: T5 -> T6, cut 0.114469 s (network off 0.000501, quiet 0.104871, barrier 0.003789, copy 0.001692, 17900 bytes); T6 authorized after 0.010243 s, connected after -1.000000 s; T5 closed 0.528759 s after the cut
+posts: sent 0, lost 0, duplicates 0, order inversions 0; dropped by the gate 0, skipped by the dedup set 0
+post latency: baseline p50 0.000000 p99 0.000000 s; around handovers p50 0.000000 max 0.000000 s
+request latency: baseline p50 0.000144 p99 0.000245 s; around handovers max 0.078768 s
+  handover 1 has too little evidence: 0 posts, 12 requests around it
+  handover 2 has too little evidence: 0 posts, 15 requests around it
+  handover 3 has too little evidence: 0 posts, 14 requests around it
+  handover 5 has too little evidence: 0 posts, 1 requests around it
+main sessions over time (13 changes):
+  +0.02 s: G=1 (total 1)
+  +0.53 s: T1=1 (total 1)
+  +2.49 s: T1=1 T2=1 (total 2)
+  +4.97 s: T2=1 (total 1)
+  +5.71 s: T2=1 T3=1 (total 2)
+  +8.20 s: T3=1 (total 1)
+  +8.93 s: T3=1 T4=1 (total 2)
+  +11.43 s: T4=1 (total 1)
+  +13.17 s: T5=3 (total 3)
+  +14.81 s: T5=3 T6=1 (total 4)
+  +15.32 s: T6=3 (total 3)
+  +15.65 s: T7=3 (total 3)
+  +18.22 s: (total 0)
+main sessions T1 -> T2: max A+B 2 (bound 2, cap1, Neff 0); T2 started with 1
+main sessions T2 -> T3: max A+B 2 (bound 2, cap1, Neff 0); T3 started with 1
+main sessions T3 -> T4: max A+B 2 (bound 2, cap1, Neff 0); T4 started with 1
+main sessions T5 -> T6: max A+B 4 (bound 4, reserve1, Neff 4); T6 started with 1; T6 grew to Neff-1 = 3 0.001 s after T5 closed
+criteria:
+  PASS  every post exactly once (lost 0, duplicates 0)
+  PASS  posts in order (inversions 0)
+  PASS  every manual message and button exactly once (0 keys, 0 bad)
+  PASS  every in-flight request completed once (0, 0 bad)
+  PASS  no request failed (0)
+  PASS  update pause <= 1.0 s (0.000000 s above the baseline median)
+  PASS  request pause <= 1.0 s (0.078624 s above the baseline median)
+  PASS  every instance set its x-options (40 results, 0 errors)
+  PASS  all handovers switched (4 of 5, cancelled 1, max cut 0.125369 s)
+  PASS  no AUTH_KEY_*, logout, session or catch-up error (0)
+  PASS  retired instances closed before the drain timeout (4 closed, 3 at the timeout)
+  PASS  A+B never ran more main sessions than the policy allows (max 4, 0 of 4 overlaps over the bound)
+  PASS  every successor started with 1 main session (0 of 4 didn't)
+  PASS  every reserve1 successor grew to Neff-1 after its predecessor closed (1 of 1)
+RESULT: PASS
+summary: dryrun-data/summary-dryrun-1796685162.txt
+== dryrun: PASS
+== wire-test (console: /Users/owner/handover-data/console/wire-test-20261208-021301.out)
+S1 control: no x-options, session_count unset
+  fake DC: 4 connections; main ping_delay_disconnect x3; main query bots.setBotCommands x1; main query help.getConfig x1; main query help.getNearestDc x1; main query updates.getState x1; none req_pq_multi x3;
+  [B] PASS  the instance is authorized from the fake database
+  [B] PASS  queries are decrypted with the fake keys: 4 (bots.setBotCommands,help.getConfig,help.getNearestDc,updates.getState)
+  [B] PASS  no query is wrapped in invokeWithoutUpdates
+  [B] PASS  the large query is sent as gzip_packed
+  [B] PASS  one main session on the main DC, without temporary keys
+  [B] PASS  no session_count warning
+S2 xinvoke_without_updates=true before setTdlibParameters
+  fake DC: 4 connections; main ping_delay_disconnect x3; main query bots.setBotCommands (wrapped) x1; main query help.getConfig (wrapped) x1; main query help.getNearestDc (wrapped) x1; main query updates.getState (wrapped) x1; none req_pq_multi x3;
+  [B] PASS  queries are decrypted: 4 (bots.setBotCommands,help.getConfig,help.getNearestDc,updates.getState)
+  [B] PASS  getOption returns the x-option: true
+  [P] PASS  every query is wrapped exactly once: 4/4, unwrapped: 
+  [B] PASS  no double wrapping; the wrapper is innermost, directly around the query; nothing gzipped inside it
+  [P] PASS  the large query is sent uncompressed inside invokeWithoutUpdates
+  [P] PASS  updates.getState/getDifference are wrapped too
+S3 retirement at runtime: setOption, then setNetworkType(None) and (Other)
+  fake DC: 2 connections; main msgs_state_req x1; main ping_delay_disconnect x5; main query bots.setBotCommands (wrapped) x1; main query help.getConfig x1; main query help.getNearestDc (wrapped) x1; main query updates.getState x1;
+  [B] PASS  setOption succeeded at runtime
+  [B] PASS  before the option: 2 queries, none wrapped
+  [B] PASS  queries are sent on new connections after the network toggle: 2
+  [P] PASS  after the option every query is wrapped exactly once: 2/2, unwrapped: 
+  [B] PASS  an unanswered query isn't resent after the reconnection; msgs_state_req is sent instead: 1
+S4 control: session_count=4 without x-options
+  fake DC: 4 connections; none req_pq_multi x4;
+  [B] PASS  getOption(session_count) = 4
+  [B] PASS  TDLib warns about 4 main sessions
+  [B] PASS  4 main sessions on the main DC with temporary keys: 4
+S5 xsingle_main_session=true, session_count=4
+  fake DC: 1 connections; none req_pq_multi x1;
+  [B] PASS  getOption(session_count) still returns the server value for the guard: 4
+  [P] PASS  no session_count warning
+  [P] PASS  exactly one main session on the main DC: 1
+  [B] PASS  perfect forward secrecy stays on: every main session uses a temporary key
+  [B] PASS  no query is sent with the permanent key: 0
+S6 control: 4 saved bound temporary keys, no x-options: the watchdog drops other keys
+  fake DC: 4 connections; temp ping_delay_disconnect x4; temp query auth.dropTempAuthKeys x1; temp query help.getConfig x1; temp query updates.getState x1;
+  [B] PASS  the 4 saved temporary keys are loaded
+  [B] PASS  the watchdog starts auth.dropTempAuthKeys within 3 s
+  [B] PASS  auth.dropTempAuthKeys is sent with the temporary key, except exactly the 4 main keys
+S7 xkeep_temp_auth_keys=true: the watchdog postpones auth.dropTempAuthKeys until it is cleared
+  fake DC: 4 connections; temp ping_delay_disconnect x4; temp query auth.dropTempAuthKeys x1; temp query help.getConfig x1; temp query updates.getState x1;
+  [B] PASS  the saved keys are loaded and used: 2 queries with temporary keys
+  [P] PASS  no auth.dropTempAuthKeys during 12 s while the option is set
+  [P] PASS  after the option is cleared it is sent within 3.090129 s (limit 6 s)
+S8 xsingle_main_session=true with saved keys of 4 sessions and of a single session
+  fake DC: 1 connections; none req_pq_multi x1;
+  [P] PASS  no saved temporary key is used
+  [P] PASS  the key saved for the single session is dropped and erased from the database
+  [P] PASS  the single main session starts without a temporary key, so it creates its own
+  [P] PASS  no query is sent with a saved temporary key
+S9 x-options are persistent: reopen the database of S2 without and with resetting the option
+  fake DC: 1 connections; main ping_delay_disconnect x3; main query help.getConfig (wrapped) x1; main query help.getNearestDc (wrapped) x1; main query updates.getState (wrapped) x1;
+  [B] PASS  the option set in S2 is still set after a restart: true
+  [P] PASS  so the reopened instance still wraps its queries: 3/3
+  fake DC: 1 connections; main ping_delay_disconnect x3; main query help.getConfig x1; main query help.getNearestDc x1; main query updates.getState x1;
+  [B] PASS  after setOption(empty) before setTdlibParameters nothing is wrapped: 3 queries
+S10 retirement freezes the saved state and caps the acknowledged QTS (the fake DC answers)
+  [B] PASS  the instance starts with updates.getDifference(pts = 100, qts = 50)
+  [B] PASS  pushed updates are applied and their PTS and QTS are saved: pts 101, qts 51
+  saved state 0.033 s after setOption, before the barrier: pts 103, qts 53; after the barrier: pts 103, qts 53
+  saved state 0.3 s after two more updates: pts 103, qts 53
+  [B] PASS  setOption and the binlog barrier succeed
+  [P] PASS  retirement saves the delayed PTS and QTS at once (pts 103, qts 53 before the barrier, 103, 53 in the copy) and nothing after it (pts 103, qts 53)
+  [B] PASS  the retired instance still fills gaps with updates.getDifference from its own PTS: pts 104, qts 53
+  [P] PASS  but it never acknowledges a QTS after the copy (53), although it applied 54: pts 104, qts 53
+  [P] PASS  and the getDifference is sent in invokeWithoutUpdates
+  fake DC: 1 connections; main msgs_ack x1; main ping_delay_disconnect x2; main query help.getConfig x1; main query updates.getDifference x1; main query updates.getDifference (wrapped) x1;
+  [B] PASS  after the option is cleared the state is saved again: pts 105, qts 55
+  [B] PASS  TDLib accepts every message of the fake DC
+baseline: 31 passed, 0 failed; patch: 16 passed, 0 failed
+ALL OK (patched TDLib)
+== wire-test: PASS

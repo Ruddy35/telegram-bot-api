@@ -1,0 +1,41 @@
+OK: bot under test 1000000001, poster 1000000002, in-flight URL not set (handover-url is skipped)
+== WARNING: HH_IGNORE_SESSION_LIMIT=1: the session limit of the server is ignored; test bots only, their keys may be invalidated
+== subscribe: handover-harness subscribe --phase=60 --offline=20 --ignore-session-limit=1 (console: /Users/owner/handover-data/console/subscribe-20261207-230929.out)
+[   0.001] events: /data/events-subscribe-1796674169.jsonl
+[   0.019] A: authorized 0.017 s after creation
+[  33.069] guard: session_count=0, main sessions=1 (with temporary keys 0), session_count warnings=0
+[  33.070] WARNING: the server allows 0 main session(s) for this bot; the limit is ignored by --ignore-session-limit=1, two instances at once may invalidate the bot's key
+[  33.258] B: authorized 0.020 s after creation
+[  33.259] NOW: press button b1 in the private chat with the bot 3 times during this phase
+[  33.259] phase both-subscribed for 60 s
+[  35.395] B: button b1 pressed
+[  49.627] B: button b1 pressed
+[  64.628] A: button b1 pressed
+[  93.578] NOW: press button b2 3 times during this phase
+[  93.580] phase a-wrapped for 60 s
+[  95.473] B: button b2 pressed
+[ 110.389] B: button b2 pressed
+[ 125.417] B: button b2 pressed
+[ 153.585] NOW: press button b3 now, while A is offline
+[ 153.586] phase a-offline for 20 s
+[ 155.378] B: button b3 pressed
+[ 173.590] phase a-wrapped-reconnected for 15 s
+
+WARNING: A ran although the server allows 0 main session(s) (--ignore-session-limit=1)
+mode: subscribe, duration 218 s, 305 events
+phase both-subscribed: posts 12, lost 0; first received by: A=8 B=4; pushed to: A=8 B=4; second receipt after p50 6.830534 s, max 23.367112 s; buttons by: A=1 B=2
+phase a-wrapped: posts 12, lost 0; first received by: B=12; pushed to: B=12; second receipt after p50 0.000000 s, max 0.000000 s; buttons by: B=3
+  E4: after invokeWithoutUpdates and a reconnection A receives no pushes: the subscription is per connection
+phase a-offline: posts 7, lost 0; first received by: B=7; pushed to: B=7; second receipt after p50 0.000000 s, max 0.000000 s; buttons by: B=1
+  E4c: see which instance received the posts sent while A was offline, and when
+phase a-wrapped-reconnected: posts 3, lost 0; first received by: B=3; pushed to: B=3; second receipt after p50 0.000000 s, max 0.000000 s; buttons by: none
+requests of A: 78, latency p50 0.270544 s, p99 20.541838 s
+requests of B: 88, latency p50 0.260453 s, p99 0.937313 s
+criteria:
+  PASS  no AUTH_KEY_*, logout or session error during the overlap
+  PASS  both instances stayed authorized
+  PASS  every post was received by at least one instance (lost: 0)
+  PASS  no request failed (0)
+RESULT: PASS
+summary: /data/summary-subscribe-1796674169.txt
+== subscribe: PASS

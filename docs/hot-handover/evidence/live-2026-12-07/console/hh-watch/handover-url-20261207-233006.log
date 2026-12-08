@@ -1,0 +1,63 @@
+23:30:06.174 start: handover/run_tests.sh handover-url
+23:30:06.487 console: /Users/owner/handover-data/console/handover-url-20261207-233006.out
+23:30:06.798 | [   0.003] events: /data/events-handover-1796675406.jsonl
+23:30:39.887 | [  33.091] guard: session_count=0, main sessions=1 (with temporary keys 0), session_count warnings=0
+23:30:39.887 | [  33.091] WARNING: the server allows 0 main session(s) for this bot; the limit is ignored by --ignore-session-limit=1, two instances at once may invalidate the bot's key
+23:31:09.339 | [  62.512] T1: in-flight v1 FAILED after 0.4 s
+23:32:09.185 | [ 122.363] T2: in-flight v2 FAILED after 0.3 s
+23:33:09.147 | [ 182.383] T3: in-flight v3 FAILED after 0.3 s
+23:34:09.149 | [ 242.365] T4: in-flight v4 FAILED after 0.3 s
+23:35:09.254 | [ 302.404] T5: in-flight v5 FAILED after 0.3 s
+23:35:11.232 | [ 304.397] NOW: send m5 to the bot, press b5, then block and unblock the bot
+23:35:11.237 ACTION start act 5 (NOW seen 23:35:11.237, queued 0.00 s)
+23:35:17.315   hh-user: 23:35:11.765 act 5: send m5
+23:35:17.315   hh-user: 23:35:13.030 act 5: press b5 (message 135)
+23:35:17.315   hh-user: 23:35:14.304 act 5: block
+23:35:17.315   hh-user: 23:35:17.025 act 5: unblock
+23:35:17.315   hh-user: 23:35:17.310 act 5: done
+23:35:17.316 ACTION end act 5 rc=0 in 6.1 s
+23:36:09.153 | [ 362.341] T6: in-flight v6 FAILED after 0.2 s
+23:37:09.118 | [ 422.338] T7: in-flight v7 FAILED after 0.2 s
+23:38:09.191 | [ 482.390] T8: in-flight v8 FAILED after 0.3 s
+23:39:09.182 | [ 542.334] T9: in-flight v9 FAILED after 0.2 s
+23:40:09.228 | [ 602.377] T10: in-flight v10 FAILED after 0.3 s
+23:40:11.170 | [ 604.403] NOW: send m10 to the bot, press b10, then block and unblock the bot
+23:40:11.172 ACTION start act 10 (NOW seen 23:40:11.171, queued 0.00 s)
+23:40:17.280   hh-user: 23:40:11.726 act 10: send m10
+23:40:17.280   hh-user: 23:40:13.009 act 10: press b10 (message 167)
+23:40:17.280   hh-user: 23:40:14.279 act 10: block
+23:40:17.280   hh-user: 23:40:17.006 act 10: unblock
+23:40:17.280   hh-user: 23:40:17.275 act 10: done
+23:40:17.280 ACTION end act 10 rc=0 in 6.1 s
+23:40:58.140 | WARNING: T1 ran although the server allows 0 main session(s) (--ignore-session-limit=1)
+23:40:58.141 | in-flight v1 (url) in T1: FAILED 400 WEBPAGE_MEDIA_EMPTY after 0.409079 s
+23:40:58.141 | in-flight v2 (url) in T2: FAILED 400 WEBPAGE_MEDIA_EMPTY after 0.255967 s
+23:40:58.141 | in-flight v3 (url) in T3: FAILED 400 WEBPAGE_MEDIA_EMPTY after 0.284477 s
+23:40:58.141 | in-flight v4 (url) in T4: FAILED 400 WEBPAGE_MEDIA_EMPTY after 0.260790 s
+23:40:58.141 | in-flight v5 (url) in T5: FAILED 400 WEBPAGE_MEDIA_EMPTY after 0.303725 s
+23:40:58.141 | in-flight v6 (url) in T6: FAILED 400 WEBPAGE_MEDIA_EMPTY after 0.243942 s
+23:40:58.142 | in-flight v7 (url) in T7: FAILED 400 WEBPAGE_MEDIA_EMPTY after 0.233363 s
+23:40:58.142 | in-flight v8 (url) in T8: FAILED 400 WEBPAGE_MEDIA_EMPTY after 0.281562 s
+23:40:58.142 | in-flight v9 (url) in T9: FAILED 400 WEBPAGE_MEDIA_EMPTY after 0.230909 s
+23:40:58.142 | in-flight v10 (url) in T10: FAILED 400 WEBPAGE_MEDIA_EMPTY after 0.276495 s
+23:40:58.142 |   PASS  every post exactly once (lost 0, duplicates 0)
+23:40:58.142 |   PASS  posts in order (inversions 0)
+23:40:58.142 |   PASS  every manual message and button exactly once (8 keys, 0 bad)
+23:40:58.142 |   FAIL  every in-flight request completed once (10, 10 bad)
+23:40:58.142 |   FAIL  no request failed (132)
+23:40:58.142 |   FAIL  update pause <= 1.0 s (3.699782 s above the baseline median)
+23:40:58.142 |   PASS  request pause <= 1.0 s (0.573883 s above the baseline median)
+23:40:58.142 |   PASS  every handover has at least 3 posts and 10 requests around it (0 without)
+23:40:58.142 |   PASS  every prompted manual action was received (missing: none)
+23:40:58.142 |   PASS  every instance set its x-options (33 results, 0 errors)
+23:40:58.142 |   PASS  all handovers switched (10 of 10, cancelled 0, max cut 0.129983 s)
+23:40:58.142 |   PASS  no AUTH_KEY_*, logout, session or catch-up error (0)
+23:40:58.142 |   PASS  retired instances closed before the drain timeout (10 closed, 0 at the timeout)
+23:40:58.143 | RESULT: FAIL
+23:40:58.961 runner: == WARNING: HH_IGNORE_SESSION_LIMIT=1: the session limit of the server is ignored; test bots only, their keys may be invalidated
+23:40:58.962 runner: == handover-url: handover-harness handover --count=10 --interval=60 --drain-timeout=300 --inflight=url --ignore-session-limit=1 (console: /Users/owner/handover-data/console/handover-url-20261207-233006.out)
+23:40:58.962 runner: == handover-url: FAIL: a criterion failed, see the summary above
+23:40:58.962 runner: == handover-url: WARNING: only 0 of 10 in-flight requests completed after the cut; use a bigger --upload-mb or a slower URL
+23:40:58.962 done: rc=1 duration=653 s
+23:40:58.962 summary action: NOW 23:35:11.237 act 5 rc=0 delay=0.0 s
+23:40:58.962 summary action: NOW 23:40:11.171 act 10 rc=0 delay=0.0 s

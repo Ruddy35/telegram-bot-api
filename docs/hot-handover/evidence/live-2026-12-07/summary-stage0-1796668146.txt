@@ -1,0 +1,8 @@
+mode: stage0, duration 137 s, 41 events
+session_count (tmp_sessions of the server) = 0, main sessions = 1, with temporary keys = 0, [session_count:N] warnings = 0
+posts sent by the poster: 12, received: 12
+criteria:
+  PASS  no AUTH_KEY_*, logout or session error
+  FAIL  G0: the server allows at least 2 main sessions (session_count = 0)
+  PASS  the bot under test receives the poster's channel posts
+RESULT: FAIL

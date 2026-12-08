@@ -1,0 +1,3 @@
+== WARNING: the bot acts as if the server allowed 4 main sessions; test bots only, their keys may be invalidated
+OK: bot under test 1000000001, poster 1000000002, in-flight URL set
+ERROR: no image handover-harness: run 'handover/run_tests.sh build'

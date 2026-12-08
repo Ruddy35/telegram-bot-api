@@ -1,0 +1,7 @@
+[ 2][t 4][1796668146.726785421][AuthDataShared.cpp:118][#1][!Td]	DcId{1} [auth_key_id:0][state:Empty][created_at:0][last_used:0]
+[ 2][t 1][1796668146.727569818][Session.cpp:268][#1][!SessionProxy:1:main]	Generate new session_id 5186113719802106475 for auth key 0 for main DC1
+[ 2][t 1][1796668148.720857143][AuthDataShared.cpp:118][#1][!Session:1:main]	DcId{1} [auth_key_id:12175768058999059873][state:NoAuth][created_at:1796668147][last_used:0]
+[ 2][t 1][1796668148.721003532][Session.cpp:1426][#1][!Session:1:main]	Update auth key in session_id 5186113719802106475 to 12175768058999059873
+[ 2][t 1][1796668149.005705118][AuthDataShared.cpp:118][#1][!Session:1:main]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 4][1796668149.261643648][UpdatesManager.cpp:1363][#1][!UpdatesManager][&get_difference]	Receive updates.state { pts = 2 qts = 0 date = 1796668149 seq = 1 unread_count = 1 } from GetUpdatesStateQuery
+[ 2][t 4][1796668284.120644569][Td.cpp:782][#1][!Td]	Close Td in state 1

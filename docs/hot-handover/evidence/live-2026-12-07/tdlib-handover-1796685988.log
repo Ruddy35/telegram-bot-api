@@ -1,0 +1,675 @@
+[ 2][t 4][1796685988.231116294][UpdatesManager.cpp:510][#1][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 350, QTS = 186455089, date = 1796685256
+[ 2][t 4][1796685988.232294559][AuthDataShared.cpp:118][#1][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 1][1796685988.233855009][SessionMultiProxy.cpp:143][#1][!SessionMultiProxy:1:main]	[session_count:3]
+[ 2][t 1][1796685988.233991861][SessionProxy.cpp:137][#1][!SessionProxy:1:main#0]	Loaded tmp_auth_key 13066710744729474964: OK
+[ 2][t 1][1796685988.234136343][Session.cpp:268][#1][!SessionProxy:1:main#0]	Generate new session_id 9677562501704575265 for temp auth key 13066710744729474964 for main DC1
+[ 2][t 1][1796685988.234310150][SessionProxy.cpp:137][#1][!SessionProxy:1:main#2]	Loaded tmp_auth_key 14791517419844122717: OK
+[ 2][t 1][1796685988.234447479][Session.cpp:268][#1][!SessionProxy:1:main#2]	Generate new session_id 1595260226114213538 for temp auth key 14791517419844122717 for main DC1
+[ 2][t 1][1796685988.234502792][SessionProxy.cpp:137][#1][!SessionProxy:1:main#1]	Loaded tmp_auth_key 15020236679483189503: OK
+[ 2][t 1][1796685988.234591245][Session.cpp:268][#1][!SessionProxy:1:main#1]	Generate new session_id 963204591519488906 for temp auth key 15020236679483189503 for main DC1
+[ 2][t 4][1796685988.339490413][TempAuthKeyWatchdog.h:131][#1][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {-5380033328980076652, -3655226653865428899, -3426507394226362113}
+[ 2][t 4][1796685988.935870170][UpdatesManager.cpp:489][#1][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 4][1796685988.936161756][UpdatesManager.cpp:489][#1][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 4][1796685988.936275482][UpdatesManager.cpp:489][#1][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 4][1796685988.940469980][UpdatesManager.cpp:204][#1][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 4][1796685988.941071033][UpdatesManager.cpp:2051][#1][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 4][1796685988.941335439][UpdatesManager.cpp:2088][#1][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 4][1796685988.941891908][UpdatesManager.cpp:1967][#1][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 4][1796685988.943017005][UpdatesManager.cpp:1363][#1][!UpdatesManager][&get_difference]	Receive updates.state { pts = 350 qts = 186455089 date = 1796685989 seq = 1 unread_count = 15 } from get difference
+[ 2][t 4][1796685994.322485923][TempAuthKeyWatchdog.h:131][#1][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {-5380033328980076652, -3655226653865428899, -3426507394226362113}
+[ 2][t 4][1796685999.589562654][TempAuthKeyWatchdog.h:131][#1][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {-5380033328980076652, -3655226653865428899, -3426507394226362113}
+[ 2][t 4][1796686004.819092750][TempAuthKeyWatchdog.h:131][#1][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {-5380033328980076652, -3655226653865428899, -3426507394226362113}
+[ 2][t 4][1796686010.042923212][TempAuthKeyWatchdog.h:131][#1][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {-5380033328980076652, -3655226653865428899, -3426507394226362113}
+[ 2][t 4][1796686015.263107776][TempAuthKeyWatchdog.h:131][#1][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {-5380033328980076652, -3655226653865428899, -3426507394226362113}
+[ 2][t 4][1796686020.555123805][TempAuthKeyWatchdog.h:131][#1][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {-5380033328980076652, -3655226653865428899, -3426507394226362113}
+[ 1][t 4][1796686021.381110191][UserManager.cpp:10281][#1][!Td]	Have no information about user 1000000001 from send_message
+[ 2][t 3][1796686049.696834325][Session.cpp:268][#1][!SessionProxy:1:upload#2]	Generate new session_id 12563180580423866873 for temp auth key 0 for DC1
+[ 2][t 3][1796686049.697052955][Session.cpp:268][#1][!SessionProxy:1:upload#0]	Generate new session_id 6840313209834176198 for temp auth key 0 for DC1
+[ 2][t 3][1796686049.697085142][Session.cpp:268][#1][!SessionProxy:1:upload#5]	Generate new session_id 16800665826192130973 for temp auth key 0 for DC1
+[ 2][t 3][1796686049.697106122][Session.cpp:268][#1][!SessionProxy:1:upload#4]	Generate new session_id 8355312806035663876 for temp auth key 0 for DC1
+[ 2][t 3][1796686049.697126626][Session.cpp:268][#1][!SessionProxy:1:upload#6]	Generate new session_id 1395997524742809665 for temp auth key 0 for DC1
+[ 2][t 3][1796686049.697144508][Session.cpp:268][#1][!SessionProxy:1:upload#7]	Generate new session_id 5471254543191221157 for temp auth key 0 for DC1
+[ 2][t 3][1796686049.697163820][Session.cpp:268][#1][!SessionProxy:1:upload#3]	Generate new session_id 12673109936482720958 for temp auth key 0 for DC1
+[ 2][t 3][1796686049.697184562][Session.cpp:268][#1][!SessionProxy:1:upload#1]	Generate new session_id 11181064708034847882 for temp auth key 0 for DC1
+[ 2][t 3][1796686051.060304164][SessionProxy.cpp:268][#1][!SessionProxy:1:upload#5]	Have tmp_auth_key 527049043175507919: NoAuth
+[ 2][t 3][1796686051.060636520][Session.cpp:1426][#1][!Session:1:upload#5]	Update auth key in session_id 16800665826192130973 to 527049043175507919
+[ 2][t 3][1796686051.064831495][SessionProxy.cpp:268][#1][!SessionProxy:1:upload#7]	Have tmp_auth_key 9620101357000470753: NoAuth
+[ 2][t 3][1796686051.064940929][Session.cpp:1426][#1][!Session:1:upload#7]	Update auth key in session_id 5471254543191221157 to 9620101357000470753
+[ 2][t 3][1796686051.119109630][SessionProxy.cpp:268][#1][!SessionProxy:1:upload#3]	Have tmp_auth_key 3259497314179236375: NoAuth
+[ 2][t 3][1796686051.119289875][Session.cpp:1426][#1][!Session:1:upload#3]	Update auth key in session_id 12673109936482720958 to 3259497314179236375
+[ 2][t 3][1796686051.222304582][SessionProxy.cpp:268][#1][!SessionProxy:1:upload#0]	Have tmp_auth_key 5669728398266740760: NoAuth
+[ 2][t 3][1796686051.222609996][Session.cpp:1426][#1][!Session:1:upload#0]	Update auth key in session_id 6840313209834176198 to 5669728398266740760
+[ 2][t 3][1796686051.308026075][SessionProxy.cpp:268][#1][!SessionProxy:1:upload#5]	Have tmp_auth_key 527049043175507919: OK
+[ 2][t 3][1796686051.310401916][SessionProxy.cpp:268][#1][!SessionProxy:1:upload#7]	Have tmp_auth_key 9620101357000470753: OK
+[ 2][t 3][1796686051.339441299][SessionProxy.cpp:268][#1][!SessionProxy:1:upload#1]	Have tmp_auth_key 2479706258931385360: NoAuth
+[ 2][t 3][1796686051.340434074][Session.cpp:1426][#1][!Session:1:upload#1]	Update auth key in session_id 11181064708034847882 to 2479706258931385360
+[ 2][t 3][1796686051.341355323][SessionProxy.cpp:268][#1][!SessionProxy:1:upload#6]	Have tmp_auth_key 9855353408518810924: NoAuth
+[ 2][t 3][1796686051.342599868][Session.cpp:1426][#1][!Session:1:upload#6]	Update auth key in session_id 1395997524742809665 to 9855353408518810924
+[ 2][t 3][1796686051.344161748][SessionProxy.cpp:268][#1][!SessionProxy:1:upload#3]	Have tmp_auth_key 3259497314179236375: OK
+[ 2][t 3][1796686051.345400571][SessionProxy.cpp:268][#1][!SessionProxy:1:upload#4]	Have tmp_auth_key 10567440793352778132: NoAuth
+[ 2][t 3][1796686051.345838308][Session.cpp:1426][#1][!Session:1:upload#4]	Update auth key in session_id 8355312806035663876 to 10567440793352778132
+[ 2][t 3][1796686051.462481260][SessionProxy.cpp:268][#1][!SessionProxy:1:upload#0]	Have tmp_auth_key 5669728398266740760: OK
+[ 2][t 3][1796686051.605481386][SessionProxy.cpp:268][#1][!SessionProxy:1:upload#2]	Have tmp_auth_key 15239819432180252144: NoAuth
+[ 2][t 3][1796686051.605632305][Session.cpp:1426][#1][!Session:1:upload#2]	Update auth key in session_id 12563180580423866873 to 15239819432180252144
+[ 2][t 3][1796686051.637721300][SessionProxy.cpp:268][#1][!SessionProxy:1:upload#6]	Have tmp_auth_key 9855353408518810924: OK
+[ 2][t 3][1796686051.637808561][SessionProxy.cpp:268][#1][!SessionProxy:1:upload#4]	Have tmp_auth_key 10567440793352778132: OK
+[ 2][t 3][1796686051.646347522][SessionProxy.cpp:268][#1][!SessionProxy:1:upload#1]	Have tmp_auth_key 2479706258931385360: OK
+[ 2][t 3][1796686051.907313823][SessionProxy.cpp:268][#1][!SessionProxy:1:upload#2]	Have tmp_auth_key 15239819432180252144: OK
+[ 2][t 6][1796686052.488573789][UpdatesManager.cpp:510][#2][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 354, QTS = 186455089, date = 1796685989
+[ 2][t 6][1796686052.488705158][AuthDataShared.cpp:118][#2][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 5][1796686052.489769935][Session.cpp:268][#2][!SessionProxy:1:main]	Generate new session_id 15420778132263915771 for temp auth key 0 for main DC1
+[ 2][t 5][1796686054.259866714][SessionProxy.cpp:268][#2][!SessionProxy:1:main]	Have tmp_auth_key 3421622386852402508: NoAuth
+[ 2][t 5][1796686054.260068893][Session.cpp:1426][#2][!Session:1:main]	Update auth key in session_id 15420778132263915771 to 3421622386852402508
+[ 2][t 6][1796686054.515458345][UpdatesManager.cpp:489][#2][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 5][1796686054.519235610][SessionProxy.cpp:268][#2][!SessionProxy:1:main]	Have tmp_auth_key 3421622386852402508: OK
+[ 2][t 6][1796686055.139961719][UpdatesManager.cpp:204][#2][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 6][1796686055.140301465][UpdatesManager.cpp:2051][#2][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 6][1796686055.140376091][UpdatesManager.cpp:2088][#2][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 6][1796686055.140833616][UpdatesManager.cpp:1967][#2][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 6][1796686055.142868995][UpdatesManager.cpp:1363][#2][!UpdatesManager][&get_difference]	Receive updates.state { pts = 354 qts = 186455089 date = 1796686055 seq = 1 unread_count = 15 } from get difference
+[ 2][t 4][1796686078.039947986][Td.cpp:782][#1][!Td]	Close Td in state 1
+[ 2][t 5][1796686078.049967527][SessionMultiProxy.cpp:99][#2][!SessionMultiProxy:1:main]	Change session_count from 1 to 3
+[ 2][t 5][1796686078.050161600][SessionProxy.cpp:137][#2][!SessionProxy:1:main#1]	Loaded tmp_auth_key 15020236679483189503: OK
+[ 2][t 5][1796686078.050326347][Session.cpp:268][#2][!SessionProxy:1:main#1]	Generate new session_id 4647626887695037633 for temp auth key 15020236679483189503 for main DC1
+[ 2][t 5][1796686078.050408124][SessionProxy.cpp:137][#2][!SessionProxy:1:main#2]	Loaded tmp_auth_key 14791517419844122717: OK
+[ 2][t 5][1796686078.050585508][Session.cpp:268][#2][!SessionProxy:1:main#2]	Generate new session_id 10264526351805142008 for temp auth key 14791517419844122717 for main DC1
+[ 2][t 6][1796686078.050649881][TempAuthKeyWatchdog.h:131][#2][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {3421622386852402508, -3655226653865428899, -3426507394226362113}
+[ 2][t 6][1796686078.745209932][UpdatesManager.cpp:510][#2][!UpdatesManager][&get_difference]	-----BEGIN GET DIFFERENCE----- from updatesTooLong with PTS = 356, QTS = 186455089, date = 1796686055
+[ 2][t 6][1796686078.752834081][UpdatesManager.cpp:489][#2][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 6][1796686079.055747747][UpdatesManager.cpp:204][#2][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 6][1796686079.056346893][UpdatesManager.cpp:2051][#2][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 6][1796686079.056721687][UpdatesManager.cpp:2088][#2][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 6][1796686079.057001352][UpdatesManager.cpp:1967][#2][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 6][1796686079.057257890][UpdatesManager.cpp:1363][#2][!UpdatesManager][&get_difference]	Receive updates.state { pts = 356 qts = 186455089 date = 1796686079 seq = 1 unread_count = 15 } from get difference
+[ 2][t 6][1796686083.271528720][TempAuthKeyWatchdog.h:131][#2][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {3421622386852402508, -3655226653865428899, -3426507394226362113}
+[ 2][t 6][1796686088.526847600][TempAuthKeyWatchdog.h:131][#2][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {3421622386852402508, -3655226653865428899, -3426507394226362113}
+[ 2][t 6][1796686093.821553468][TempAuthKeyWatchdog.h:131][#2][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {3421622386852402508, -3655226653865428899, -3426507394226362113}
+[ 2][t 6][1796686099.195051193][TempAuthKeyWatchdog.h:131][#2][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {3421622386852402508, -3655226653865428899, -3426507394226362113}
+[ 2][t 6][1796686104.488472223][TempAuthKeyWatchdog.h:131][#2][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {3421622386852402508, -3655226653865428899, -3426507394226362113}
+[ 2][t 6][1796686109.736183643][TempAuthKeyWatchdog.h:131][#2][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {3421622386852402508, -3655226653865428899, -3426507394226362113}
+[ 2][t 8][1796686109.739787101][Session.cpp:268][#2][!SessionProxy:1:upload#7]	Generate new session_id 4411931503788659704 for temp auth key 0 for DC1
+[ 2][t 8][1796686109.739822626][Session.cpp:268][#2][!SessionProxy:1:upload#2]	Generate new session_id 10659751989059337425 for temp auth key 0 for DC1
+[ 2][t 8][1796686109.739842891][Session.cpp:268][#2][!SessionProxy:1:upload#0]	Generate new session_id 8841139523034122756 for temp auth key 0 for DC1
+[ 2][t 8][1796686109.739862918][Session.cpp:268][#2][!SessionProxy:1:upload#5]	Generate new session_id 17161572497298989161 for temp auth key 0 for DC1
+[ 2][t 8][1796686109.739885091][Session.cpp:268][#2][!SessionProxy:1:upload#4]	Generate new session_id 12476682420395417858 for temp auth key 0 for DC1
+[ 2][t 8][1796686109.739903450][Session.cpp:268][#2][!SessionProxy:1:upload#1]	Generate new session_id 16666469648396742451 for temp auth key 0 for DC1
+[ 2][t 8][1796686109.739921331][Session.cpp:268][#2][!SessionProxy:1:upload#3]	Generate new session_id 8772645762277024585 for temp auth key 0 for DC1
+[ 2][t 8][1796686109.739939212][Session.cpp:268][#2][!SessionProxy:1:upload#6]	Generate new session_id 14688716561949911280 for temp auth key 0 for DC1
+[ 2][t 8][1796686111.209630250][SessionProxy.cpp:268][#2][!SessionProxy:1:upload#5]	Have tmp_auth_key 4547144541641589987: NoAuth
+[ 2][t 8][1796686111.209909439][Session.cpp:1426][#2][!Session:1:upload#5]	Update auth key in session_id 17161572497298989161 to 4547144541641589987
+[ 2][t 8][1796686111.241576194][SessionProxy.cpp:268][#2][!SessionProxy:1:upload#2]	Have tmp_auth_key 4722338638027074245: NoAuth
+[ 2][t 8][1796686111.241747140][Session.cpp:1426][#2][!Session:1:upload#2]	Update auth key in session_id 10659751989059337425 to 4722338638027074245
+[ 2][t 8][1796686111.264558076][SessionProxy.cpp:268][#2][!SessionProxy:1:upload#1]	Have tmp_auth_key 14461022417971540992: NoAuth
+[ 2][t 8][1796686111.264699697][Session.cpp:1426][#2][!Session:1:upload#1]	Update auth key in session_id 16666469648396742451 to 14461022417971540992
+[ 2][t 8][1796686111.264775753][SessionProxy.cpp:268][#2][!SessionProxy:1:upload#4]	Have tmp_auth_key 6100116196247601595: NoAuth
+[ 2][t 8][1796686111.264838695][Session.cpp:1426][#2][!Session:1:upload#4]	Update auth key in session_id 12476682420395417858 to 6100116196247601595
+[ 2][t 8][1796686111.277259588][SessionProxy.cpp:268][#2][!SessionProxy:1:upload#6]	Have tmp_auth_key 11029862630947601830: NoAuth
+[ 2][t 8][1796686111.277336597][Session.cpp:1426][#2][!Session:1:upload#6]	Update auth key in session_id 14688716561949911280 to 11029862630947601830
+[ 2][t 8][1796686111.298382520][SessionProxy.cpp:268][#2][!SessionProxy:1:upload#7]	Have tmp_auth_key 2620801792206963356: NoAuth
+[ 2][t 8][1796686111.298562049][Session.cpp:1426][#2][!Session:1:upload#7]	Update auth key in session_id 4411931503788659704 to 2620801792206963356
+[ 2][t 8][1796686111.306635141][SessionProxy.cpp:268][#2][!SessionProxy:1:upload#3]	Have tmp_auth_key 6354059495004234089: NoAuth
+[ 2][t 8][1796686111.306795358][Session.cpp:1426][#2][!Session:1:upload#3]	Update auth key in session_id 8772645762277024585 to 6354059495004234089
+[ 2][t 8][1796686111.322612762][SessionProxy.cpp:268][#2][!SessionProxy:1:upload#0]	Have tmp_auth_key 11388528152099166909: NoAuth
+[ 2][t 8][1796686111.322780609][Session.cpp:1426][#2][!Session:1:upload#0]	Update auth key in session_id 8841139523034122756 to 11388528152099166909
+[ 2][t 8][1796686111.429487228][SessionProxy.cpp:268][#2][!SessionProxy:1:upload#5]	Have tmp_auth_key 4547144541641589987: OK
+[ 2][t 8][1796686111.466654062][SessionProxy.cpp:268][#2][!SessionProxy:1:upload#2]	Have tmp_auth_key 4722338638027074245: OK
+[ 2][t 8][1796686111.481986045][SessionProxy.cpp:268][#2][!SessionProxy:1:upload#4]	Have tmp_auth_key 6100116196247601595: OK
+[ 2][t 8][1796686111.489115476][SessionProxy.cpp:268][#2][!SessionProxy:1:upload#1]	Have tmp_auth_key 14461022417971540992: OK
+[ 2][t 8][1796686111.506093263][SessionProxy.cpp:268][#2][!SessionProxy:1:upload#6]	Have tmp_auth_key 11029862630947601830: OK
+[ 2][t 8][1796686111.516477823][SessionProxy.cpp:268][#2][!SessionProxy:1:upload#7]	Have tmp_auth_key 2620801792206963356: OK
+[ 2][t 8][1796686111.539921283][SessionProxy.cpp:268][#2][!SessionProxy:1:upload#3]	Have tmp_auth_key 6354059495004234089: OK
+[ 2][t 8][1796686111.549439191][SessionProxy.cpp:268][#2][!SessionProxy:1:upload#0]	Have tmp_auth_key 11388528152099166909: OK
+[ 2][t 4][1796686112.483514785][UpdatesManager.cpp:510][#3][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 360, QTS = 186455089, date = 1796686079
+[ 2][t 4][1796686112.483604431][AuthDataShared.cpp:118][#3][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 1][1796686112.484503269][Session.cpp:268][#3][!SessionProxy:1:main]	Generate new session_id 16244080617234612592 for temp auth key 0 for main DC1
+[ 2][t 1][1796686114.103582620][SessionProxy.cpp:268][#3][!SessionProxy:1:main]	Have tmp_auth_key 11262630303611048450: NoAuth
+[ 2][t 1][1796686114.103702306][Session.cpp:1426][#3][!Session:1:main]	Update auth key in session_id 16244080617234612592 to 11262630303611048450
+[ 2][t 4][1796686114.337253808][UpdatesManager.cpp:489][#3][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 1][1796686114.340380430][SessionProxy.cpp:268][#3][!SessionProxy:1:main]	Have tmp_auth_key 11262630303611048450: OK
+[ 2][t 4][1796686114.602647304][UpdatesManager.cpp:204][#3][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 4][1796686114.602946519][UpdatesManager.cpp:2051][#3][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 4][1796686114.603059768][UpdatesManager.cpp:2088][#3][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 4][1796686114.603217363][UpdatesManager.cpp:1967][#3][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 4][1796686114.603727817][UpdatesManager.cpp:1363][#3][!UpdatesManager][&get_difference]	Receive updates.state { pts = 360 qts = 186455089 date = 1796686114 seq = 1 unread_count = 15 } from get difference
+[ 2][t 6][1796686137.457093477][Td.cpp:782][#2][!Td]	Close Td in state 1
+[ 2][t 1][1796686137.465871572][SessionMultiProxy.cpp:99][#3][!SessionMultiProxy:1:main]	Change session_count from 1 to 3
+[ 2][t 1][1796686137.466049432][SessionProxy.cpp:137][#3][!SessionProxy:1:main#1]	Loaded tmp_auth_key 15020236679483189503: OK
+[ 2][t 1][1796686137.466441631][Session.cpp:268][#3][!SessionProxy:1:main#1]	Generate new session_id 306285600552022038 for temp auth key 15020236679483189503 for main DC1
+[ 2][t 4][1796686137.466468572][TempAuthKeyWatchdog.h:131][#3][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {-7184113770098503166, -3426507394226362113}
+[ 2][t 1][1796686137.466497421][SessionProxy.cpp:137][#3][!SessionProxy:1:main#2]	Loaded tmp_auth_key 14791517419844122717: OK
+[ 2][t 1][1796686137.466677904][Session.cpp:268][#3][!SessionProxy:1:main#2]	Generate new session_id 697472092621759019 for temp auth key 14791517419844122717 for main DC1
+[ 2][t 4][1796686137.793167591][TempAuthKeyWatchdog.h:131][#3][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {-7184113770098503166, -3655226653865428899, -3426507394226362113}
+[ 2][t 4][1796686138.143990755][UpdatesManager.cpp:510][#3][!UpdatesManager][&get_difference]	-----BEGIN GET DIFFERENCE----- from updatesTooLong with PTS = 362, QTS = 186455089, date = 1796686114
+[ 2][t 4][1796686138.144419670][UpdatesManager.cpp:489][#3][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 4][1796686138.375349521][UpdatesManager.cpp:204][#3][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 4][1796686138.375472307][UpdatesManager.cpp:2051][#3][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 4][1796686138.375532150][UpdatesManager.cpp:2088][#3][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 4][1796686138.375604867][UpdatesManager.cpp:1967][#3][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 4][1796686138.375678062][UpdatesManager.cpp:1363][#3][!UpdatesManager][&get_difference]	Receive updates.state { pts = 362 qts = 186455089 date = 1796686138 seq = 1 unread_count = 15 } from get difference
+[ 2][t 4][1796686143.063939332][TempAuthKeyWatchdog.h:131][#3][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {-7184113770098503166, -3655226653865428899, -3426507394226362113}
+[ 2][t 4][1796686148.287855386][TempAuthKeyWatchdog.h:131][#3][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {-7184113770098503166, -3655226653865428899, -3426507394226362113}
+[ 2][t 4][1796686153.506963968][TempAuthKeyWatchdog.h:131][#3][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {-7184113770098503166, -3655226653865428899, -3426507394226362113}
+[ 2][t 4][1796686158.743858575][TempAuthKeyWatchdog.h:131][#3][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {-7184113770098503166, -3655226653865428899, -3426507394226362113}
+[ 2][t 4][1796686164.016546487][TempAuthKeyWatchdog.h:131][#3][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {-7184113770098503166, -3655226653865428899, -3426507394226362113}
+[ 2][t 4][1796686169.346840620][TempAuthKeyWatchdog.h:131][#3][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {-7184113770098503166, -3655226653865428899, -3426507394226362113}
+[ 2][t 3][1796686169.613529682][Session.cpp:268][#3][!SessionProxy:1:upload#4]	Generate new session_id 11764634939759467349 for temp auth key 0 for DC1
+[ 2][t 3][1796686169.613576889][Session.cpp:268][#3][!SessionProxy:1:upload#7]	Generate new session_id 17567956280697136276 for temp auth key 0 for DC1
+[ 2][t 3][1796686169.613627433][Session.cpp:268][#3][!SessionProxy:1:upload#1]	Generate new session_id 14728159490466033806 for temp auth key 0 for DC1
+[ 2][t 3][1796686169.613650083][Session.cpp:268][#3][!SessionProxy:1:upload#6]	Generate new session_id 13879118368285060987 for temp auth key 0 for DC1
+[ 2][t 3][1796686169.613668680][Session.cpp:268][#3][!SessionProxy:1:upload#2]	Generate new session_id 17159272938673980582 for temp auth key 0 for DC1
+[ 2][t 3][1796686169.613693714][Session.cpp:268][#3][!SessionProxy:1:upload#3]	Generate new session_id 11849828217723273256 for temp auth key 0 for DC1
+[ 2][t 3][1796686169.613716602][Session.cpp:268][#3][!SessionProxy:1:upload#0]	Generate new session_id 14540259197513325109 for temp auth key 0 for DC1
+[ 2][t 3][1796686169.613733768][Session.cpp:268][#3][!SessionProxy:1:upload#5]	Generate new session_id 12030792988164720768 for temp auth key 0 for DC1
+[ 2][t 3][1796686171.065137147][SessionProxy.cpp:268][#3][!SessionProxy:1:upload#4]	Have tmp_auth_key 10713530368976234420: NoAuth
+[ 2][t 3][1796686171.065336465][Session.cpp:1426][#3][!Session:1:upload#4]	Update auth key in session_id 11764634939759467349 to 10713530368976234420
+[ 2][t 3][1796686171.099945068][SessionProxy.cpp:268][#3][!SessionProxy:1:upload#3]	Have tmp_auth_key 11030192550994161220: NoAuth
+[ 2][t 3][1796686171.100121498][Session.cpp:1426][#3][!Session:1:upload#3]	Update auth key in session_id 11849828217723273256 to 11030192550994161220
+[ 2][t 3][1796686171.115127563][SessionProxy.cpp:268][#3][!SessionProxy:1:upload#6]	Have tmp_auth_key 10854509900336915322: NoAuth
+[ 2][t 3][1796686171.115297794][Session.cpp:1426][#3][!Session:1:upload#6]	Update auth key in session_id 13879118368285060987 to 10854509900336915322
+[ 2][t 3][1796686171.190102338][SessionProxy.cpp:268][#3][!SessionProxy:1:upload#7]	Have tmp_auth_key 5593784555938350958: NoAuth
+[ 2][t 3][1796686171.190286636][Session.cpp:1426][#3][!Session:1:upload#7]	Update auth key in session_id 17567956280697136276 to 5593784555938350958
+[ 2][t 3][1796686171.204054832][SessionProxy.cpp:268][#3][!SessionProxy:1:upload#5]	Have tmp_auth_key 2540855009305789317: NoAuth
+[ 2][t 3][1796686171.204192876][Session.cpp:1426][#3][!Session:1:upload#5]	Update auth key in session_id 12030792988164720768 to 2540855009305789317
+[ 2][t 3][1796686171.214901685][SessionProxy.cpp:268][#3][!SessionProxy:1:upload#2]	Have tmp_auth_key 664181914604467475: NoAuth
+[ 2][t 3][1796686171.214960813][Session.cpp:1426][#3][!Session:1:upload#2]	Update auth key in session_id 17159272938673980582 to 664181914604467475
+[ 2][t 3][1796686171.222242355][SessionProxy.cpp:268][#3][!SessionProxy:1:upload#0]	Have tmp_auth_key 11283176793053988970: NoAuth
+[ 2][t 3][1796686171.222421646][Session.cpp:1426][#3][!Session:1:upload#0]	Update auth key in session_id 14540259197513325109 to 11283176793053988970
+[ 2][t 3][1796686171.285327672][SessionProxy.cpp:268][#3][!SessionProxy:1:upload#4]	Have tmp_auth_key 10713530368976234420: OK
+[ 2][t 3][1796686171.285434246][SessionProxy.cpp:268][#3][!SessionProxy:1:upload#1]	Have tmp_auth_key 3009273732535861148: NoAuth
+[ 2][t 3][1796686171.285491704][Session.cpp:1426][#3][!Session:1:upload#1]	Update auth key in session_id 14728159490466033806 to 3009273732535861148
+[ 2][t 3][1796686171.314957618][SessionProxy.cpp:268][#3][!SessionProxy:1:upload#3]	Have tmp_auth_key 11030192550994161220: OK
+[ 2][t 3][1796686171.338045835][SessionProxy.cpp:268][#3][!SessionProxy:1:upload#6]	Have tmp_auth_key 10854509900336915322: OK
+[ 2][t 3][1796686171.416374444][SessionProxy.cpp:268][#3][!SessionProxy:1:upload#7]	Have tmp_auth_key 5593784555938350958: OK
+[ 2][t 3][1796686171.432394981][SessionProxy.cpp:268][#3][!SessionProxy:1:upload#5]	Have tmp_auth_key 2540855009305789317: OK
+[ 2][t 3][1796686171.443819284][SessionProxy.cpp:268][#3][!SessionProxy:1:upload#0]	Have tmp_auth_key 11283176793053988970: OK
+[ 2][t 3][1796686171.449014902][SessionProxy.cpp:268][#3][!SessionProxy:1:upload#2]	Have tmp_auth_key 664181914604467475: OK
+[ 2][t 3][1796686171.544782400][SessionProxy.cpp:268][#3][!SessionProxy:1:upload#1]	Have tmp_auth_key 3009273732535861148: OK
+[ 2][t 8][1796686172.495677947][UpdatesManager.cpp:510][#4][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 366, QTS = 186455089, date = 1796686138
+[ 2][t 8][1796686172.495822191][AuthDataShared.cpp:118][#4][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 5][1796686172.501494407][Session.cpp:268][#4][!SessionProxy:1:main]	Generate new session_id 14015776312151996976 for temp auth key 0 for main DC1
+[ 2][t 5][1796686174.123450994][SessionProxy.cpp:268][#4][!SessionProxy:1:main]	Have tmp_auth_key 1759755854226328585: NoAuth
+[ 2][t 5][1796686174.124051809][Session.cpp:1426][#4][!Session:1:main]	Update auth key in session_id 14015776312151996976 to 1759755854226328585
+[ 2][t 8][1796686174.427393436][UpdatesManager.cpp:489][#4][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 5][1796686174.431982040][SessionProxy.cpp:268][#4][!SessionProxy:1:main]	Have tmp_auth_key 1759755854226328585: OK
+[ 2][t 8][1796686174.745436668][UpdatesManager.cpp:204][#4][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 8][1796686174.745813608][UpdatesManager.cpp:2051][#4][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 8][1796686174.745898008][UpdatesManager.cpp:2088][#4][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 8][1796686174.746143817][UpdatesManager.cpp:1967][#4][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 8][1796686174.746547460][UpdatesManager.cpp:1363][#4][!UpdatesManager][&get_difference]	Receive updates.state { pts = 366 qts = 186455089 date = 1796686174 seq = 1 unread_count = 15 } from get difference
+[ 2][t 4][1796686196.899694919][Td.cpp:782][#3][!Td]	Close Td in state 1
+[ 2][t 5][1796686196.907269954][SessionMultiProxy.cpp:99][#4][!SessionMultiProxy:1:main]	Change session_count from 1 to 3
+[ 2][t 5][1796686196.907545089][SessionProxy.cpp:137][#4][!SessionProxy:1:main#1]	Loaded tmp_auth_key 15020236679483189503: OK
+[ 2][t 5][1796686196.907870531][Session.cpp:268][#4][!SessionProxy:1:main#1]	Generate new session_id 2950427639987158016 for temp auth key 15020236679483189503 for main DC1
+[ 2][t 8][1796686196.907908678][TempAuthKeyWatchdog.h:131][#4][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {1759755854226328585, -3426507394226362113}
+[ 2][t 5][1796686196.907955884][SessionProxy.cpp:137][#4][!SessionProxy:1:main#2]	Loaded tmp_auth_key 14791517419844122717: OK
+[ 2][t 5][1796686196.908197641][Session.cpp:268][#4][!SessionProxy:1:main#2]	Generate new session_id 15931614199235126751 for temp auth key 14791517419844122717 for main DC1
+[ 2][t 8][1796686197.223065376][TempAuthKeyWatchdog.h:131][#4][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {1759755854226328585, -3655226653865428899, -3426507394226362113}
+[ 2][t 8][1796686197.575448274][UpdatesManager.cpp:510][#4][!UpdatesManager][&get_difference]	-----BEGIN GET DIFFERENCE----- from updatesTooLong with PTS = 368, QTS = 186455089, date = 1796686174
+[ 2][t 8][1796686197.583110332][UpdatesManager.cpp:489][#4][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 8][1796686197.791284322][UpdatesManager.cpp:204][#4][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 8][1796686197.791513919][UpdatesManager.cpp:2051][#4][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 8][1796686197.791626691][UpdatesManager.cpp:2088][#4][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 8][1796686197.791748523][UpdatesManager.cpp:1967][#4][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 8][1796686197.791895627][UpdatesManager.cpp:1363][#4][!UpdatesManager][&get_difference]	Receive updates.state { pts = 368 qts = 186455089 date = 1796686197 seq = 1 unread_count = 15 } from get difference
+[ 2][t 8][1796686202.442863464][TempAuthKeyWatchdog.h:131][#4][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {1759755854226328585, -3655226653865428899, -3426507394226362113}
+[ 2][t 8][1796686207.664597034][TempAuthKeyWatchdog.h:131][#4][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {1759755854226328585, -3655226653865428899, -3426507394226362113}
+[ 2][t 8][1796686212.883466243][TempAuthKeyWatchdog.h:131][#4][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {1759755854226328585, -3655226653865428899, -3426507394226362113}
+[ 2][t 8][1796686218.138882160][TempAuthKeyWatchdog.h:131][#4][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {1759755854226328585, -3655226653865428899, -3426507394226362113}
+[ 2][t 8][1796686223.425751686][TempAuthKeyWatchdog.h:131][#4][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {1759755854226328585, -3655226653865428899, -3426507394226362113}
+[ 2][t 8][1796686228.699066877][TempAuthKeyWatchdog.h:131][#4][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {1759755854226328585, -3655226653865428899, -3426507394226362113}
+[ 2][t 7][1796686229.662885427][Session.cpp:268][#4][!SessionProxy:1:upload#1]	Generate new session_id 15919423945052791097 for temp auth key 0 for DC1
+[ 2][t 7][1796686229.662977933][Session.cpp:268][#4][!SessionProxy:1:upload#3]	Generate new session_id 15872369287004543999 for temp auth key 0 for DC1
+[ 2][t 7][1796686229.663024187][Session.cpp:268][#4][!SessionProxy:1:upload#7]	Generate new session_id 12649900725791434494 for temp auth key 0 for DC1
+[ 2][t 7][1796686229.663061857][Session.cpp:268][#4][!SessionProxy:1:upload#0]	Generate new session_id 12920477440319329067 for temp auth key 0 for DC1
+[ 2][t 7][1796686229.663094282][Session.cpp:268][#4][!SessionProxy:1:upload#2]	Generate new session_id 1348644561719307796 for temp auth key 0 for DC1
+[ 2][t 7][1796686229.663128614][Session.cpp:268][#4][!SessionProxy:1:upload#4]	Generate new session_id 14870204729971615668 for temp auth key 0 for DC1
+[ 2][t 7][1796686229.663173913][Session.cpp:268][#4][!SessionProxy:1:upload#5]	Generate new session_id 17983638783504983210 for temp auth key 0 for DC1
+[ 2][t 7][1796686229.663214921][Session.cpp:268][#4][!SessionProxy:1:upload#6]	Generate new session_id 17566009546445550681 for temp auth key 0 for DC1
+[ 2][t 7][1796686231.146579027][SessionProxy.cpp:268][#4][!SessionProxy:1:upload#4]	Have tmp_auth_key 14651853964397272793: NoAuth
+[ 2][t 7][1796686231.149027585][Session.cpp:1426][#4][!Session:1:upload#4]	Update auth key in session_id 14870204729971615668 to 14651853964397272793
+[ 2][t 7][1796686231.150958299][SessionProxy.cpp:268][#4][!SessionProxy:1:upload#0]	Have tmp_auth_key 2054941162724193732: NoAuth
+[ 2][t 7][1796686231.151449680][Session.cpp:1426][#4][!Session:1:upload#0]	Update auth key in session_id 12920477440319329067 to 2054941162724193732
+[ 2][t 7][1796686231.158504724][SessionProxy.cpp:268][#4][!SessionProxy:1:upload#7]	Have tmp_auth_key 8875280603157743781: NoAuth
+[ 2][t 7][1796686231.158713340][Session.cpp:1426][#4][!Session:1:upload#7]	Update auth key in session_id 12649900725791434494 to 8875280603157743781
+[ 2][t 7][1796686231.160367727][SessionProxy.cpp:268][#4][!SessionProxy:1:upload#1]	Have tmp_auth_key 5909171678761634441: NoAuth
+[ 2][t 7][1796686231.160430669][Session.cpp:1426][#4][!Session:1:upload#1]	Update auth key in session_id 15919423945052791097 to 5909171678761634441
+[ 2][t 7][1796686231.162778139][SessionProxy.cpp:268][#4][!SessionProxy:1:upload#3]	Have tmp_auth_key 2006292600086706993: NoAuth
+[ 2][t 7][1796686231.162893533][Session.cpp:1426][#4][!Session:1:upload#3]	Update auth key in session_id 15872369287004543999 to 2006292600086706993
+[ 2][t 7][1796686231.162961959][SessionProxy.cpp:268][#4][!SessionProxy:1:upload#2]	Have tmp_auth_key 1273471640643621874: NoAuth
+[ 2][t 7][1796686231.163052320][Session.cpp:1426][#4][!Session:1:upload#2]	Update auth key in session_id 1348644561719307796 to 1273471640643621874
+[ 2][t 7][1796686231.183322429][SessionProxy.cpp:268][#4][!SessionProxy:1:upload#6]	Have tmp_auth_key 3026573797929027474: NoAuth
+[ 2][t 7][1796686231.183476448][Session.cpp:1426][#4][!Session:1:upload#6]	Update auth key in session_id 17566009546445550681 to 3026573797929027474
+[ 2][t 7][1796686231.224114656][SessionProxy.cpp:268][#4][!SessionProxy:1:upload#5]	Have tmp_auth_key 1400740746258278569: NoAuth
+[ 2][t 7][1796686231.224406242][Session.cpp:1426][#4][!Session:1:upload#5]	Update auth key in session_id 17983638783504983210 to 1400740746258278569
+[ 2][t 7][1796686231.375184297][SessionProxy.cpp:268][#4][!SessionProxy:1:upload#0]	Have tmp_auth_key 2054941162724193732: OK
+[ 2][t 7][1796686231.379734277][SessionProxy.cpp:268][#4][!SessionProxy:1:upload#4]	Have tmp_auth_key 14651853964397272793: OK
+[ 2][t 7][1796686231.384800434][SessionProxy.cpp:268][#4][!SessionProxy:1:upload#3]	Have tmp_auth_key 2006292600086706993: OK
+[ 2][t 7][1796686231.385038614][SessionProxy.cpp:268][#4][!SessionProxy:1:upload#7]	Have tmp_auth_key 8875280603157743781: OK
+[ 2][t 7][1796686231.393719196][SessionProxy.cpp:268][#4][!SessionProxy:1:upload#2]	Have tmp_auth_key 1273471640643621874: OK
+[ 2][t 7][1796686231.393905878][SessionProxy.cpp:268][#4][!SessionProxy:1:upload#1]	Have tmp_auth_key 5909171678761634441: OK
+[ 2][t 7][1796686231.404744148][SessionProxy.cpp:268][#4][!SessionProxy:1:upload#6]	Have tmp_auth_key 3026573797929027474: OK
+[ 2][t 7][1796686231.457552194][SessionProxy.cpp:268][#4][!SessionProxy:1:upload#5]	Have tmp_auth_key 1400740746258278569: OK
+[ 2][t 4][1796686232.498655557][UpdatesManager.cpp:510][#5][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 372, QTS = 186455089, date = 1796686197
+[ 2][t 4][1796686232.498845338][AuthDataShared.cpp:118][#5][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 1][1796686232.500176906][Session.cpp:268][#5][!SessionProxy:1:main]	Generate new session_id 1558867202556565304 for temp auth key 0 for main DC1
+[ 2][t 1][1796686234.043542385][SessionProxy.cpp:268][#5][!SessionProxy:1:main]	Have tmp_auth_key 2850393301325727968: NoAuth
+[ 2][t 1][1796686234.044223785][Session.cpp:1426][#5][!Session:1:main]	Update auth key in session_id 1558867202556565304 to 2850393301325727968
+[ 2][t 4][1796686234.442986011][UpdatesManager.cpp:489][#5][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 1][1796686234.478900194][SessionProxy.cpp:268][#5][!SessionProxy:1:main]	Have tmp_auth_key 2850393301325727968: OK
+[ 2][t 4][1796686234.803260326][UpdatesManager.cpp:204][#5][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 4][1796686234.803476810][UpdatesManager.cpp:2051][#5][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 4][1796686234.803616523][UpdatesManager.cpp:2088][#5][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 4][1796686234.803766489][UpdatesManager.cpp:1967][#5][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 4][1796686234.804068565][UpdatesManager.cpp:1363][#5][!UpdatesManager][&get_difference]	Receive updates.state { pts = 372 qts = 186455089 date = 1796686234 seq = 1 unread_count = 15 } from get difference
+[ 2][t 8][1796686260.237288236][Td.cpp:782][#4][!Td]	Close Td in state 1
+[ 2][t 1][1796686260.247256517][SessionMultiProxy.cpp:99][#5][!SessionMultiProxy:1:main]	Change session_count from 1 to 3
+[ 2][t 1][1796686260.247470378][SessionProxy.cpp:137][#5][!SessionProxy:1:main#1]	Loaded tmp_auth_key 15020236679483189503: OK
+[ 2][t 1][1796686260.247937202][Session.cpp:268][#5][!SessionProxy:1:main#1]	Generate new session_id 14705001369204754560 for temp auth key 15020236679483189503 for main DC1
+[ 2][t 1][1796686260.248252153][SessionProxy.cpp:137][#5][!SessionProxy:1:main#2]	Loaded tmp_auth_key 14791517419844122717: OK
+[ 2][t 1][1796686260.248488187][Session.cpp:268][#5][!SessionProxy:1:main#2]	Generate new session_id 14571640601240980563 for temp auth key 14791517419844122717 for main DC1
+[ 2][t 4][1796686260.248518466][TempAuthKeyWatchdog.h:131][#5][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2850393301325727968, -3655226653865428899, -3426507394226362113}
+[ 2][t 4][1796686260.904307126][UpdatesManager.cpp:510][#5][!UpdatesManager][&get_difference]	-----BEGIN GET DIFFERENCE----- from updatesTooLong with PTS = 374, QTS = 186455089, date = 1796686234
+[ 2][t 4][1796686260.910876035][UpdatesManager.cpp:489][#5][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 4][1796686261.177289247][UpdatesManager.cpp:204][#5][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 4][1796686261.177488327][UpdatesManager.cpp:2051][#5][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 4][1796686261.177628040][UpdatesManager.cpp:2088][#5][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 4][1796686261.177754163][UpdatesManager.cpp:1967][#5][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 4][1796686261.177843570][UpdatesManager.cpp:1363][#5][!UpdatesManager][&get_difference]	Receive updates.state { pts = 374 qts = 186455089 date = 1796686261 seq = 1 unread_count = 15 } from get difference
+[ 2][t 4][1796686265.467546939][TempAuthKeyWatchdog.h:131][#5][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2850393301325727968, -3655226653865428899, -3426507394226362113}
+[ 2][t 4][1796686270.680759668][TempAuthKeyWatchdog.h:131][#5][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2850393301325727968, -3655226653865428899, -3426507394226362113}
+[ 2][t 4][1796686275.925808906][TempAuthKeyWatchdog.h:131][#5][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2850393301325727968, -3655226653865428899, -3426507394226362113}
+[ 2][t 4][1796686281.186244010][TempAuthKeyWatchdog.h:131][#5][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2850393301325727968, -3655226653865428899, -3426507394226362113}
+[ 2][t 4][1796686286.409282445][TempAuthKeyWatchdog.h:131][#5][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2850393301325727968, -3655226653865428899, -3426507394226362113}
+[ 2][t 3][1796686289.639958858][Session.cpp:268][#5][!SessionProxy:1:upload#6]	Generate new session_id 16477285960387612424 for temp auth key 0 for DC1
+[ 2][t 3][1796686289.640212059][Session.cpp:268][#5][!SessionProxy:1:upload#2]	Generate new session_id 2894480007055665048 for temp auth key 0 for DC1
+[ 2][t 3][1796686289.640253543][Session.cpp:268][#5][!SessionProxy:1:upload#7]	Generate new session_id 9271852762258990093 for temp auth key 0 for DC1
+[ 2][t 3][1796686289.640286684][Session.cpp:268][#5][!SessionProxy:1:upload#3]	Generate new session_id 12328625995492632344 for temp auth key 0 for DC1
+[ 2][t 3][1796686289.640306711][Session.cpp:268][#5][!SessionProxy:1:upload#4]	Generate new session_id 17160350491041556919 for temp auth key 0 for DC1
+[ 2][t 3][1796686289.640324831][Session.cpp:268][#5][!SessionProxy:1:upload#5]	Generate new session_id 14128455327803683958 for temp auth key 0 for DC1
+[ 2][t 3][1796686289.640342950][Session.cpp:268][#5][!SessionProxy:1:upload#1]	Generate new session_id 16979305985495881349 for temp auth key 0 for DC1
+[ 2][t 3][1796686289.640367984][Session.cpp:268][#5][!SessionProxy:1:upload#0]	Generate new session_id 8978823333241919832 for temp auth key 0 for DC1
+[ 2][t 3][1796686291.141506195][SessionProxy.cpp:268][#5][!SessionProxy:1:upload#0]	Have tmp_auth_key 14975089762316757674: NoAuth
+[ 2][t 3][1796686291.141896009][Session.cpp:1426][#5][!Session:1:upload#0]	Update auth key in session_id 8978823333241919832 to 14975089762316757674
+[ 2][t 3][1796686291.143445730][SessionProxy.cpp:268][#5][!SessionProxy:1:upload#5]	Have tmp_auth_key 685653511754836536: NoAuth
+[ 2][t 3][1796686291.143623113][Session.cpp:1426][#5][!Session:1:upload#5]	Update auth key in session_id 14128455327803683958 to 685653511754836536
+[ 2][t 3][1796686291.150876045][SessionProxy.cpp:268][#5][!SessionProxy:1:upload#1]	Have tmp_auth_key 10324854520586620534: NoAuth
+[ 2][t 3][1796686291.150988340][Session.cpp:1426][#5][!Session:1:upload#1]	Update auth key in session_id 16979305985495881349 to 10324854520586620534
+[ 2][t 3][1796686291.156278133][SessionProxy.cpp:268][#5][!SessionProxy:1:upload#2]	Have tmp_auth_key 15039158050200454454: NoAuth
+[ 2][t 3][1796686291.156357288][Session.cpp:1426][#5][!Session:1:upload#2]	Update auth key in session_id 2894480007055665048 to 15039158050200454454
+[ 2][t 3][1796686291.156460046][SessionProxy.cpp:268][#5][!SessionProxy:1:upload#7]	Have tmp_auth_key 6523532159872798659: NoAuth
+[ 2][t 3][1796686291.156581163][Session.cpp:1426][#5][!Session:1:upload#7]	Update auth key in session_id 9271852762258990093 to 6523532159872798659
+[ 2][t 3][1796686291.157155752][SessionProxy.cpp:268][#5][!SessionProxy:1:upload#4]	Have tmp_auth_key 2271706948266160072: NoAuth
+[ 2][t 3][1796686291.157262563][Session.cpp:1426][#5][!Session:1:upload#4]	Update auth key in session_id 17160350491041556919 to 2271706948266160072
+[ 2][t 3][1796686291.159840106][SessionProxy.cpp:268][#5][!SessionProxy:1:upload#6]	Have tmp_auth_key 14453478842761962646: NoAuth
+[ 2][t 3][1796686291.159911632][Session.cpp:1426][#5][!Session:1:upload#6]	Update auth key in session_id 16477285960387612424 to 14453478842761962646
+[ 2][t 3][1796686291.182288408][SessionProxy.cpp:268][#5][!SessionProxy:1:upload#3]	Have tmp_auth_key 11008550379588260074: NoAuth
+[ 2][t 3][1796686291.182460546][Session.cpp:1426][#5][!Session:1:upload#3]	Update auth key in session_id 12328625995492632344 to 11008550379588260074
+[ 2][t 3][1796686291.375372886][SessionProxy.cpp:268][#5][!SessionProxy:1:upload#5]	Have tmp_auth_key 685653511754836536: OK
+[ 2][t 3][1796686291.375803709][SessionProxy.cpp:268][#5][!SessionProxy:1:upload#0]	Have tmp_auth_key 14975089762316757674: OK
+[ 2][t 3][1796686291.387067556][SessionProxy.cpp:268][#5][!SessionProxy:1:upload#7]	Have tmp_auth_key 6523532159872798659: OK
+[ 2][t 3][1796686291.387714862][SessionProxy.cpp:268][#5][!SessionProxy:1:upload#2]	Have tmp_auth_key 15039158050200454454: OK
+[ 2][t 3][1796686291.387860059][SessionProxy.cpp:268][#5][!SessionProxy:1:upload#4]	Have tmp_auth_key 2271706948266160072: OK
+[ 2][t 3][1796686291.387930631][SessionProxy.cpp:268][#5][!SessionProxy:1:upload#1]	Have tmp_auth_key 10324854520586620534: OK
+[ 2][t 3][1796686291.388012647][SessionProxy.cpp:268][#5][!SessionProxy:1:upload#6]	Have tmp_auth_key 14453478842761962646: OK
+[ 2][t 3][1796686291.423398733][SessionProxy.cpp:268][#5][!SessionProxy:1:upload#3]	Have tmp_auth_key 11008550379588260074: OK
+[ 2][t 4][1796686291.751170635][TempAuthKeyWatchdog.h:131][#5][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2850393301325727968, -3655226653865428899, -3426507394226362113}
+[ 2][t 8][1796686292.505980253][UpdatesManager.cpp:510][#6][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 379, QTS = 186455089, date = 1796686261
+[ 2][t 8][1796686292.506108760][AuthDataShared.cpp:118][#6][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 5][1796686292.507140398][Session.cpp:268][#6][!SessionProxy:1:main]	Generate new session_id 9820653414224668120 for temp auth key 0 for main DC1
+[ 2][t 5][1796686294.159496307][SessionProxy.cpp:268][#6][!SessionProxy:1:main]	Have tmp_auth_key 8167159315606090483: NoAuth
+[ 2][t 5][1796686294.159747362][Session.cpp:1426][#6][!Session:1:main]	Update auth key in session_id 9820653414224668120 to 8167159315606090483
+[ 2][t 8][1796686294.466427326][UpdatesManager.cpp:489][#6][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 5][1796686294.466900110][SessionProxy.cpp:268][#6][!SessionProxy:1:main]	Have tmp_auth_key 8167159315606090483: OK
+[ 2][t 8][1796686294.783767223][UpdatesManager.cpp:204][#6][!Td][&get_difference]	Receive getDifference result of size 312
+[ 2][t 8][1796686294.784603834][UpdatesManager.cpp:2051][#6][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 8][1796686294.784719705][UpdatesManager.cpp:2088][#6][!UpdatesManager][&get_difference]	In get difference receive 2 users and 1 chats
+[ 2][t 8][1796686294.784800052][UpdatesManager.cpp:1967][#6][!UpdatesManager][&get_difference]	In get difference receive 1 messages, 0 encrypted messages and 1 other updates
+[ 2][t 8][1796686294.787580251][UpdatesManager.cpp:1363][#6][!UpdatesManager][&get_difference]	Receive updates.state { pts = 380 qts = 186455089 date = 1796686294 seq = 1 unread_count = 16 } from get difference
+[ 2][t 4][1796686317.753075122][Td.cpp:782][#5][!Td]	Close Td in state 1
+[ 2][t 5][1796686317.763219833][SessionMultiProxy.cpp:99][#6][!SessionMultiProxy:1:main]	Change session_count from 1 to 3
+[ 2][t 5][1796686317.763671398][SessionProxy.cpp:137][#6][!SessionProxy:1:main#1]	Loaded tmp_auth_key 15020236679483189503: OK
+[ 2][t 5][1796686317.764095306][Session.cpp:268][#6][!SessionProxy:1:main#1]	Generate new session_id 13811196841580466658 for temp auth key 15020236679483189503 for main DC1
+[ 2][t 8][1796686317.764137029][TempAuthKeyWatchdog.h:131][#6][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {8167159315606090483, -3426507394226362113}
+[ 2][t 5][1796686317.764254808][SessionProxy.cpp:137][#6][!SessionProxy:1:main#2]	Loaded tmp_auth_key 14791517419844122717: OK
+[ 2][t 5][1796686317.764440536][Session.cpp:268][#6][!SessionProxy:1:main#2]	Generate new session_id 5035917100752910434 for temp auth key 14791517419844122717 for main DC1
+[ 2][t 8][1796686318.092005014][TempAuthKeyWatchdog.h:131][#6][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {8167159315606090483, -3655226653865428899, -3426507394226362113}
+[ 2][t 8][1796686318.399722099][UpdatesManager.cpp:510][#6][!UpdatesManager][&get_difference]	-----BEGIN GET DIFFERENCE----- from updatesTooLong with PTS = 382, QTS = 186455091, date = 1796686294
+[ 2][t 8][1796686318.414084672][UpdatesManager.cpp:489][#6][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 8][1796686318.740671157][UpdatesManager.cpp:204][#6][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 8][1796686318.740924596][UpdatesManager.cpp:2051][#6][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 8][1796686318.740993022][UpdatesManager.cpp:2088][#6][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 8][1796686318.741179466][UpdatesManager.cpp:1967][#6][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 8][1796686318.741294145][UpdatesManager.cpp:1363][#6][!UpdatesManager][&get_difference]	Receive updates.state { pts = 382 qts = 186455091 date = 1796686318 seq = 1 unread_count = 16 } from get difference
+[ 2][t 8][1796686323.354230642][TempAuthKeyWatchdog.h:131][#6][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {8167159315606090483, -3655226653865428899, -3426507394226362113}
+[ 2][t 8][1796686328.795027732][TempAuthKeyWatchdog.h:131][#6][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {8167159315606090483, -3655226653865428899, -3426507394226362113}
+[ 2][t 8][1796686334.029687881][TempAuthKeyWatchdog.h:131][#6][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {8167159315606090483, -3655226653865428899, -3426507394226362113}
+[ 2][t 8][1796686339.263247966][TempAuthKeyWatchdog.h:131][#6][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {8167159315606090483, -3655226653865428899, -3426507394226362113}
+[ 2][t 8][1796686344.485229969][TempAuthKeyWatchdog.h:131][#6][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {8167159315606090483, -3655226653865428899, -3426507394226362113}
+[ 2][t 7][1796686349.630495548][Session.cpp:268][#6][!SessionProxy:1:upload#5]	Generate new session_id 638891279446802782 for temp auth key 0 for DC1
+[ 2][t 7][1796686349.630582809][Session.cpp:268][#6][!SessionProxy:1:upload#6]	Generate new session_id 12104752202195855735 for temp auth key 0 for DC1
+[ 2][t 7][1796686349.630603313][Session.cpp:268][#6][!SessionProxy:1:upload#4]	Generate new session_id 17058370740924288104 for temp auth key 0 for DC1
+[ 2][t 7][1796686349.630622625][Session.cpp:268][#6][!SessionProxy:1:upload#2]	Generate new session_id 10793710943212631437 for temp auth key 0 for DC1
+[ 2][t 7][1796686349.630644321][Session.cpp:268][#6][!SessionProxy:1:upload#0]	Generate new session_id 8520041968073971744 for temp auth key 0 for DC1
+[ 2][t 7][1796686349.630668640][Session.cpp:268][#6][!SessionProxy:1:upload#7]	Generate new session_id 12356041580619226354 for temp auth key 0 for DC1
+[ 2][t 7][1796686349.630685806][Session.cpp:268][#6][!SessionProxy:1:upload#1]	Generate new session_id 9789168858697721324 for temp auth key 0 for DC1
+[ 2][t 7][1796686349.630722045][Session.cpp:268][#6][!SessionProxy:1:upload#3]	Generate new session_id 8015084018475883415 for temp auth key 0 for DC1
+[ 2][t 8][1796686349.725303173][TempAuthKeyWatchdog.h:131][#6][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {8167159315606090483, -3655226653865428899, -3426507394226362113}
+[ 2][t 7][1796686351.022192478][SessionProxy.cpp:268][#6][!SessionProxy:1:upload#2]	Have tmp_auth_key 12044432822687969607: NoAuth
+[ 2][t 7][1796686351.022317171][Session.cpp:1426][#6][!Session:1:upload#2]	Update auth key in session_id 10793710943212631437 to 12044432822687969607
+[ 2][t 7][1796686351.068160295][SessionProxy.cpp:268][#6][!SessionProxy:1:upload#4]	Have tmp_auth_key 3594109492747548783: NoAuth
+[ 2][t 7][1796686351.068494796][Session.cpp:1426][#6][!Session:1:upload#4]	Update auth key in session_id 17058370740924288104 to 3594109492747548783
+[ 2][t 7][1796686351.099538803][SessionProxy.cpp:268][#6][!SessionProxy:1:upload#7]	Have tmp_auth_key 10691732295674382848: NoAuth
+[ 2][t 7][1796686351.099784851][Session.cpp:1426][#6][!Session:1:upload#7]	Update auth key in session_id 12356041580619226354 to 10691732295674382848
+[ 2][t 7][1796686351.165230274][SessionProxy.cpp:268][#6][!SessionProxy:1:upload#3]	Have tmp_auth_key 2837864968643634760: NoAuth
+[ 2][t 7][1796686351.166777372][Session.cpp:1426][#6][!Session:1:upload#3]	Update auth key in session_id 8015084018475883415 to 2837864968643634760
+[ 2][t 7][1796686351.216840267][SessionProxy.cpp:268][#6][!SessionProxy:1:upload#5]	Have tmp_auth_key 15615252610251091260: NoAuth
+[ 2][t 7][1796686351.217043638][Session.cpp:1426][#6][!Session:1:upload#5]	Update auth key in session_id 638891279446802782 to 15615252610251091260
+[ 2][t 7][1796686351.222595930][SessionProxy.cpp:268][#6][!SessionProxy:1:upload#0]	Have tmp_auth_key 6255194236479763502: NoAuth
+[ 2][t 7][1796686351.222712516][Session.cpp:1426][#6][!Session:1:upload#0]	Update auth key in session_id 8520041968073971744 to 6255194236479763502
+[ 2][t 7][1796686351.237026453][SessionProxy.cpp:268][#6][!SessionProxy:1:upload#2]	Have tmp_auth_key 12044432822687969607: OK
+[ 2][t 7][1796686351.238449335][SessionProxy.cpp:268][#6][!SessionProxy:1:upload#1]	Have tmp_auth_key 5700353459889113835: NoAuth
+[ 2][t 7][1796686351.238507747][Session.cpp:1426][#6][!Session:1:upload#1]	Update auth key in session_id 9789168858697721324 to 5700353459889113835
+[ 2][t 7][1796686351.293443441][SessionProxy.cpp:268][#6][!SessionProxy:1:upload#6]	Have tmp_auth_key 1423231145414700052: NoAuth
+[ 2][t 7][1796686351.293614387][Session.cpp:1426][#6][!Session:1:upload#6]	Update auth key in session_id 12104752202195855735 to 1423231145414700052
+[ 2][t 7][1796686351.301331043][SessionProxy.cpp:268][#6][!SessionProxy:1:upload#4]	Have tmp_auth_key 3594109492747548783: OK
+[ 2][t 7][1796686351.316419601][SessionProxy.cpp:268][#6][!SessionProxy:1:upload#7]	Have tmp_auth_key 10691732295674382848: OK
+[ 2][t 7][1796686351.388588666][SessionProxy.cpp:268][#6][!SessionProxy:1:upload#3]	Have tmp_auth_key 2837864968643634760: OK
+[ 2][t 7][1796686351.432858943][SessionProxy.cpp:268][#6][!SessionProxy:1:upload#5]	Have tmp_auth_key 15615252610251091260: OK
+[ 2][t 7][1796686351.454292058][SessionProxy.cpp:268][#6][!SessionProxy:1:upload#0]	Have tmp_auth_key 6255194236479763502: OK
+[ 2][t 7][1796686351.479237794][SessionProxy.cpp:268][#6][!SessionProxy:1:upload#1]	Have tmp_auth_key 5700353459889113835: OK
+[ 2][t 7][1796686351.510642528][SessionProxy.cpp:268][#6][!SessionProxy:1:upload#6]	Have tmp_auth_key 1423231145414700052: OK
+[ 2][t 3][1796686352.495048999][UpdatesManager.cpp:510][#7][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 386, QTS = 186455091, date = 1796686318
+[ 2][t 3][1796686352.495301485][AuthDataShared.cpp:118][#7][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 1][1796686352.496438026][Session.cpp:268][#7][!SessionProxy:1:main]	Generate new session_id 2828474783293854245 for temp auth key 0 for main DC1
+[ 2][t 1][1796686354.149851083][SessionProxy.cpp:268][#7][!SessionProxy:1:main]	Have tmp_auth_key 1520834988927630148: NoAuth
+[ 2][t 1][1796686354.150150060][Session.cpp:1426][#7][!Session:1:main]	Update auth key in session_id 2828474783293854245 to 1520834988927630148
+[ 2][t 3][1796686354.386860132][UpdatesManager.cpp:489][#7][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 1][1796686354.390581846][SessionProxy.cpp:268][#7][!SessionProxy:1:main]	Have tmp_auth_key 1520834988927630148: OK
+[ 2][t 3][1796686354.705067634][UpdatesManager.cpp:204][#7][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 3][1796686354.705377101][UpdatesManager.cpp:2051][#7][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 3][1796686354.705456972][UpdatesManager.cpp:2088][#7][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 3][1796686354.705513238][UpdatesManager.cpp:1967][#7][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 3][1796686354.706295013][UpdatesManager.cpp:1363][#7][!UpdatesManager][&get_difference]	Receive updates.state { pts = 386 qts = 186455091 date = 1796686354 seq = 1 unread_count = 16 } from get difference
+[ 2][t 8][1796686382.998305082][Td.cpp:782][#6][!Td]	Close Td in state 1
+[ 2][t 1][1796686383.009805917][SessionMultiProxy.cpp:99][#7][!SessionMultiProxy:1:main]	Change session_count from 1 to 3
+[ 2][t 1][1796686383.010130643][SessionProxy.cpp:137][#7][!SessionProxy:1:main#1]	Loaded tmp_auth_key 15020236679483189503: OK
+[ 2][t 1][1796686383.011038780][Session.cpp:268][#7][!SessionProxy:1:main#1]	Generate new session_id 998035349406430372 for temp auth key 15020236679483189503 for main DC1
+[ 2][t 1][1796686383.011193037][SessionProxy.cpp:137][#7][!SessionProxy:1:main#2]	Loaded tmp_auth_key 14791517419844122717: OK
+[ 2][t 1][1796686383.011448144][Session.cpp:268][#7][!SessionProxy:1:main#2]	Generate new session_id 10689153968823130735 for temp auth key 14791517419844122717 for main DC1
+[ 2][t 3][1796686383.011467456][TempAuthKeyWatchdog.h:131][#7][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {1520834988927630148, -3655226653865428899, -3426507394226362113}
+[ 2][t 3][1796686383.669041872][UpdatesManager.cpp:510][#7][!UpdatesManager][&get_difference]	-----BEGIN GET DIFFERENCE----- from updatesTooLong with PTS = 389, QTS = 186455091, date = 1796686354
+[ 2][t 3][1796686383.670893430][UpdatesManager.cpp:489][#7][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 3][1796686383.900258779][UpdatesManager.cpp:204][#7][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 3][1796686383.900900363][UpdatesManager.cpp:2051][#7][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 3][1796686383.901084899][UpdatesManager.cpp:2088][#7][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 3][1796686383.901310920][UpdatesManager.cpp:1967][#7][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 3][1796686383.901502609][UpdatesManager.cpp:1363][#7][!UpdatesManager][&get_difference]	Receive updates.state { pts = 389 qts = 186455091 date = 1796686384 seq = 1 unread_count = 16 } from get difference
+[ 2][t 3][1796686388.230809450][TempAuthKeyWatchdog.h:131][#7][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {1520834988927630148, -3655226653865428899, -3426507394226362113}
+[ 2][t 3][1796686393.466941833][TempAuthKeyWatchdog.h:131][#7][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {1520834988927630148, -3655226653865428899, -3426507394226362113}
+[ 2][t 3][1796686398.713519334][TempAuthKeyWatchdog.h:131][#7][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {1520834988927630148, -3655226653865428899, -3426507394226362113}
+[ 2][t 3][1796686403.961461782][TempAuthKeyWatchdog.h:131][#7][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {1520834988927630148, -3655226653865428899, -3426507394226362113}
+[ 2][t 3][1796686409.351690053][TempAuthKeyWatchdog.h:131][#7][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {1520834988927630148, -3655226653865428899, -3426507394226362113}
+[ 2][t 2][1796686409.739231824][Session.cpp:268][#7][!SessionProxy:1:upload#4]	Generate new session_id 13930664137795530267 for temp auth key 0 for DC1
+[ 2][t 2][1796686409.739306211][Session.cpp:268][#7][!SessionProxy:1:upload#5]	Generate new session_id 1687086529319036920 for temp auth key 0 for DC1
+[ 2][t 2][1796686409.739328145][Session.cpp:268][#7][!SessionProxy:1:upload#3]	Generate new session_id 4215673742681017205 for temp auth key 0 for DC1
+[ 2][t 2][1796686409.739348173][Session.cpp:268][#7][!SessionProxy:1:upload#1]	Generate new session_id 15912870573510557675 for temp auth key 0 for DC1
+[ 2][t 2][1796686409.739376544][Session.cpp:268][#7][!SessionProxy:1:upload#0]	Generate new session_id 18305412273754287147 for temp auth key 0 for DC1
+[ 2][t 2][1796686409.739396810][Session.cpp:268][#7][!SessionProxy:1:upload#7]	Generate new session_id 4791738940102814148 for temp auth key 0 for DC1
+[ 2][t 2][1796686409.739421129][Session.cpp:268][#7][!SessionProxy:1:upload#2]	Generate new session_id 12269806004278230861 for temp auth key 0 for DC1
+[ 2][t 2][1796686409.739440679][Session.cpp:268][#7][!SessionProxy:1:upload#6]	Generate new session_id 15145366731043747187 for temp auth key 0 for DC1
+[ 2][t 2][1796686411.103123903][SessionProxy.cpp:268][#7][!SessionProxy:1:upload#1]	Have tmp_auth_key 1948912858414896975: NoAuth
+[ 2][t 2][1796686411.103303909][Session.cpp:1426][#7][!Session:1:upload#1]	Update auth key in session_id 15912870573510557675 to 1948912858414896975
+[ 2][t 2][1796686411.174583673][SessionProxy.cpp:268][#7][!SessionProxy:1:upload#3]	Have tmp_auth_key 2307727859336626486: NoAuth
+[ 2][t 2][1796686411.174763441][Session.cpp:1426][#7][!Session:1:upload#3]	Update auth key in session_id 4215673742681017205 to 2307727859336626486
+[ 2][t 2][1796686411.199329137][SessionProxy.cpp:268][#7][!SessionProxy:1:upload#5]	Have tmp_auth_key 3158244684052655065: NoAuth
+[ 2][t 2][1796686411.199525594][Session.cpp:1426][#7][!Session:1:upload#5]	Update auth key in session_id 1687086529319036920 to 3158244684052655065
+[ 2][t 2][1796686411.216656923][SessionProxy.cpp:268][#7][!SessionProxy:1:upload#7]	Have tmp_auth_key 7759644816850333012: NoAuth
+[ 2][t 2][1796686411.216750144][Session.cpp:1426][#7][!Session:1:upload#7]	Update auth key in session_id 4791738940102814148 to 7759644816850333012
+[ 2][t 2][1796686411.224721670][SessionProxy.cpp:268][#7][!SessionProxy:1:upload#4]	Have tmp_auth_key 4202551142112755980: NoAuth
+[ 2][t 2][1796686411.224787235][Session.cpp:1426][#7][!Session:1:upload#4]	Update auth key in session_id 13930664137795530267 to 4202551142112755980
+[ 2][t 2][1796686411.229715824][SessionProxy.cpp:268][#7][!SessionProxy:1:upload#0]	Have tmp_auth_key 2248684451268492559: NoAuth
+[ 2][t 2][1796686411.229791164][Session.cpp:1426][#7][!Session:1:upload#0]	Update auth key in session_id 18305412273754287147 to 2248684451268492559
+[ 2][t 2][1796686411.241802930][SessionProxy.cpp:268][#7][!SessionProxy:1:upload#2]	Have tmp_auth_key 14366400595531623962: NoAuth
+[ 2][t 2][1796686411.241888523][Session.cpp:1426][#7][!Session:1:upload#2]	Update auth key in session_id 12269806004278230861 to 14366400595531623962
+[ 2][t 2][1796686411.270458936][SessionProxy.cpp:268][#7][!SessionProxy:1:upload#6]	Have tmp_auth_key 13044221588401228301: NoAuth
+[ 2][t 2][1796686411.270682334][Session.cpp:1426][#7][!Session:1:upload#6]	Update auth key in session_id 15145366731043747187 to 13044221588401228301
+[ 2][t 2][1796686411.393033742][SessionProxy.cpp:268][#7][!SessionProxy:1:upload#3]	Have tmp_auth_key 2307727859336626486: OK
+[ 2][t 2][1796686411.423132181][SessionProxy.cpp:268][#7][!SessionProxy:1:upload#5]	Have tmp_auth_key 3158244684052655065: OK
+[ 2][t 2][1796686411.440286636][SessionProxy.cpp:268][#7][!SessionProxy:1:upload#7]	Have tmp_auth_key 7759644816850333012: OK
+[ 2][t 2][1796686411.456083059][SessionProxy.cpp:268][#7][!SessionProxy:1:upload#0]	Have tmp_auth_key 2248684451268492559: OK
+[ 2][t 2][1796686411.466122388][SessionProxy.cpp:268][#7][!SessionProxy:1:upload#2]	Have tmp_auth_key 14366400595531623962: OK
+[ 2][t 2][1796686411.482335329][SessionProxy.cpp:268][#7][!SessionProxy:1:upload#4]	Have tmp_auth_key 4202551142112755980: OK
+[ 2][t 2][1796686411.482915878][SessionProxy.cpp:268][#7][!SessionProxy:1:upload#1]	Have tmp_auth_key 1948912858414896975: OK
+[ 2][t 2][1796686411.499682903][SessionProxy.cpp:268][#7][!SessionProxy:1:upload#6]	Have tmp_auth_key 13044221588401228301: OK
+[ 2][t 8][1796686412.485658645][UpdatesManager.cpp:510][#8][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 392, QTS = 186455091, date = 1796686384
+[ 2][t 8][1796686412.485799312][AuthDataShared.cpp:118][#8][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 5][1796686412.489127635][Session.cpp:268][#8][!SessionProxy:1:main]	Generate new session_id 44482936510040699 for temp auth key 0 for main DC1
+[ 2][t 5][1796686414.183110237][SessionProxy.cpp:268][#8][!SessionProxy:1:main]	Have tmp_auth_key 8704883708702299736: NoAuth
+[ 2][t 5][1796686414.183296918][Session.cpp:1426][#8][!Session:1:main]	Update auth key in session_id 44482936510040699 to 8704883708702299736
+[ 2][t 8][1796686414.458706617][UpdatesManager.cpp:489][#8][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 5][1796686414.462511301][SessionProxy.cpp:268][#8][!SessionProxy:1:main]	Have tmp_auth_key 8704883708702299736: OK
+[ 2][t 8][1796686414.760610580][UpdatesManager.cpp:204][#8][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 8][1796686414.760841131][UpdatesManager.cpp:2051][#8][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 8][1796686414.760915994][UpdatesManager.cpp:2088][#8][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 8][1796686414.761108875][UpdatesManager.cpp:1967][#8][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 8][1796686414.761561632][UpdatesManager.cpp:1363][#8][!UpdatesManager][&get_difference]	Receive updates.state { pts = 392 qts = 186455091 date = 1796686414 seq = 1 unread_count = 16 } from get difference
+[ 2][t 3][1796686438.317017555][Td.cpp:782][#7][!Td]	Close Td in state 1
+[ 2][t 5][1796686438.328072786][SessionMultiProxy.cpp:99][#8][!SessionMultiProxy:1:main]	Change session_count from 1 to 3
+[ 2][t 5][1796686438.328197479][SessionProxy.cpp:137][#8][!SessionProxy:1:main#1]	Loaded tmp_auth_key 15020236679483189503: OK
+[ 2][t 5][1796686438.328371047][Session.cpp:268][#8][!SessionProxy:1:main#1]	Generate new session_id 14462841099430152390 for temp auth key 15020236679483189503 for main DC1
+[ 2][t 8][1796686438.328395128][TempAuthKeyWatchdog.h:131][#8][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {8704883708702299736, -3426507394226362113}
+[ 2][t 5][1796686438.328416347][SessionProxy.cpp:137][#8][!SessionProxy:1:main#2]	Loaded tmp_auth_key 14791517419844122717: OK
+[ 2][t 5][1796686438.328535079][Session.cpp:268][#8][!SessionProxy:1:main#2]	Generate new session_id 3762243446675984187 for temp auth key 14791517419844122717 for main DC1
+[ 2][t 8][1796686438.657764434][TempAuthKeyWatchdog.h:131][#8][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {8704883708702299736, -3655226653865428899, -3426507394226362113}
+[ 2][t 8][1796686438.968126773][UpdatesManager.cpp:510][#8][!UpdatesManager][&get_difference]	-----BEGIN GET DIFFERENCE----- from updatesTooLong with PTS = 394, QTS = 186455091, date = 1796686414
+[ 2][t 8][1796686438.970352172][UpdatesManager.cpp:489][#8][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 8][1796686439.197057485][UpdatesManager.cpp:204][#8][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 8][1796686439.197651147][UpdatesManager.cpp:2051][#8][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 8][1796686439.198007583][UpdatesManager.cpp:2088][#8][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 8][1796686439.198274135][UpdatesManager.cpp:1967][#8][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 8][1796686439.198512792][UpdatesManager.cpp:1363][#8][!UpdatesManager][&get_difference]	Receive updates.state { pts = 394 qts = 186455091 date = 1796686439 seq = 1 unread_count = 16 } from get difference
+[ 2][t 8][1796686443.894933700][TempAuthKeyWatchdog.h:131][#8][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {8704883708702299736, -3655226653865428899, -3426507394226362113}
+[ 2][t 8][1796686449.122823238][TempAuthKeyWatchdog.h:131][#8][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {8704883708702299736, -3655226653865428899, -3426507394226362113}
+[ 2][t 8][1796686454.360212326][TempAuthKeyWatchdog.h:131][#8][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {8704883708702299736, -3655226653865428899, -3426507394226362113}
+[ 2][t 8][1796686459.642502069][TempAuthKeyWatchdog.h:131][#8][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {8704883708702299736, -3655226653865428899, -3426507394226362113}
+[ 2][t 8][1796686464.916445970][TempAuthKeyWatchdog.h:131][#8][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {8704883708702299736, -3655226653865428899, -3426507394226362113}
+[ 2][t 7][1796686469.652561664][Session.cpp:268][#8][!SessionProxy:1:upload#3]	Generate new session_id 3508173184782198316 for temp auth key 0 for DC1
+[ 2][t 7][1796686469.652629852][Session.cpp:268][#8][!SessionProxy:1:upload#5]	Generate new session_id 8816047303738490218 for temp auth key 0 for DC1
+[ 2][t 7][1796686469.652651786][Session.cpp:268][#8][!SessionProxy:1:upload#4]	Generate new session_id 8016516662565568862 for temp auth key 0 for DC1
+[ 2][t 7][1796686469.652691125][Session.cpp:268][#8][!SessionProxy:1:upload#7]	Generate new session_id 16226691045663759915 for temp auth key 0 for DC1
+[ 2][t 7][1796686469.652709484][Session.cpp:268][#8][!SessionProxy:1:upload#2]	Generate new session_id 15476580980100797408 for temp auth key 0 for DC1
+[ 2][t 7][1796686469.652727127][Session.cpp:268][#8][!SessionProxy:1:upload#1]	Generate new session_id 9191946679104929170 for temp auth key 0 for DC1
+[ 2][t 7][1796686469.652748584][Session.cpp:268][#8][!SessionProxy:1:upload#0]	Generate new session_id 5254914941545370227 for temp auth key 0 for DC1
+[ 2][t 7][1796686469.652765989][Session.cpp:268][#8][!SessionProxy:1:upload#6]	Generate new session_id 2397699371357293396 for temp auth key 0 for DC1
+[ 2][t 8][1796686470.139788389][TempAuthKeyWatchdog.h:131][#8][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {8704883708702299736, -3655226653865428899, -3426507394226362113}
+[ 2][t 7][1796686471.195804357][SessionProxy.cpp:268][#8][!SessionProxy:1:upload#3]	Have tmp_auth_key 11503351309749650327: NoAuth
+[ 2][t 7][1796686471.196153402][Session.cpp:1426][#8][!Session:1:upload#3]	Update auth key in session_id 3508173184782198316 to 11503351309749650327
+[ 2][t 7][1796686471.206734895][SessionProxy.cpp:268][#8][!SessionProxy:1:upload#7]	Have tmp_auth_key 5862015791401083027: NoAuth
+[ 2][t 7][1796686471.206779718][Session.cpp:1426][#8][!Session:1:upload#7]	Update auth key in session_id 16226691045663759915 to 5862015791401083027
+[ 2][t 7][1796686471.245043754][SessionProxy.cpp:268][#8][!SessionProxy:1:upload#2]	Have tmp_auth_key 11364033151624164473: NoAuth
+[ 2][t 7][1796686471.245178461][Session.cpp:1426][#8][!Session:1:upload#2]	Update auth key in session_id 15476580980100797408 to 11364033151624164473
+[ 2][t 7][1796686471.278457641][SessionProxy.cpp:268][#8][!SessionProxy:1:upload#1]	Have tmp_auth_key 12483769284015056165: NoAuth
+[ 2][t 7][1796686471.278661012][Session.cpp:1426][#8][!Session:1:upload#1]	Update auth key in session_id 9191946679104929170 to 12483769284015056165
+[ 2][t 7][1796686471.278773307][SessionProxy.cpp:268][#8][!SessionProxy:1:upload#5]	Have tmp_auth_key 6269053073089221875: NoAuth
+[ 2][t 7][1796686471.278869152][Session.cpp:1426][#8][!Session:1:upload#5]	Update auth key in session_id 8816047303738490218 to 6269053073089221875
+[ 2][t 7][1796686471.287864923][SessionProxy.cpp:268][#8][!SessionProxy:1:upload#0]	Have tmp_auth_key 18209075455605563672: NoAuth
+[ 2][t 7][1796686471.287925720][Session.cpp:1426][#8][!Session:1:upload#0]	Update auth key in session_id 5254914941545370227 to 18209075455605563672
+[ 2][t 7][1796686471.297737360][SessionProxy.cpp:268][#8][!SessionProxy:1:upload#6]	Have tmp_auth_key 13396323061339036011: NoAuth
+[ 2][t 7][1796686471.297803163][Session.cpp:1426][#8][!Session:1:upload#6]	Update auth key in session_id 2397699371357293396 to 13396323061339036011
+[ 2][t 7][1796686471.320641040][SessionProxy.cpp:268][#8][!SessionProxy:1:upload#4]	Have tmp_auth_key 11935653896349691237: NoAuth
+[ 2][t 7][1796686471.320821285][Session.cpp:1426][#8][!Session:1:upload#4]	Update auth key in session_id 8016516662565568862 to 11935653896349691237
+[ 2][t 7][1796686471.415013074][SessionProxy.cpp:268][#8][!SessionProxy:1:upload#3]	Have tmp_auth_key 11503351309749650327: OK
+[ 2][t 7][1796686471.444984912][SessionProxy.cpp:268][#8][!SessionProxy:1:upload#7]	Have tmp_auth_key 5862015791401083027: OK
+[ 2][t 7][1796686471.469384193][SessionProxy.cpp:268][#8][!SessionProxy:1:upload#2]	Have tmp_auth_key 11364033151624164473: OK
+[ 2][t 7][1796686471.510460615][SessionProxy.cpp:268][#8][!SessionProxy:1:upload#1]	Have tmp_auth_key 12483769284015056165: OK
+[ 2][t 7][1796686471.519527196][SessionProxy.cpp:268][#8][!SessionProxy:1:upload#5]	Have tmp_auth_key 6269053073089221875: OK
+[ 2][t 7][1796686471.521937847][SessionProxy.cpp:268][#8][!SessionProxy:1:upload#6]	Have tmp_auth_key 13396323061339036011: OK
+[ 2][t 7][1796686471.522112369][SessionProxy.cpp:268][#8][!SessionProxy:1:upload#0]	Have tmp_auth_key 18209075455605563672: OK
+[ 2][t 7][1796686471.554978609][SessionProxy.cpp:268][#8][!SessionProxy:1:upload#4]	Have tmp_auth_key 11935653896349691237: OK
+[ 2][t 4][1796686472.503248453][UpdatesManager.cpp:510][#9][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 398, QTS = 186455091, date = 1796686439
+[ 2][t 4][1796686472.503456830][AuthDataShared.cpp:118][#9][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 1][1796686472.504132032][Session.cpp:268][#9][!SessionProxy:1:main]	Generate new session_id 7580334566720511393 for temp auth key 0 for main DC1
+[ 2][t 1][1796686474.085149288][SessionProxy.cpp:268][#9][!SessionProxy:1:main]	Have tmp_auth_key 16671610951025809211: NoAuth
+[ 2][t 1][1796686474.085465908][Session.cpp:1426][#9][!Session:1:main]	Update auth key in session_id 7580334566720511393 to 16671610951025809211
+[ 2][t 4][1796686474.392492294][UpdatesManager.cpp:489][#9][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 1][1796686474.392650842][SessionProxy.cpp:268][#9][!SessionProxy:1:main]	Have tmp_auth_key 16671610951025809211: OK
+[ 1][t 4][1796686474.697616815][UserManager.cpp:10281][#9][!Td]	Have no information about user 1000000001 from get_bot_commands_object
+[ 2][t 4][1796686474.699713706][UpdatesManager.cpp:204][#9][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 4][1796686474.699929237][UpdatesManager.cpp:2051][#9][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 4][1796686474.700058698][UpdatesManager.cpp:2088][#9][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 4][1796686474.700181007][UpdatesManager.cpp:1967][#9][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 4][1796686474.700482845][UpdatesManager.cpp:1363][#9][!UpdatesManager][&get_difference]	Receive updates.state { pts = 398 qts = 186455091 date = 1796686474 seq = 1 unread_count = 16 } from get difference
+[ 2][t 8][1796686498.917847394][Td.cpp:782][#8][!Td]	Close Td in state 1
+[ 2][t 1][1796686498.925320863][SessionMultiProxy.cpp:99][#9][!SessionMultiProxy:1:main]	Change session_count from 1 to 3
+[ 2][t 1][1796686498.925546884][SessionProxy.cpp:137][#9][!SessionProxy:1:main#1]	Loaded tmp_auth_key 15020236679483189503: OK
+[ 2][t 1][1796686498.925896406][Session.cpp:268][#9][!SessionProxy:1:main#1]	Generate new session_id 7887930704887848410 for temp auth key 15020236679483189503 for main DC1
+[ 2][t 4][1796686498.925936937][TempAuthKeyWatchdog.h:131][#9][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {-3426507394226362113, -1775133122683742405}
+[ 2][t 1][1796686498.925973892][SessionProxy.cpp:137][#9][!SessionProxy:1:main#2]	Loaded tmp_auth_key 14791517419844122717: OK
+[ 2][t 1][1796686498.926171779][Session.cpp:268][#9][!SessionProxy:1:main#2]	Generate new session_id 10834046190758055145 for temp auth key 14791517419844122717 for main DC1
+[ 2][t 4][1796686499.253601551][TempAuthKeyWatchdog.h:131][#9][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {-3655226653865428899, -3426507394226362113, -1775133122683742405}
+[ 2][t 4][1796686499.575617790][UpdatesManager.cpp:510][#9][!UpdatesManager][&get_difference]	-----BEGIN GET DIFFERENCE----- from updatesTooLong with PTS = 400, QTS = 186455091, date = 1796686474
+[ 2][t 4][1796686499.576486825][UpdatesManager.cpp:489][#9][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 4][1796686499.811126470][UpdatesManager.cpp:204][#9][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 4][1796686499.811857700][UpdatesManager.cpp:2051][#9][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 4][1796686499.811974048][UpdatesManager.cpp:2088][#9][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 4][1796686499.812185525][UpdatesManager.cpp:1967][#9][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 4][1796686499.813049793][UpdatesManager.cpp:1363][#9][!UpdatesManager][&get_difference]	Receive updates.state { pts = 400 qts = 186455091 date = 1796686499 seq = 1 unread_count = 16 } from get difference
+[ 2][t 4][1796686504.488749742][TempAuthKeyWatchdog.h:131][#9][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {-3655226653865428899, -3426507394226362113, -1775133122683742405}
+[ 2][t 4][1796686509.743500471][TempAuthKeyWatchdog.h:131][#9][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {-3655226653865428899, -3426507394226362113, -1775133122683742405}
+[ 2][t 4][1796686515.000778198][TempAuthKeyWatchdog.h:131][#9][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {-3655226653865428899, -3426507394226362113, -1775133122683742405}
+[ 2][t 4][1796686520.275559186][TempAuthKeyWatchdog.h:131][#9][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {-3655226653865428899, -3426507394226362113, -1775133122683742405}
+[ 2][t 4][1796686525.504541635][TempAuthKeyWatchdog.h:131][#9][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {-3655226653865428899, -3426507394226362113, -1775133122683742405}
+[ 2][t 3][1796686529.858882904][Session.cpp:268][#9][!SessionProxy:1:upload#2]	Generate new session_id 17330315478194591709 for temp auth key 0 for DC1
+[ 2][t 3][1796686529.859416961][Session.cpp:268][#9][!SessionProxy:1:upload#7]	Generate new session_id 12784734011934139236 for temp auth key 0 for DC1
+[ 2][t 3][1796686529.859447717][Session.cpp:268][#9][!SessionProxy:1:upload#4]	Generate new session_id 10259847491655385323 for temp auth key 0 for DC1
+[ 2][t 3][1796686529.859471797][Session.cpp:268][#9][!SessionProxy:1:upload#1]	Generate new session_id 4356427330117749852 for temp auth key 0 for DC1
+[ 2][t 3][1796686529.859489440][Session.cpp:268][#9][!SessionProxy:1:upload#3]	Generate new session_id 1829093182760132929 for temp auth key 0 for DC1
+[ 2][t 3][1796686529.859513759][Session.cpp:268][#9][!SessionProxy:1:upload#5]	Generate new session_id 17279563838179329964 for temp auth key 0 for DC1
+[ 2][t 3][1796686529.859532117][Session.cpp:268][#9][!SessionProxy:1:upload#6]	Generate new session_id 3471362140581559982 for temp auth key 0 for DC1
+[ 2][t 3][1796686529.859549045][Session.cpp:268][#9][!SessionProxy:1:upload#0]	Generate new session_id 2218916285803694744 for temp auth key 0 for DC1
+[ 2][t 4][1796686530.740325927][TempAuthKeyWatchdog.h:131][#9][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {-3655226653865428899, -3426507394226362113, -1775133122683742405}
+[ 2][t 3][1796686531.308975934][SessionProxy.cpp:268][#9][!SessionProxy:1:upload#4]	Have tmp_auth_key 10408713672290740634: NoAuth
+[ 2][t 3][1796686531.309528827][Session.cpp:1426][#9][!Session:1:upload#4]	Update auth key in session_id 10259847491655385323 to 10408713672290740634
+[ 2][t 3][1796686531.310463428][SessionProxy.cpp:268][#9][!SessionProxy:1:upload#1]	Have tmp_auth_key 15987831757256160483: NoAuth
+[ 2][t 3][1796686531.310566663][Session.cpp:1426][#9][!Session:1:upload#1]	Update auth key in session_id 4356427330117749852 to 15987831757256160483
+[ 2][t 3][1796686531.335140943][SessionProxy.cpp:268][#9][!SessionProxy:1:upload#5]	Have tmp_auth_key 15584813847175952943: NoAuth
+[ 2][t 3][1796686531.335366487][Session.cpp:1426][#9][!Session:1:upload#5]	Update auth key in session_id 17279563838179329964 to 15584813847175952943
+[ 2][t 3][1796686531.358859300][SessionProxy.cpp:268][#9][!SessionProxy:1:upload#6]	Have tmp_auth_key 12420758704178986204: NoAuth
+[ 2][t 3][1796686531.359030723][Session.cpp:1426][#9][!Session:1:upload#6]	Update auth key in session_id 3471362140581559982 to 12420758704178986204
+[ 2][t 3][1796686531.377115249][SessionProxy.cpp:268][#9][!SessionProxy:1:upload#3]	Have tmp_auth_key 9169308623628211281: NoAuth
+[ 2][t 3][1796686531.377293825][Session.cpp:1426][#9][!Session:1:upload#3]	Update auth key in session_id 1829093182760132929 to 9169308623628211281
+[ 2][t 3][1796686531.396046638][SessionProxy.cpp:268][#9][!SessionProxy:1:upload#0]	Have tmp_auth_key 5804481526777266898: NoAuth
+[ 2][t 3][1796686531.396182537][Session.cpp:1426][#9][!Session:1:upload#0]	Update auth key in session_id 2218916285803694744 to 5804481526777266898
+[ 2][t 3][1796686531.413937330][SessionProxy.cpp:268][#9][!SessionProxy:1:upload#7]	Have tmp_auth_key 11521785709744212160: NoAuth
+[ 2][t 3][1796686531.414025545][Session.cpp:1426][#9][!Session:1:upload#7]	Update auth key in session_id 12784734011934139236 to 11521785709744212160
+[ 2][t 3][1796686531.438469409][SessionProxy.cpp:268][#9][!SessionProxy:1:upload#2]	Have tmp_auth_key 15826232188876091825: NoAuth
+[ 2][t 3][1796686531.438681364][Session.cpp:1426][#9][!Session:1:upload#2]	Update auth key in session_id 17330315478194591709 to 15826232188876091825
+[ 2][t 3][1796686531.529149293][SessionProxy.cpp:268][#9][!SessionProxy:1:upload#4]	Have tmp_auth_key 10408713672290740634: OK
+[ 2][t 3][1796686531.530542135][SessionProxy.cpp:268][#9][!SessionProxy:1:upload#1]	Have tmp_auth_key 15987831757256160483: OK
+[ 2][t 3][1796686531.554851293][SessionProxy.cpp:268][#9][!SessionProxy:1:upload#5]	Have tmp_auth_key 15584813847175952943: OK
+[ 2][t 3][1796686531.578040838][SessionProxy.cpp:268][#9][!SessionProxy:1:upload#6]	Have tmp_auth_key 12420758704178986204: OK
+[ 2][t 3][1796686531.598139047][SessionProxy.cpp:268][#9][!SessionProxy:1:upload#3]	Have tmp_auth_key 9169308623628211281: OK
+[ 2][t 3][1796686531.611414909][SessionProxy.cpp:268][#9][!SessionProxy:1:upload#0]	Have tmp_auth_key 5804481526777266898: OK
+[ 2][t 3][1796686531.638391494][SessionProxy.cpp:268][#9][!SessionProxy:1:upload#7]	Have tmp_auth_key 11521785709744212160: OK
+[ 2][t 3][1796686531.656116247][SessionProxy.cpp:268][#9][!SessionProxy:1:upload#2]	Have tmp_auth_key 15826232188876091825: OK
+[ 2][t 4][1796686532.149272203][NetQueryDelayer.cpp:111][#9][!NetQueryDelayer]	Delay: [Query:[id:1744044032][tl:0x58943ee2]] [timeout:1][total_timeout:1] because of [Error : 500 : MSGID_DECREASE_RETRY] from Session:1:main#2::Connect::TCP::[149.154.175.51:443] to DcId{1} from [172.17.0.2:37090]
+[ 2][t 8][1796686532.494289875][UpdatesManager.cpp:510][#10][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 404, QTS = 186455091, date = 1796686499
+[ 2][t 8][1796686532.494392871][AuthDataShared.cpp:118][#10][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 5][1796686532.496999263][Session.cpp:268][#10][!SessionProxy:1:main]	Generate new session_id 15884573708922087072 for temp auth key 0 for main DC1
+[ 2][t 5][1796686534.050632476][SessionProxy.cpp:268][#10][!SessionProxy:1:main]	Have tmp_auth_key 17250529262580355710: NoAuth
+[ 2][t 5][1796686534.050808429][Session.cpp:1426][#10][!Session:1:main]	Update auth key in session_id 15884573708922087072 to 17250529262580355710
+[ 2][t 8][1796686534.315882682][UpdatesManager.cpp:489][#10][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 5][1796686534.315917730][SessionProxy.cpp:268][#10][!SessionProxy:1:main]	Have tmp_auth_key 17250529262580355710: OK
+[ 2][t 8][1796686534.685683727][UpdatesManager.cpp:204][#10][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 8][1796686534.685934543][UpdatesManager.cpp:2051][#10][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 8][1796686534.686020374][UpdatesManager.cpp:2088][#10][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 8][1796686534.686157464][UpdatesManager.cpp:1967][#10][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 8][1796686534.686412811][UpdatesManager.cpp:1363][#10][!UpdatesManager][&get_difference]	Receive updates.state { pts = 404 qts = 186455091 date = 1796686534 seq = 1 unread_count = 16 } from get difference
+[ 2][t 4][1796686561.219812393][Td.cpp:782][#9][!Td]	Close Td in state 1
+[ 2][t 5][1796686561.228118181][SessionMultiProxy.cpp:99][#10][!SessionMultiProxy:1:main]	Change session_count from 1 to 3
+[ 2][t 5][1796686561.228274106][SessionProxy.cpp:137][#10][!SessionProxy:1:main#1]	Loaded tmp_auth_key 15020236679483189503: OK
+[ 2][t 5][1796686561.228668928][Session.cpp:268][#10][!SessionProxy:1:main#1]	Generate new session_id 12079497103041257750 for temp auth key 15020236679483189503 for main DC1
+[ 2][t 5][1796686561.228724479][SessionProxy.cpp:137][#10][!SessionProxy:1:main#2]	Loaded tmp_auth_key 14791517419844122717: OK
+[ 2][t 5][1796686561.228844404][Session.cpp:268][#10][!SessionProxy:1:main#2]	Generate new session_id 16282537497987846958 for temp auth key 14791517419844122717 for main DC1
+[ 2][t 8][1796686561.228863000][TempAuthKeyWatchdog.h:131][#10][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {-3655226653865428899, -3426507394226362113, -1196214811129195906}
+[ 2][t 8][1796686561.996271133][UpdatesManager.cpp:510][#10][!UpdatesManager][&get_difference]	-----BEGIN GET DIFFERENCE----- from updatesTooLong with PTS = 406, QTS = 186455091, date = 1796686534
+[ 2][t 8][1796686561.996619701][UpdatesManager.cpp:489][#10][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 8][1796686562.316553592][UpdatesManager.cpp:204][#10][!Td][&get_difference]	Receive getDifference result of size 344
+[ 2][t 8][1796686562.316795825][UpdatesManager.cpp:2051][#10][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 8][1796686562.316883802][UpdatesManager.cpp:2088][#10][!UpdatesManager][&get_difference]	In get difference receive 2 users and 1 chats
+[ 2][t 8][1796686562.317018747][UpdatesManager.cpp:1967][#10][!UpdatesManager][&get_difference]	In get difference receive 1 messages, 0 encrypted messages and 2 other updates
+[ 2][t 8][1796686562.317205190][UpdatesManager.cpp:1363][#10][!UpdatesManager][&get_difference]	Receive updates.state { pts = 407 qts = 186455091 date = 1796686562 seq = 1 unread_count = 16 } from get difference
+[ 2][t 8][1796686562.317408800][UpdatesManager.cpp:2349][#10][!UpdatesManager][&get_difference]	Begin to apply 1 postponed PTS updates with PTS = 407
+[ 2][t 8][1796686562.317552089][UpdatesManager.cpp:2357][#10][!UpdatesManager][&get_difference]	After applying postponed PTS updates have PTS = 407, max_pts = -1 and 0 + 0 pending PTS updates
+[ 2][t 8][1796686566.456361293][TempAuthKeyWatchdog.h:131][#10][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {-3655226653865428899, -3426507394226362113, -1196214811129195906}
+[ 2][t 8][1796686571.682626724][TempAuthKeyWatchdog.h:131][#10][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {-3655226653865428899, -3426507394226362113, -1196214811129195906}
+[ 2][t 8][1796686576.945087432][TempAuthKeyWatchdog.h:131][#10][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {-3655226653865428899, -3426507394226362113, -1196214811129195906}
+[ 2][t 8][1796686582.199016571][TempAuthKeyWatchdog.h:131][#10][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {-3655226653865428899, -3426507394226362113, -1196214811129195906}
+[ 2][t 8][1796686587.472559928][TempAuthKeyWatchdog.h:131][#10][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {-3655226653865428899, -3426507394226362113, -1196214811129195906}
+[ 2][t 7][1796686589.764602184][Session.cpp:268][#10][!SessionProxy:1:upload#5]	Generate new session_id 13358824671705582316 for temp auth key 0 for DC1
+[ 2][t 7][1796686589.764807701][Session.cpp:268][#10][!SessionProxy:1:upload#6]	Generate new session_id 11728366073196214659 for temp auth key 0 for DC1
+[ 2][t 7][1796686589.764835834][Session.cpp:268][#10][!SessionProxy:1:upload#7]	Generate new session_id 13510301419114176329 for temp auth key 0 for DC1
+[ 2][t 7][1796686589.764857053][Session.cpp:268][#10][!SessionProxy:1:upload#0]	Generate new session_id 6425812733112270520 for temp auth key 0 for DC1
+[ 2][t 7][1796686589.764883995][Session.cpp:268][#10][!SessionProxy:1:upload#1]	Generate new session_id 3098499829142032218 for temp auth key 0 for DC1
+[ 2][t 7][1796686589.764911413][Session.cpp:268][#10][!SessionProxy:1:upload#4]	Generate new session_id 16980056902842302414 for temp auth key 0 for DC1
+[ 2][t 7][1796686589.764940261][Session.cpp:268][#10][!SessionProxy:1:upload#2]	Generate new session_id 6534811163832017761 for temp auth key 0 for DC1
+[ 2][t 7][1796686589.764964580][Session.cpp:268][#10][!SessionProxy:1:upload#3]	Generate new session_id 8429291321883906438 for temp auth key 0 for DC1
+[ 2][t 7][1796686591.357014417][SessionProxy.cpp:268][#10][!SessionProxy:1:upload#6]	Have tmp_auth_key 2554497975899608248: NoAuth
+[ 2][t 7][1796686591.357377290][Session.cpp:1426][#10][!Session:1:upload#6]	Update auth key in session_id 11728366073196214659 to 2554497975899608248
+[ 2][t 7][1796686591.402972221][SessionProxy.cpp:268][#10][!SessionProxy:1:upload#7]	Have tmp_auth_key 17447088496914183793: NoAuth
+[ 2][t 7][1796686591.403279304][Session.cpp:1426][#10][!Session:1:upload#7]	Update auth key in session_id 13510301419114176329 to 17447088496914183793
+[ 2][t 7][1796686591.410489082][SessionProxy.cpp:268][#10][!SessionProxy:1:upload#0]	Have tmp_auth_key 374641471586934336: NoAuth
+[ 2][t 7][1796686591.410630226][Session.cpp:1426][#10][!Session:1:upload#0]	Update auth key in session_id 6425812733112270520 to 374641471586934336
+[ 2][t 7][1796686591.430651426][SessionProxy.cpp:268][#10][!SessionProxy:1:upload#1]	Have tmp_auth_key 2857248291806000837: NoAuth
+[ 2][t 7][1796686591.430743455][Session.cpp:1426][#10][!Session:1:upload#1]	Update auth key in session_id 3098499829142032218 to 2857248291806000837
+[ 2][t 7][1796686591.436543226][SessionProxy.cpp:268][#10][!SessionProxy:1:upload#2]	Have tmp_auth_key 18331730209882020681: NoAuth
+[ 2][t 7][1796686591.436701536][Session.cpp:1426][#10][!Session:1:upload#2]	Update auth key in session_id 6534811163832017761 to 18331730209882020681
+[ 2][t 7][1796686591.499081611][SessionProxy.cpp:268][#10][!SessionProxy:1:upload#5]	Have tmp_auth_key 13657747129528382247: NoAuth
+[ 2][t 7][1796686591.499330520][Session.cpp:1426][#10][!Session:1:upload#5]	Update auth key in session_id 13358824671705582316 to 13657747129528382247
+[ 2][t 7][1796686591.522181987][SessionProxy.cpp:268][#10][!SessionProxy:1:upload#4]	Have tmp_auth_key 2347755180938833118: NoAuth
+[ 2][t 7][1796686591.522880554][Session.cpp:1426][#10][!Session:1:upload#4]	Update auth key in session_id 16980056902842302414 to 2347755180938833118
+[ 2][t 7][1796686591.536264896][SessionProxy.cpp:268][#10][!SessionProxy:1:upload#3]	Have tmp_auth_key 6108206357901652888: NoAuth
+[ 2][t 7][1796686591.536598205][Session.cpp:1426][#10][!Session:1:upload#3]	Update auth key in session_id 8429291321883906438 to 6108206357901652888
+[ 2][t 7][1796686591.573721170][SessionProxy.cpp:268][#10][!SessionProxy:1:upload#6]	Have tmp_auth_key 2554497975899608248: OK
+[ 2][t 7][1796686591.640576601][SessionProxy.cpp:268][#10][!SessionProxy:1:upload#7]	Have tmp_auth_key 17447088496914183793: OK
+[ 2][t 7][1796686591.644495487][SessionProxy.cpp:268][#10][!SessionProxy:1:upload#0]	Have tmp_auth_key 374641471586934336: OK
+[ 2][t 7][1796686591.651732683][SessionProxy.cpp:268][#10][!SessionProxy:1:upload#2]	Have tmp_auth_key 18331730209882020681: OK
+[ 2][t 7][1796686591.651835203][SessionProxy.cpp:268][#10][!SessionProxy:1:upload#1]	Have tmp_auth_key 2857248291806000837: OK
+[ 2][t 7][1796686591.720589876][SessionProxy.cpp:268][#10][!SessionProxy:1:upload#5]	Have tmp_auth_key 13657747129528382247: OK
+[ 2][t 7][1796686591.749823093][SessionProxy.cpp:268][#10][!SessionProxy:1:upload#4]	Have tmp_auth_key 2347755180938833118: OK
+[ 2][t 7][1796686591.759840011][SessionProxy.cpp:268][#10][!SessionProxy:1:upload#3]	Have tmp_auth_key 6108206357901652888: OK
+[ 2][t 4][1796686592.488132715][UpdatesManager.cpp:510][#11][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 411, QTS = 186455091, date = 1796686562
+[ 2][t 4][1796686592.488382577][AuthDataShared.cpp:118][#11][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 1][1796686592.492014169][Session.cpp:268][#11][!SessionProxy:1:main]	Generate new session_id 7678852772235524194 for temp auth key 0 for main DC1
+[ 2][t 1][1796686594.209722757][SessionProxy.cpp:268][#11][!SessionProxy:1:main]	Have tmp_auth_key 7433181802107310911: NoAuth
+[ 2][t 1][1796686594.209881305][Session.cpp:1426][#11][!Session:1:main]	Update auth key in session_id 7678852772235524194 to 7433181802107310911
+[ 2][t 4][1796686594.525254249][UpdatesManager.cpp:489][#11][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 1][1796686594.526524305][SessionProxy.cpp:268][#11][!SessionProxy:1:main]	Have tmp_auth_key 7433181802107310911: OK
+[ 1][t 4][1796686594.873398303][UserManager.cpp:10281][#11][!Td]	Have no information about user 1000000001 from get_bot_commands_object
+[ 2][t 4][1796686594.880778074][UpdatesManager.cpp:204][#11][!Td][&get_difference]	Receive getDifference result of size 312
+[ 2][t 4][1796686594.881119012][UpdatesManager.cpp:2051][#11][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 4][1796686594.881163597][UpdatesManager.cpp:2088][#11][!UpdatesManager][&get_difference]	In get difference receive 2 users and 1 chats
+[ 2][t 4][1796686594.881256341][UpdatesManager.cpp:1967][#11][!UpdatesManager][&get_difference]	In get difference receive 1 messages, 0 encrypted messages and 1 other updates
+[ 2][t 4][1796686594.882105350][UpdatesManager.cpp:1363][#11][!UpdatesManager][&get_difference]	Receive updates.state { pts = 412 qts = 186455091 date = 1796686594 seq = 1 unread_count = 17 } from get difference
+[ 2][t 8][1796686621.514006137][Td.cpp:782][#10][!Td]	Close Td in state 1
+[ 2][t 1][1796686621.521546602][SessionMultiProxy.cpp:99][#11][!SessionMultiProxy:1:main]	Change session_count from 1 to 3
+[ 2][t 1][1796686621.521790742][SessionProxy.cpp:137][#11][!SessionProxy:1:main#1]	Loaded tmp_auth_key 15020236679483189503: OK
+[ 2][t 1][1796686621.522217512][Session.cpp:268][#11][!SessionProxy:1:main#1]	Generate new session_id 16267839587654370289 for temp auth key 15020236679483189503 for main DC1
+[ 2][t 4][1796686621.522319078][TempAuthKeyWatchdog.h:131][#11][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {7433181802107310911, -3426507394226362113}
+[ 2][t 1][1796686621.522481679][SessionProxy.cpp:137][#11][!SessionProxy:1:main#2]	Loaded tmp_auth_key 14791517419844122717: OK
+[ 2][t 1][1796686621.522667169][Session.cpp:268][#11][!SessionProxy:1:main#2]	Generate new session_id 5279347951624296173 for temp auth key 14791517419844122717 for main DC1
+[ 2][t 4][1796686621.840218067][TempAuthKeyWatchdog.h:131][#11][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {7433181802107310911, -3655226653865428899, -3426507394226362113}
+[ 2][t 4][1796686622.167327165][UpdatesManager.cpp:510][#11][!UpdatesManager][&get_difference]	-----BEGIN GET DIFFERENCE----- from updatesTooLong with PTS = 414, QTS = 186455093, date = 1796686594
+[ 2][t 4][1796686622.167600870][UpdatesManager.cpp:489][#11][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 4][1796686622.437915802][UpdatesManager.cpp:204][#11][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 4][1796686622.438211679][UpdatesManager.cpp:2051][#11][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 4][1796686622.438330888][UpdatesManager.cpp:2088][#11][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 4][1796686622.438440322][UpdatesManager.cpp:1967][#11][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 4][1796686622.438541650][UpdatesManager.cpp:1363][#11][!UpdatesManager][&get_difference]	Receive updates.state { pts = 414 qts = 186455093 date = 1796686622 seq = 1 unread_count = 17 } from get difference
+[ 2][t 4][1796686627.067435979][TempAuthKeyWatchdog.h:131][#11][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {7433181802107310911, -3655226653865428899, -3426507394226362113}
+[ 2][t 4][1796686632.286214828][TempAuthKeyWatchdog.h:131][#11][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {7433181802107310911, -3655226653865428899, -3426507394226362113}
+[ 2][t 4][1796686637.558767795][TempAuthKeyWatchdog.h:131][#11][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {7433181802107310911, -3655226653865428899, -3426507394226362113}
+[ 2][t 4][1796686642.777284622][TempAuthKeyWatchdog.h:131][#11][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {7433181802107310911, -3655226653865428899, -3426507394226362113}
+[ 2][t 4][1796686648.052242994][TempAuthKeyWatchdog.h:131][#11][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {7433181802107310911, -3655226653865428899, -3426507394226362113}
+[ 2][t 4][1796686653.290031671][TempAuthKeyWatchdog.h:131][#11][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {7433181802107310911, -3655226653865428899, -3426507394226362113}
+[ 2][t 4][1796686661.522698879][Td.cpp:782][#11][!Td]	Close Td in state 1

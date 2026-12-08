@@ -1,0 +1,216 @@
+[ 2][t 4][1796674400.353849649][UpdatesManager.cpp:510][#1][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 3, QTS = 0, date = 1796674170
+[ 2][t 4][1796674400.355422735][AuthDataShared.cpp:118][#1][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 1][1796674400.356668472][Session.cpp:268][#1][!SessionProxy:1:main]	Generate new session_id 13979273286505826147 for auth key 12175768058999059873 for main DC1
+[ 2][t 4][1796674400.833841800][UpdatesManager.cpp:489][#1][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 4][1796674400.855668783][UpdatesManager.cpp:204][#1][!Td][&get_difference]	Receive getDifference result of size 660
+[ 2][t 4][1796674400.855982303][UpdatesManager.cpp:2051][#1][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 4][1796674400.856080293][UpdatesManager.cpp:2088][#1][!UpdatesManager][&get_difference]	In get difference receive 2 users and 1 chats
+[ 2][t 4][1796674400.856818437][UpdatesManager.cpp:1967][#1][!UpdatesManager][&get_difference]	In get difference receive 3 messages, 0 encrypted messages and 4 other updates
+[ 2][t 4][1796674400.858510255][UpdatesManager.cpp:1363][#1][!UpdatesManager][&get_difference]	Receive updates.state { pts = 6 qts = 0 date = 1796674400 seq = 1 unread_count = 2 } from get difference
+[ 2][t 3][1796674461.875971555][Session.cpp:268][#1][!SessionProxy:1:upload#4]	Generate new session_id 15205417317799394400 for auth key 12175768058999059873 for DC1
+[ 2][t 3][1796674461.876230478][Session.cpp:268][#1][!SessionProxy:1:upload#1]	Generate new session_id 11632625704232708877 for auth key 12175768058999059873 for DC1
+[ 2][t 3][1796674461.876275062][Session.cpp:268][#1][!SessionProxy:1:upload#2]	Generate new session_id 10256013617601082428 for auth key 12175768058999059873 for DC1
+[ 2][t 3][1796674461.876304388][Session.cpp:268][#1][!SessionProxy:1:upload#3]	Generate new session_id 11486768236258212089 for auth key 12175768058999059873 for DC1
+[ 2][t 3][1796674461.876330614][Session.cpp:268][#1][!SessionProxy:1:upload#5]	Generate new session_id 7443568151370063446 for auth key 12175768058999059873 for DC1
+[ 2][t 3][1796674461.876358509][Session.cpp:268][#1][!SessionProxy:1:upload#7]	Generate new session_id 15066452161408032774 for auth key 12175768058999059873 for DC1
+[ 2][t 3][1796674461.876420736][Session.cpp:268][#1][!SessionProxy:1:upload#0]	Generate new session_id 9133850604574919941 for auth key 12175768058999059873 for DC1
+[ 2][t 3][1796674461.876467704][Session.cpp:268][#1][!SessionProxy:1:upload#6]	Generate new session_id 12732167209685318640 for auth key 12175768058999059873 for DC1
+[ 2][t 8][1796674464.562660932][UpdatesManager.cpp:510][#2][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 10, QTS = 0, date = 1796674400
+[ 2][t 8][1796674464.562923908][AuthDataShared.cpp:118][#2][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 5][1796674464.563848018][Session.cpp:268][#2][!SessionProxy:1:main]	Generate new session_id 15238401148071152402 for auth key 12175768058999059873 for main DC1
+[ 2][t 8][1796674465.262329816][UpdatesManager.cpp:489][#2][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 8][1796674465.308310031][UpdatesManager.cpp:204][#2][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 8][1796674465.308458328][UpdatesManager.cpp:2051][#2][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 8][1796674465.308522462][UpdatesManager.cpp:2088][#2][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 8][1796674465.308709144][UpdatesManager.cpp:1967][#2][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 8][1796674465.309065580][UpdatesManager.cpp:1363][#2][!UpdatesManager][&get_difference]	Receive updates.state { pts = 10 qts = 0 date = 1796674465 seq = 1 unread_count = 2 } from get difference
+[ 2][t 4][1796674500.041222333][Td.cpp:782][#1][!Td]	Close Td in state 1
+[ 2][t 7][1796674522.112074375][Session.cpp:268][#2][!SessionProxy:1:upload#5]	Generate new session_id 18346041926518699727 for auth key 12175768058999059873 for DC1
+[ 2][t 7][1796674522.112428426][Session.cpp:268][#2][!SessionProxy:1:upload#4]	Generate new session_id 15551396625748374197 for auth key 12175768058999059873 for DC1
+[ 2][t 7][1796674522.112469434][Session.cpp:268][#2][!SessionProxy:1:upload#0]	Generate new session_id 7822219150424646896 for auth key 12175768058999059873 for DC1
+[ 2][t 7][1796674522.112509489][Session.cpp:268][#2][!SessionProxy:1:upload#7]	Generate new session_id 1485535973681910390 for auth key 12175768058999059873 for DC1
+[ 2][t 7][1796674522.112543582][Session.cpp:268][#2][!SessionProxy:1:upload#6]	Generate new session_id 4532049068009186712 for auth key 12175768058999059873 for DC1
+[ 2][t 7][1796674522.112577199][Session.cpp:268][#2][!SessionProxy:1:upload#2]	Generate new session_id 5139198770942507445 for auth key 12175768058999059873 for DC1
+[ 2][t 7][1796674522.112615823][Session.cpp:268][#2][!SessionProxy:1:upload#1]	Generate new session_id 9258451183063707332 for auth key 12175768058999059873 for DC1
+[ 2][t 7][1796674522.112648963][Session.cpp:268][#2][!SessionProxy:1:upload#3]	Generate new session_id 11035494815088992360 for auth key 12175768058999059873 for DC1
+[ 2][t 2][1796674524.546031951][UpdatesManager.cpp:510][#3][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 16, QTS = 0, date = 1796674465
+[ 2][t 2][1796674524.546222925][AuthDataShared.cpp:118][#3][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 1][1796674524.546928644][Session.cpp:268][#3][!SessionProxy:1:main]	Generate new session_id 3579585007494183508 for auth key 12175768058999059873 for main DC1
+[ 2][t 2][1796674525.116079807][UpdatesManager.cpp:489][#3][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 2][1796674525.126689434][UpdatesManager.cpp:204][#3][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 2][1796674525.126959323][UpdatesManager.cpp:2051][#3][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 2][1796674525.127130985][UpdatesManager.cpp:2088][#3][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 2][1796674525.127478361][UpdatesManager.cpp:1967][#3][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 2][1796674525.127963542][UpdatesManager.cpp:1363][#3][!UpdatesManager][&get_difference]	Receive updates.state { pts = 16 qts = 0 date = 1796674525 seq = 1 unread_count = 2 } from get difference
+[ 2][t 5][1796674579.899101972][Session.cpp:668][#2][!Session:1:main]	Session connection with 0 pending requests was closed: [Error : 0 : Ping timeout of 5.000000 seconds expired; last pong was received 5007.8ms ago] Session:1:main::Connect::TCP::[149.154.175.51:443] to DcId{1} from [172.17.0.2:34446]
+[ 2][t 8][1796674579.901270866][ConnectionCreator.cpp:868][#2][!ConnectionCreator]	[[2001:b28:f23d:f001::a]:443] to DcId{1}: [PosixError : Network is unreachable : 101 : Failed to connect to [[2001:b28:f23d:f001::a]:443]]
+[ 2][t 7][1796674586.690753936][Session.cpp:668][#2][!Session:1:upload#2]	Session connection with 2 pending requests was closed: [Error : 0 : No answer from auth key 12175768058999059873 for [Query:[id:220856320][tl:0xde7b673d][msg_id:0x6b1713dd003f7004]] for 61.6s after ping expected to be answered at 1796674586.512193 and answered at 1796674586.741587 with the current server time 1796674586.736848] Session:1:upload#2::Connect::TCP::[149.154.175.51:443] to DcId{1} from [172.17.0.2:34432]
+[ 2][t 8][1796674588.145573139][Td.cpp:782][#2][!Td]	Close Td in state 1
+[ 2][t 4][1796674596.497349500][Session.cpp:268][#3][!SessionProxy:1:upload#1]	Generate new session_id 15564738705778987003 for auth key 12175768058999059873 for DC1
+[ 2][t 4][1796674596.497568368][Session.cpp:268][#3][!SessionProxy:1:upload#7]	Generate new session_id 5224061224920903675 for auth key 12175768058999059873 for DC1
+[ 2][t 4][1796674596.497588634][Session.cpp:268][#3][!SessionProxy:1:upload#6]	Generate new session_id 12256003438214248762 for auth key 12175768058999059873 for DC1
+[ 2][t 4][1796674596.497606754][Session.cpp:268][#3][!SessionProxy:1:upload#3]	Generate new session_id 13821762927670362518 for auth key 12175768058999059873 for DC1
+[ 2][t 4][1796674596.497623920][Session.cpp:268][#3][!SessionProxy:1:upload#4]	Generate new session_id 8663786983136152381 for auth key 12175768058999059873 for DC1
+[ 2][t 4][1796674596.497641324][Session.cpp:268][#3][!SessionProxy:1:upload#5]	Generate new session_id 8524805073769840117 for auth key 12175768058999059873 for DC1
+[ 2][t 4][1796674596.497662067][Session.cpp:268][#3][!SessionProxy:1:upload#2]	Generate new session_id 14987435188860765294 for auth key 12175768058999059873 for DC1
+[ 2][t 4][1796674596.497679471][Session.cpp:268][#3][!SessionProxy:1:upload#0]	Generate new session_id 17892224984682315687 for auth key 12175768058999059873 for DC1
+[ 2][t 8][1796674599.302362203][UpdatesManager.cpp:510][#4][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 23, QTS = 0, date = 1796674525
+[ 2][t 8][1796674599.302598714][AuthDataShared.cpp:118][#4][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 5][1796674599.303061246][Session.cpp:268][#4][!SessionProxy:1:main]	Generate new session_id 12328286137642406814 for auth key 12175768058999059873 for main DC1
+[ 2][t 8][1796674599.913539171][UpdatesManager.cpp:489][#4][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 8][1796674599.917541027][UpdatesManager.cpp:204][#4][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 8][1796674599.917714834][UpdatesManager.cpp:2051][#4][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 8][1796674599.917807817][UpdatesManager.cpp:2088][#4][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 8][1796674599.917912721][UpdatesManager.cpp:1967][#4][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 8][1796674599.918360233][UpdatesManager.cpp:1363][#4][!UpdatesManager][&get_difference]	Receive updates.state { pts = 23 qts = 0 date = 1796674599 seq = 1 unread_count = 2 } from get difference
+[ 2][t 2][1796674625.522293090][Td.cpp:782][#3][!Td]	Close Td in state 1
+[ 2][t 6][1796674656.488120794][Session.cpp:268][#4][!SessionProxy:1:upload#6]	Generate new session_id 16324382799144549648 for auth key 12175768058999059873 for DC1
+[ 2][t 6][1796674656.488343000][Session.cpp:268][#4][!SessionProxy:1:upload#4]	Generate new session_id 7104475186481535091 for auth key 12175768058999059873 for DC1
+[ 2][t 6][1796674656.488369703][Session.cpp:268][#4][!SessionProxy:1:upload#5]	Generate new session_id 13255540213618955703 for auth key 12175768058999059873 for DC1
+[ 2][t 6][1796674656.488396883][Session.cpp:268][#4][!SessionProxy:1:upload#1]	Generate new session_id 11803618737971494309 for auth key 12175768058999059873 for DC1
+[ 2][t 6][1796674656.488415002][Session.cpp:268][#4][!SessionProxy:1:upload#3]	Generate new session_id 262635731401297791 for auth key 12175768058999059873 for DC1
+[ 2][t 6][1796674656.488433361][Session.cpp:268][#4][!SessionProxy:1:upload#0]	Generate new session_id 8282577865026940064 for auth key 12175768058999059873 for DC1
+[ 2][t 6][1796674656.488450765][Session.cpp:268][#4][!SessionProxy:1:upload#7]	Generate new session_id 10554108827231048095 for auth key 12175768058999059873 for DC1
+[ 2][t 6][1796674656.488468170][Session.cpp:268][#4][!SessionProxy:1:upload#2]	Generate new session_id 3064971098150941588 for auth key 12175768058999059873 for DC1
+[ 2][t 4][1796674659.289083242][UpdatesManager.cpp:510][#5][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 29, QTS = 0, date = 1796674599
+[ 2][t 4][1796674659.289404869][AuthDataShared.cpp:118][#5][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 1][1796674659.290647983][Session.cpp:268][#5][!SessionProxy:1:main]	Generate new session_id 9401417156808221624 for auth key 12175768058999059873 for main DC1
+[ 2][t 4][1796674659.760494709][UpdatesManager.cpp:489][#5][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 4][1796674659.761415958][UpdatesManager.cpp:204][#5][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 4][1796674659.761617422][UpdatesManager.cpp:2051][#5][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 4][1796674659.761758089][UpdatesManager.cpp:2088][#5][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 4][1796674659.762166500][UpdatesManager.cpp:1967][#5][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 4][1796674659.766083717][UpdatesManager.cpp:1363][#5][!UpdatesManager][&get_difference]	Receive updates.state { pts = 29 qts = 0 date = 1796674659 seq = 1 unread_count = 2 } from get difference
+[ 2][t 6][1796674722.234089612][Session.cpp:668][#4][!Session:1:upload#7]	Session connection with 1 pending requests was closed: [Error : 0 : No answer from auth key 12175768058999059873 for [Query:[id:662634496][tl:0xde7b673d][msg_id:0x6b1714645fc3b92c]] for 61.7s after ping expected to be answered at 1796674722.067478 and answered at 1796674722.288823 with the current server time 1796674722.276876] Session:1:upload#7::Connect::TCP::[149.154.175.51:443] to DcId{1} from [172.17.0.2:55464]
+[ 2][t 8][1796674722.238204717][ConnectionCreator.cpp:868][#4][!ConnectionCreator]	[[2001:b28:f23d:f001::a]:443] to DcId{1}: [PosixError : Network is unreachable : 101 : Failed to connect to [[2001:b28:f23d:f001::a]:443]]
+[ 2][t 6][1796674725.393779277][Session.cpp:668][#4][!Session:1:upload#0]	Session connection with 1 pending requests was closed: [Error : 0 : No answer from auth key 12175768058999059873 for [Query:[id:686358528][tl:0xde7b673d][msg_id:0x6b17146837cfe14c]] for 61.2s after ping expected to be answered at 1796674725.192757 and answered at 1796674725.435348 with the current server time 1796674725.418880] Session:1:upload#0::Connect::TCP::[149.154.175.51:443] to DcId{1} from [172.17.0.2:55474]
+[ 2][t 8][1796674726.857920646][Td.cpp:782][#4][!Td]	Close Td in state 1
+[ 2][t 2][1796674735.415475368][Session.cpp:268][#5][!SessionProxy:1:upload#0]	Generate new session_id 6239377300709476544 for auth key 12175768058999059873 for DC1
+[ 2][t 2][1796674735.415708065][Session.cpp:268][#5][!SessionProxy:1:upload#1]	Generate new session_id 8587205234567637328 for auth key 12175768058999059873 for DC1
+[ 2][t 2][1796674735.415740251][Session.cpp:268][#5][!SessionProxy:1:upload#3]	Generate new session_id 11234282723681386296 for auth key 12175768058999059873 for DC1
+[ 2][t 2][1796674735.415762186][Session.cpp:268][#5][!SessionProxy:1:upload#6]	Generate new session_id 1236882197301428373 for auth key 12175768058999059873 for DC1
+[ 2][t 2][1796674735.415783166][Session.cpp:268][#5][!SessionProxy:1:upload#2]	Generate new session_id 11294064146378188527 for auth key 12175768058999059873 for DC1
+[ 2][t 2][1796674735.415801286][Session.cpp:268][#5][!SessionProxy:1:upload#7]	Generate new session_id 4788454125099106858 for auth key 12175768058999059873 for DC1
+[ 2][t 2][1796674735.415823698][Session.cpp:268][#5][!SessionProxy:1:upload#4]	Generate new session_id 14556795064909448151 for auth key 12175768058999059873 for DC1
+[ 2][t 2][1796674735.415843248][Session.cpp:268][#5][!SessionProxy:1:upload#5]	Generate new session_id 2757060648822362312 for auth key 12175768058999059873 for DC1
+[ 2][t 8][1796674737.991055965][UpdatesManager.cpp:510][#6][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 38, QTS = 0, date = 1796674659
+[ 2][t 8][1796674737.991305112][AuthDataShared.cpp:118][#6][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 5][1796674737.992551088][Session.cpp:268][#6][!SessionProxy:1:main]	Generate new session_id 12866086107021219462 for auth key 12175768058999059873 for main DC1
+[ 2][t 8][1796674738.664471626][UpdatesManager.cpp:489][#6][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 8][1796674738.675325155][UpdatesManager.cpp:204][#6][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 8][1796674738.675609350][UpdatesManager.cpp:2051][#6][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 8][1796674738.675678491][UpdatesManager.cpp:2088][#6][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 8][1796674738.675809383][UpdatesManager.cpp:1967][#6][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 8][1796674738.676443099][UpdatesManager.cpp:1363][#6][!UpdatesManager][&get_difference]	Receive updates.state { pts = 38 qts = 0 date = 1796674738 seq = 1 unread_count = 2 } from get difference
+[ 2][t 2][1796674798.095500469][Session.cpp:668][#5][!Session:1:upload#7]	Session connection with 2 pending requests was closed: [Error : 0 : No answer from auth key 12175768058999059873 for [Query:[id:875364352][tl:0xde7b673d][msg_id:0x6b1714b00093319c]] for 61.6s after ping expected to be answered at 1796674797.820260 and answered at 1796674798.056553 with the current server time 1796674798.141969] Session:1:upload#7::Connect::TCP::[149.154.175.51:443] to DcId{1} from [172.17.0.2:49790]
+[ 2][t 4][1796674798.104071617][ConnectionCreator.cpp:868][#5][!ConnectionCreator]	[[2001:b28:f23d:f001::a]:443] to DcId{1}: [PosixError : Network is unreachable : 101 : Failed to connect to [[2001:b28:f23d:f001::a]:443]]
+[ 2][t 2][1796674798.196002721][Session.cpp:668][#5][!Session:1:upload#0]	Session connection with 1 pending requests was closed: [Error : 0 : No answer from auth key 12175768058999059873 for [Query:[id:872546304][tl:0xde7b673d][msg_id:0x6b1714b0003eaa54]] for 61.7s after ping expected to be answered at 1796674798.012918 and answered at 1796674798.255012 with the current server time 1796674798.234858] Session:1:upload#0::Connect::TCP::[149.154.175.51:443] to DcId{1} from [172.17.0.2:49762]
+[ 2][t 4][1796674798.207129478][ConnectionCreator.cpp:868][#5][!ConnectionCreator]	[[2001:b28:f23d:f001::a]:80] to DcId{1}: [PosixError : Network is unreachable : 101 : Failed to connect to [[2001:b28:f23d:f001::a]:80]]
+[ 2][t 4][1796674798.312635183][ConnectionCreator.cpp:868][#5][!ConnectionCreator]	[[2001:b28:f23d:f001::a]:5222] to DcId{1}: [PosixError : Network is unreachable : 101 : Failed to connect to [[2001:b28:f23d:f001::a]:5222]]
+[ 2][t 4][1796674798.416723728][ConnectionCreator.cpp:868][#5][!ConnectionCreator]	[[2001:b28:f23d:f001::a]:443] to DcId{1}: [PosixError : Network is unreachable : 101 : Failed to connect to [[2001:b28:f23d:f001::a]:443]]
+[ 2][t 4][1796674798.519918441][ConnectionCreator.cpp:868][#5][!ConnectionCreator]	[[2001:b28:f23d:f001::a]:80] to DcId{1}: [PosixError : Network is unreachable : 101 : Failed to connect to [[2001:b28:f23d:f001::a]:80]]
+[ 2][t 4][1796674798.625770807][ConnectionCreator.cpp:868][#5][!ConnectionCreator]	[[2001:b28:f23d:f001::a]:5222] to DcId{1}: [PosixError : Network is unreachable : 101 : Failed to connect to [[2001:b28:f23d:f001::a]:5222]]
+[ 2][t 4][1796674798.728578329][ConnectionCreator.cpp:868][#5][!ConnectionCreator]	[[2001:b28:f23d:f001::a]:443] to DcId{1}: [PosixError : Network is unreachable : 101 : Failed to connect to [[2001:b28:f23d:f001::a]:443]]
+[ 2][t 4][1796674798.834493637][ConnectionCreator.cpp:868][#5][!ConnectionCreator]	[[2001:b28:f23d:f001::a]:80] to DcId{1}: [PosixError : Network is unreachable : 101 : Failed to connect to [[2001:b28:f23d:f001::a]:80]]
+[ 2][t 4][1796674798.937196731][ConnectionCreator.cpp:868][#5][!ConnectionCreator]	[[2001:b28:f23d:f001::a]:5222] to DcId{1}: [PosixError : Network is unreachable : 101 : Failed to connect to [[2001:b28:f23d:f001::a]:5222]]
+[ 2][t 4][1796674799.994385242][Td.cpp:782][#5][!Td]	Close Td in state 1
+[ 2][t 6][1796674808.565319299][Session.cpp:268][#6][!SessionProxy:1:upload#6]	Generate new session_id 4201444316213947237 for auth key 12175768058999059873 for DC1
+[ 2][t 6][1796674808.565567255][Session.cpp:268][#6][!SessionProxy:1:upload#1]	Generate new session_id 13631799429176735153 for auth key 12175768058999059873 for DC1
+[ 2][t 6][1796674808.565607786][Session.cpp:268][#6][!SessionProxy:1:upload#3]	Generate new session_id 13611676013471996895 for auth key 12175768058999059873 for DC1
+[ 2][t 6][1796674808.565646648][Session.cpp:268][#6][!SessionProxy:1:upload#5]	Generate new session_id 10911003165121557345 for auth key 12175768058999059873 for DC1
+[ 2][t 6][1796674808.565689802][Session.cpp:268][#6][!SessionProxy:1:upload#4]	Generate new session_id 9599982908153607854 for auth key 12175768058999059873 for DC1
+[ 2][t 6][1796674808.565732479][Session.cpp:268][#6][!SessionProxy:1:upload#7]	Generate new session_id 10991524905972853752 for auth key 12175768058999059873 for DC1
+[ 2][t 6][1796674808.565768957][Session.cpp:268][#6][!SessionProxy:1:upload#2]	Generate new session_id 941768146542252405 for auth key 12175768058999059873 for DC1
+[ 2][t 6][1796674808.565808773][Session.cpp:268][#6][!SessionProxy:1:upload#0]	Generate new session_id 3060145149112775393 for auth key 12175768058999059873 for DC1
+[ 2][t 4][1796674811.143327951][UpdatesManager.cpp:510][#7][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 45, QTS = 186455065, date = 1796674738
+[ 2][t 4][1796674811.143454790][AuthDataShared.cpp:118][#7][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 1][1796674811.144200086][Session.cpp:268][#7][!SessionProxy:1:main]	Generate new session_id 14826948922929192109 for auth key 12175768058999059873 for main DC1
+[ 2][t 4][1796674811.577557325][UpdatesManager.cpp:489][#7][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 4][1796674811.605118989][UpdatesManager.cpp:204][#7][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 4][1796674811.605293750][UpdatesManager.cpp:2051][#7][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 4][1796674811.605348348][UpdatesManager.cpp:2088][#7][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 4][1796674811.605401754][UpdatesManager.cpp:1967][#7][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 4][1796674811.605445861][UpdatesManager.cpp:1363][#7][!UpdatesManager][&get_difference]	Receive updates.state { pts = 45 qts = 186455065 date = 1796674811 seq = 1 unread_count = 3 } from get difference
+[ 2][t 8][1796674840.374078750][Td.cpp:782][#6][!Td]	Close Td in state 1
+[ 2][t 3][1796674868.418570041][Session.cpp:268][#7][!SessionProxy:1:upload#2]	Generate new session_id 6657121982687377641 for auth key 12175768058999059873 for DC1
+[ 2][t 3][1796674868.418896198][Session.cpp:268][#7][!SessionProxy:1:upload#5]	Generate new session_id 7700714856214490913 for auth key 12175768058999059873 for DC1
+[ 2][t 3][1796674868.418920040][Session.cpp:268][#7][!SessionProxy:1:upload#1]	Generate new session_id 9362798088244998505 for auth key 12175768058999059873 for DC1
+[ 2][t 3][1796674868.418945550][Session.cpp:268][#7][!SessionProxy:1:upload#0]	Generate new session_id 8536687630407388838 for auth key 12175768058999059873 for DC1
+[ 2][t 3][1796674868.418966531][Session.cpp:268][#7][!SessionProxy:1:upload#4]	Generate new session_id 11775781742302215086 for auth key 12175768058999059873 for DC1
+[ 2][t 3][1796674868.418984413][Session.cpp:268][#7][!SessionProxy:1:upload#6]	Generate new session_id 9764551509817687071 for auth key 12175768058999059873 for DC1
+[ 2][t 3][1796674868.419131755][Session.cpp:268][#7][!SessionProxy:1:upload#7]	Generate new session_id 18342523838067574720 for auth key 12175768058999059873 for DC1
+[ 2][t 3][1796674868.419157981][Session.cpp:268][#7][!SessionProxy:1:upload#3]	Generate new session_id 2138229574774657544 for auth key 12175768058999059873 for DC1
+[ 2][t 8][1796674871.149241209][UpdatesManager.cpp:510][#8][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 51, QTS = 186455065, date = 1796674811
+[ 2][t 8][1796674871.149485111][AuthDataShared.cpp:118][#8][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 5][1796674871.155282735][Session.cpp:268][#8][!SessionProxy:1:main]	Generate new session_id 2303386528528877443 for auth key 12175768058999059873 for main DC1
+[ 2][t 8][1796674871.725695848][UpdatesManager.cpp:489][#8][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 8][1796674871.728312730][UpdatesManager.cpp:204][#8][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 8][1796674871.728441715][UpdatesManager.cpp:2051][#8][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 8][1796674871.728552103][UpdatesManager.cpp:2088][#8][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 8][1796674871.728650808][UpdatesManager.cpp:1967][#8][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 8][1796674871.728920459][UpdatesManager.cpp:1363][#8][!UpdatesManager][&get_difference]	Receive updates.state { pts = 51 qts = 186455065 date = 1796674871 seq = 1 unread_count = 3 } from get difference
+[ 2][t 3][1796674932.054886579][Session.cpp:668][#7][!Session:1:upload#6]	Session connection with 1 pending requests was closed: [Error : 0 : No answer from auth key 12175768058999059873 for [Query:[id:1307049984][tl:0xde7b673d][msg_id:0x6b17153792f68f20]] for 60.3s after ping expected to be answered at 1796674931.823237 and answered at 1796674932.086453 with the current server time 1796674932.074699] Session:1:upload#6::Connect::TCP::[149.154.175.51:443] to DcId{1} from [172.17.0.2:42438]
+[ 2][t 4][1796674932.058960437][ConnectionCreator.cpp:868][#7][!ConnectionCreator]	[[2001:b28:f23d:f001::a]:443] to DcId{1}: [PosixError : Network is unreachable : 101 : Failed to connect to [[2001:b28:f23d:f001::a]:443]]
+[ 2][t 4][1796674933.878809452][Td.cpp:782][#7][!Td]	Close Td in state 1
+[ 2][t 6][1796674942.301035404][Session.cpp:268][#8][!SessionProxy:1:upload#4]	Generate new session_id 17037150493548870057 for auth key 12175768058999059873 for DC1
+[ 2][t 6][1796674942.301241397][Session.cpp:268][#8][!SessionProxy:1:upload#3]	Generate new session_id 16847700827842219162 for auth key 12175768058999059873 for DC1
+[ 2][t 6][1796674942.301511049][Session.cpp:268][#8][!SessionProxy:1:upload#1]	Generate new session_id 7179504562384690809 for auth key 12175768058999059873 for DC1
+[ 2][t 6][1796674942.301531314][Session.cpp:268][#8][!SessionProxy:1:upload#6]	Generate new session_id 8479810541002993656 for auth key 12175768058999059873 for DC1
+[ 2][t 6][1796674942.301550149][Session.cpp:268][#8][!SessionProxy:1:upload#5]	Generate new session_id 10391623978547181423 for auth key 12175768058999059873 for DC1
+[ 2][t 6][1796674942.301567792][Session.cpp:268][#8][!SessionProxy:1:upload#2]	Generate new session_id 7496761490351212650 for auth key 12175768058999059873 for DC1
+[ 2][t 6][1796674942.301585435][Session.cpp:268][#8][!SessionProxy:1:upload#7]	Generate new session_id 8159791720393438329 for auth key 12175768058999059873 for DC1
+[ 2][t 6][1796674942.301603794][Session.cpp:268][#8][!SessionProxy:1:upload#0]	Generate new session_id 1388680580913706846 for auth key 12175768058999059873 for DC1
+[ 2][t 4][1796674945.042922019][UpdatesManager.cpp:510][#9][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 59, QTS = 186455065, date = 1796674871
+[ 2][t 4][1796674945.043102741][AuthDataShared.cpp:118][#9][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 1][1796674945.043570995][Session.cpp:268][#9][!SessionProxy:1:main]	Generate new session_id 9971985654977296065 for auth key 12175768058999059873 for main DC1
+[ 2][t 4][1796674945.713516235][UpdatesManager.cpp:489][#9][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 4][1796674945.723202943][UpdatesManager.cpp:204][#9][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 4][1796674945.723363637][UpdatesManager.cpp:2051][#9][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 4][1796674945.723449230][UpdatesManager.cpp:2088][#9][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 4][1796674945.723621845][UpdatesManager.cpp:1967][#9][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 4][1796674945.723824501][UpdatesManager.cpp:1363][#9][!UpdatesManager][&get_difference]	Receive updates.state { pts = 59 qts = 186455065 date = 1796674945 seq = 1 unread_count = 3 } from get difference
+[ 2][t 8][1796674982.437841176][Td.cpp:782][#8][!Td]	Close Td in state 1
+[ 2][t 2][1796675002.306016206][Session.cpp:268][#9][!SessionProxy:1:upload#6]	Generate new session_id 10366317830033107970 for auth key 12175768058999059873 for DC1
+[ 2][t 2][1796675002.306277036][Session.cpp:268][#9][!SessionProxy:1:upload#0]	Generate new session_id 6041110066399105152 for auth key 12175768058999059873 for DC1
+[ 2][t 2][1796675002.306303501][Session.cpp:268][#9][!SessionProxy:1:upload#5]	Generate new session_id 9653543670260638812 for auth key 12175768058999059873 for DC1
+[ 2][t 2][1796675002.306326389][Session.cpp:268][#9][!SessionProxy:1:upload#3]	Generate new session_id 9802069152051723140 for auth key 12175768058999059873 for DC1
+[ 2][t 2][1796675002.306345701][Session.cpp:268][#9][!SessionProxy:1:upload#2]	Generate new session_id 3068557020141212868 for auth key 12175768058999059873 for DC1
+[ 2][t 2][1796675002.306369543][Session.cpp:268][#9][!SessionProxy:1:upload#4]	Generate new session_id 12265599358617967305 for auth key 12175768058999059873 for DC1
+[ 2][t 2][1796675002.306404829][Session.cpp:268][#9][!SessionProxy:1:upload#7]	Generate new session_id 1255426860370903009 for auth key 12175768058999059873 for DC1
+[ 2][t 2][1796675002.306434392][Session.cpp:268][#9][!SessionProxy:1:upload#1]	Generate new session_id 13677676840081918893 for auth key 12175768058999059873 for DC1
+[ 2][t 8][1796675005.048134088][UpdatesManager.cpp:510][#10][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 65, QTS = 186455065, date = 1796674945
+[ 2][t 8][1796675005.048381805][AuthDataShared.cpp:118][#10][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 7][1796675005.055322885][Session.cpp:268][#10][!SessionProxy:1:main]	Generate new session_id 13732093805600063201 for auth key 12175768058999059873 for main DC1
+[ 2][t 8][1796675005.582812309][UpdatesManager.cpp:489][#10][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 8][1796675005.586293458][UpdatesManager.cpp:204][#10][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 8][1796675005.586554527][UpdatesManager.cpp:2051][#10][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 8][1796675005.586664915][UpdatesManager.cpp:2088][#10][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 8][1796675005.587053775][UpdatesManager.cpp:1967][#10][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 8][1796675005.588735818][UpdatesManager.cpp:1363][#10][!UpdatesManager][&get_difference]	Receive updates.state { pts = 65 qts = 186455065 date = 1796675005 seq = 1 unread_count = 3 } from get difference
+[ 2][t 2][1796675066.076984643][Session.cpp:668][#9][!Session:1:upload#3]	Session connection with 1 pending requests was closed: [Error : 0 : No answer from auth key 12175768058999059873 for [Query:[id:1732575232][tl:0xde7b673d][msg_id:0x6b1715bd001ee8d4]] for 60.5s after ping expected to be answered at 1796675065.842403 and answered at 1796675066.097814 with the current server time 1796675066.092803] Session:1:upload#3::Connect::TCP::[149.154.175.51:443] to DcId{1} from [172.17.0.2:51490]
+[ 2][t 4][1796675066.077971935][ConnectionCreator.cpp:868][#9][!ConnectionCreator]	[[2001:b28:f23d:f001::a]:443] to DcId{1}: [PosixError : Network is unreachable : 101 : Failed to connect to [[2001:b28:f23d:f001::a]:443]]
+[ 2][t 2][1796675066.833363294][Session.cpp:668][#9][!Session:1:upload#0]	Session connection with 4 pending requests was closed: [Error : 0 : No answer from auth key 12175768058999059873 for [Query:[id:1737424896][tl:0xde7b673d][msg_id:0x6b1715bd003f89f8]] for 61.3s after ping expected to be answered at 1796675066.622623 and answered at 1796675066.859359 with the current server time 1796675066.850558] Session:1:upload#0::Connect::TCP::[149.154.175.51:443] to DcId{1} from [172.17.0.2:51476]
+[ 2][t 4][1796675066.834280967][ConnectionCreator.cpp:868][#9][!ConnectionCreator]	[[2001:b28:f23d:f001::a]:80] to DcId{1}: [PosixError : Network is unreachable : 101 : Failed to connect to [[2001:b28:f23d:f001::a]:80]]
+[ 2][t 4][1796675066.935202598][ConnectionCreator.cpp:868][#9][!ConnectionCreator]	[[2001:b28:f23d:f001::a]:5222] to DcId{1}: [PosixError : Network is unreachable : 101 : Failed to connect to [[2001:b28:f23d:f001::a]:5222]]
+[ 2][t 4][1796675068.562349081][Td.cpp:782][#9][!Td]	Close Td in state 1
+[ 2][t 5][1796675077.905906438][Session.cpp:268][#10][!SessionProxy:1:upload#5]	Generate new session_id 10715566340854263489 for auth key 12175768058999059873 for DC1
+[ 2][t 5][1796675077.906710624][Session.cpp:268][#10][!SessionProxy:1:upload#3]	Generate new session_id 2573559196540448759 for auth key 12175768058999059873 for DC1
+[ 2][t 5][1796675077.906896591][Session.cpp:268][#10][!SessionProxy:1:upload#7]	Generate new session_id 599734584136899113 for auth key 12175768058999059873 for DC1
+[ 2][t 5][1796675077.906943082][Session.cpp:268][#10][!SessionProxy:1:upload#0]	Generate new session_id 2252526933196628956 for auth key 12175768058999059873 for DC1
+[ 2][t 5][1796675077.906973123][Session.cpp:268][#10][!SessionProxy:1:upload#6]	Generate new session_id 5881332579346420102 for auth key 12175768058999059873 for DC1
+[ 2][t 5][1796675077.906998872][Session.cpp:268][#10][!SessionProxy:1:upload#2]	Generate new session_id 9103327749655785692 for auth key 12175768058999059873 for DC1
+[ 2][t 5][1796675077.907034158][Session.cpp:268][#10][!SessionProxy:1:upload#1]	Generate new session_id 12248847815556635177 for auth key 12175768058999059873 for DC1
+[ 2][t 5][1796675077.907082319][Session.cpp:268][#10][!SessionProxy:1:upload#4]	Generate new session_id 4443216946476519095 for auth key 12175768058999059873 for DC1
+[ 2][t 4][1796675079.707975625][UpdatesManager.cpp:510][#11][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 73, QTS = 186455065, date = 1796675005
+[ 2][t 4][1796675079.708649635][AuthDataShared.cpp:118][#11][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 1][1796675079.710672855][Session.cpp:268][#11][!SessionProxy:1:main]	Generate new session_id 12314972222443869813 for auth key 12175768058999059873 for main DC1
+[ 2][t 4][1796675080.311068534][UpdatesManager.cpp:489][#11][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 4][1796675080.317922353][UpdatesManager.cpp:204][#11][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 4][1796675080.318277597][UpdatesManager.cpp:2051][#11][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 4][1796675080.318363189][UpdatesManager.cpp:2088][#11][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 4][1796675080.319334983][UpdatesManager.cpp:1967][#11][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 4][1796675080.322446584][UpdatesManager.cpp:1363][#11][!UpdatesManager][&get_difference]	Receive updates.state { pts = 73 qts = 186455065 date = 1796675080 seq = 1 unread_count = 3 } from get difference
+[ 2][t 5][1796675142.247653961][Session.cpp:668][#10][!Session:1:upload#3]	Session connection with 1 pending requests was closed: [Error : 0 : No answer from auth key 12175768058999059873 for [Query:[id:1952579584][tl:0xde7b673d][msg_id:0x6b17160849dafb24]] for 62.0s after ping expected to be answered at 1796675142.031391 and answered at 1796675142.270416 with the current server time 1796675142.263558] Session:1:upload#3::Connect::TCP::[149.154.175.51:443] to DcId{1} from [172.17.0.2:36282]
+[ 2][t 8][1796675142.248677968][ConnectionCreator.cpp:868][#10][!ConnectionCreator]	[[2001:b28:f23d:f001::a]:443] to DcId{1}: [PosixError : Network is unreachable : 101 : Failed to connect to [[2001:b28:f23d:f001::a]:443]]
+[ 2][t 8][1796675143.707076311][Td.cpp:782][#10][!Td]	Close Td in state 1
+[ 2][t 4][1796675183.713496923][Td.cpp:782][#11][!Td]	Close Td in state 1

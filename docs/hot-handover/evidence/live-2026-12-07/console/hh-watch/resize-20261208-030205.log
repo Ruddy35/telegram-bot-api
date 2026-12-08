@@ -1,0 +1,4 @@
+03:02:05.088 start: handover/run_tests.sh resize
+03:02:06.034 runner: == WARNING: the bot acts as if the server allowed 4 main sessions; test bots only, their keys may be invalidated
+03:02:06.035 runner: ERROR: no image handover-harness: run 'handover/run_tests.sh build'
+03:02:06.035 done: rc=2 duration=1 s

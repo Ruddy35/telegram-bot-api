@@ -1,0 +1,22 @@
+[ 2][t 4][1796674169.978554725][UpdatesManager.cpp:510][#1][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 3, QTS = 0, date = 1796673492
+[ 2][t 4][1796674169.979223012][AuthDataShared.cpp:118][#1][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 2][1796674169.979527950][Session.cpp:268][#1][!SessionProxy:1:main]	Generate new session_id 16942551863770543704 for auth key 12175768058999059873 for main DC1
+[ 2][t 4][1796674170.434472560][UpdatesManager.cpp:489][#1][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 4][1796674170.442196607][UpdatesManager.cpp:204][#1][!Td][&get_difference]	Receive getDifference result of size 152
+[ 2][t 4][1796674170.442379713][UpdatesManager.cpp:2051][#1][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 2][t 4][1796674170.442441701][UpdatesManager.cpp:2088][#1][!UpdatesManager][&get_difference]	In get difference receive 0 users and 1 chats
+[ 2][t 4][1796674170.442501783][UpdatesManager.cpp:1967][#1][!UpdatesManager][&get_difference]	In get difference receive 0 messages, 0 encrypted messages and 1 other updates
+[ 2][t 4][1796674170.442675113][UpdatesManager.cpp:1363][#1][!UpdatesManager][&get_difference]	Receive updates.state { pts = 3 qts = 0 date = 1796674170 seq = 1 unread_count = 2 } from get difference
+[ 2][t 7][1796674203.219114542][UpdatesManager.cpp:510][#2][!Td][&get_difference]	-----BEGIN GET DIFFERENCE----- from init_state with PTS = 3, QTS = 0, date = 1796674170
+[ 2][t 7][1796674203.219606399][AuthDataShared.cpp:118][#2][!Td]	DcId{1} [auth_key_id:12175768058999059873][state:OK][created_at:1796668147][last_used:1796785148]
+[ 2][t 5][1796674203.231266498][Session.cpp:268][#2][!SessionProxy:1:main]	Generate new session_id 5298827284419035084 for auth key 12175768058999059873 for main DC1
+[ 2][t 7][1796674203.698921918][UpdatesManager.cpp:489][#2][!UpdatesManager][&get_difference]	Skip running getDifference from updatesTooLong because it is already running
+[ 2][t 7][1796674203.713747501][UpdatesManager.cpp:204][#2][!Td][&get_difference]	Receive getDifference result of size 12
+[ 2][t 7][1796674203.714174747][UpdatesManager.cpp:2051][#2][!UpdatesManager][&get_difference]	----- END  GET DIFFERENCE-----
+[ 1][t 7][1796674203.716915845][UserManager.cpp:10281][#2][!Td]	Have no information about user 1000000001 from send_message
+[ 2][t 4][1796674225.594835519][NetQueryDelayer.cpp:111][#1][!NetQueryDelayer]	Delay: [Query:[id:2490368][tl:0x03173d78]] [timeout:1][total_timeout:1] because of [Error : 500 : MSGID_DECREASE_RETRY] from Session:1:main::Connect::TCP::[149.154.175.51:443] to DcId{1} from [172.17.0.2:45942]
+[ 2][t 4][1796674249.524573564][NetQueryDelayer.cpp:111][#1][!NetQueryDelayer]	Delay: [Query:[id:4128768][tl:0x58943ee2]] [timeout:1][total_timeout:1] because of [Error : 500 : MSGID_DECREASE_RETRY] from Session:1:main::Connect::TCP::[149.154.175.51:443] to DcId{1} from [172.17.0.2:45942]
+[ 2][t 4][1796674251.521314144][NetQueryDelayer.cpp:111][#1][!NetQueryDelayer]	Delay: [Query:[id:4325376][tl:0x58943ee2]] [timeout:1][total_timeout:1] because of [Error : 500 : MSGID_DECREASE_RETRY] from Session:1:main::Connect::TCP::[149.154.175.51:443] to DcId{1} from [172.17.0.2:45942]
+[ 2][t 4][1796674259.537676572][NetQueryDelayer.cpp:111][#1][!NetQueryDelayer]	Delay: [Query:[id:4849664][tl:0x58943ee2]] [timeout:1][total_timeout:1] because of [Error : 500 : MSGID_DECREASE_RETRY] from Session:1:main::Connect::TCP::[149.154.175.51:443] to DcId{1} from [172.17.0.2:45942]
+[ 2][t 4][1796674388.562315702][Td.cpp:782][#1][!Td]	Close Td in state 1
+[ 2][t 7][1796674388.592685461][Td.cpp:782][#2][!Td]	Close Td in state 1

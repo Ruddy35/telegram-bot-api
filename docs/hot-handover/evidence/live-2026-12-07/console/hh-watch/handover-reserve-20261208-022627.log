@@ -1,0 +1,45 @@
+02:26:27.737 start: handover/run_tests.sh handover-reserve
+02:26:28.055 console: /Users/owner/handover-data/console/handover-reserve-20261208-022627.out
+02:26:28.276 | [   0.003] events: /data/events-handover-1796685988.jsonl
+02:27:01.366 | [  33.130] guard: session_count=0 (fake 4), policy reserve1, expected main sessions 3, main sessions=3 (with temporary keys 3), session_count warnings=1
+02:27:01.366 | [  33.131] WARNING: the server allows 0 main session(s) for this bot; the limit is ignored by --ignore-session-limit=1, up to 4 main sessions may invalidate the bot's key
+02:31:32.691 | [ 304.447] NOW: send m5 to the bot, press b5, then block and unblock the bot
+02:31:32.694 ACTION start act 5 (NOW seen 02:31:32.693, queued 0.00 s)
+02:31:39.105   hh-user: 02:31:33.470 act 5: send m5
+02:31:39.106   hh-user: 02:31:34.802 act 5: press b5 (message 406)
+02:31:39.106   hh-user: 02:31:36.122 act 5: block
+02:31:39.106   hh-user: 02:31:38.764 act 5: unblock
+02:31:39.106   hh-user: 02:31:39.101 act 5: done
+02:31:39.106 ACTION end act 5 rc=0 in 6.4 s
+02:36:32.744 | [ 604.447] NOW: send m10 to the bot, press b10, then block and unblock the bot
+02:36:32.746 ACTION start act 10 (NOW seen 02:36:32.745, queued 0.00 s)
+02:36:38.900   hh-user: 02:36:33.348 act 10: send m10
+02:36:38.900   hh-user: 02:36:34.671 act 10: press b10 (message 438)
+02:36:38.901   hh-user: 02:36:35.892 act 10: block
+02:36:38.901   hh-user: 02:36:38.593 act 10: unblock
+02:36:38.901   hh-user: 02:36:38.897 act 10: done
+02:36:38.901 ACTION end act 10 rc=0 in 6.2 s
+02:37:45.531 | WARNING: T1 ran although the server allows 0 main session(s) (--ignore-session-limit=1)
+02:37:45.533 |   FAIL  every post exactly once (lost 0, duplicates 6)
+02:37:45.533 |   FAIL  posts in order (inversions 1)
+02:37:45.533 |   PASS  every manual message and button exactly once (8 keys, 0 bad)
+02:37:45.533 |   PASS  every in-flight request completed once (10, 0 bad)
+02:37:45.533 |   FAIL  no request failed (5)
+02:37:45.534 |   FAIL  update pause <= 1.0 s (3.140851 s above the baseline median)
+02:37:45.534 |   FAIL  request pause <= 1.0 s (2.515891 s above the baseline median)
+02:37:45.534 |   PASS  every handover has at least 3 posts and 10 requests around it (0 without)
+02:37:45.534 |   PASS  every prompted manual action was received (missing: none)
+02:37:45.534 |   PASS  every instance set its x-options (55 results, 0 errors)
+02:37:45.534 |   PASS  all handovers switched (10 of 10, cancelled 0, max cut 0.123842 s)
+02:37:45.534 |   PASS  no AUTH_KEY_*, logout, session or catch-up error (0)
+02:37:45.534 |   PASS  retired instances closed before the drain timeout (10 closed, 0 at the timeout)
+02:37:45.534 |   PASS  A+B never ran more main sessions than the policy allows (max 4, 0 of 10 overlaps over the bound)
+02:37:45.534 |   PASS  every successor started with 1 main session (0 of 10 didn't)
+02:37:45.534 |   PASS  every reserve1 successor grew to Neff-1 after its predecessor closed (10 of 10)
+02:37:45.534 | RESULT: FAIL
+02:37:46.469 runner: == WARNING: the bot acts as if the server allowed 4 main sessions; test bots only, their keys may be invalidated
+02:37:46.470 runner: == handover-reserve: handover-harness handover --count=10 --interval=60 --drain-timeout=600 --inflight=upload --upload-mb=100 --inflight-lead=3 --sessions=reserve1 --fake-session-count=4 --ignore-session-limit=1 (console: /Users/owner/handover-data/console/handover-reserve-20261208-022627.out)
+02:37:46.470 runner: == handover-reserve: FAIL: a criterion failed, see the summary above
+02:37:46.470 done: rc=1 duration=679 s
+02:37:46.470 summary action: NOW 02:31:32.693 act 5 rc=0 delay=0.0 s
+02:37:46.470 summary action: NOW 02:36:32.745 act 10 rc=0 delay=0.0 s

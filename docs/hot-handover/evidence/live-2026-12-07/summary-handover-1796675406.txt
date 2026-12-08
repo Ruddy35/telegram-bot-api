@@ -1,0 +1,45 @@
+WARNING: T1 ran although the server allows 0 main session(s) (--ignore-session-limit=1)
+mode: handover, duration 651 s, 1821 events
+  request probe-net in T1 failed: 400 BOT_METHOD_INVALID
+  request probe-net in T1 failed: 400 BOT_METHOD_INVALID
+  request probe-net in T1 failed: 400 BOT_METHOD_INVALID
+  request probe-net in T1 failed: 400 BOT_METHOD_INVALID
+  request probe-net in T2 failed: 400 BOT_METHOD_INVALID
+in-flight v1 (url) in T1: FAILED 400 WEBPAGE_MEDIA_EMPTY after 0.409079 s
+in-flight v2 (url) in T2: FAILED 400 WEBPAGE_MEDIA_EMPTY after 0.255967 s
+in-flight v3 (url) in T3: FAILED 400 WEBPAGE_MEDIA_EMPTY after 0.284477 s
+in-flight v4 (url) in T4: FAILED 400 WEBPAGE_MEDIA_EMPTY after 0.260790 s
+in-flight v5 (url) in T5: FAILED 400 WEBPAGE_MEDIA_EMPTY after 0.303725 s
+in-flight v6 (url) in T6: FAILED 400 WEBPAGE_MEDIA_EMPTY after 0.243942 s
+in-flight v7 (url) in T7: FAILED 400 WEBPAGE_MEDIA_EMPTY after 0.233363 s
+in-flight v8 (url) in T8: FAILED 400 WEBPAGE_MEDIA_EMPTY after 0.281562 s
+in-flight v9 (url) in T9: FAILED 400 WEBPAGE_MEDIA_EMPTY after 0.230909 s
+in-flight v10 (url) in T10: FAILED 400 WEBPAGE_MEDIA_EMPTY after 0.276495 s
+handover 1: T1 -> T2, cut 0.115816 s (network off 0.000685, quiet 0.105793, barrier 0.004283, copy 0.002337, 16940 bytes); T2 authorized after 0.020296 s, connected after 0.544246 s; T1 closed 2.014461 s after the cut
+handover 2: T2 -> T3, cut 0.120786 s (network off 0.000538, quiet 0.105033, barrier 0.008283, copy 0.002312, 16940 bytes); T3 authorized after 0.010547 s, connected after 0.503516 s; T2 closed 2.016617 s after the cut
+handover 3: T3 -> T4, cut 0.122116 s (network off 0.000690, quiet 0.102804, barrier 0.004143, copy 0.008639, 16940 bytes); T4 authorized after 0.020815 s, connected after 0.471424 s; T3 closed 2.007836 s after the cut
+handover 4: T4 -> T5, cut 0.118326 s (network off 0.000619, quiet 0.104424, barrier 0.008050, copy 0.002159, 16940 bytes); T5 authorized after 0.014251 s, connected after 0.509792 s; T4 closed 2.020978 s after the cut
+handover 5: T5 -> T6, cut 0.116317 s (network off 0.000471, quiet 0.103603, barrier 0.007407, copy 0.002363, 16940 bytes); T6 authorized after 0.015905 s, connected after 0.491786 s; T5 closed 2.015109 s after the cut
+handover 6: T6 -> T7, cut 0.120067 s (network off 0.000660, quiet 0.108359, barrier 0.005095, copy 0.003077, 16940 bytes); T7 authorized after 0.015445 s, connected after 0.481886 s; T6 closed 2.007398 s after the cut
+handover 7: T7 -> T8, cut 0.120706 s (network off 0.000571, quiet 0.105305, barrier 0.008982, copy 0.002864, 16940 bytes); T8 authorized after 0.017544 s, connected after 0.465878 s; T7 closed 2.008019 s after the cut
+handover 8: T8 -> T9, cut 0.124079 s (network off 0.000429, quiet 0.112013, barrier 0.006707, copy 0.002473, 16940 bytes); T9 authorized after 0.012233 s, connected after 0.472005 s; T8 closed 2.011067 s after the cut
+handover 9: T9 -> T10, cut 0.122626 s (network off 0.009931, quiet 0.100008, barrier 0.004283, copy 0.002266, 16940 bytes); T10 authorized after 0.014889 s, connected after 0.522366 s; T9 closed 2.021609 s after the cut
+handover 10: T10 -> T11, cut 0.129983 s (network off 0.000675, quiet 0.111294, barrier 0.010124, copy 0.005129, 16940 bytes); T11 authorized after 0.023507 s, connected after 0.535857 s; T10 closed 2.005951 s after the cut
+posts: sent 154, lost 0, duplicates 0, order inversions 0; dropped by the gate 0, skipped by the dedup set 10
+post latency: baseline p50 0.623647 p99 1.132359 s; around handovers p50 0.609417 max 4.323429 s
+request latency: baseline p50 0.251774 p99 0.781527 s; around handovers max 0.825657 s
+criteria:
+  PASS  every post exactly once (lost 0, duplicates 0)
+  PASS  posts in order (inversions 0)
+  PASS  every manual message and button exactly once (8 keys, 0 bad)
+  FAIL  every in-flight request completed once (10, 10 bad)
+  FAIL  no request failed (132)
+  FAIL  update pause <= 1.0 s (3.699782 s above the baseline median)
+  PASS  request pause <= 1.0 s (0.573883 s above the baseline median)
+  PASS  every handover has at least 3 posts and 10 requests around it (0 without)
+  PASS  every prompted manual action was received (missing: none)
+  PASS  every instance set its x-options (33 results, 0 errors)
+  PASS  all handovers switched (10 of 10, cancelled 0, max cut 0.129983 s)
+  PASS  no AUTH_KEY_*, logout, session or catch-up error (0)
+  PASS  retired instances closed before the drain timeout (10 closed, 0 at the timeout)
+RESULT: FAIL

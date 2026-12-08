@@ -1,0 +1,28 @@
+2026-12-07 21:27:43	selftest	0	1s	selftest
+2026-12-07 21:27:56	dryrun	0	13s	dryrun
+2026-12-07 21:28:57	wire-test	0	-	wire-test
+2026-12-07 21:31:24	stage0	1	138s	stage0 --observe=60
+2026-12-07 22:07:46	selftest	0	1s	selftest
+2026-12-07 22:08:00	dryrun	0	14s	dryrun
+2026-12-07 22:09:01	wire-test	0	-	wire-test
+2026-12-07 22:20:17	overlap	1	663s	overlap --duration=600 --ignore-session-limit=1
+2026-12-07 22:38:33	overlap	1	664s	overlap --duration=600 --ignore-session-limit=1
+2026-12-07 22:56:45	selftest	0	0s	selftest
+2026-12-07 22:56:59	dryrun	0	14s	dryrun
+2026-12-07 22:58:00	wire-test	0	-	wire-test
+2026-12-07 23:09:15	overlap	0	663s	overlap --duration=600 --ignore-session-limit=1
+2026-12-07 23:13:08	subscribe	0	219s	subscribe --phase=60 --offline=20 --ignore-session-limit=1
+2026-12-07 23:26:27	handover-upload	1	787s	handover --count=10 --interval=60 --drain-timeout=600 --inflight=upload --upload-mb=100 --inflight-lead=3 --ignore-session-limit=1
+2026-12-07 23:40:58	handover-url	1	652s	handover --count=10 --interval=60 --drain-timeout=300 --inflight=url --ignore-session-limit=1
+2026-12-07 23:52:04	handover-url	1	648s	handover --count=10 --interval=60 --drain-timeout=300 --inflight=url --ignore-session-limit=1
+2026-12-08 00:05:42	handover-url	1	658s	handover --count=10 --interval=60 --drain-timeout=300 --inflight=url --ignore-session-limit=1
+2026-12-08 00:13:21	handover-delayed	1	440s	handover --count=5 --successor-delay=2 --manual-every=1 --inflight=upload --upload-mb=100 --inflight-lead=3 --drain-timeout=600 --ignore-session-limit=1
+2026-12-08 00:21:19	handover-400	1	463s	handover --count=3 --interval=120 --drain-timeout=3600 --inflight=upload --upload-mb=400 --inflight-lead=10 --ignore-session-limit=1
+2026-12-08 02:00:22	soak	1	5919s	overlap --duration=5855 --upload-every=120 --ignore-session-limit=1
+2026-12-08 02:12:42	selftest	0	1s	selftest
+2026-12-08 02:13:01	dryrun	0	19s	dryrun
+2026-12-08 02:14:01	wire-test	0	-	wire-test
+2026-12-08 02:25:48	overlap-reserve	1	694s	overlap --duration=600 --sessions=reserve1 --fake-session-count=4 --ignore-session-limit=1
+2026-12-08 02:37:45	handover-reserve	1	678s	handover --count=10 --interval=60 --drain-timeout=600 --inflight=upload --upload-mb=100 --inflight-lead=3 --sessions=reserve1 --fake-session-count=4 --ignore-session-limit=1
+2026-12-08 02:49:16	resize	1	637s	resize --count=2 --interval=60 --drain-timeout=600 --upload-mb=100 --inflight-lead=3 --sessions=reserve1 --fake-session-count=4 --ignore-session-limit=1
+2026-12-08 03:07:40	resize	0	296s	resize --count=2 --interval=60 --drain-timeout=600 --upload-mb=100 --inflight-lead=3 --sessions=reserve1 --fake-session-count=4 --ignore-session-limit=1
