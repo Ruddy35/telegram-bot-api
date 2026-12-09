@@ -4466,6 +4466,7 @@ int run_selftest() {
     }
     if (what == "own1") {
       // a key of session #1, which the successor opens only after its predecessor closed at 13
+      l.push_back(ev(13, "auth_state").str("inst", "T1").str("state", "closed").line());
       l.push_back(ev(13.5, "key_own").num("k", 0).str("inst", "T2").str("text", "889").str("field", "#1").line());
     }
     if (what == "off") {
