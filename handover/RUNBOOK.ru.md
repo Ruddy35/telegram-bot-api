@@ -360,9 +360,11 @@ nohup handover/run_tests.sh soak 86400 600 > /dev/null 2>&1 &
 
 ### 10.8 Приёмочный тест сервера (кратко)
 
-Сам сервер в контейнере тестового образа: `server-build`, затем `server-offline`, `server-handover` (20 передач),
-`server-control` (5 передач без ключа преемника) и `server-cold` (3 холодных перезапуска). Файл окружения и
-действия по строкам `NOW:` те же. Подробности и критерии: `handover/README.md`, раздел "Server-level acceptance test".
+Сам сервер в контейнере тестового образа: `server-build` (только из чистой рабочей копии: образ помечается
+коммитом), затем `server-offline`, `server-handover` (50 передач, около часа; ручные действия на каждой передаче:
+`HH_SERVER_TEST_ARGS=--manual-every=1`), `server-control` (5 передач без ключа преемника) и `server-cold`
+(3 холодных перезапуска без запроса в полёте). Файл окружения и действия по строкам `NOW:` те же; переменной
+`TDLIB_TEST_SESSION_COUNT` в файле окружения быть не должно. Подробности и критерии: `handover/README.md`, раздел "Server-level acceptance test".
 
 ## 11. Медленный URL для `handover-url`
 
