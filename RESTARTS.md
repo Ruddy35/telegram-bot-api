@@ -185,6 +185,9 @@ the time of its handler.
 The database of a bot is in `<token>/td.binlog` (slot 0) or in `<token>/1/td.binlog` (slot 1); the file `<token>/db`
 contains the current slot, `0` or `1`, and is written only by hot handovers. Files, `cert.pem` of the webhook and the
 directory of the bot are shared by both slots. The server uses the slot of the pointer with or without the option.
+If the pointer exists but can't be read or contains anything else, the bot isn't started, because the other slot can
+contain an old database: the server logs `Failed to read the database slot of bot <id>: <reason>` as an error, the
+request gets `429 Too Many Requests: retry after 5`, and a later request tries again.
 
 To downgrade to a server without this support, stop the server and, for every bot whose `<token>/db` contains `1`, copy
 `<token>/1/td.binlog` over `<token>/td.binlog` and delete `<token>/db`.

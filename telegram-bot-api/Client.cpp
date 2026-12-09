@@ -36,6 +36,7 @@
 #include "td/utils/utf8.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdlib>
 #include <utility>
 
@@ -9294,7 +9295,17 @@ void Client::start_up() {
   dir_ = parameters_->working_directory_ + suff;
   files_dir_ = parameters_->files_directory_ + suff;
   // after a hot handover the database can be in the slot 1; the file isn't changed by the server with the slot 0
-  auto r_database_slot = td::read_file_str(dir_ + "db", 1);
+  auto r_database_slot = td::read_file_str(dir_ + "db", 2);
+  if (r_database_slot.is_error() ? r_database_slot.error().code() != ENOENT
+                                 : r_database_slot.ok() != "0" && r_database_slot.ok() != "1") {
+    // the other slot can contain an old database, from which old updates would be received again; a later request
+    // starts the bot again
+    LOG(ERROR) << "Failed to read the database slot of bot " << get_bot_label() << ": "
+               << (r_database_slot.is_error() ? r_database_slot.error().message().str() : "wrong content");
+    need_close_ = true;
+    closing_ = true;
+    return finish_closing();
+  }
   database_dir_ =
       r_database_slot.is_ok() && r_database_slot.ok() == "1" ? PSTRING() << dir_ << '1' << TD_DIR_SLASH : dir_;
   if (dedup_ != nullptr) {

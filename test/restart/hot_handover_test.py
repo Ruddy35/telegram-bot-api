@@ -454,6 +454,22 @@ def scenario_hot_without_flag_after_handover():
     assert server.pointer() == '1' and cold.proc.returncode == 0
 
 
+def scenario_hot_bad_pointer():
+    """A pointer file with a wrong content isn't taken for the slot 0, which can contain an old database: requests fail
+    with a retry, and the bot works after the file is fixed."""
+    error = 'Failed to read the database slot of bot %d: wrong content' % BOT_ID
+    with HotServer('hot_bad_pointer', expected_errors=[error]) as server:
+        pointer = os.path.join(server.bot_dir(), 'db')
+        with open(pointer, 'w') as f:
+            f.write('2')
+        result, _ = server.api('getMe')
+        assert not result['ok'] and result['error_code'] == 429, result
+        assert server.count(error) == 1, server.lines('database slot')
+        with open(pointer, 'w') as f:
+            f.write('0')
+        assert server.api('getMe')[0]['ok']
+
+
 def scenario_hot_restart_all():
     """All bots are handed over on request; the next bot starts while the old instance of the previous one is still
     finishing its active request."""
@@ -603,7 +619,7 @@ def scenario_hot_test_dc():
 
 
 SCENARIOS = ['hot_key_timeout', 'hot_key_cancel', 'hot_inflight', 'hot_polling_pending', 'hot_long_poll', 'hot_webhook',
-             'hot_cut_failures', 'hot_kill', 'hot_without_flag_after_handover', 'hot_restart_all',
+             'hot_cut_failures', 'hot_kill', 'hot_without_flag_after_handover', 'hot_bad_pointer', 'hot_restart_all',
              'hot_successor_failure', 'hot_close_during_drain', 'hot_metrics_stats_shutdown', 'hot_malloc_trim',
              'hot_guard', 'hot_test_dc']
 
