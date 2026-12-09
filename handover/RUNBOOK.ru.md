@@ -358,6 +358,12 @@ nohup handover/run_tests.sh soak 86400 600 > /dev/null 2>&1 &
 `USER_IS_BLOCKED` во время блокировки по подсказке `NOW:` не считается ошибкой. Подробности, критерии и примеры
 вывода: `handover/README.md`, разделы "Reserve-1 tests" и "Successor key".
 
+### 10.8 Приёмочный тест сервера (кратко)
+
+Сам сервер в контейнере тестового образа: `server-build`, затем `server-offline`, `server-handover` (20 передач),
+`server-control` (5 передач без ключа преемника) и `server-cold` (3 холодных перезапуска). Файл окружения и
+действия по строкам `NOW:` те же. Подробности и критерии: `handover/README.md`, раздел "Server-level acceptance test".
+
 ## 11. Медленный URL для `handover-url`
 
 Telegram сам скачивает видео по URL, поэтому адрес должен быть доступен из интернета. С домашней машины за NAT
