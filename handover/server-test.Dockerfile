@@ -43,6 +43,9 @@ ENV TELEGRAM_DIR=/var/lib/telegram-bot-api \
     TELEGRAM_HTTP_PORT=8081 \
     TELEGRAM_HTTP_STAT_PORT=8082
 LABEL org.opencontainers.image.description="TEST ONLY: telegram-bot-api with handover/0006-test-only-fake-session-count.patch"
+# the commit of the checkout (handover/run_tests.sh server-build passes it); server_test.py prints it in each summary
+ARG SOURCE_COMMIT=unknown
+LABEL source_commit=$SOURCE_COMMIT
 USER telegram-bot-api
 VOLUME /var/lib/telegram-bot-api
 # 8082 is the statistics port with /metrics; it must be accessible only from the internal network

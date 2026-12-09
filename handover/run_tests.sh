@@ -95,12 +95,12 @@ TDLIB_TEST_SESSION_COUNT the server acts as if the bot had HH_FAKE_SESSION_COUNT
 only, their keys may be invalidated. Not part of 'all':
   server-build [jobs] build the test image $HH_SERVER_IMAGE from handover/server-test.Dockerfile
   server-offline      selftest and dry runs of server_test.py against a local mock; no tokens, no network
-  server-handover     A1: 20 hot handovers with the successor key, an in-flight request and probes around each,
-                      manual actions at every 5th, about 30 min
+  server-handover     A1: 50 hot handovers with the successor key, an in-flight request and probes around each,
+                      manual actions at every 5th (every one: HH_SERVER_TEST_ARGS=--manual-every=1), about 60 min
   server-control      A2: 5 handovers without the successor key (the server's test hook
                       successor_key_timeout_seconds=0): the control run, whose pauses are reported for comparison
-  server-cold         A5: 3 restarts without TDLIB_TEST_SESSION_COUNT: the bot has 1 main session, so every restart
-                      is cold (L7)
+  server-cold         A5: 3 restarts without TDLIB_TEST_SESSION_COUNT and without an in-flight request: the bot has 1
+                      main session, so every restart is cold (L7)
   server-all          server-offline, server-handover, server-control and server-cold, stopping at the first failure
 Results:
   status              results so far and the last lines of the latest run
@@ -514,8 +514,15 @@ cmd_server_build() {
     info "checking out the submodule td"
     git -C "$ROOT" submodule update --init td || die "git submodule update --init td failed"
   fi
-  info "building the test image $HH_SERVER_IMAGE of the server with $jobs jobs (15-60 min); test only, never deploy it"
-  docker build -f "$ROOT/handover/server-test.Dockerfile" --build-arg BUILD_JOBS="$jobs" -t "$HH_SERVER_IMAGE" "$ROOT"
+  # the image carries the commit it was built from (label source_commit, shown in each summary); an uncommitted change
+  # or an untracked file, such as a patch in td-patches/, would make the result unattributable
+  local commit dirty
+  commit=$(git -C "$ROOT" rev-parse HEAD 2> /dev/null) || die "$ROOT isn't a git checkout"
+  dirty=$(git -C "$ROOT" status --porcelain --ignore-submodules=dirty 2> /dev/null)
+  [ -z "$dirty" ] || die "the checkout has uncommitted changes or untracked files (git status); commit or remove them"
+  info "building the test image $HH_SERVER_IMAGE of the server from commit $commit with $jobs jobs (15-60 min); test only, never deploy it"
+  docker build -f "$ROOT/handover/server-test.Dockerfile" --build-arg BUILD_JOBS="$jobs" \
+    --build-arg SOURCE_COMMIT="$commit" -t "$HH_SERVER_IMAGE" "$ROOT"
 }
 
 cmd_server_offline() {
@@ -575,7 +582,8 @@ fake_count() {
 cmd_server_handover() {
   local n
   n=$(fake_count) || exit 2
-  server_live server-handover --expect=hot --count=20 --fake-session-count="$n"
+  # plan 11.7 A1: at least 50 handovers
+  server_live server-handover --expect=hot --count=50 --fake-session-count="$n"
 }
 cmd_server_control() {
   local n
@@ -583,7 +591,9 @@ cmd_server_control() {
   server_live server-control --expect=control --count=5 --fake-session-count="$n" \
     --test-hooks=successor_key_timeout_seconds=0
 }
-cmd_server_cold() { server_live server-cold --expect=cold --count=3 --fake-session-count=0; }
+# a cold restart waits until the active requests are finished (up to the drain timeout of 30 s), so an in-flight request
+# would only delay the cut and could make the restart fail; A5 doesn't need one
+cmd_server_cold() { server_live server-cold --expect=cold --count=3 --fake-session-count=0 --inflight=none; }
 
 cmd_server_all() {
   cmd_check || exit 2

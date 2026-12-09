@@ -423,6 +423,10 @@ and `0004` and `--tdlib-restart-hot-handover`); the build stops without them.
 handover/run_tests.sh server-build [jobs]   # the image telegram-bot-api:hh-test, 15-60 min (HH_SERVER_IMAGE)
 ```
 
+`server-build` refuses a checkout with uncommitted changes or untracked files (`git status`; the TDLib patches that
+CMake applied to the submodule `td` don't count) and labels the image with the commit (`source_commit`), which every
+summary prints in its first line (`image telegram-bot-api:hh-test built from commit <sha>`).
+
 ### Runs
 
 The setup is that of the harness ("Preparation"): the same environment file, T, P, the channel C and your account U.
@@ -430,23 +434,27 @@ Nothing else may use T or call `getUpdates` of P while a run lasts; the runner's
 
 ```
 handover/run_tests.sh server-offline    # selftest and dry runs against a local mock: no tokens, no network, 5 min
-handover/run_tests.sh server-handover   # A1: 20 hot handovers with the successor key, about 30 min
+handover/run_tests.sh server-handover   # A1: 50 hot handovers with the successor key, about 60 min
 handover/run_tests.sh server-control    # A2: 5 handovers without the successor key (the server's test hook)
-handover/run_tests.sh server-cold       # A5: 3 restarts without TDLIB_TEST_SESSION_COUNT: cold restarts
+handover/run_tests.sh server-cold       # A5: 3 restarts without TDLIB_TEST_SESSION_COUNT: cold restarts, no in-flight
 handover/run_tests.sh collect           # adds the server-* run directories to the archive
 ```
 
-or directly, for example
+A direct run takes the same safety checks as the runner: it requires `HARNESS_PRODUCTION_BOT_IDS` (`none` if there
+are none) and refuses to start while a container of a server test (`hh-server-*`), of the test image or of the
+harness image (`HH_IMAGE`) is running. `--server-env` refuses the secrets and the variables that change what is
+tested or logged (`TELEGRAM_VERBOSITY`, `TELEGRAM_LOG`, `TELEGRAM_TDLIB_RESTART_HOT_HANDOVER`, `TELEGRAM_LOCAL`, the
+directories and ports of the image and `TDLIB_TEST_SESSION_COUNT`). Run it directly, for example
 `python3 handover/server_test.py run --env-file ~/handover-harness.env --out ~/handover-data --name server-handover
---expect=hot --count=20`; `python3 handover/server_test.py run --help` lists the options, and `HH_SERVER_TEST_ARGS`
+--expect=hot --count=50`; `python3 handover/server_test.py run --help` lists the options, and `HH_SERVER_TEST_ARGS`
 passes more of them through the runner (for example `--http-port=28081 --stat-port=28082` if 18081 or 18082 is in
 use). `server-all` runs the four steps in order and stops at the first failure.
 
 | Step | Run of plan 11.7 | Server environment | Expected |
 |---|---|---|---|
-| `server-handover` | A1 polling soak (20 handovers; the plan's 50 and 200 with `HH_SERVER_TEST_ARGS=--count=50`) | `TDLIB_TEST_SESSION_COUNT=4` (`HH_FAKE_SESSION_COUNT`) | every criterion below |
+| `server-handover` | A1 polling soak (50 handovers; 200 for Stage 4 with `HH_SERVER_TEST_ARGS=--count=200`); plan 11.3 asks for the manual actions at every cut: `HH_SERVER_TEST_ARGS=--manual-every=1` (the default prompts at every 5th) | `TDLIB_TEST_SESSION_COUNT=4` (`HH_FAKE_SESSION_COUNT`) | every criterion below; a hot run of fewer than 50 handovers says so in the summary |
 | `server-control` | A2 control without the key step (5) | also `TELEGRAM_BOT_API_TEST_HOOKS=successor_key_timeout_seconds=0` | L2 `disabled` at every handover; the pauses (about 2-2.8 s) are reported, not checked |
-| `server-cold` | A5 guard (3) | no `TDLIB_TEST_SESSION_COUNT` | L7 `session_count is 0` and the cold line `Closed TDLib instance of bot <id> for restart in` at every restart, no L1-L6 |
+| `server-cold` | A5 guard (3), without an in-flight request (`--inflight=none`): a cold restart waits for active requests, up to the drain timeout of 30 s (`Client.cpp:8816-8821`, `ClientParameters.h:130` of the server branch), so it would only move the cut | no `TDLIB_TEST_SESSION_COUNT` | L7 `session_count is 0` and the cold line `Closed TDLib instance of bot <id> for restart in` at every restart, no L1-L6 |
 
 The control run uses the server's only switch for the key step, the test hook `successor_key_timeout_seconds=0` of
 `TELEGRAM_BOT_API_TEST_HOOKS` (`telegram-bot-api/Handover.cpp:27-39`, VERIFICATION.md): the server skips the key step
@@ -527,24 +535,34 @@ The criteria (plan 11.6), each for every restart unless stated:
   between L4 and L6; the `TDLIB_TEST_SESSION_COUNT` warning; `server-cold`: L7 `session_count is <n>` with n < 2 and
   the cold line, no L1-L6 line and no `TDLIB_TEST_SESSION_COUNT` warning;
 * every post of P exactly once and in order: the message identifiers of the first deliveries, taken in the order of
-  their `update_id`, increase (all updates of one `getUpdates` answer have the same receive time); posts of other runs
-  are ignored; every `update_id` once and increasing; every manual message, button press and chat member update exactly once, and
+  their `update_id`, increase (all updates of one `getUpdates` answer have the same receive time); only posts of C
+  count (message identifiers are per channel), posts of other runs are ignored, and a post whose `sendMessage` answer
+  P didn't get is identified by its text `#<n> <tag>` and must not arrive twice; every `update_id` once and
+  increasing; every manual message, button press and chat member update exactly once, and
   every prompted action received (missing ones fail the run: make the actions, or rerun `analyze`);
-* every in-flight request answered OK, with exactly one copy in C seen by P (`in-flight v<k> (...): sent after ...
-  s, after the cut, channel copies seen by the poster: 1`; the runner warns if a request finished before the cut);
+* one in-flight request per restart (unless `--inflight=none`), answered OK, with exactly one copy in C seen by P
+  (`in-flight v<k> (...): sent after ... s, after the cut, channel copies seen by the poster: 1`); in `server-handover`
+  and `server-control` it must also finish after the cut, otherwise it didn't test the in-flight path (use a slower
+  URL or a bigger `--upload-mib`);
+* every message and document that T sent to C (`load <n>`, `after <n>`, `f<k>`) and that was answered OK has exactly
+  one copy in C seen by P (requests answered in the last 10 s aren't checked);
 * no failed request, except `Forbidden: bot was blocked by the user` (USER_IS_BLOCKED) while U keeps T blocked after a
   prompt and 429 on chat actions right after a network outage;
 * `server-handover`: request pause (the slowest probe that was active at any time from 1 s before to 2 s after the
   cut, minus the baseline median: a request delayed by the cut is answered by the new instance only when it is ready,
   possibly after that window) and update pause (P's post to T's receipt, counted from P's `sendMessage` answer) of at most
   1.0 s; reported, not checked, in `server-control` and `server-cold`; at least 3 posts and 10 probes around every
-  cut;
+  cut (posts from 1 s before the cut, from 1 s before L0 for a cold restart, until 5 s after the cut);
 * the first `getChat` of C and of U and the first message to C after every switch succeeded without any `getChat`
   workaround by the client, and the first file operation of the new instance succeeded (its time is reported: the
   file session creates its own key once, about 1.6 s);
 * no line with `AUTH_KEY_`, `Logging out`, `Destroy auth key`, `Invalidate main key`, `Truncate`, `CRC`,
   `from on updates_differenceTooLong`, `from updatePtsChanged`, `PTS changes from`, `PTS decreases from`,
   `Lost promise` or `Failed to initialize`;
+* the clock of the container agrees with the host's within 0.25 s: the server logs `Graceful restart of TDLib
+  instance of bot <id> was requested` while it handles a restart request, so its log time must lie between the
+  host's times of sending the request and receiving the answer;
+* the log of the server was followed to the end of the run (`docker logs -f` didn't stop early);
 * no token of T or P, `api_hash` or statistics token in any file of the run directory.
 
 The summary also reports per restart the key time, the cut, the delayed queries, the drain of the old instance (its
@@ -565,8 +583,9 @@ U's actions after a prompt: a hot, a control and a cold run must pass, a duplica
 run and an `AUTH_KEY_` line must abort it. `server_test.py mock` runs the mock alone, for a docker stand-in in offline
 tests of the runner (`HH_CLOUD_API_URL=http://127.0.0.1:<port>` then points P to it; no other address is accepted).
 
-Assumptions: the container and the host share the clock (on Docker Desktop the VM's clock follows the host's), since
-the windows of the probes and posts are placed by the server's log times; T is logged out of the cloud Bot API
+Assumptions: the container and the host share the clock (on Docker Desktop the VM's clock follows the host's, but it
+can lag after the host sleeps), since the windows of the probes and posts are placed by the server's log times; the
+run checks it at every restart request (above); T is logged out of the cloud Bot API
 (Preparation); P can see T's posts in C with `getUpdates`, as in the harness's runs.
 
 ## Options

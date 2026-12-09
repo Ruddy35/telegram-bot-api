@@ -27,6 +27,7 @@ import argparse
 import collections
 import concurrent.futures
 import http.server
+import itertools
 import json
 import os
 import queue
@@ -216,8 +217,9 @@ def read_env_file(path):
 def check_env(env, need_inflight_url=False):
     """Validates the environment file of run_tests.sh without printing its values; refuses production bots."""
     problems = []
+    # as handover/run_tests.sh check: the list of production bots is required ('none' if there are none)
     for name in ('HARNESS_API_ID', 'HARNESS_API_HASH', 'HARNESS_BOT_TOKEN', 'HARNESS_POSTER_TOKEN', 'HARNESS_CHAT_ID',
-                 'HARNESS_USER_ID'):
+                 'HARNESS_USER_ID', 'HARNESS_PRODUCTION_BOT_IDS'):
         if not env.get(name):
             problems.append('missing: ' + name)
     if problems:
@@ -232,6 +234,9 @@ def check_env(env, need_inflight_url=False):
     for prod in env.get('HARNESS_PRODUCTION_BOT_IDS', '').split(','):
         prod = prod.strip()
         if prod in ('', 'none'):
+            continue
+        if not re.match(r'^[0-9]+$', prod):
+            problems.append("HARNESS_PRODUCTION_BOT_IDS: an entry isn't a bot identifier")
             continue
         if prod == t.split(':')[0]:
             problems.append('REFUSED: the bot under test is a production bot')
@@ -434,6 +439,12 @@ class LiveState:
 
 # ------------------------------------------------------------------------------------------------ backends
 SERVER_DIR = '/var/lib/telegram-bot-api'
+# variables that --server-env must not set: secrets; the verbosity and the log (3 and higher logs requests and updates
+# with their contents, another log file hides the lines from docker logs); what is tested (the flag, --local, the
+# directories and ports of the image, the fake count of its option)
+SERVER_ENV_REFUSED = ('TELEGRAM_API_ID', 'TELEGRAM_API_HASH', 'TELEGRAM_HTTP_STAT_TOKEN', 'TELEGRAM_VERBOSITY',
+                      'TELEGRAM_LOG', 'TELEGRAM_TDLIB_RESTART_HOT_HANDOVER', 'TELEGRAM_LOCAL', 'TELEGRAM_DIR',
+                      'TELEGRAM_TEMP_DIR', 'TELEGRAM_HTTP_PORT', 'TELEGRAM_HTTP_STAT_PORT', 'TDLIB_TEST_SESSION_COUNT')
 
 
 def docker_run_argv(docker, name, image, env_file, http_port, stat_port, volume):
@@ -480,12 +491,38 @@ class DockerBackend:
         self.attempted = False
 
     def describe(self):
-        return {'backend': 'docker', 'image': self.image, 'container': self.name, 'volume': self.volume}
+        # the commit, from which handover/run_tests.sh server-build built the image (its label source_commit)
+        try:
+            p = subprocess.run([self.docker, 'image', 'inspect', '-f', '{{index .Config.Labels "source_commit"}}',
+                                self.image], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60)
+            commit = p.stdout.decode('utf-8', 'replace').strip() if p.returncode == 0 else ''
+        except (OSError, subprocess.SubprocessError):
+            commit = ''
+        return {'backend': 'docker', 'image': self.image, 'container': self.name, 'volume': self.volume,
+                'source_commit': commit if re.match(r'^[0-9a-f]{7,40}$', commit) else 'unknown'}
+
+    def refuse_parallel_runs(self):
+        """Two TDLib instances of the bot under test must never run at once: refuse while a container of a server test,
+        of this image or of the harness image runs (the same checks as the lock of handover/run_tests.sh, which a direct
+        run doesn't take; under the runner they pass, because this run's container isn't started yet)."""
+        harness_image = os.environ.get('HH_IMAGE') or 'handover-harness'
+        for what in ('name=hh-server-', 'ancestor=' + self.image, 'ancestor=' + harness_image):
+            try:
+                p = subprocess.run([self.docker, 'ps', '-q', '--filter', what], stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, timeout=60)
+            except (OSError, subprocess.SubprocessError) as e:
+                raise SetupError('docker ps failed: %s' % e)
+            if p.returncode != 0:
+                raise SetupError('docker ps failed: ' + REDACT(p.stderr.decode('utf-8', 'replace').strip()))
+            if p.stdout.strip():
+                raise SetupError('a container (docker ps --filter %s) is still running; never run two tests at once'
+                                 % what)
 
     def start(self, server_env):
         for port in (self.http_port, self.stat_port):
             if not port_is_free(port):
                 raise SetupError('the local port %d is in use' % port)
+        self.refuse_parallel_runs()
         tmp = tempfile.mkdtemp(prefix='hh-server-env-')
         try:
             path = os.path.join(tmp, 'server.env')
@@ -595,7 +632,7 @@ class ServerTest:
         self.post_times = []
         self.post_lock = threading.Lock()
         self.post_n = 0
-        self.msg_n = 0
+        self.msg_counter = itertools.count(1)  # numbers of T's messages, used from the threads of the pool
         self.last_trigger = 0.0
         self.inflight_threads = []
         self.cloud = args.cloud_api_url or CLOUD_API
@@ -617,9 +654,9 @@ class ServerTest:
             env['TELEGRAM_BOT_API_TEST_HOOKS'] = a.test_hooks
         for item in a.server_env or []:
             name, _, value = item.partition('=')
-            if not re.match(r'^(TELEGRAM|TDLIB)_[A-Z0-9_]+$', name) or name in ('TELEGRAM_API_ID', 'TELEGRAM_API_HASH',
-                                                                                'TELEGRAM_HTTP_STAT_TOKEN'):
-                raise SetupError('--server-env takes TELEGRAM_<NAME>=<value> of a non-secret option')
+            if not re.match(r'^(TELEGRAM|TDLIB)_[A-Z0-9_]+$', name) or name in SERVER_ENV_REFUSED:
+                raise SetupError('--server-env takes TELEGRAM_<NAME>=<value> of a non-secret option, which doesn\'t '
+                                 'change what is tested or what is logged: not %s' % ', '.join(SERVER_ENV_REFUSED))
             env[name] = value
         return env
 
@@ -674,10 +711,11 @@ class ServerTest:
             time.sleep(min(left, 0.1))
 
     # ---------------------------------------------------------------- requests of T
-    def t_call(self, kind, method, params=None, timeout=60.0, files=None, k=0):
+    def t_call(self, kind, method, params=None, timeout=60.0, files=None, k=0, text=None):
         r = self.t_api.call(method, params, timeout=timeout, files=files)
+        fields = {'text': text} if text is not None else {}
         self.events.emit('req', kind=kind, k=k, ts=round(r.ts, 6), te=round(r.ts + r.lat, 6), lat=round(r.lat, 6),
-                         code=r.code, ok=int(r.ok), err=r.err)
+                         code=r.code, ok=int(r.ok), err=r.err, **fields)
         return r
 
     def probe(self, kind, k=0):
@@ -690,15 +728,15 @@ class ServerTest:
         if kind == 'action':
             return self.t_call(kind, 'sendChatAction', {'chat_id': self.user_id or self.chat_id, 'action': 'typing'})
         if kind in ('msgC', 'first-msgC'):
-            self.msg_n += 1
-            text = '%s %d %s' % ('load' if kind == 'msgC' else 'after', self.msg_n, self.tag)
+            text = '%s %d %s' % ('load' if kind == 'msgC' else 'after', next(self.msg_counter), self.tag)
             return self.t_call(kind, 'sendMessage', {'chat_id': self.chat_id, 'text': text,
-                                                     'disable_notification': 'true'}, k=k)
+                                                     'disable_notification': 'true'}, k=k, text=text)
         if kind == 'fileop':
             data = os.urandom(256 * 1024)
-            return self.t_call(kind, 'sendDocument', {'chat_id': self.chat_id, 'caption': 'f%d %s' % (k, self.tag),
+            caption = 'f%d %s' % (k, self.tag)
+            return self.t_call(kind, 'sendDocument', {'chat_id': self.chat_id, 'caption': caption,
                                                       'disable_notification': 'true'},
-                               files={'document': ('file-%d.bin' % k, data)}, timeout=300, k=k)
+                               files={'document': ('file-%d.bin' % k, data)}, timeout=300, k=k, text=caption)
         raise ValueError(kind)
 
     def submit(self, fn, *args):
@@ -895,11 +933,15 @@ class ServerTest:
     def trigger(self, k):
         for attempt in range(10):
             self.check()
+            ts = time.time()
             code, body, err = stat_request(self.stat_base, self.stat_token, '/?restart=' + self.bot_id)
+            te = time.time()
             m = re.search(rb'tdlib_restart_requested\t(\d+)', body)
             n = int(m.group(1)) if m else 0
             del body
-            self.events.emit('trigger', k=k, code=code, n=n, attempt=attempt, err=err)
+            # ts and te: the server logs 'Graceful restart ... was requested' while it handles the request, which
+            # checks that the container's clock agrees with the host's
+            self.events.emit('trigger', k=k, code=code, n=n, attempt=attempt, err=err, ts=round(ts, 6), te=round(te, 6))
             if code == 200 and n > 0:
                 return
             if code in (401, 403):
@@ -1070,6 +1112,10 @@ class ServerTest:
             rc = EXIT_USAGE
         finally:
             self.stop.set()
+            if follower is not None and self.follower_done.is_set():
+                # the abort and forbidden-line checks would cover only a part of the log
+                self.events.emit('run_error', what='the log of the server ended before the end of the run (docker '
+                                                   'logs -f stopped)')
             for t in self.inflight_threads:
                 t.join(timeout=5 if rc is not None or failed else a.inflight_timeout_seconds)
             if getattr(self, 'stat_base', None):
@@ -1186,8 +1232,9 @@ def analyze(events, log_lines, unconfirmed_ok=False):
     max_cut = float(st.get('max_cut', 0.5))
     t_begin = st['t']
     t_end = by['end'][-1]['t'] if by['end'] else max(e['t'] for e in events)
-    rep.add('mode: server-%s, %d restarts requested, fake session count %s, test hooks %s, image %s' %
-            (expect, count, fake or 'none', st.get('hooks') or 'none', st.get('image', st.get('backend', '?'))))
+    rep.add('mode: server-%s, %d restarts requested, fake session count %s, test hooks %s, image %s%s' %
+            (expect, count, fake or 'none', st.get('hooks') or 'none', st.get('image', st.get('backend', '?')),
+             ' built from commit %s' % st['source_commit'] if st.get('source_commit') else ''))
     for e in by['abort']:
         rep.aborted = True
         rep.add('ABORTED: ' + e.get('reason', ''))
@@ -1232,6 +1279,19 @@ def analyze(events, log_lines, unconfirmed_ok=False):
     test_counts = [r for r in mine if r['kind'] == 'test_count']
     sc_values = [int(r['m'][0]) for r in mine if r['kind'] == 'sc']
 
+    # ------------------------------------------------ the container's clock against the host's: the server logs
+    # 'Graceful restart ... was requested' while it handles the restart request, whose host times are ts and te
+    requested = [r for r in mine if r['kind'] == 'requested' and r['t'] is not None]
+    accepted = sorted((e for e in by['trigger'] if e.get('code') == 200 and int(e.get('n') or 0) > 0 and 'ts' in e),
+                      key=lambda e: int(e['k']))
+    skews = []
+    for e, r in zip(accepted, requested):
+        skews.append(r['t'] - min(max(r['t'], e['ts']), e['te']))
+    max_skew = max((abs(x) for x in skews), default=None)
+    if skews:
+        rep.add('clock of the container against the host: largest offset %.3f s over %d restart requests' %
+                (max_skew, len(skews)))
+
     # ------------------------------------------------ outages of the test machine: P got no HTTP answer
     outage_times = [e['ts'] for e in by['p_send'] if e.get('code') == 0] + \
                    [e['t'] for e in by['p_obs_err'] if e.get('code') == 0]
@@ -1262,10 +1322,19 @@ def analyze(events, log_lines, unconfirmed_ok=False):
             posts[int(e['mid'])] = e
     deliveries = collections.defaultdict(list)
     foreign = 0
+    chat = int(st.get('chat') or 0)
+    # posts whose answer P didn't get have no message identifier; their texts '#<n> <tag>' identify them
+    unanswered = {'#%d %s' % (int(e['n']), tag): e for e in by['p_send'] if not e.get('mid')}
+    unanswered_deliveries = collections.Counter()
     for e in by['upd']:
         if e['kind'] == 'post' and e.get('mid') is not None:
-            if int(e['mid']) in posts:
+            # message identifiers are per channel
+            if int(e.get('chat') or 0) != chat:
+                foreign += 1
+            elif int(e['mid']) in posts:
                 deliveries[int(e['mid'])].append(e)
+            elif (e.get('text') or '') in unanswered:
+                unanswered_deliveries[e['text']] += 1
             elif not (e.get('text') or '').endswith(' ' + tag) or not (e.get('text') or '').startswith('#'):
                 foreign += 1
     post_delay = {}
@@ -1364,7 +1433,10 @@ def analyze(events, log_lines, unconfirmed_ok=False):
             req_pause = max(window) - base_req_median if window else float('nan')
             win_posts = [d for d, ta in post_delay.values() if h['t_l0'] - 1.0 <= ta <= t_cut + 5.0]
             upd_pause = max(win_posts) - base_post_median if win_posts else float('nan')
-            n_posts = sum(1 for p in posts.values() if t_cut - 1.0 <= p['ts'] <= t_cut + 5.0)
+            # a cold restart closes the instance only after its active requests, so its cut can come long after the
+            # decision line, around which P posts
+            lo = h['t_l0'] - 1.0 if expect == 'cold' else t_cut - 1.0
+            n_posts = sum(1 for p in posts.values() if lo <= p['ts'] <= t_cut + 5.0)
             req_pauses.append(req_pause)
             upd_pauses.append(upd_pause)
             line += ' request pause %s s, update pause %s s, %d posts and %d probes around the cut' % (
@@ -1439,6 +1511,10 @@ def analyze(events, log_lines, unconfirmed_ok=False):
         rep.add('  LOST post #%s (message %d) sent at +%.1f s' % (posts[mid]['n'], mid, posts[mid]['ts'] - t_begin))
     for mid in dups[:10]:
         rep.add('  DUPLICATE post #%s (message %d) delivered %d times' % (posts[mid]['n'], mid, len(deliveries[mid])))
+    for text, n in sorted(unanswered_deliveries.items()):
+        if n > 1:
+            dups.append(text)
+            rep.add('  DUPLICATE post %s (the poster got no answer) delivered %d times' % (text.split(' ')[0], n))
     # in the order of delivery: all updates of one getUpdates answer have the same receive time
     order = sorted((d[0]['uid'], mid) for mid, d in deliveries.items() if d)
     inversions = sum(1 for i in range(1, len(order)) if order[i][1] < order[i - 1][1])
@@ -1463,7 +1539,9 @@ def analyze(events, log_lines, unconfirmed_ok=False):
 
     # ------------------------------------------------ in-flight requests
     observer = not by['p_obs_disabled']
+    inflight_mode = st.get('inflight', 'none')
     inflight_bad = 0
+    inflight_early = 0
     done = {int(e['k']): e for e in by['inflight_done']}
     for s in by['inflight_start']:
         k = int(s['k'])
@@ -1474,10 +1552,29 @@ def analyze(events, log_lines, unconfirmed_ok=False):
         copies = sum(1 for o in by['p_obs'] if o.get('field') == 'channel_post' and o.get('text') == caption)
         if d is None or not d['ok'] or not observer or copies != 1:
             inflight_bad += 1
+        elif expect in ('hot', 'control') and not after_cut:
+            # it didn't test the in-flight path of plan 11.6 #4: use a slower URL or a bigger upload
+            inflight_bad += 1
+            inflight_early += 1
         rep.add('in-flight v%d (%s): %s%s, channel copies seen by the poster: %s' % (
             k, s.get('what', ''), 'not completed' if d is None else
             ('sent after %s s' % d['dur'] if d['ok'] else 'FAILED %s' % d.get('err', '')),
             ', after the cut' if after_cut else '', copies if observer else 'not observed'))
+
+    # ------------------------------------------------ T's messages and files in C: exactly one copy each
+    copies_bad = []
+    copies_checked = 0
+    if observer:
+        obs_texts = collections.Counter(o.get('text') for o in by['p_obs'] if o.get('field') == 'channel_post')
+        for e in reqs:
+            # a request answered less than 10 s before the end may not have been observed yet
+            if e['kind'] in ('msgC', 'first-msgC', 'fileop') and e['ok'] and e.get('text') and e['te'] < t_end - 10:
+                copies_checked += 1
+                if obs_texts[e['text']] != 1:
+                    copies_bad.append(e)
+        for e in copies_bad[:5]:
+            rep.add('  %d copies in the channel of %s "%s" answered at +%.3f s' % (obs_texts[e['text']], e['kind'],
+                                                                                 e['text'], e['te'] - t_begin))
 
     # ------------------------------------------------ metrics
     snaps = by['metrics']
@@ -1519,6 +1616,8 @@ def analyze(events, log_lines, unconfirmed_ok=False):
 
     # ------------------------------------------------ criteria
     n_l0 = len(hs)
+    if expect == 'hot' and count < 50:
+        rep.add('note: plan 11.7 A1 needs at least 50 handovers; this run requested %d' % count)
     rep.criterion('every requested restart started (L0 %d, accepted requests %d, requested %d)' %
                   (n_l0, len(triggers), count), n_l0 == count and len(triggers) == count)
     if expect == 'hot':
@@ -1560,10 +1659,22 @@ def analyze(events, log_lines, unconfirmed_ok=False):
                   (len(manual), manual_bad), manual_bad == 0)
     rep.criterion('every prompted manual action was received (missing: %s)' % (', '.join(missing) or 'none'),
                   not missing or unconfirmed_ok)
-    rep.criterion('every in-flight request completed once, with one copy in the channel (%d, %d bad%s)' %
-                  (len(by['inflight_start']), inflight_bad, '' if observer else ', the observer was disabled'),
-                  inflight_bad == 0)
+    inflight_missing = inflight_mode != 'none' and len(by['inflight_start']) != count
+    rep.criterion('every in-flight request completed once%s, with one copy in the channel (%d of %d restarts, %d bad'
+                  '%s%s)' % (', after the cut' if expect in ('hot', 'control') else '', len(by['inflight_start']),
+                             count, inflight_bad,
+                             ', %d finished before the cut' % inflight_early if inflight_early else '',
+                             '' if observer else ', the observer was disabled'),
+                  inflight_bad == 0 and not inflight_missing)
+    rep.criterion('every message and file that T sent to the channel has exactly one copy in it (%d checked, %d bad%s)'
+                  % (copies_checked, len(copies_bad), '' if observer else ', the observer was disabled'),
+                  not copies_bad)
     rep.criterion('no request failed (%d)' % len(req_errors), not req_errors)
+    if accepted:
+        rep.criterion('the clock of the container agrees with the host within 0.25 s, since the windows around the '
+                      'cuts are placed by the server\'s log times (largest offset %s s, %d of %d requests matched)' %
+                      (fmt(max_skew), len(skews), len(accepted)),
+                      len(skews) == len(accepted) and max_skew <= 0.25)
     req_pause = max([p for p in req_pauses if p == p] or [float('nan')])
     upd_pause = max([p for p in upd_pauses if p == p] or [float('nan')])
     if expect == 'hot':
@@ -1588,7 +1699,7 @@ def analyze(events, log_lines, unconfirmed_ok=False):
 
 
 # ------------------------------------------------------------------------------------------------ the mock server
-MOCK_TIMINGS = {'key': 0.3, 'cut': 0.1, 'own_key': 0.6, 'cold': 0.5, 'inflight': 1.5, 'update_delay': 0.05,
+MOCK_TIMINGS = {'key': 0.3, 'cut': 0.1, 'own_key': 0.6, 'cold': 0.5, 'inflight': 3.0, 'update_delay': 0.05,
                 'user': (0.4, 0.8, 1.2, 2.0), 'retired_lifetime': 60.0}
 
 
@@ -2081,7 +2192,7 @@ def synth(expect='hot', count=3, fault=None, fake=4):
     def line(at, file, actor, text, tag=None):
         log.append('[ 2][t 3][%.9f][%s]%s[!%s]\t%s' % (at, file, '[#%s]' % tag if tag else '', actor, text))
     e('start', t, expect=expect, count=count, fake=fake if expect != 'cold' else 0, hooks='', interval=60,
-      bot=bot, chat=-1001, user=55, tag='abc123', max_key=5.0, max_cut=0.5, image='test')
+      bot=bot, chat=-1001, user=55, tag='abc123', max_key=5.0, max_cut=0.5, image='test', inflight='upload')
     e('ready', t + 1)
     if expect != 'cold':
         line(t + 2, 'ConfigManager.cpp:1181', 'ConfigManager',
@@ -2100,16 +2211,19 @@ def synth(expect='hot', count=3, fault=None, fake=4):
             uid[0] += 1
             e('upd', at + lat + delay, uid=uid[0], kind='post', chat=-1001, mid=mid[0], text='#%d abc123' % pn[0])
 
-    def req(kind, ts, lat=0.02, ok=1, err='', k=0, code=200):
+    def req(kind, ts, lat=0.02, ok=1, err='', k=0, code=200, text=None):
+        fields = {'text': text} if text is not None else {}
         e('req', ts + lat, kind=kind, k=k, ts=ts, te=ts + lat, lat=lat, code=code if ok else code or 400, ok=ok,
-          err=err)
+          err=err, **fields)
     for i in range(60):  # the baseline
         post(t + 10 + i)
         req(('getMe', 'getChatC', 'getMe', 'getChatU', 'action')[i % 5], t + 12 + i * 0.7)
     tt = t + 100
     for k in range(1, count + 1):
         t0 = tt + 0.4
-        e('trigger', tt, k=k, code=200, n=1, attempt=0, err='')
+        e('trigger', tt + 0.01, k=k, code=200, n=1, attempt=0, err='', ts=tt, te=tt + 0.01)
+        line(tt + (2.0 if 'clock_skew' in fault else 0.005), 'ClientManager.cpp:295', 'ClientManager',
+             'Graceful restart of TDLib instance of bot %s was requested' % bot)
         line(t0, 'ClientManager.cpp:421', 'ClientManager',
              'Start graceful restart of TDLib instance of bot %s with uptime 60.1 because of request' % bot)
         e('prompt', tt + 0.3, k=k)
@@ -2188,9 +2302,27 @@ def synth(expect='hot', count=3, fault=None, fake=4):
             req('action', tt + 500, err='403 Forbidden: ' + BLOCKED_TEXT, ok=0, code=403)
         if 'failed_request' in fault and k == 1:
             req('getMe', t_cut + 0.2, ok=0, err='500 Internal Server Error', code=500)
-        req('first-msgC', t_switch + 0.01, lat=0.3, k=k)
+        req('first-msgC', t_switch + 0.01, lat=0.3, k=k, text='after %d abc123' % k)
         req('fileop', t_switch + 0.01, lat=1.6, k=k, ok=0 if 'fileop' in fault else 1,
-            err='400 Bad Request' if 'fileop' in fault else '')
+            err='400 Bad Request' if 'fileop' in fault else '', text='f%d abc123' % k)
+        for _ in range(2 if 'msg_twice' in fault and k == 1 else 1):
+            e('p_obs', t_switch + 1, field='channel_post', mid=8000 + k, text='after %d abc123' % k)
+        if 'fileop' not in fault:
+            e('p_obs', t_switch + 2, field='channel_post', mid=8100 + k, text='f%d abc123' % k)
+        if 'other_chat' in fault and k == 1:
+            # a post of another channel, whose message identifier is that of a lost post of C
+            uid[0] += 1
+            e('upd', t_cut + 0.4, uid=uid[0], kind='post', chat=-1002, mid=mid[0] + 1, text='other')
+            pn[0] += 1
+            mid[0] += 1
+            e('p_send', t_cut + 0.1, n=pn[0], mid=mid[0], ts=t_cut, lat=0.1, code=200, err='')
+        if 'unanswered_dup' in fault and k == 1:
+            pn[0] += 1
+            e('p_send', t_cut + 15, n=pn[0], mid=0, ts=t_cut, lat=15, code=0, err='TimeoutError: timed out')
+            for j in range(2):
+                uid[0] += 1
+                e('upd', t_cut + 0.5 + j, uid=uid[0], kind='post', chat=-1001, mid=mid[0] + 50 + j,
+                  text='#%d abc123' % pn[0])
         for at in (tt - 0.5, t_cut - 0.2, t_cut + 0.3, t_cut + 1.3):
             post(at, delay=0.2 if not ('update_pause' in fault and at > t_cut - 0.3) else 2.0,
                  copies=2 if 'dup_post' in fault and at == t_cut + 0.3 and k == 1 else 1)
@@ -2220,8 +2352,10 @@ def synth(expect='hot', count=3, fault=None, fake=4):
             e('upd', tt + 3 + j * 2.5, uid=uid[0], kind='member', chat=55, date=int(tt) + 3 + j * 3, old=old, new=new)
         if 'dup_uid' in fault and k == 1:
             e('upd', tt + 9, uid='repeat', kind='member', chat=55, date=int(tt) + 99, old='member', new='member')
-        e('inflight_start', tt - 3, k=k, what='sendDocument 45 MiB')
-        e('inflight_done', t_switch + 10, k=k, ok=1, code=200, err='', mid=9000 + k, te=t_switch + 10, dur=13.0)
+        if 'no_inflight' not in fault or k != 2:
+            e('inflight_start', tt - 3, k=k, what='sendDocument 45 MiB')
+        t_done = t_cut - 0.5 if 'inflight_early' in fault and k == 2 else t_switch + 10
+        e('inflight_done', t_done, k=k, ok=1, code=200, err='', mid=9000 + k, te=t_done, dur=t_done - tt + 3)
         for _ in range(2 if 'two_copies' in fault and k == 1 else 1):
             e('p_obs', t_switch + 11, field='channel_post', mid=9000 + k, text='v%d abc123' % k)
         tt += 60
@@ -2341,6 +2475,28 @@ def selftest():
             expect(False, 'a production bot is refused')
         except SetupError as e:
             expect('REFUSED' in str(e) and token not in str(e), 'a production bot is refused without its token')
+        try:
+            check_env(env)
+            expect(False, 'an environment file without HARNESS_PRODUCTION_BOT_IDS is refused')
+        except SetupError as e:
+            expect('HARNESS_PRODUCTION_BOT_IDS' in str(e), 'an environment file without HARNESS_PRODUCTION_BOT_IDS is '
+                   'refused')
+        try:
+            check_env(dict(env, HARNESS_PRODUCTION_BOT_IDS='none'))
+            expect(True, '')
+        except SetupError as e:
+            expect(False, "HARNESS_PRODUCTION_BOT_IDS=none is accepted: %s" % e)
+        for item in ('TELEGRAM_VERBOSITY=4', 'TELEGRAM_LOG=/tmp/x', 'TELEGRAM_LOCAL=1', 'TDLIB_TEST_SESSION_COUNT=9',
+                     'TELEGRAM_TDLIB_RESTART_HOT_HANDOVER=false', 'TELEGRAM_API_HASH=x'):
+            test.args.server_env = [item]
+            try:
+                test.server_env()
+                expect(False, '--server-env %s is refused' % item)
+            except SetupError:
+                expect(True, '')
+        test.args.server_env = ['TELEGRAM_MAX_CONNECTIONS=10']
+        expect(test.server_env().get('TELEGRAM_MAX_CONNECTIONS') == '10', '--server-env takes another option')
+        test.args.server_env = None
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     # the analysis
@@ -2373,6 +2529,13 @@ def selftest():
         ('hot', 'batch_inversion', 'posts in order'),
         ('hot', 'update_pause', 'update pause <= 1.0 s'),
         ('hot', 'two_copies', 'every in-flight request completed once'),
+        ('hot', 'inflight_early', 'every in-flight request completed once'),
+        ('hot', 'msg_twice', 'every message and file that T sent to the channel'),
+        ('hot', 'other_chat', 'every post exactly once'),
+        ('hot', 'unanswered_dup', 'every post exactly once'),
+        ('hot', 'clock_skew', 'the clock of the container agrees'),
+        ('control', 'inflight_early', 'every in-flight request completed once'),
+        ('hot', 'no_inflight', 'every in-flight request completed once'),
         ('hot', 'dup_uid', 'every update_id once'),
         ('hot', 'missing_button', 'every prompted manual action was received'),
         ('hot', 'metrics', 'metrics: the restarts of the bot'),
@@ -2408,6 +2571,10 @@ def selftest():
     expect(crit(analyze(ev, log[:-3]), 'every requested restart started') is True, 'the last handover is partial')
     rep = analyze(*synth('control', fault={'slow_requests'}))
     expect(rep.passed(), 'the pauses of a control run are reported, not checked')
+    rep = analyze(*synth('cold', fault={'inflight_early'}))
+    expect(rep.passed(), 'a cold restart waits for active requests, so its in-flight request may end before the cut')
+    expect('plan 11.7 A1 needs at least 50 handovers' in analyze(*synth('hot')).to_string(),
+           'a hot run of fewer than 50 handovers is noted')
     ev, log = synth('cold')
     expect(analyze(ev, log + ['[ 2][t 3][%.9f][ConfigManager.cpp:1][#7000000001][!ConfigManager]\t'
                               'TDLIB_TEST_SESSION_COUNT=4: acting as if the server allowed 4 main sessions' %
@@ -2419,7 +2586,8 @@ def selftest():
 
 # ------------------------------------------------------------------------------------------------ dry runs
 DRY_SCENARIOS = [
-    # name, expect, fake, hooks, fault of the mock, count, expected exit code, the criterion that must fail
+    # name, expect, fake, hooks, fault of the mock, count, expected exit code, the criterion that must fail; the cold
+    # run has no in-flight request, as the runner's server-cold
     ('hot', 'hot', 4, '', '', 3, EXIT_PASS, None),
     ('control', 'control', 4, 'successor_key_timeout_seconds=0', '', 2, EXIT_PASS, None),
     ('cold', 'cold', 0, '', '', 2, EXIT_PASS, None),
@@ -2444,7 +2612,7 @@ def dry(out, only=None):
                fake_token(rng), 'HARNESS_POSTER_TOKEN': fake_token(rng), 'HARNESS_CHAT_ID': '-1001234567890',
                'HARNESS_USER_ID': '555000111'}
         argv = ['run', '--env-file', '/dev/null', '--name', 'dry-' + name, '--expect', expect, '--count', str(count),
-                '--fake-session-count', str(fake), '--inflight', 'upload'] + DRY_ARGS
+                '--fake-session-count', str(fake), '--inflight', 'none' if expect == 'cold' else 'upload'] + DRY_ARGS
         if hooks:
             argv += ['--test-hooks', hooks]
         args = parse_args(argv)
