@@ -406,7 +406,7 @@ The make-before-break contingency of v1 is removed.
 | setOption error, barrier error, copy error (redone once), pointer error | cancel: options → empty, buffer replayed, pointer unchanged (measured: dryrun "a failed pointer write cancels the handover; A stays active", "the cancelled retirement is undone in A") |
 | B init failure or hangup during the drain | recreate the successor at once on the pointer slot |
 | A exceeds 3600 s | A closes; its remaining requests get the closing error |
-| logOut/close after the switch | go to B; a real key loss reaches A as a 401 and A skips the cleanup |
+| logOut/close after the switch | go to B; when B is closed, ClientManager closes A too (its remaining requests fail); a real key loss reaches A as a 401 and A skips the cleanup |
 | SIGKILL at any moment | restart opens the pointer slot: before the commit that is A's state; after it, S or B's later state. The start policy resets the persisted x-options (measured S9) |
 | Power loss | pointer, copy and directory are fsynced; binlog durability as today |
 | Downgrade with db=1 | documented: copy dir_/1/td.binlog back before downgrading, or normalize on a clean close (+6, est.) |

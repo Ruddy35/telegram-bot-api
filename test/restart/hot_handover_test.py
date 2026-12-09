@@ -46,6 +46,7 @@ L6 = 'Previous TDLib instance of bot'
 L7 = 'without hot handover: '
 COLD = 'Closed TDLib instance of bot'
 RECREATED = 'Create the new TDLib instance of bot'
+CLOSED_OLD = 'Close the old TDLib instance of bot'
 
 KEY_TIMEOUT_HOOK = 'successor_key_timeout_seconds=0.5'
 
@@ -505,22 +506,27 @@ def scenario_hot_successor_failure():
 
 
 def scenario_hot_close_during_drain():
-    """The method close after the switch closes the new instance, while the old one finishes its active request; then
-    the bot works again."""
-    with HotServer('hot_close_during_drain', hooks=KEY_TIMEOUT_HOOK + ',retired_lifetime_seconds=5') as server:
+    """The method close after the switch closes the new instance and then the old one at once, though the old one is
+    still finishing an active request: the request fails, and the bot works again on the next request."""
+    with HotServer('hot_close_during_drain', hooks=KEY_TIMEOUT_HOOK + ',retired_lifetime_seconds=60') as server:
         assert server.api('getMe')[0]['ok']
-        start_hanging_request(server)
+        thread, holder = call_in_thread(server.api, 'sendMessage', http_timeout=300, chat_id=123456789, text='test')
+        time.sleep(1)
         server.request_restart()
         server.wait_handovers(1)
         result, _ = server.api('close')
         assert result['ok'], result
-        time.sleep(1)
-        result, _ = server.api('getMe')
-        log('a request between the close and the end of the old instance:', result)
-        assert server.count(L5) == 0
-        wait_for(lambda: server.count(L5) >= 1, 15, 'the end of the old instance')
+        close_time = time.time()
+        thread.join(15)
+        assert 'result' in holder, 'the old instance is still open'
+        result = holder['result'][0]
+        log('the active request of the old instance was finished %.2f seconds after the close with' %
+            (time.time() - close_time), result)
+        assert not result['ok'] and 'error_code' in result, result
+        assert server.count(CLOSED_OLD) == 1, server.lines(CLOSED_OLD)
         wait_for(lambda: server.api('getMe')[0]['ok'], 30, 'getMe after the close')
-        assert server.count(L6) == 0, 'the new instance was closed before'
+        assert time.time() - close_time < 15, 'the old instance was closed by its lifetime limit'
+        assert server.count(L5) == 0 and server.count(L6) == 0, (server.lines(L5), server.lines(L6))
 
 
 def scenario_hot_metrics_stats_shutdown():

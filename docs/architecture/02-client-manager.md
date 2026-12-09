@@ -238,8 +238,10 @@ start_restart (flag on) ──────────►  Preparing          ev
   `Client::on_predecessor_closed` (the new instance grows to all its main sessions) and `malloc_trim` in 10 s; otherwise
   the record is erased as usual.
 * `hangup_shared` of the current instance while `old_client_` is alive: a new instance, which was never authorized, is
-  created once more (`is_successor_recreated_`) with the webhook restore query; otherwise the record waits for the old
-  instance, and requests meanwhile get `429 retry after 5` from the dropped query.
+  created once more (`is_successor_recreated_`) with the webhook restore query; a new instance, which was authorized
+  (`close`, `logOut` or a lost authorization), closes the old one with `Client::close` (its remaining requests fail);
+  otherwise the record waits for the old instance, and requests meanwhile get `429 retry after 5` from the dropped
+  query.
 * `check_restarts`: a bot with `old_client_` isn't selected (one handover per bot at a time), while other bots may be
   restarted, because `restarting_client_id_` is cleared at the switch; the RSS memory limit isn't checked while
   `retired_instance_count_ > 0`, because the memory of an old instance is released only when it is closed.

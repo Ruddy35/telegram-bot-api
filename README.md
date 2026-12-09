@@ -93,6 +93,8 @@ If you want to avoid losing updates between logging out on the old server and la
 [deleteWebhook](https://core.telegram.org/bots/api#deletewebhook), then use the method [close](https://core.telegram.org/bots/api#close) to close the bot instance.
 After the instance is closed, locate the bot's subdirectory in the working directory of the old server by the bot's user ID, move the subdirectory to the working directory of the new server
 and continue sending requests to the new server as usual.
+After a [hot handover](RESTARTS.md#hot-handover) of this fork the database of the bot can be in the subdirectory `1` of the bot's subdirectory, and the file `db` there names its slot, so move the whole subdirectory, including `db` and `1`.
+If the new server doesn't support database slots, for example the original server, first apply the downgrade step of [Database slots](RESTARTS.md#database-slots).
 
 <a name="fork"></a>
 ## Changes of this fork

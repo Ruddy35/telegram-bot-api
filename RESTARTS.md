@@ -196,7 +196,7 @@ To downgrade to a server without this support, stop the server and, for every bo
 | `close`, `logOut` or server shutdown before the switch, or a change of the webhook after the key step | The restart is cancelled as a usual restart; a change of the webhook during the key step doesn't cancel it |
 | An error or the 2-second deadline in the cut | The handover is cancelled; the old instance works as before |
 | The new instance fails to start | It is created once more; if it fails again, the bot is removed after the old instance is closed and is created again on its next request |
-| `close` or `logOut` after the switch | They go to the new instance; the old one finishes its requests |
+| `close`, `logOut` or a lost authorization after the switch | They go to the new instance; when it is closed, the old instance is closed too, and its remaining requests fail |
 | The server is killed | After a start the bot works from the slot of the pointer: before the commit it is the old database, after it the copy; persistent options of TDLib are reset at every start |
 
 ### TDLib patches
@@ -225,7 +225,9 @@ Previous TDLib instance of bot <id> was closed
 `<id>` has the suffix `_test` for bots of the test DC. A cancelled handover logs
 `Cancel graceful restart of TDLib instance: <reason>` with one of the reasons `the cut wasn't finished in time`,
 `failed to retire TDLib instance: ...`, `failed to save the database: ...`, `failed to copy the database: ...` and
-`failed to switch the database: ...`, and then `Failed to restart TDLib instance of bot <id>: <reason>`.
+`failed to switch the database: ...`, and then `Failed to restart TDLib instance of bot <id>: <reason>`. If the new
+instance is closed while the old one is still open, the server logs
+`Close the old TDLib instance of bot <id>, because the new one was closed`.
 
 Lines, which must never appear, because they mean that the bot loses or may lose its authorization or updates:
 `AUTH_KEY_`, `Logging out`, `Destroy auth key`, `Invalidate main key`, `Truncate`, `CRC`,

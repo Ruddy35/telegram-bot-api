@@ -84,7 +84,7 @@ except in `hot_key_timeout`. The values below are from the run of 2026-12-08.
 | `hot_without_flag_after_handover` | After a handover to the slot 1 a server without the option works from the slot 1 (the slot 0 is moved away), delivers the pending updates, and a cold restart keeps the slot |
 | `hot_restart_all` | `?restart=all` with an active request in each of 2 bots: the second bot is handed over while the old instance of the first one still finishes its request; each bot is restarted once |
 | `hot_successor_failure` | A new instance, which fails to start (test hook), is created once more and restores the webhook without any request; if it fails twice, the bot works again on the next request after the old instance is closed |
-| `hot_close_during_drain` | `close` after the switch closes the new instance, while the old one finishes its request until its lifetime limit; then the bot works again |
+| `hot_close_during_drain` | `close` after the switch closes the new instance and then at once the old one, which was finishing a request (lifetime limit 60 seconds): the request fails with `500 request aborted` right after the close, and the bot works again on the next request |
 | `hot_metrics_stats_shutdown` | While the old instance finishes a request, every metrics page is valid, the bot is listed once with the uptime of the new instance, and the server stops in 0.03 seconds |
 | `hot_malloc_trim` | `--malloc-trim` returns free memory once, 10 seconds after the old instance was closed, not at the switch |
 | `hot_guard` | Bots with `session_count` 1 and without it are restarted cold with `session_count is 1` and `session_count is 0` |

@@ -1066,6 +1066,12 @@ void ClientManager::hangup_shared() {
         send_webhook_restore_query(info);
         return;
       }
+      if (!close_flag_ && info->is_client_authorized_) {
+        // the bot was closed or logged out, so its old instance must not stay connected; its requests fail
+        LOG(WARNING) << "Close the old TDLib instance of bot " << get_bot_label(*info)
+                     << ", because the new one was closed";
+        send_closure(info->old_client_, &Client::close);
+      }
       // the bot is removed when the old instance is closed too
       return;
     }
