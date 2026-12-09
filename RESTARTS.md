@@ -78,7 +78,10 @@ not later than in an hour.
 | `--tdlib-restart-hot-handover` | disabled | Hand a bot over to a new TDLib instance during a restart, so that its requests and updates pause for less than a second; see [Hot handover](#hot-handover) |
 | `--message-unload-delay-seconds=<seconds>` | TDLib default | Delay after which unused messages are unloaded from memory of TDLib instances, 60-86400 |
 
-Without these options the server behaves as the original server.
+Without these options restarts behave as in the original server; the server still follows the database slot pointer
+of [hot handovers](#database-slots) and sets the options of td-patches 0003 and 0004 at every start of an instance,
+and td-patch 0003 changes the number of main sessions of a running instance gracefully, see
+[td-patches/README.md](td-patches/README.md).
 
 Example for a server with dozens of bots and a memory limit of 8 GB:
 
@@ -183,15 +186,17 @@ the time of its handler.
 
 ### Database slots
 
-The database of a bot is in `<token>/td.binlog` (slot 0) or in `<token>/1/td.binlog` (slot 1); the file `<token>/db`
-contains the current slot, `0` or `1`, and is written only by hot handovers. Files, `cert.pem` of the webhook and the
+The database of a bot is in `<bot dir>/<binlog>` (slot 0) or in `<bot dir>/1/<binlog>` (slot 1); the file
+`<bot dir>/db` contains the current slot, `0` or `1`, and is written only by hot handovers. `<bot dir>` is the
+directory `<token>` of the bot in the working directory, `<token>:T` for a bot of the test DC, with `~` instead of `:`
+if the file system doesn't allow colons; `<binlog>` is `td.binlog`, `td_test.binlog` for a bot of the test DC. Files, `cert.pem` of the webhook and the
 directory of the bot are shared by both slots. The server uses the slot of the pointer with or without the option.
 If the pointer exists but can't be read or contains anything else, the bot isn't started, because the other slot can
 contain an old database: the server logs `Failed to read the database slot of bot <id>: <reason>` as an error, the
 request gets `429 Too Many Requests: retry after 5`, and a later request tries again.
 
-To downgrade to a server without this support, stop the server and, for every bot whose `<token>/db` contains `1`, copy
-`<token>/1/td.binlog` over `<token>/td.binlog` and delete `<token>/db`.
+To downgrade to a server without this support, stop the server and, for every bot whose `<bot dir>/db` contains `1`,
+copy `<bot dir>/1/<binlog>` over `<bot dir>/<binlog>` and delete `<bot dir>/db`.
 
 ### Failures
 
