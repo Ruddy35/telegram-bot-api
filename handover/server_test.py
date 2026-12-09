@@ -1337,7 +1337,9 @@ def analyze(events, log_lines, unconfirmed_ok=False):
         # pauses and evidence around the cut
         t_cut = h['t_cut']
         if t_cut is not None:
-            window = [e['lat'] for e in probes_ok if t_cut - 1.0 <= e['te'] <= t_cut + 2.0]
+            # every probe whose interval overlaps [t_cut - 1, t_cut + 2]: a request delayed by the cut is answered by
+            # the new instance only when it is ready, which can be after t_cut + 2
+            window = [e['lat'] for e in probes_ok if e['ts'] <= t_cut + 2.0 and e['te'] >= t_cut - 1.0]
             req_pause = max(window) - base_req_median if window else float('nan')
             win_posts = [d for d, ta in post_delay.values() if h['t_l0'] - 1.0 <= ta <= t_cut + 5.0]
             upd_pause = max(win_posts) - base_post_median if win_posts else float('nan')
@@ -1416,7 +1418,8 @@ def analyze(events, log_lines, unconfirmed_ok=False):
         rep.add('  LOST post #%s (message %d) sent at +%.1f s' % (posts[mid]['n'], mid, posts[mid]['ts'] - t_begin))
     for mid in dups[:10]:
         rep.add('  DUPLICATE post #%s (message %d) delivered %d times' % (posts[mid]['n'], mid, len(deliveries[mid])))
-    order = sorted((d[0]['t'], mid) for mid, d in deliveries.items() if d)
+    # in the order of delivery: all updates of one getUpdates answer have the same receive time
+    order = sorted((d[0]['uid'], mid) for mid, d in deliveries.items() if d)
     inversions = sum(1 for i in range(1, len(order)) if order[i][1] < order[i - 1][1])
     manual = collections.Counter()
     for e in by['upd']:
@@ -2142,6 +2145,8 @@ def synth(expect='hot', count=3, fault=None, fake=4):
             lat = 0.15 if t_cut - 0.15 <= p <= t_cut else 0.02
             if 'slow_requests' in fault and t_cut - 0.1 <= p <= t_cut:
                 lat = 1.8
+            if 'late_requests' in fault and t_cut - 0.1 <= p <= t_cut:
+                lat = t_cut + 2.5 - p  # delayed by the cut and answered by the new instance after t_cut + 2
             req(('getMe', 'getChatC', 'getMe', 'getChatU')[i % 4], p, lat)
             i += 1
             p += 0.05
@@ -2156,6 +2161,17 @@ def synth(expect='hot', count=3, fault=None, fake=4):
         for at in (tt - 0.5, t_cut - 0.2, t_cut + 0.3, t_cut + 1.3):
             post(at, delay=0.2 if not ('update_pause' in fault and at > t_cut - 0.3) else 2.0,
                  copies=2 if 'dup_post' in fault and at == t_cut + 0.3 and k == 1 else 1)
+        if 'batch_inversion' in fault and k == 1:
+            # two posts after the others of the handover, which reach T in one getUpdates answer, the newer one first
+            at = t_cut + 2.0
+            for j in (1, 2):
+                e('p_send', at + 0.1 * j, n=pn[0] + j, mid=mid[0] + j, ts=at + 0.1 * (j - 1), lat=0.1, code=200,
+                  err='')
+            for j in (2, 1):
+                uid[0] += 1
+                e('upd', at + 0.5, uid=uid[0], kind='post', chat=-1001, mid=mid[0] + j, text='#%d abc123' % (pn[0] + j))
+            pn[0] += 2
+            mid[0] += 2
         if 'lost_post' in fault and k == 1:
             pn[0] += 1
             mid[0] += 1
@@ -2315,6 +2331,8 @@ def selftest():
         ('hot', 'blocked_outside', 'no request failed'),
         ('hot', 'failed_request', 'no request failed'),
         ('hot', 'slow_requests', 'request pause <= 1.0 s'),
+        ('hot', 'late_requests', 'request pause <= 1.0 s'),
+        ('hot', 'batch_inversion', 'posts in order'),
         ('hot', 'update_pause', 'update pause <= 1.0 s'),
         ('hot', 'two_copies', 'every in-flight request completed once'),
         ('hot', 'dup_uid', 'every update_id once'),

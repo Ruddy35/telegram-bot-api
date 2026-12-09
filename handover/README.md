@@ -522,15 +522,17 @@ The criteria (plan 11.6), each for every restart unless stated:
   after L6 exactly one `Change session_count from 1 to 3` (N - 1 with `HH_FAKE_SESSION_COUNT=N`) per DC and none
   between L4 and L6; the `TDLIB_TEST_SESSION_COUNT` warning; `server-cold`: L7 `session_count is <n>` with n < 2 and
   the cold line, no L1-L6 line and no `TDLIB_TEST_SESSION_COUNT` warning;
-* every post of P exactly once and in order, by message identifier within the run (posts of other runs are ignored);
-  every `update_id` once and increasing; every manual message, button press and chat member update exactly once, and
+* every post of P exactly once and in order: the message identifiers of the first deliveries, taken in the order of
+  their `update_id`, increase (all updates of one `getUpdates` answer have the same receive time); posts of other runs
+  are ignored; every `update_id` once and increasing; every manual message, button press and chat member update exactly once, and
   every prompted action received (missing ones fail the run: make the actions, or rerun `analyze`);
 * every in-flight request answered OK, with exactly one copy in C seen by P (`in-flight v<k> (...): sent after ...
   s, after the cut, channel copies seen by the poster: 1`; the runner warns if a request finished before the cut);
 * no failed request, except `Forbidden: bot was blocked by the user` (USER_IS_BLOCKED) while U keeps T blocked after a
   prompt and 429 on chat actions right after a network outage;
-* `server-handover`: request pause (the slowest probe that ends from 1 s before to 2 s after the cut, minus the
-  baseline median) and update pause (P's post to T's receipt, counted from P's `sendMessage` answer) of at most
+* `server-handover`: request pause (the slowest probe that was active at any time from 1 s before to 2 s after the
+  cut, minus the baseline median: a request delayed by the cut is answered by the new instance only when it is ready,
+  possibly after that window) and update pause (P's post to T's receipt, counted from P's `sendMessage` answer) of at most
   1.0 s; reported, not checked, in `server-control` and `server-cold`; at least 3 posts and 10 probes around every
   cut;
 * the first `getChat` of C and of U and the first message to C after every switch succeeded without any `getChat`
