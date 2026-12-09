@@ -59,6 +59,23 @@ if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/td-patches/0002-container-retired-slots.
   endforeach()
 endif()
 
+# without td-patches 0003 and 0004 TDLib ignores the options of hot handovers, and two instances of a bot would open more
+# main sessions than the Telegram server allows; so changed lines of both patches are checked, as for the patch 0002
+foreach (TD_HANDOVER_CHECK
+         "0003-hot-handover-sessions|net/NetQueryDispatcher.cpp|\"xreserved_main_session_count\""
+         "0003-hot-handover-sessions|UpdatesManager.cpp|retired_qts_"
+         "0004-successor-temp-key|net/SessionProxy.cpp|\"tmp_auth_successor\"")
+  string(REPLACE "|" ";" TD_HANDOVER_CHECK "${TD_HANDOVER_CHECK}")
+  list(GET TD_HANDOVER_CHECK 0 TD_HANDOVER_PATCH)
+  list(GET TD_HANDOVER_CHECK 1 TD_HANDOVER_FILE)
+  list(GET TD_HANDOVER_CHECK 2 TD_HANDOVER_MARKER)
+  file(READ "${CMAKE_CURRENT_SOURCE_DIR}/td/td/telegram/${TD_HANDOVER_FILE}" TD_HANDOVER_SOURCE)
+  string(FIND "${TD_HANDOVER_SOURCE}" "${TD_HANDOVER_MARKER}" TD_HANDOVER_POSITION)
+  if (TD_HANDOVER_POSITION EQUAL -1)
+    message(FATAL_ERROR "TDLib sources don't contain td-patches/${TD_HANDOVER_PATCH}.patch; see td-patches/README.md")
+  endif()
+endforeach()
+
 add_subdirectory(td EXCLUDE_FROM_ALL)
 
 if (NOT DEFINED CMAKE_MODULE_PATH)
@@ -124,6 +141,7 @@ set(TELEGRAM_BOT_API_SOURCE
   telegram-bot-api/ClientManager.cpp
   telegram-bot-api/ClientManagerMetrics.cpp
   telegram-bot-api/CpuSampler.cpp
+  telegram-bot-api/Handover.cpp
   telegram-bot-api/HeapSampler.cpp
   telegram-bot-api/HttpConnection.cpp
   telegram-bot-api/HttpStatConnection.cpp
@@ -138,6 +156,7 @@ set(TELEGRAM_BOT_API_SOURCE
   telegram-bot-api/ClientManager.h
   telegram-bot-api/ClientParameters.h
   telegram-bot-api/CpuSampler.h
+  telegram-bot-api/Handover.h
   telegram-bot-api/HeapSampler.h
   telegram-bot-api/HttpConnection.h
   telegram-bot-api/HttpServer.h
@@ -184,6 +203,11 @@ target_link_libraries(heap-sampler-test PRIVATE tdactor tdutils ${CMAKE_DL_LIBS}
 # verification of td-patches/0002-container-retired-slots.patch: test/container/container_test.cpp
 add_executable(container-test EXCLUDE_FROM_ALL test/container/container_test.cpp)
 target_link_libraries(container-test PRIVATE tdutils)
+
+# unit tests of hot handovers: test/handover/handover_test.cpp
+add_executable(handover-test EXCLUDE_FROM_ALL test/handover/handover_test.cpp telegram-bot-api/Handover.cpp)
+target_include_directories(handover-test PRIVATE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>)
+target_link_libraries(handover-test PRIVATE tdapi tdutils)
 
 install(TARGETS telegram-bot-api RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 if (MSVC AND VCPKG_TOOLCHAIN)

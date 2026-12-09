@@ -34,11 +34,15 @@ update pipeline and `TQueue` semantics (6).
 | `telegram-bot-api/telegram-bot-api.cpp` | `main`: `HeapSampler::set_sampling_interval` before `td::ConcurrentScheduler` (~L626) | Sampling interval is set before scheduler threads exist |
 | `td-patches/0001-memory-object-counts.patch`, `td-patches/README.md` | `td_api::getMemoryObjectCounts`, `memoryObjectCount(s)`, `Requests::on_request(getMemoryObjectCounts)` (+5 `#include`s at the top of `Requests.cpp`), `MessagesManager::loaded_message_count_` (3 update sites in `MessagesManager.cpp`), `friend class Requests` in 15 classes (`Animations/Audios/Chat/Documents/FileReference/Messages/Poll/Stickers/Story/User/VideoNotes/Videos/VoiceNotes/WebPages` managers + `files/FileManager`); removes `CHECK_IS_USER()` from `getStorageStatisticsFast`; 19 file diffs | TDLib source change for metrics |
 | `td-patches/0002-container-retired-slots.patch` | `td::Container` in `tdutils/td/utils/Container.h`: `retired_slots_`, `is_retired`, changed `size`, `ids`, `decode_id`, `release`, `reset_id`; 1 file diff | Retired slots (generation overflow after 16,777,215 releases) aren't counted, listed or reachable; restarts wait for `handlers_.empty()` |
-| `CMakeLists.txt` | patch loop, configure check of td-patch 0002 in `Container.h`, targets `telegram-bot-api`, `heap-sampler-test`, `container-test`, `restart-test-fake-auth`, `restart-test-fake-updates`; options `TELEGRAM_BOT_API_APPLY_TD_PATCHES`, `TELEGRAM_BOT_API_HEAP_SAMPLING`, (upstream, plain cache variables, no `option()`) `TELEGRAM_BOT_API_ENABLE_LTO`, `MEMPROF` | Build |
+| `td-patches/0003-hot-handover-sessions.patch`, `td-patches/0004-successor-temp-key.patch` | x-options of hot handovers in `OptionManager.cpp`, `NetQueryDispatcher.cpp`, `Session.cpp`, `SessionMultiProxy.{h,cpp}`, `SessionProxy.{h,cpp}`, `TempAuthKeyWatchdog.h`, `UpdatesManager.{h,cpp}` | Two instances of a bot during a hot handover (RESTARTS.md, "Hot handover") |
+| `telegram-bot-api/Handover.h/.cpp` | constants of hot handovers, `get_test_hook` (`TELEGRAM_BOT_API_TEST_HOOKS`), `get_retired_update_action`, `HandoverDedup`, dedup keys, `copy_database_and_switch` | Parts of hot handovers without `Client` (sections 2, 4, 6) |
+| `CMakeLists.txt` | patch loop, configure check of td-patch 0002 in `Container.h` and of td-patches 0003 and 0004 in `td/td/telegram/`, targets `telegram-bot-api`, `heap-sampler-test`, `container-test`, `handover-test`, `restart-test-fake-auth`, `restart-test-fake-updates`; options `TELEGRAM_BOT_API_APPLY_TD_PATCHES`, `TELEGRAM_BOT_API_HEAP_SAMPLING`, (upstream, plain cache variables, no `option()`) `TELEGRAM_BOT_API_ENABLE_LTO`, `MEMPROF` | Build |
 | `Dockerfile`, `docker/entrypoint.sh`, `.dockerignore`, `.github/workflows/docker.yml`, `.gitmodules` (`ignore = dirty`) | | Image, env -> options mapping, CI image build/publish |
 | `test/testlib.py` | `BOT_ID/TOKEN`, `BOT2_ID/TOKEN2`, `STAT_TOKEN`, `parse_metrics`, `check_metrics_page`, `metric_sum`, `prepare_work_dir`, `http_request`, `Server`, `wait_for` | Shared helpers for all Python tests/tools |
-| `test/restart/restart_test.py` | `TestServer`, `Load`, `Hook`, `scenario_*` (18), `SCENARIOS`, `main` | Offline integration tests of the server |
-| `test/restart/fake_auth.cpp`, `fake_updates.cpp` | `main` | Make a TDLib DB "authorized" offline; inject updates into `tqueue.binlog` |
+| `test/restart/restart_test.py` | `TestServer`, `Load`, `Hook`, `scenario_*` (18), `SCENARIOS`, `main` (`--server-arg`) | Offline integration tests of the server |
+| `test/restart/hot_handover_test.py` | `HotServer`, `scenario_hot_*`, `SCENARIOS` | Offline integration tests of hot handovers |
+| `test/handover/handover_test.cpp` | `test_retired_update_actions/dedup/hooks/copy` | Unit tests of `Handover.cpp` |
+| `test/restart/fake_auth.cpp`, `fake_updates.cpp` | `main` | Make a TDLib DB "authorized" offline, optionally with `session_count`; inject updates into `tqueue.binlog` |
 | `test/heap/heap_sampler_test.cpp` | `test_stress/exact/attribution/edge/api/limits/drift/bias/first/accuracy/overhead`, `set_context` | Allocator-level verification of `HeapSampler` |
 | `test/container/container_test.cpp` | `test_identifiers/overflow/reset_id`, `check_contents` | Verification of td-patch 0002 with the real generation step |
 | `test/verify/latency_ab.py`, `verify_memory_accuracy.py`, `test_tools.py` | | Long experiments and their self-tests (see `VERIFICATION.md`) |
@@ -230,6 +234,7 @@ cmake configure
   │              else `git apply --whitespace=nowarn`  -> failure: FATAL_ERROR
   ├─ (ON or OFF, while td-patches/0002-container-retired-slots.patch exists) td/tdutils/td/utils/Container.h
   │    must contain a changed line of each function changed by 0002 -> else FATAL_ERROR; no td/ -> FATAL_ERROR
+  ├─ (ON or OFF, always) td/td/telegram/ must contain markers of td-patches 0003 and 0004 -> else FATAL_ERROR
   ├─ add_subdirectory(td EXCLUDE_FROM_ALL)
   ├─ telegram-bot-api  (sources listed explicitly; links memprof tdactor tdcore tddb tdnet tdutils; rt if needed)
   │    + TELEGRAM_BOT_API_HEAP_SAMPLING (ON) && Linux && !MEMPROF && no " -static " in flags
@@ -237,7 +242,8 @@ cmake configure
   ├─ restart-test-fake-auth   (EXCLUDE_FROM_ALL; tdmtproto tddb tdutils)
   ├─ restart-test-fake-updates(EXCLUDE_FROM_ALL; tddb tdutils)
   ├─ heap-sampler-test        (EXCLUDE_FROM_ALL; test + HeapSampler.cpp, always with the definition; tdactor tdutils dl)
-  └─ container-test           (EXCLUDE_FROM_ALL; tdutils)
+  ├─ container-test           (EXCLUDE_FROM_ALL; tdutils)
+  └─ handover-test            (EXCLUDE_FROM_ALL; test + Handover.cpp; tdapi tdutils)
 ```
 
 * **Docker** (`Dockerfile`): stage 1 `debian:bookworm-slim` + `ca-certificates cmake g++ git gperf libssl-dev make
@@ -266,7 +272,8 @@ cmake configure
 | Container | `container-test` | build target; about 1 s | td-patch 0002: after 16,777,215 releases of a slot it is not reused, counted, listed or reachable by an id (including 0); `reset_id` never makes a live slot look retired; a moved-from container is empty. Fails with stock TDLib |
 | Tool self-tests | `test/verify/test_tools.py` | Python only | `testlib` parsing/checking, statistics of `latency_ab.py`, `verify_memory_accuracy.py` |
 | Docs | `test/test_docs.py` | Python only | Declared metric names == names in `METRICS.md`; every `--option`/`TELEGRAM_X` in docs exists |
-| Server | `test/restart/restart_test.py <build> [scenario...]` | `telegram-bot-api`, both fake tools; no network | Restarts, policies, options, stat token, metrics, CPU/memory attribution (18 scenarios, about 4-5 min) |
+| Server | `test/restart/restart_test.py <build> [--server-arg=...] [scenario...]` | `telegram-bot-api`, both fake tools; no network | Restarts, policies, options, stat token, metrics, CPU/memory attribution (18 scenarios, about 4-5 min); with `--server-arg=--tdlib-restart-hot-handover` the same with the flag and the guard false |
+| Hot handovers | `test/restart/hot_handover_test.py <build> [scenario...]`, `handover-test telegram-bot-api/Client.cpp` | the same; bots with a fake `session_count` of 4 | Hot handovers without a prepared key: key step, cut, failures, kills, drain, metrics; the gate table, dedup and the copy |
 | Docker | `test/test_docker.py <build> [--image IMG]` | `telegram-bot-api`, `restart-test-fake-auth` (+ docker for `--image`) | Entrypoint mapping (with a fake `telegram-bot-api` on `PATH`), secrets not in argv, real server via entrypoint, invalid option stops it, image |
 | All | `test/run_all.sh <build>` | builds the 5 targets itself; jemalloc runs only if `libjemalloc.so.2` is found | Everything except long experiments and `--image` |
 
@@ -469,14 +476,15 @@ tally grows by 65536 int64 per part) + `get_restartable_memory` decision + `METR
 declare and implement `Requests::on_request(uint64 id, const td_api::<fn> &request)` in
 `td/td/telegram/Requests.{h,cpp}` - mandatory, see 8.2; answer with `send_closure(td_actor_, &Td::send_result, id,
 ...)` or `CREATE_REQUEST_PROMISE()`; private manager fields need a `friend class Requests;`), then save it as
-`td-patches/0003-<name>.patch` with a description header before the first `diff --git` (`git -C td diff -- <its
+`td-patches/0005-<name>.patch` with a description header before the first `diff --git` (`git -C td diff -- <its
 files>`, as in `td-patches/README.md`; new files in `td/` appear in `git diff` only after `git -C td add -N <file>` -
-standard git behaviour, not tested here), list it in the README table. Patches must change different files, because
-each one is recreated from `git diff` of its files: `0001` already changes `td_api.tl` and `Requests.{h,cpp}`, so a
+standard git behaviour, not tested here), list it in the README table. Patches should change different files, because
+each one is recreated from `git diff` of its files (the patches `0003` and `0004` of hot handovers share files and are
+recreated in order, see `td-patches/README.md`): `0001` already changes `td_api.tl` and `Requests.{h,cpp}`, so a
 new TDLib method is added to `0001` (recreate it with the README command, adding new files to its file list) unless
 the new patch changes only files no other patch touches. Then
 **re-run cmake** (`file(GLOB)` has no `CONFIGURE_DEPENDS`; patches are checked only at configure; patches apply in
-name order, so `0003` sees `0001` and `0002` applied). In `Client`:
+name order, so `0005` sees `0001`-`0004` applied). In `Client`:
 declare `class TdOn<X>Callback;` in `Client.h`, define `class Client::TdOn<X>Callback final : public TdQueryCallback`
 in `Client.cpp` (check `td_api::error::ID` first, then `move_object_as<td_api::<result>>`), send with
 `do_send_request(make_object<td_api::<fn>>(), td::make_unique<TdOn<X>Callback>(this))`; guard periodic requests with

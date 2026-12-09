@@ -36,6 +36,7 @@
 #include "td/utils/utf8.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdlib>
 #include <utility>
 
@@ -46,8 +47,11 @@ using td_api::move_object_as;
 
 Client::Client(td::ActorShared<> parent, const td::string &bot_token, bool is_test_dc, int64 tqueue_id,
                std::shared_ptr<const ClientParameters> parameters, td::ActorId<BotStatActor> stat_actor,
-               std::shared_ptr<BotMetrics> metrics, double first_start_time)
-    : parent_(std::move(parent))
+               std::shared_ptr<BotMetrics> metrics, double first_start_time, bool is_successor,
+               std::shared_ptr<HandoverDedup> dedup)
+    : is_successor_(is_successor)
+    , dedup_(std::move(dedup))
+    , parent_(std::move(parent))
     , bot_token_(bot_token)
     , bot_token_id_("<unknown>")
     , is_test_dc_(is_test_dc)
@@ -6823,6 +6827,36 @@ class Client::TdOnRestartNetworkTypeCallback final : public TdQueryCallback {
   td::uint64 restart_generation_;
 };
 
+class Client::TdOnRestartStepCallback final : public TdQueryCallback {
+ public:
+  using OnResult = void (Client::*)(td::uint64 restart_generation, object_ptr<td_api::Object> result);
+
+  // with an error prefix an error cancels the restart, if it is still in progress, and on_result gets only successes
+  TdOnRestartStepCallback(Client *client, td::uint64 restart_generation, OnResult on_result,
+                          td::Slice error_prefix = td::Slice())
+      : client_(client), restart_generation_(restart_generation), on_result_(on_result), error_prefix_(error_prefix) {
+  }
+
+  void on_result(object_ptr<td_api::Object> result) final {
+    if (!error_prefix_.empty() && result->get_id() == td_api::error::ID) {
+      if (restart_generation_ == client_->restart_generation_ && client_->is_restart_in_progress()) {
+        client_->cancel_restart(PSLICE() << error_prefix_
+                                         << static_cast<const td_api::error *>(result.get())->message_);
+      }
+      return;
+    }
+    if (on_result_ != nullptr) {
+      (client_->*on_result_)(restart_generation_, std::move(result));
+    }
+  }
+
+ private:
+  Client *client_;
+  td::uint64 restart_generation_;
+  OnResult on_result_;
+  td::Slice error_prefix_;  // a string literal
+};
+
 class Client::TdOnGetStorageStatisticsFastCallback final : public TdQueryCallback {
  public:
   explicit TdOnGetStorageStatisticsFastCallback(Client *client) : client_(client) {
@@ -8644,8 +8678,99 @@ void Client::close() {
   }
 }
 
+void Client::prepare_restart(td::Promise<td::Unit> promise) {
+  if (!can_restart()) {
+    return promise.set_error(td::Status::Error(400, "The bot can't be restarted now"));
+  }
+
+  restart_state_ = RestartState::Preparing;
+  restart_promise_ = std::move(promise);
+  restart_generation_++;
+  restart_start_time_ = td::Time::now();
+  is_hot_restart_ = false;
+  is_successor_key_requested_ = false;
+  // the option is local, so the answer is expected in milliseconds
+  restart_deadline_ = restart_start_time_ + RESTART_NETWORK_TIMEOUT;
+  set_timeout_at(restart_deadline_);
+  do_send_request(
+      make_object<td_api::getOption>("session_count"),
+      td::make_unique<TdOnRestartStepCallback>(this, restart_generation_, &Client::on_restart_session_count));
+}
+
+void Client::on_restart_session_count(td::uint64 restart_generation, object_ptr<td_api::Object> result) {
+  if (restart_generation != restart_generation_ || restart_state_ != RestartState::Preparing) {
+    return;
+  }
+  td::string cold_reason;
+  if (has_hot_option_error_) {
+    cold_reason = "failed to set options of TDLib";
+  } else if (result->get_id() == td_api::error::ID) {
+    cold_reason = "session_count is unknown";
+  } else {
+    // the number of main sessions allowed by the server; 2 instances of the bot must not open more of them
+    int64 session_count = 0;
+    if (result->get_id() == td_api::optionValueInteger::ID) {
+      session_count = static_cast<const td_api::optionValueInteger *>(result.get())->value_;
+    }
+    if (session_count < 2) {
+      cold_reason = PSTRING() << "session_count is " << session_count;
+    }
+  }
+  if (!cold_reason.empty()) {
+    LOG(WARNING) << "Restart TDLib instance of bot " << get_bot_label() << " without hot handover: " << cold_reason;
+    return finish_restart_preparation(td::Slice());
+  }
+
+  is_hot_restart_ = true;
+  auto timeout = get_test_hook("successor_key_timeout_seconds", RESTART_SUCCESSOR_KEY_TIMEOUT);
+  if (timeout <= 0.0) {
+    return finish_restart_preparation("disabled");
+  }
+  // the bot keeps working, while TDLib creates and binds the temporary key of the main session of the next instance
+  restart_deadline_ = td::Time::now() + timeout;
+  set_timeout_at(restart_deadline_);
+  do_send_request(
+      make_object<td_api::setOption>("xprepare_successor_key", make_object<td_api::optionValueBoolean>(true)),
+      td::make_unique<TdOnRestartStepCallback>(this, restart_generation_, &Client::on_successor_key_requested));
+}
+
+void Client::on_successor_key_requested(td::uint64 restart_generation, object_ptr<td_api::Object> result) {
+  if (restart_generation != restart_generation_ || restart_state_ != RestartState::Preparing) {
+    return;
+  }
+  if (result->get_id() == td_api::error::ID) {
+    return finish_restart_preparation(static_cast<const td_api::error *>(result.get())->message_);
+  }
+  // updates and answers are received in order, so only a value of xsuccessor_key_ready received after the answer is
+  // the result of this preparation
+  is_successor_key_requested_ = true;
+}
+
+void Client::finish_restart_preparation(td::Slice error) {
+  CHECK(restart_state_ == RestartState::Preparing);
+  if (is_hot_restart_) {
+    auto duration = td::Time::now() - restart_start_time_;
+    if (error.empty()) {
+      LOG(WARNING) << "Prepared temporary key for the next TDLib instance of bot " << get_bot_label() << " in "
+                   << duration << " seconds";
+    } else {
+      // the next instance will create its own key
+      LOG(WARNING) << "Failed to prepare temporary key for the next TDLib instance of bot " << get_bot_label() << " in "
+                   << duration << " seconds: " << error;
+      reset_hot_restart_options(false);
+    }
+  }
+  restart_state_ = RestartState::None;
+  cancel_timeout();
+  restart_promise_.set_value(td::Unit());
+}
+
 void Client::restart(double drain_timeout, td::Promise<td::Unit> promise) {
   if (!can_restart()) {
+    if (is_hot_restart_) {
+      is_hot_restart_ = false;
+      reset_hot_restart_options(false);
+    }
     return promise.set_error(td::Status::Error(400, "The bot can't be restarted now"));
   }
 
@@ -8677,6 +8802,10 @@ void Client::continue_restart(td::Promise<td::Unit> promise) {
   }
   restart_state_ = RestartState::Draining;
   restart_promise_ = std::move(promise);
+  if (is_hot_restart_) {
+    restart_cut_start_time_ = td::Time::now();
+    restart_deadline_ = restart_cut_start_time_ + get_test_hook("cut_timeout_seconds", RESTART_HOT_CUT_TIMEOUT);
+  }
   check_restart();
 }
 
@@ -8685,9 +8814,11 @@ bool Client::is_restart_in_progress() const {
 }
 
 bool Client::can_finish_restart_pause() const {
-  // there must be no active requests and no updates being sent to the webhook
+  // there must be no active requests and no updates being sent to the webhook; in a hot handover active requests are
+  // finished by this instance after the new instance gets new requests, and the count includes requests of both
   return !long_poll_query_ && !webhook_set_query_ && !active_webhook_set_query_ &&
-         (webhook_id_.empty() || is_webhook_paused_) && stat_actor_.get_actor_unsafe()->get_active_request_count() == 0;
+         (webhook_id_.empty() || is_webhook_paused_) &&
+         (is_hot_restart_ || stat_actor_.get_actor_unsafe()->get_active_request_count() == 0);
 }
 
 bool Client::can_close_for_restart() const {
@@ -8702,6 +8833,17 @@ bool Client::can_close_for_restart() const {
 void Client::check_restart() {
   if (!is_restart_in_progress()) {
     return;
+  }
+  if (restart_state_ == RestartState::Preparing) {
+    // requests aren't delayed and the webhook isn't paused yet, so it can be changed
+    if (td::Time::now() < restart_deadline_) {
+      return set_timeout_at(restart_deadline_);
+    }
+    if (!is_hot_restart_) {
+      LOG(WARNING) << "Restart TDLib instance of bot " << get_bot_label()
+                   << " without hot handover: session_count is unknown";
+    }
+    return finish_restart_preparation("timeout");
   }
   if (webhook_generation_ != restart_webhook_generation_) {
     return cancel_restart("the webhook was changed");
@@ -8730,17 +8872,21 @@ void Client::check_restart() {
       // wait for continue_restart
       return;
     case RestartState::Draining:
-      if (now >= restart_deadline_) {
-        return cancel_restart("active requests weren't finished in time");
-      }
-      if (!can_close_for_restart()) {
-        return set_timeout_in(RESTART_CHECK_INTERVAL);
+      // in a hot handover active requests are finished after the switch, and updates received after the cut are
+      // received by the new instance too
+      if (!is_hot_restart_) {
+        if (now >= restart_deadline_) {
+          return cancel_restart("active requests weren't finished in time");
+        }
+        if (!can_close_for_restart()) {
+          return set_timeout_in(RESTART_CHECK_INTERVAL);
+        }
       }
 
       // stop receiving of new updates to be sure that all received updates are handled before the instance is closed
       LOG(INFO) << "Disable network before restart";
       restart_state_ = RestartState::GoingOffline;
-      restart_offline_check_time_ = now + RESTART_NETWORK_TIMEOUT;
+      restart_offline_check_time_ = is_hot_restart_ ? restart_deadline_ : now + RESTART_NETWORK_TIMEOUT;
       set_timeout_at(restart_offline_check_time_);
       return do_send_request(make_object<td_api::setNetworkType>(make_object<td_api::networkTypeNone>()),
                              td::make_unique<TdOnRestartNetworkTypeCallback>(this, restart_generation_));
@@ -8750,6 +8896,30 @@ void Client::check_restart() {
       }
       return set_timeout_at(restart_offline_check_time_);
     case RestartState::Offline:
+      if (is_hot_restart_) {
+        if (now >= restart_deadline_) {
+          return cancel_restart("the cut wasn't finished in time");
+        }
+        // updates received before the network was disabled must be handled before the cut
+        auto quiet_time = td::max(restart_offline_check_time_, last_tdlib_update_time_ + RESTART_HOT_QUIET_DELAY);
+        if (now < quiet_time) {
+          return set_timeout_at(td::min(quiet_time, restart_deadline_));
+        }
+        restart_state_ = RestartState::Retiring;
+        is_copy_retried_ = false;
+        deferred_cancel_reason_.clear();
+        set_timeout_at(restart_deadline_);
+        // TDLib keeps the temporary keys, which the new instance uses, and stops changing the update state, which is
+        // copied for the new instance; the answer to the second request is the cut
+        do_send_request(
+            make_object<td_api::setOption>("xkeep_temp_auth_keys", make_object<td_api::optionValueBoolean>(true)),
+            td::make_unique<TdOnRestartStepCallback>(this, restart_generation_, nullptr,
+                                                     "failed to retire TDLib instance: "));
+        return do_send_request(
+            make_object<td_api::setOption>("xinvoke_without_updates", make_object<td_api::optionValueBoolean>(true)),
+            td::make_unique<TdOnRestartStepCallback>(this, restart_generation_, &Client::on_restart_retired,
+                                                     "failed to retire TDLib instance: "));
+      }
       if (now < restart_offline_check_time_) {
         return set_timeout_at(restart_offline_check_time_);
       }
@@ -8771,7 +8941,16 @@ void Client::check_restart() {
       restart_promise_.set_value(td::Unit());
       need_close_ = true;
       return do_send_request(make_object<td_api::close>(), td::make_unique<TdOnOkCallback>());
+    case RestartState::Retiring:
+      if (is_copying_) {
+        return;  // the deadline is checked before the commit
+      }
+      if (now >= restart_deadline_) {
+        return cancel_restart("the cut wasn't finished in time");
+      }
+      return set_timeout_at(restart_deadline_);
     case RestartState::None:
+    case RestartState::Preparing:
     case RestartState::Closing:
     default:
       UNREACHABLE();
@@ -8789,7 +8968,7 @@ void Client::on_restart_network_disabled(td::uint64 restart_generation, bool is_
 
   // wait for updates, which could have been already received from network
   restart_state_ = RestartState::Offline;
-  restart_offline_check_time_ = td::Time::now() + RESTART_OFFLINE_DELAY;
+  restart_offline_check_time_ = td::Time::now() + (is_hot_restart_ ? RESTART_HOT_QUIET_DELAY : RESTART_OFFLINE_DELAY);
   set_timeout_at(restart_offline_check_time_);
 }
 
@@ -8805,6 +8984,13 @@ void Client::on_webhook_paused(td::uint64 restart_generation, bool is_ok) {
 
 void Client::cancel_restart(td::Slice reason) {
   CHECK(is_restart_in_progress());
+  if (is_copying_) {
+    // the copy can't be stopped, and the database is switched if it succeeds; the restart is cancelled after the copy
+    if (deferred_cancel_reason_.empty()) {
+      deferred_cancel_reason_ = reason.str();
+    }
+    return;
+  }
   LOG(WARNING) << "Cancel graceful restart of TDLib instance: " << reason;
   auto old_state = restart_state_;
   restart_state_ = RestartState::None;
@@ -8812,14 +8998,176 @@ void Client::cancel_restart(td::Slice reason) {
   is_webhook_paused_ = false;
   cancel_timeout();
 
-  if (old_state == RestartState::GoingOffline || old_state == RestartState::Offline) {
+  if (is_hot_restart_) {
+    // the next instance wasn't created, so TDLib must save the update state and receive updates again
+    is_hot_restart_ = false;
+    reset_hot_restart_options(old_state == RestartState::Retiring);
+  }
+  if (old_state == RestartState::GoingOffline || old_state == RestartState::Offline ||
+      old_state == RestartState::Retiring) {
     send_request(make_object<td_api::setNetworkType>(make_object<td_api::networkTypeOther>()),
                  td::make_unique<TdOnOkCallback>());
+  }
+  if (is_update_buffering_) {
+    is_update_buffering_ = false;
+    process_pending_updates();
   }
   if (!webhook_id_.empty()) {
     send_closure(webhook_id_, &WebhookActor::resume);
   }
   restart_promise_.set_error(td::Status::Error(500, reason));
+}
+
+td::string Client::get_bot_label() const {
+  return PSTRING() << bot_token_id_ << (is_test_dc_ ? "_test" : "");
+}
+
+void Client::on_start_option_set(td::uint64 /*restart_generation*/, object_ptr<td_api::Object> result) {
+  if (result->get_id() == td_api::error::ID) {
+    LOG(WARNING) << "Failed to set an option of hot handovers: " << td::oneline(to_string(result));
+    has_hot_option_error_ = true;
+  }
+}
+
+void Client::reset_hot_restart_options(bool need_reset_retirement) {
+  if (td_client_.empty() || closing_ || logging_out_) {
+    return;
+  }
+  auto reset_option = [this](td::Slice name) {
+    do_send_request(make_object<td_api::setOption>(name.str(), make_object<td_api::optionValueEmpty>()),
+                    td::make_unique<TdOnOkCallback>());
+  };
+  if (need_reset_retirement) {
+    reset_option("xinvoke_without_updates");
+    reset_option("xkeep_temp_auth_keys");
+  }
+  // erases the prepared key, which isn't needed anymore
+  reset_option("xprepare_successor_key");
+}
+
+void Client::on_restart_retired(td::uint64 restart_generation, object_ptr<td_api::Object> result) {
+  if (restart_generation != restart_generation_ || restart_state_ != RestartState::Retiring) {
+    return;
+  }
+  // the cut: the saved update state is the state, from which the new instance continues; updates received after it
+  // are kept until the commit; the database is written to the file before the next answer
+  is_update_buffering_ = true;
+  do_send_request(make_object<td_api::setDatabaseEncryptionKey>(),
+                  td::make_unique<TdOnRestartStepCallback>(
+                      this, restart_generation_, &Client::on_restart_database_saved, "failed to save the database: "));
+}
+
+void Client::on_restart_database_saved(td::uint64 restart_generation, object_ptr<td_api::Object> /*result*/) {
+  if (restart_generation != restart_generation_ || restart_state_ != RestartState::Retiring) {
+    return;
+  }
+  if (td::Time::now() >= restart_deadline_) {
+    return cancel_restart("the cut wasn't finished in time");
+  }
+  is_copying_ = true;
+  td::string binlog_name = is_test_dc_ ? "td_test.binlog" : "td.binlog";
+  td::string to_dir = database_dir_ == dir_ ? PSTRING() << dir_ << '1' << TD_DIR_SLASH : dir_;
+  char slot = to_dir == dir_ ? '0' : '1';
+  // the scheduler of webhook certificates has no long tasks, so the copy starts at once
+  td::Scheduler::instance()->run_on_scheduler(
+      SharedData::get_webhook_certificate_scheduler_id(),
+      [actor_id = actor_id(this), restart_generation, from = database_dir_ + binlog_name, to = to_dir + binlog_name,
+       to_dir, pointer = dir_ + "db", slot, deadline = restart_deadline_](td::Unit) {
+        send_closure(actor_id, &Client::on_restart_database_copied, restart_generation,
+                     copy_database_and_switch(from, to_dir, to, pointer, slot, deadline));
+      });
+}
+
+void Client::on_restart_database_copied(td::uint64 restart_generation, td::Result<td::int64> r_size) {
+  // cancels are deferred during the copy
+  CHECK(is_copying_);
+  CHECK(restart_generation == restart_generation_ && restart_state_ == RestartState::Retiring);
+  is_copying_ = false;
+  if (r_size.is_error()) {
+    if (r_size.error().code() == DATABASE_CHANGED_ERROR_CODE && !is_copy_retried_ && deferred_cancel_reason_.empty()) {
+      LOG(INFO) << "Copy the database again: " << r_size.error();
+      is_copy_retried_ = true;
+      return do_send_request(
+          make_object<td_api::setDatabaseEncryptionKey>(),
+          td::make_unique<TdOnRestartStepCallback>(this, restart_generation_, &Client::on_restart_database_saved,
+                                                   "failed to save the database: "));
+    }
+    auto reason = deferred_cancel_reason_.empty() ? r_size.error().message().str() : deferred_cancel_reason_;
+    return cancel_restart(reason);
+  }
+
+  // the commit: the next instance opens the copy, so this instance must never change the update state again; it only
+  // finishes its active requests
+  auto now = td::Time::now();
+  is_retired_ = true;
+  restart_state_ = RestartState::Closing;
+  retired_time_ = now;
+  is_update_buffering_ = false;
+  if (dedup_ != nullptr) {
+    dedup_->start();
+  }
+  LOG(WARNING) << "Hand over bot " << get_bot_label() << " to a new TDLib instance: cut in "
+               << (now - restart_cut_start_time_) << " seconds, copied " << r_size.ok() << " bytes of the database";
+  process_pending_updates();
+  // the webhook is restored by the next instance; WebhookActor doesn't erase it when it is stopped
+  webhook_id_.reset();
+  send_request(make_object<td_api::setNetworkType>(make_object<td_api::networkTypeOther>()),
+               td::make_unique<TdOnOkCallback>());
+  cancel_timeout();
+  restart_promise_.set_value(td::Unit());
+  set_timeout_in(RESTART_CHECK_INTERVAL);
+}
+
+void Client::process_pending_updates() {
+  auto updates = std::move(pending_updates_);
+  td::reset_to_empty(pending_updates_);
+  for (auto &update : updates) {
+    on_update(std::move(update));
+  }
+}
+
+void Client::check_retired_close() {
+  auto now = td::Time::now();
+  bool is_idle = can_close_for_restart();
+  if (!is_idle && now < retired_time_ + get_test_hook("retired_lifetime_seconds", RETIRED_INSTANCE_MAX_LIFETIME)) {
+    return set_timeout_in(RESTART_CHECK_INTERVAL);
+  }
+  // active requests, which weren't finished in time, fail
+  LOG(WARNING) << "Close retired TDLib instance of bot " << get_bot_label() << " after " << (now - retired_time_)
+               << " seconds" << (is_idle ? "" : ", because of the lifetime limit") << ": "
+               << retired_dropped_update_count_ << " updates dropped, " << retired_forwarded_update_count_
+               << " forwarded, " << (dedup_ == nullptr ? 0 : dedup_->get_skipped_count()) << " duplicates skipped";
+  need_close_ = true;
+  if (!closing_ && !logging_out_) {
+    do_send_request(make_object<td_api::close>(), td::make_unique<TdOnOkCallback>());
+  }
+}
+
+void Client::set_successor(td::ActorId<Client> successor) {
+  successor_ = std::move(successor);
+}
+
+void Client::on_predecessor_closed() {
+  if (!is_successor_) {
+    return;
+  }
+  is_successor_ = false;
+  LOG(WARNING) << "Previous TDLib instance of bot " << get_bot_label() << " was closed";
+  if (authorization_state_ == nullptr || td_client_.empty() || closing_ || logging_out_) {
+    return;  // the options weren't set yet, so they are set as for an ordinary instance
+  }
+  // use all main sessions; the temporary keys taken over from the previous instance are kept until they are used
+  do_send_request(make_object<td_api::setOption>("xsingle_main_session", make_object<td_api::optionValueEmpty>()),
+                  td::make_unique<TdOnRestartStepCallback>(this, 0, &Client::on_successor_single_session_cleared));
+}
+
+void Client::on_successor_single_session_cleared(td::uint64 /*restart_generation*/,
+                                                 object_ptr<td_api::Object> /*result*/) {
+  if (td_client_.empty() || closing_ || logging_out_) {
+    return;
+  }
+  do_send_request(make_object<td_api::setOption>("xkeep_temp_auth_keys", make_object<td_api::optionValueEmpty>()),
+                  td::make_unique<TdOnOkCallback>());
 }
 
 void Client::update_tdlib_statistics() {
@@ -8944,6 +9292,23 @@ void Client::start_up() {
   }
   dir_ = parameters_->working_directory_ + suff;
   files_dir_ = parameters_->files_directory_ + suff;
+  // after a hot handover the database can be in the slot 1; the file isn't changed by the server with the slot 0
+  auto r_database_slot = td::read_file_str(dir_ + "db", 2);
+  if (r_database_slot.is_error() ? r_database_slot.error().code() != ENOENT
+                                 : r_database_slot.ok() != "0" && r_database_slot.ok() != "1") {
+    // the other slot can contain an old database, from which old updates would be received again; a later request
+    // starts the bot again
+    LOG(ERROR) << "Failed to read the database slot of bot " << get_bot_label() << ": "
+               << (r_database_slot.is_error() ? r_database_slot.error().message().str() : "wrong content");
+    need_close_ = true;
+    closing_ = true;
+    return finish_closing();
+  }
+  database_dir_ =
+      r_database_slot.is_ok() && r_database_slot.ok() == "1" ? PSTRING() << dir_ << '1' << TD_DIR_SLASH : dir_;
+  if (dedup_ != nullptr) {
+    dedup_instance_id_ = dedup_->add_instance();
+  }
 
   class TdCallback final : public td::TdCallback {
    public:
@@ -9784,10 +10149,38 @@ void Client::on_update_authorization_state() {
         send_request(make_object<td_api::setOption>("message_unload_delay", std::move(message_unload_delay)),
                      td::make_unique<TdOnOkCallback>());
       }
+      {
+        // options of hot handovers are persistent, so they are set at every start, also without hot handovers; the new
+        // instance of a hot handover uses one main session and keeps the temporary keys, which the old instance uses,
+        // until the old instance is closed, and every instance leaves a main session to the next one; see RESTARTS.md,
+        // "Hot handover"
+        auto set_handover_option = [this](td::Slice name, bool is_set, bool is_integer = false) {
+          object_ptr<td_api::OptionValue> value = make_object<td_api::optionValueEmpty>();
+          if (is_set && is_integer) {
+            value = make_object<td_api::optionValueInteger>(1);
+          } else if (is_set) {
+            value = make_object<td_api::optionValueBoolean>(true);
+          }
+          send_request(make_object<td_api::setOption>(name.str(), std::move(value)),
+                       td::make_unique<TdOnRestartStepCallback>(this, 0, &Client::on_start_option_set));
+        };
+        set_handover_option("xreserved_main_session_count", parameters_->tdlib_restart_hot_handover_, true);
+        set_handover_option("xsingle_main_session", is_successor_);
+        set_handover_option("xkeep_temp_auth_keys", is_successor_);
+        set_handover_option("xinvoke_without_updates", false);
+        set_handover_option("xprepare_successor_key", false);
+        set_handover_option("xsuccessor_key_ready", false);
+      }
+      static int failed_successor_count = 0;  // all Clients run on the same scheduler
+      if (is_successor_ && failed_successor_count < get_test_hook("fail_successor_init", 0)) {
+        failed_successor_count++;
+        LOG(WARNING) << "Close the new TDLib instance because of a test hook";
+        return close();
+      }
 
       auto request = make_object<td_api::setTdlibParameters>();
       request->use_test_dc_ = is_test_dc_;
-      request->database_directory_ = dir_;
+      request->database_directory_ = database_dir_;
       request->files_directory_ = files_dir_;
       //request->use_file_database_ = false;
       //request->use_chat_info_database_ = false;
@@ -9891,6 +10284,20 @@ void Client::update_shared_unix_time_difference() {
 void Client::on_update(object_ptr<td_api::Object> result) {
   if (!was_authorized_ && !allow_update_before_authorization(result.get())) {
     pending_updates_.push_back(std::move(result));
+    return;
+  }
+  if (is_update_buffering_ && result->get_id() != td_api::updateAuthorizationState::ID) {
+    // the update was received after the cut of a hot handover; it is handled after the commit or the cancel
+    pending_updates_.push_back(std::move(result));
+    return;
+  }
+  if (is_hot_restart_ && (restart_state_ == RestartState::GoingOffline || restart_state_ == RestartState::Offline) &&
+      result->get_id() != td_api::updateConnectionState::ID && result->get_id() != td_api::updateFile::ID) {
+    last_tdlib_update_time_ = td::Time::now();
+  }
+  if (is_retired_ && is_dropped_by_retirement(*result)) {
+    // the update is received by the new instance
+    retired_dropped_update_count_++;
     return;
   }
   tdlib_update_count_++;
@@ -10203,6 +10610,12 @@ void Client::on_update(object_ptr<td_api::Object> result) {
               static_cast<td::uint64>(move_object_as<td_api::optionValueInteger>(update->value_)->value_);
         }
       }
+      if (name == "xsuccessor_key_ready" && restart_state_ == RestartState::Preparing && is_successor_key_requested_ &&
+          update->value_->get_id() == td_api::optionValueBoolean::ID &&
+          static_cast<const td_api::optionValueBoolean *>(update->value_.get())->value_) {
+        // TDLib reports only a prepared key; a failure ends by the timeout
+        finish_restart_preparation(td::Slice());
+      }
       if (name == "unix_time" && update->value_->get_id() != td_api::optionValueEmpty::ID) {
         CHECK(update->value_->get_id() == td_api::optionValueInteger::ID);
         local_unix_time_difference_ =
@@ -10334,6 +10747,9 @@ void Client::on_closed() {
   CHECK(logging_out_ || closing_);
   CHECK(!td_client_.empty());
   td_client_.reset();
+  if (is_retired_ && dedup_ != nullptr) {
+    dedup_->on_old_instance_closed(dedup_instance_id_);
+  }
 
   if (webhook_set_query_) {
     fail_query_closing(std::move(webhook_set_query_));
@@ -10387,7 +10803,8 @@ void Client::on_closed() {
   download_started_file_ids_.clear();
   cached_download_file_ids_.clear();
 
-  if (logging_out_) {
+  // after a hot handover the webhook and the directory of the bot are used by the new instance
+  if (logging_out_ && !is_retired_) {
     parameters_->shared_data_->webhook_db_->erase(bot_token_with_dc_);
 
     td::Scheduler::instance()->run_on_scheduler(
@@ -10410,7 +10827,7 @@ void Client::finish_closing() {
     clear_tqueue();
   }
 
-  if (need_close_) {
+  if (need_close_ || is_retired_) {
     return stop();
   }
 
@@ -10427,6 +10844,9 @@ void Client::finish_closing() {
 void Client::timeout_expired() {
   if (is_restart_in_progress()) {
     return check_restart();
+  }
+  if (is_retired_ && !need_close_ && !td_client_.empty()) {
+    return check_retired_close();
   }
   if (!td_client_.empty()) {
     // outside of a restart, the timeout is used only to stop the Client after the TDLib instance is closed
@@ -18843,16 +19263,53 @@ void Client::add_update_impl(UpdateType update_type, const td::VirtuallyJsonable
     metrics_->on_update(static_cast<int32>(update_type), BotMetrics::UpdateResult::Queued);
     auto id = r_id.move_as_ok();
     LOG(DEBUG) << "Update " << id << " was added for " << timeout << " seconds: " << update_slice;
-    if (webhook_url_.empty()) {
-      long_poll_wakeup(false);
+    if (is_retired_) {
+      // the update is delivered by the new instance
+      retired_forwarded_update_count_++;
+      send_closure(successor_, &Client::wakeup_updates);
     } else {
-      send_closure(webhook_id_, &WebhookActor::update);
+      wakeup_updates();
     }
   } else {
     LOG(DEBUG) << "Update failed to be added with error " << r_id.error() << " for " << timeout
                << " seconds: " << update_slice;
     metrics_->on_update(static_cast<int32>(update_type), BotMetrics::UpdateResult::Failed);
   }
+}
+
+void Client::wakeup_updates() {
+  if (webhook_url_.empty()) {
+    long_poll_wakeup(false);
+  } else {
+    send_closure(webhook_id_, &WebhookActor::update);
+  }
+}
+
+bool Client::is_dropped_by_retirement(const td_api::Object &update) const {
+  static_assert(static_cast<int32>(UpdateType::Size) == 29,
+                "classify TDLib updates of the new update type for hot handovers in get_retired_update_action");
+  switch (get_retired_update_action(update.get_id())) {
+    case RetiredUpdateAction::Handle:
+      return false;
+    case RetiredUpdateAction::Drop:
+      return true;
+    case RetiredUpdateAction::DropIfNotSupergroup: {
+      auto chat_id = update.get_id() == td_api::updateNewMessage::ID
+                         ? static_cast<const td_api::updateNewMessage &>(update).message_->chat_id_
+                         : static_cast<const td_api::updateMessageEdited &>(update).chat_id_;
+      auto chat_info = get_chat(chat_id);
+      return chat_info != nullptr && chat_info->type != ChatInfo::Type::Supergroup;
+    }
+    default:
+      UNREACHABLE();
+      return false;
+  }
+}
+
+bool Client::need_deduplicate_update(UpdateType update_type) const {
+  // only an update, which is added to the update queue now, is remembered, so that the other instance delivers the rest
+  return dedup_ != nullptr && dedup_->is_active() &&
+         ((allowed_update_types_ >> static_cast<int32>(update_type)) & 1) != 0;
 }
 
 void Client::add_new_message(object_ptr<td_api::message> &&message, bool is_edited) {
@@ -18910,6 +19367,19 @@ void Client::add_message_update(UpdateType update_type, const MessageInfo *messa
 
 void Client::add_update_poll(object_ptr<td_api::updatePoll> &&update) {
   CHECK(update != nullptr);
+  if (need_deduplicate_update(UpdateType::Poll)) {
+    // poll updates can be received by both instances during a hot handover
+    const auto &poll = update->poll_;
+    td::vector<int32> voter_counts;
+    for (const auto &option : poll->options_) {
+      voter_counts.push_back(option->voter_count_);
+    }
+    if (dedup_->is_duplicate(dedup_instance_id_,
+                             get_poll_dedup_key(poll->id_, poll->is_closed_, poll->total_voter_count_, voter_counts),
+                             td::Time::now())) {
+      return;
+    }
+  }
   add_update(UpdateType::Poll, JsonPoll(update->poll_.get(), nullptr, nullptr, this), 86400, update->poll_->id_);
 }
 
@@ -19836,6 +20306,13 @@ void Client::process_new_message_queue(int64 chat_id, int state) {
       update_type = is_edited ? UpdateType::EditedChannelPost : UpdateType::ChannelPost;
     } else {
       update_type = is_edited ? UpdateType::EditedMessage : UpdateType::Message;
+    }
+    if (chat->type == ChatInfo::Type::Supergroup && need_deduplicate_update(update_type) &&
+        dedup_->is_duplicate(
+            dedup_instance_id_,
+            get_message_dedup_key(chat_id, message_info->id, message_info->edit_date, message_info->content->get_id()),
+            td::Time::now())) {
+      continue;  // messages of supergroups and channels can be received by both instances during a hot handover
     }
 
     add_message_update(update_type, message_info, chat_id);

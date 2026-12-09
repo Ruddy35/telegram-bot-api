@@ -130,6 +130,7 @@ struct ClientParameters {
   double tdlib_restart_drain_timeout_ = 30.0;  // maximum time to wait for active requests before closing for a restart
   double tdlib_restart_cooldown_ = 10.0;       // minimum time between starts of restarts
   bool malloc_trim_ = false;                   // call malloc_trim after restarts
+  bool tdlib_restart_hot_handover_ = false;    // hand bots over to a new TDLib instance during restarts
 
   // number of samples per second of CPU time of a thread used to estimate CPU time consumed by each bot; 0 if disabled
   td::int32 cpu_sampling_rate_ = 100;

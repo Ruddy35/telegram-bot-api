@@ -307,11 +307,18 @@ the send result.
 6. Cancellation (drain deadline, webhook change, close/logout, network-off failure) -> `Client::cancel_restart`
    (resume the webhook, network back on, P error) -> `ClientManager::cancel_restart`: back to `None`, retry backoff
    300 s x min(failures, 12), held queries sent to the old `Client`.
+7. Hot handover (`--tdlib-restart-hot-handover`, bots with `session_count >= 2`): `start_restart` first calls
+   `Client::prepare_restart` (state `Preparing`, nothing held; TDLib prepares the temporary key of the next instance),
+   Pausing doesn't wait for active requests, and Draining becomes a cut of at most 2 s: network off, a 0.1-s quiet
+   period, the retirement options of td-patch 0003, a binlog barrier, the copy of `td.binlog` to the other slot and the
+   pointer `<dir>/<token>/db` as the commit. Then `ClientManager` keeps the old `Client` as `old_client_` and creates the
+   new one at once; the old one finishes its requests behind an update gate and closes. Sections 2, 4 and 6.
 
 ## Data on disk
 
 | Path | Content / format | Written by | Removed by |
 |---|---|---|---|
+| `<dir>/<token>/db`, `<dir>/<token>/1/td.binlog` (fork) | The slot of the TDLib database after hot handovers: `db` contains `0` or `1`; slot 0 is `<dir>/<token>/td.binlog` | `Client::on_restart_database_saved` (copy and pointer on scheduler 10) | `logOut` (rmrf of the bot directory) |
 | `<dir>/tqueue.binlog` (mode 0600) | `td::Binlog` of `TQueueLogEvent` 2314/2315: `queue_id` = tqueue_id, `event_id`, `expires_at`, `data` = `"type":{...}` fragment, [`extra`]. Replayed synchronously in `ClientManager::start_up` **before** the API port opens. Write-locked: a second server on the same `--dir` aborts | `Client::add_update_impl` (`TQueue::push`); `forget`/`get(forget_previous)`/`clear` by consumers, logOut and `drop_pending_updates`; `ClientManager::timeout_expired` GC (after 600 s) | TQueue pop/GC; the last event of a queue stays as a tombstone so ids continue across restarts |
 | `<dir>/webhooks_db.binlog` (mode 0600) | `BinlogKeyValue<ConcurrentBinlog>`; key `<token>` or `<token>:T`; value `[cert/]#maxc<N>/[#ip<ip>/][#fix_ip/][#secret<s>/][#allow<uint64 mask>/]<url>` (sequential parser; URL-less entries store `allowed_updates` of polling bots). Contains secrets; erased values stay in the file until compaction | `Client::save_webhook` (verification, IP change, allowed_updates change) | `Client::on_webhook_closed` (delete/replace/failure), `on_closed` on logOut, `ClientManager::start_up` "DROP WEBHOOK" for tokens outside `--filter` (**permanent**); a local->non-local switch deletes HTTP webhooks at the first start |
 | `<dir>/<token>[:T]/` (`~` for `:` if needed) | TDLib database: only `td.binlog` (`td_test.binlog` for the test DC): auth keys, `my_id`, TDLib options incl. `xallowed_update_types` and `message_unload_delay`, pts/qts; no SQLite (a stale `db.sqlite` is deleted). Plus `cert.pem` of a custom webhook certificate | TDLib (scheduler 3); `cert.pem` copied on scheduler 10 by `do_set_webhook` | `rmrf` on logOut (scheduler 2); `cert.pem` unlinked when the webhook closes |

@@ -645,8 +645,11 @@ int main(int argc, char **argv) {
     auto s = stats(inst.dc->messages());
     auto saved = read_pmc(inst.dir, "tmp_authSessionProxy:2:main");
     check('P', count_log(log, {"Loaded tmp_auth_key"}) == 0, "no saved temporary key is used");
-    check('P', count_log(log, {"Drop saved tmp_auth_key"}) == 1 && saved.empty(),
-          "the key saved for the single session is dropped and erased from the database");
+    // td-patch 0003 of the server branch at 29e2b8f: the single session is main session #0 of the bot, whose key
+    // isn't loaded while xsingle_main_session is set (td-patch 0004); no session has the name without a number
+    auto saved0 = read_pmc(inst.dir, "tmp_authSessionProxy:2:main#0");
+    check('P', count_log(log, {"Drop saved tmp_auth_key"}) == 0 && !saved.empty() && !saved0.empty(),
+          "the single session is main session #0, which neither loads nor drops the saved keys");
     check('P', count_log(log, {GENERATE, "temp auth key 0 for main DC2"}) == 1,
           "the single main session starts without a temporary key, so it creates its own");
     check('P', s.temp_key_queries == 0, "no query is sent with a saved temporary key");

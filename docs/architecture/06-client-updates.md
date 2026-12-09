@@ -129,8 +129,10 @@ Both consumers emit {"update_id":<event id>,\n<stored data>}.
    `StringBuilder` error logs "JSON buffer overflow" and counts `Failed` (practically unreachable).
 6. `TQueue::push(tqueue_id_, data, get_unix_time() + timeout, webhook_queue_id, EventId())` inside
    `HeapSampler::PartGuard(MemoryPart::Updates)` (fork: queue memory is accounted separately from TDLib memory).
-7. Success: `on_update(type, Queued)`, then `long_poll_wakeup(false)` if no webhook URL, else
-   `WebhookActor::update`. Failure (`Data is too big` > 512 KiB, `Queue is full`, `Queue size is too big`, `Queue
+7. Success: `on_update(type, Queued)`, then `wakeup_updates()`: `long_poll_wakeup(false)` if no webhook URL, else
+   `WebhookActor::update`; a retired instance of a hot handover wakes up the new instance instead
+   (`send_closure(successor_, &Client::wakeup_updates)`), because only the new one has the long polling request and
+   the webhook. Failure (`Data is too big` > 512 KiB, `Queue is full`, `Queue size is too big`, `Queue
    identifier is invalid`, or "already expired" only when `unix_now + timeout <= 0`): `on_update(type, Failed)` and
    only a `LOG(DEBUG)` - the update is silently lost at the default verbosity. A `timeout <= 0` with a positive
    `expires_at` is **accepted** (counted `Queued`) and then dropped by the next `TQueue::get` once
@@ -203,6 +205,22 @@ Producers with a date skip updates with `left_time <= 0` (debug log); message-li
 `add_new_message(message, is_edited)` (~L18858): ignores messages with `sending_state_` (yet unsent outgoing messages
 are tracked by `yet_unsent_messages_`, see section 4), converts with `create_message` and enqueues into
 `new_message_queues_[chat_id]`, then `process_new_message_queue(chat_id, 0)`.
+
+Hot handovers (fork, `--tdlib-restart-hot-handover`, `telegram-bot-api/Handover.cpp`):
+
+* Buffer: from the cut (the answer to `setOption(xinvoke_without_updates)`) until the commit or the cancel the old
+  instance keeps every update except `updateAuthorizationState` in `pending_updates_`, then replays it.
+* Gate: after the commit `on_update` of the retired instance drops, before counting, the updates of the common
+  message box (`updateNewMessage`, `updateMessageEdited` of private chats and basic groups) and all updates with QTS
+  (`get_retired_update_action`, unit-tested by `handover-test` against the cases of `on_update`), because the new
+  instance receives them from the cut; a `static_assert` on `UpdateType::Size` reminds to classify a new update.
+* Dedup: messages of supergroups and channels in `process_new_message_queue` (right before `add_message_update`) and
+  polls in `add_update_poll` can be received by both instances; `HandoverDedup` (one per bot, shared by its instances)
+  skips an update delivered by the other instance. An instance remembers only an update, which it adds to the update
+  queue at that moment (`need_deduplicate_update` checks its own `allowed_update_types_`), so an update, which the old
+  instance filters out with stale `allowed_updates` or never finishes, is delivered by the new one. Keys contain only
+  fields, which don't depend on the instance: `m<chat_id>:<message_id>:<edit_date>:<content type>` and
+  `p<poll_id>:<is_closed>:<total_voter_count>:<voter counts>`.
 
 `process_new_message_queue(chat_id, state)` (~L19781) - per-chat FIFO, one outstanding request per chat
 (`has_active_request_`); a call with state 0 while a request is active returns, so later messages wait behind:

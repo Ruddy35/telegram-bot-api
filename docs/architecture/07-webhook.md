@@ -400,6 +400,11 @@ promise. On Closing, `on_closed` resets `webhook_id_` (hangup, nothing in flight
 webhook from the DB (7.9) and continues from the TQueue head. Why: an update in flight when the actor dies is not
 forgotten in the TQueue and would be delivered again by the next actor.
 
+Hot handover (`--tdlib-restart-hot-handover`): the webhook is paused in the same way; at the commit the old instance
+resets `webhook_id_` at once (`WebhookActor::hangup`, which releases the callback, so `webhook_closed` never erases
+`webhooks_db` or unlinks `cert.pem`), and `finish_restart` sends the restore query to the new instance before the
+delayed requests. Updates added by the old instance while it finishes its requests wake the webhook of the new one.
+
 #### 7.11 Teardown paths
 
 | Trigger | Client side | WebhookActor | In-flight updates |
@@ -408,6 +413,7 @@ forgotten in the TQueue and would be delivered again by the next actor.
 | verification failure | `webhook_closed(error)` -> 400 bad webhook, DB erased | `on_error` before `was_checked_`, `stop_flag_` | none |
 | 23 h of 410 | `webhook_closed(OK)` -> webhook deleted, DB erased | `close()` via `send_closure_later` | aborted |
 | `close`/`logOut`/shutdown/restart Closing | `on_closed`: `webhook_id_.reset()` (`webhook_url_` kept; DB kept unless logOut) | `hangup()`: `callback_.release()`, `stop()` | aborted (restart: none, paused) |
+| commit of a hot handover | `webhook_id_.reset()` in the old instance (DB and `cert.pem` kept, also if it logs out later) | `hangup()` | none, paused |
 | connection dies | - | `hangup_shared` -> `handle(nullptr)` | retried |
 | `WebhookActor` destroyed while `callback_` is still set (no normal path does this) | `Client::hangup_shared` -> `webhook_closed(Error("Unknown"))` -> treated like a close: fields reset, DB erased (no generation check) | - | aborted |
 

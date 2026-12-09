@@ -58,6 +58,7 @@ def test_entrypoint(work):
         'TELEGRAM_TDLIB_RESTART_BOT_MEMORY_LIMIT_MIB': '1500',
         'TELEGRAM_LOCAL': 'true',
         'TELEGRAM_MALLOC_TRIM': 'false',
+        'TELEGRAM_TDLIB_RESTART_HOT_HANDOVER': 'true',
         'TELEGRAM_PROXY': '',
         'TELEGRAM_FILTER': 'a b=c',
         'TELEGRAM_API_ID': '12345',
@@ -70,7 +71,8 @@ def test_entrypoint(work):
     assert process.wait(30) == 0
     with open(output) as f:
         arguments = f.read().split('\0')[:-1]
-    expected_options = {'--http-port=8081', '--tdlib-restart-bot-memory-limit-mib=1500', '--local', '--filter=a b=c'}
+    expected_options = {'--http-port=8081', '--tdlib-restart-bot-memory-limit-mib=1500', '--local', '--filter=a b=c',
+                        '--tdlib-restart-hot-handover'}
     assert set(arguments[:-2]) == expected_options and len(arguments) == len(expected_options) + 2, arguments
     assert arguments[-2:] == ['--verbosity=3', 'an argument'], arguments
     with open(output + '.secrets') as f:
@@ -109,6 +111,7 @@ def server_env(work, api_port, stat_port):
         'TELEGRAM_HTTP_STAT_TOKEN': testlib.STAT_TOKEN,
         'TELEGRAM_CPU_SAMPLING_RATE_HZ': '0',
         'TELEGRAM_TDLIB_RESTART_MEMORY_LIMIT_MIB': '100000',
+        'TELEGRAM_TDLIB_RESTART_HOT_HANDOVER': 'true',
     }
 
 

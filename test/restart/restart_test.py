@@ -9,9 +9,13 @@ Network access isn't needed: the TDLib databases of test bots are marked as auth
 updates are added to the update queue of the server by restart-test-fake-updates. Every scenario also checks that the
 server exits with the code 0 and logs no errors, and every metrics page is checked by testlib.check_metrics_page.
 
+With --server-arg=<argument> (repeatable) the argument is passed to every server. With
+--server-arg=--tdlib-restart-hot-handover the test bots aren't allowed to open several main sessions, so every
+restart must be decided to be cold and work as without the option.
+
 Usage:
   cmake --build <build dir> --target telegram-bot-api restart-test-fake-auth restart-test-fake-updates
-  python3 test/restart/restart_test.py <build dir> [scenario]...
+  python3 test/restart/restart_test.py <build dir> [--server-arg=<argument>]... [scenario]...
 """
 import collections
 import json
@@ -35,6 +39,12 @@ from testlib import BOT2_ID, BOT_ID, TOKEN, TOKEN2, metric_sum, wait_for  # noqa
 
 BUILD_DIR = None
 WORK_ROOT = None
+SERVER_ARGS = []  # passed to every server
+
+# log lines of hot handovers
+COLD_DECISION = 'without hot handover: '
+HOT_LINES = ['Prepared temporary key for the next TDLib instance', 'Failed to prepare temporary key for the next',
+             'to a new TDLib instance', 'Close retired TDLib instance', 'Previous TDLib instance of bot']
 
 
 def log(*args):
@@ -45,13 +55,14 @@ class TestServer(testlib.Server):
     """A server with test bots, which counts answered requests of the first bot and checks its exit code and log."""
 
     def __init__(self, name, args=(), update_count=0, second_bot=False, extra_bots=(), expected_errors=(),
-                 stat_token=testlib.STAT_TOKEN, env=None):
+                 stat_token=testlib.STAT_TOKEN, env=None, session_count=None):
         self.name = name
         work = os.path.join(WORK_ROOT, name)
         shutil.rmtree(work, ignore_errors=True)
         bots = (testlib.BOTS if second_bot else testlib.BOTS[:1]) + list(extra_bots)
-        testlib.prepare_work_dir(BUILD_DIR, work, bots, update_count)
-        super().__init__(os.path.join(BUILD_DIR, 'telegram-bot-api'), work, args, env=env, stat_token=stat_token)
+        testlib.prepare_work_dir(BUILD_DIR, work, bots, update_count, session_count)
+        super().__init__(os.path.join(BUILD_DIR, 'telegram-bot-api'), work, list(args) + SERVER_ARGS, env=env,
+                         stat_token=stat_token)
         self.expected_errors = expected_errors
         self.calls = collections.Counter()  # answered requests of the first bot by (method, HTTP status code)
         self.lock = threading.Lock()
@@ -68,6 +79,20 @@ class TestServer(testlib.Server):
             errors = [line for line in self.log_lines() if line.startswith(('[ 0]', '[ 1]')) and
                       not any(expected in line for expected in self.expected_errors)]
             assert not errors, errors[:5]
+            if '--tdlib-restart-hot-handover' in SERVER_ARGS:
+                self.check_cold_restarts()
+
+    def check_cold_restarts(self):
+        """Checks that every restart was decided to be cold; a restart, which was cancelled at the server exit before
+        the decision, has no decision line."""
+        lines = self.log_lines()
+        starts = sum('Start graceful restart of TDLib instance of bot' in line for line in lines)
+        decisions = [line for line in lines if COLD_DECISION in line]
+        assert all('session_count is 0' in line for line in decisions), decisions[:5]
+        assert starts - 1 <= len(decisions) <= starts, (starts, len(decisions))
+        hot = [line for line in lines if any(text in line for text in HOT_LINES)]
+        assert not hot, hot[:5]
+        log('%d restarts were decided to be cold' % len(decisions))
 
     def api(self, method, token=TOKEN, http_timeout=60, **params):
         result, latency = super().api(method, token, http_timeout, **params)
@@ -505,7 +530,8 @@ def scenario_options():
                    '--memory-sampling-interval-kib=-1', '--memory-sampling-interval-kib=1048577',
                    '--message-unload-delay-seconds=59']:
         result = subprocess.run([os.path.join(BUILD_DIR, 'telegram-bot-api'), '--api-id=1', '--api-hash=test', '--local',
-                                 '-p', str(testlib.free_port()), '-s', str(testlib.free_port()), '-d', work, option],
+                                 '-p', str(testlib.free_port()), '-s', str(testlib.free_port()), '-d', work, option] +
+                                SERVER_ARGS,
                                 capture_output=True, timeout=30)
         assert result.returncode != 0, option
     # the access token of the statistics port is checked in the option and in the environment variable; the messages
@@ -524,7 +550,7 @@ def scenario_options():
             env['TELEGRAM_HTTP_STAT_TOKEN'] = env_token
         result = subprocess.run([os.path.join(BUILD_DIR, 'telegram-bot-api'), '--api-id=1', '--api-hash=test', '--local',
                                  '-p', str(testlib.free_port()), '-s', str(testlib.free_port()), '-d', work] +
-                                ([option] if option else []), capture_output=True, timeout=30, env=env)
+                                ([option] if option else []) + SERVER_ARGS, capture_output=True, timeout=30, env=env)
         assert result.returncode != 0 and message in result.stdout + result.stderr, (option, env_token, result)
 
 
@@ -878,14 +904,18 @@ SCENARIOS = ['webhook', 'polling', 'polling_pending', 'drain_timeout', 'cancel_w
 
 def main():
     global BUILD_DIR, WORK_ROOT
-    if len(sys.argv) < 2 or any(name not in SCENARIOS for name in sys.argv[2:]):
+    option = '--server-arg' + '='
+    server_args = [arg[len(option):] for arg in sys.argv[2:] if arg.startswith(option)]
+    names = [arg for arg in sys.argv[2:] if not arg.startswith(option)]
+    if len(sys.argv) < 2 or any(name not in SCENARIOS for name in names):
         print(__doc__ + '\nScenarios: ' + ' '.join(SCENARIOS))
         sys.exit(2)
     BUILD_DIR = os.path.abspath(sys.argv[1])
+    SERVER_ARGS.extend(server_args)
     WORK_ROOT = tempfile.mkdtemp(prefix='telegram-bot-api-restart-test-')
     failed = []
     try:
-        for name in sys.argv[2:] or SCENARIOS:
+        for name in names or SCENARIOS:
             log('run scenario', name)
             try:
                 globals()['scenario_' + name]()

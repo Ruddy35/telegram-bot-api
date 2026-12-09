@@ -8,7 +8,7 @@
 |---|---|
 | `BA/` | the root of this repository (the state of master at image sha-c77a2a1 for the line numbers) |
 | `TD/` | `td/` with `td-patches/0001` and `0002` applied |
-| `handover/` | the live harness, the offline wire test and td-patch 0003 (`handover/0003-hot-handover-sessions.patch`) |
+| `handover/` | the live harness, the offline wire test and the test-only TDLib patches; until Stage 3 also the drafts of td-patch 0003 (`handover/0003-hot-handover-sessions.patch`) and 0004 (`handover/0004-elastic-main-sessions.patch`) |
 | `evidence/` | `docs/hot-handover/evidence/`: outputs of the offline runs |
 
 ### Claim tags
@@ -20,7 +20,34 @@ Every claim carries one of these tags:
 - **measured**: a file.
 - **est.**: an estimate.
 
-The design was made offline: no token was used, and nothing connected to Telegram. The Bot API part (Stage 3) is not implemented yet; td-patch 0003 is not in `td-patches/`, so the server build is unchanged.
+The design was made offline: no token was used, and nothing connected to Telegram.
+
+### Status: Stage 3 implemented
+
+The Bot API part is implemented behind `--tdlib-restart-hot-handover` (user documentation: `BA/RESTARTS.md`, "Hot
+handover"; tests: `BA/VERIFICATION.md`, "Hot handovers"). The TDLib patches are in `td-patches/`: td-patch 0003
+contains the drafts 0003 and 0004 of this document, and td-patch 0004 is the successor key; `BA/td-patches/README.md`
+explains the numbering. Sections 1-11 below are the design v2, from which the implementation deviates as follows.
+
+| # | Design v2 | Implementation | Reason |
+|---|---|---|---|
+| V1 | Cap of 1 main session per instance | Reserve 1: every instance with the flag sets `xreserved_main_session_count=1`; only the new instance starts with `xsingle_main_session=true` and grows after the old one is closed | `evidence/elastic/README.md`, section 4; live: max A+B = 4 with N = 4, grow 0.001-0.009 s after A closed (measured `evidence/live-2026-12-07/summary-handover-1796685988.txt`) |
+| V2 | Guard evaluated in Pausing | Evaluated by the first request of the new state Preparing | The key step must know whether the restart is hot before Pausing |
+| V3 | No key step | Preparing: the old instance prepares the temporary key of the new one (td-patch 0004) for up to 10 s; the bot isn't paused | Live: the new instance's own key costs about 1.6-2 s of pause (measured `evidence/live-2026-12-07/README.md`) |
+| V4 | Dedup keys with a hash of the content | Fields, which don't depend on the instance: message `chat_id:message_id:edit_date:content type`, poll `poll_id:is_closed:total_voter_count:voter counts` | `to_string` of a content contains file identifiers of the instance (code `TD/td/generate/scheme/td_api.tl:305-311`) |
+| V5 | A failing new instance is recreated at once, unconditionally | Recreated once, only if it never authorized | Unconditional recreation loops on a copy, which can't be opened, and reopens a bot after `close` |
+| V6 | Gate drops counted as `filtered` | Not counted in metrics; counted in the log line of the closed old instance | The new instance delivers and counts the same updates |
+| V7 | Dedup switched on by ClientManager at the switch | Switched on by the old instance at its commit, before it replays its buffer | Keys inserted by the replay would be missed otherwise |
+| V8 | Wakeup through a ClientManager method | The old instance wakes the new one directly (`Client::set_successor`) | Fewer lines; all Clients run on one scheduler (F14) |
+| V9 | CMake guard only if the patch file exists | Markers of td-patches 0003 and 0004 are always required (`BA/CMakeLists.txt`, after the guard of 0002) | The server always sets their options |
+| V10 | — | The RSS memory limit doesn't restart bots while an old instance is alive | Its memory is released only when it closes |
+| V11 | Cancel allowed until the pointer write | A cancel during the copy is deferred until the copy reports; a written pointer always means a commit | A cancel racing with the rename could leave the pointer on the copy while the old instance saves state again |
+| V12 | — | The successor-key hook of `OptionManager::on_option_updated` is at the top of the function instead of inside its `case 'x'` | The reverse check of the merged td-patch 0003, which makes CMake skip an applied patch, failed on a second configuration otherwise (measured during Stage 3) |
+| V13 | An env-gated update-injection hook for the offline tests of the gate, dedup and forwarding | No injection hook; the classification table of the gate and the dedup class are unit-tested by `handover-test`; the gate, dedup and forwarding inside `Client` run only in the server-level live test | Test hooks only where a scenario can't be tested otherwise; the hooks are limited to timeouts, the lifetime and a failing start of the new instance |
+| V14 | Main sessions named and saved by the runtime count (F5) | Named `#i` and saved if the option `session_count` > 1 (td-patch 0003); while `xsingle_main_session` is set, main sessions don't load the keys saved under their names, and the new instance saves the prepared key under `#0` (td-patch 0004) | Otherwise the only main session of a new instance, and of every instance of a bot with `session_count` = 2, wasn't saved, so a cold start after a handover loaded the old instance's dropped key `#0` or created a key (review of Stage 3; offline successor-key test S4b with D1's fake DC: 0003/0004 v1 load the dropped key, v2 load the prepared one) |
+
+Not adopted: a client opt-in for bots with `session_count < 2` (a follow-up; the production bot has `session_count = 20`,
+measured `evidence/live-2026-12-07/console/prod-stage0-20261207-214201.out`).
 
 ---
 
@@ -218,6 +245,8 @@ The table shows that the cap and the frozen state work. It also shows that witho
 
 It requires both markers, `"xsingle_main_session"` and `retired_qts_`. Results: patched PASS, unpatched FAIL, partially patched FAIL, no patch file PASS (measured `evidence/guard_test.out`).
 
+Stage 3: the guard is in `BA/CMakeLists.txt`, unconditional (V9), with markers of td-patches 0003 and 0004; `stage3/guard.cmake` is the superseded draft.
+
 ---
 
 ## 4. Bot API changes (about +320/-20, est.)
@@ -347,7 +376,7 @@ The make-before-break contingency of v1 is removed.
 2. **A cancel after S.** Post-S updates are buffered and replayed normally, so nothing is lost. A crash before A's next acknowledgement would refetch them (rare, est.).
 3. **differenceTooLong or updatePtsChanged in B's catch-up (F17).** The same updates would be skipped by today's cold restart too, because after A closes they are reachable only through B's getDifference. The hot design does not increase this exposure, and the gap is shorter. It is detected: log and alert strings, harness fail patterns, open question 4.
 4. **Webhook bots.** The pause waits until the bot's handler answers in-flight deliveries (code `Client.cpp:8663-8669`, `WebhookActor.cpp:355-397`). The sub-second guarantee is stated for polling bots only (Stage 6).
-5. **Stale allowed_updates in A** for forwarded updates if the bot changes allowed_updates through B during the drain (est., negligible).
+5. **Stale allowed_updates in A** for forwarded updates if the bot changes allowed_updates through B during the drain (est., negligible). Deduplication isn't affected: an instance remembers an update only when it adds it to the update queue, so an update, which A filters out with its stale mask (or never finishes), is delivered by B.
 6. **A 401 in either instance destroys the shared key** (F16). Same as today; the overlap adds no new 401 source.
 
 ---
@@ -378,7 +407,7 @@ The make-before-break contingency of v1 is removed.
 | setOption error, barrier error, copy error (redone once), pointer error | cancel: options → empty, buffer replayed, pointer unchanged (measured: dryrun "a failed pointer write cancels the handover; A stays active", "the cancelled retirement is undone in A") |
 | B init failure or hangup during the drain | recreate the successor at once on the pointer slot |
 | A exceeds 3600 s | A closes; its remaining requests get the closing error |
-| logOut/close after the switch | go to B; a real key loss reaches A as a 401 and A skips the cleanup |
+| logOut/close after the switch | go to B; when B is closed, ClientManager closes A too (its remaining requests fail); a real key loss reaches A as a 401 and A skips the cleanup |
 | SIGKILL at any moment | restart opens the pointer slot: before the commit that is A's state; after it, S or B's later state. The start policy resets the persisted x-options (measured S9) |
 | Power loss | pointer, copy and directory are fsynced; binlog durability as today |
 | Downgrade with db=1 | documented: copy dir_/1/td.binlog back before downgrading, or normalize on a clean close (+6, est.) |
@@ -573,12 +602,13 @@ See appendix A.
 
 ## 16. Files
 
-- `handover/0003-hot-handover-sessions.patch`: td-patch 0003, +39/-9 in 6 files. It is copied to `td-patches/` only inside the harness image.
-- `handover/0006-test-only-fake-session-count.patch`: a test-only td-patch, +10/-4 in 2 files, applied in the harness image after `handover/0004-elastic-main-sessions.patch` (a copy of the draft in `evidence/elastic/patches/`) and never in the server. Its option `xtest_session_count` makes an instance act as if the server allowed that many main sessions (the main session count, PFS and the file session counts), so that test bots whose server allows 1 can test the reserve-1 policy (`--sessions=reserve1 --fake-session-count=N`, with `--ignore-session-limit=1`).
+- `td-patches/0003-hot-handover-sessions.patch` (the drafts `handover/0003-hot-handover-sessions.patch`, +39/-9 in 6 files, and `handover/0004-elastic-main-sessions.patch` merged) and `td-patches/0004-successor-temp-key.patch`: the production TDLib patches since Stage 3.
+- `telegram-bot-api/Handover.h/.cpp` and the hot handover code in `Client` and `ClientManager`: Stage 3; tests `test/restart/hot_handover_test.py` and `test/handover/handover_test.cpp`.
+- `handover/0006-test-only-fake-session-count.patch`: a test-only td-patch, applied in the harness image after the td-patches of the repository (before Stage 3: after `handover/0004-elastic-main-sessions.patch`, a copy of the draft in `evidence/elastic/patches/`) and never in the server; its current form is described in `handover/README.md`. Its option `xtest_session_count` makes an instance act as if the server allowed that many main sessions (the main session count, PFS and the file session counts), so that test bots whose server allows 1 can test the reserve-1 policy (`--sessions=reserve1 --fake-session-count=N`, with `--ignore-session-limit=1`).
 - `handover/wire_test.cpp` (S1-S10) and `handover/fake_dc.h`: the offline wire test (real TDLib against a fake DC that answers and pushes), target `wire-test`.
 - `handover/handover_harness.cpp`, `README.md`, `Dockerfile`, `CMakeLists.txt`, `slow_http.py`: the live harness.
 - `handover/run_tests.sh` and `handover/RUNBOOK.ru.md`: the runner of all live and offline steps and the complete procedure for the owner and a local agent.
-- `stage3/guard.cmake`: the draft of the CMake guard for Stage 3.
+- `stage3/guard.cmake`: the draft of the CMake guard for Stage 3, superseded by `CMakeLists.txt`.
 - `evidence/`: offline results.
   - `wire_test.out`, `wire_test_unpatched.out`: the wire test with patched and unpatched TDLib.
   - `wire_test-cmake.out`: the wire test built by the `wire-test` target of `handover/CMakeLists.txt`.
@@ -597,7 +627,7 @@ See appendix A.
 - Stage 0 (zero risk, production): read the running server's log, `docker logs <container> 2>&1 | grep -E '\[session_count:|Generate new session_id|Destroy auth key|AUTH_KEY_'`. Gate G0: the text '[session_count:N]' with N >= 2 for the production bot, and harness stage0 PASS for the test bot T, including that T receives P's channel posts. If N < 2, stop: the bot stays on today's cold restart, and the alternatives in section 14 apply.
 - Stage 1 (done offline as a prototype; measured): TDLib td-patch 0003 (+39/-9, 6 files). CMake applies it automatically, and a CMake guard checks both of its parts. Offline wire test S1-S10 (31 baseline + 16 patch checks); harness selftest 32/32; dryrun with 3 hot handovers and 1 cancelled handover, 35 checks. Gate G1a: all green (met).
 - Stage 2 (live, the owner's server, test bots only, harness from handover/): E0 stage0; E1 overlap for 10 min, then a 24-h soak with --upload-every=600; E4 subscribe, a hard gate that must report per-connection subscription; E2/E3 handover --count=10 with manual prompts (m<k>, b<k>, block and unblock), once with --inflight=url, once with --inflight=upload, and once with --successor-delay=2. Gate G1: no AUTH_KEY_*, session or catch-up error; RESULT: PASS for each run; E4 per connection.
-- Stage 3 (code, behind --tdlib-restart-hot-handover): the Bot API patch, about +320/-20 lines (est.), per the code_sites. With the flag off, the 18 existing restart scenarios must pass unchanged, and again with the flag on but the guard false. Then the new offline scenarios of section 10.2, with an env-gated update-injection hook for testing the gate, dedup and forwarding. Gate G2: test/run_all.sh is green, the new scenarios are green, and a code review is done.
+- Stage 3 (code, behind --tdlib-restart-hot-handover; implemented, see "Status" at the beginning): the Bot API patch, about +320/-20 lines (est.), per the code_sites. With the flag off, the 18 existing restart scenarios must pass unchanged, and again with the flag on but the guard false. Then the new offline scenarios of section 10.2, without the update-injection hook (V13); the gate, dedup and forwarding inside `Client` are covered by the server-level live test. Gate G2: test/run_all.sh is green, the new scenarios are green, and a code review is done.
 - Stage 4 (live, server level, test bots): server mode of the harness. Its consumer and load go over HTTP to the patched server, and handovers are triggered through the stat port. Runs: polling with 200 handovers in a soak; a webhook run (a delivery pause equal to the handler time is expected); kill -9 in every phase; ?restart=all with 3 bots; 5-20 concurrent slow requests across every cut. Gate G3: all pass criteria of section 11.4.
 - Stage 5 (production canary): enable the flag on the production server, which affects only bots with session_count >= 2; others stay cold. Watch the alert strings of section 9 and the restart metrics for 7 days. Gate G4: 0 forbidden lines, 0 failed restarts caused by the handover, and the update pause stays below 1 s in the logs.
 - Stage 6 (optional): move the live WebhookActor into the successor so that webhook bots also switch in a fraction of a second (about 40 lines, est.). Make hot handover the default for bots with session_count >= 2.
@@ -635,7 +665,7 @@ See appendix A.
 | telegram-bot-api/Client.cpp | on_update_authorization_state, WaitTdlibParameters (:9769-9790) | Set the persistent x-options explicitly, next to message_unload_delay. xsingle_main_session = flag ? true : empty, with a callback that records hot_sessions_ when it succeeds. xkeep_temp_auth_keys = is_successor_ ? true : empty. xinvoke_without_updates = empty. Set database_directory_ = database_dir_. | +12/-1 (est.) |
 | telegram-bot-api/Client.cpp | Client::restart (:8647-8672) and can_finish_restart_pause (:8687-8691) | Guard: send getOption("session_count"); is_hot_restart_ = flag && hot_sessions_ && N >= 2, otherwise the cold path runs byte for byte. In hot mode Pausing doesn't wait for 0 active requests, only for the long-poll answer, the webhook pause and the getOption answer. The drain timeout keeps bounding Pausing. | +13/-1 (est.) |
 | telegram-bot-api/Client.cpp | check_restart (:8703-8776), on_restart_network_disabled (:8778-8791) | Hot branch. Draining goes to setNetworkType(None) at once, with no queue precondition. Offline waits until now >= max(network-off answer, last_tdlib_update_time_) + 0.1 s; the cut deadline is t(continue_restart) + 2 s, and expiry cancels. Then it sends setOption(xkeep_temp_auth_keys=true) and setOption(xinvoke_without_updates=true) and enters Retiring. | +22 (est.) |
-| telegram-bot-api/Client.cpp | new on_restart_retired / on_restart_database_saved / on_restart_database_copied | The xinvoke answer is the cut S: from now on TDLib updates go into pending_updates_. Then setDatabaseEncryptionKey("") (barrier). Then a task on the file GC scheduler copies td.binlog to the other slot (tmp + fsync + rename), checks size and mtime before and after (redone once), and writes dir_/db (tmp + fsync + rename + directory fsync), which is the commit. After the commit on the Client: is_retired_ = true; replay pending_updates_ through the gate; webhook_id_.reset() (WebhookActor::hangup, which doesn't erase webhooks_db, code WebhookActor.cpp:801-805); setNetworkType(Other); restart_promise_ ok. | +45 (est.) |
+| telegram-bot-api/Client.cpp | new on_restart_retired / on_restart_database_saved / on_restart_database_copied | The xinvoke answer is the cut S: from now on TDLib updates go into pending_updates_. Then setDatabaseEncryptionKey("") (barrier). Then a task on the scheduler of webhook certificates (implemented; the file GC scheduler of the draft has long tasks) copies td.binlog to the other slot (tmp + fsync + rename), checks size and mtime before and after (redone once), and writes dir_/db (tmp + fsync + rename + directory fsync), which is the commit. After the commit on the Client: is_retired_ = true; replay pending_updates_ through the gate; webhook_id_.reset() (WebhookActor::hangup, which doesn't erase webhooks_db, code WebhookActor.cpp:801-805); setNetworkType(Other); restart_promise_ ok. | +45 (est.) |
 | telegram-bot-api/Client.cpp | cancel_restart (:8804-8823) | Allowed only before the commit. If the options were sent, reset xinvoke_without_updates and xkeep_temp_auth_keys to empty (TDLib saves again), replay pending_updates_ without the gate, network on, webhook resume. After the commit it is never called (logOut/close close A anyway). | +6 (est.) |
 | telegram-bot-api/Client.cpp | Client::on_update (:9891-9895); factor the replay loop out of :9821-9827 | Set last_tdlib_update_time_ (except updateConnectionState and updateFile). Retiring after S: push to pending_updates_ and return. is_retired_: if is_dropped_by_retirement(update), count it as filtered and return. | +9/-6 (est.) |
 | telegram-bot-api/Client.cpp | new Client::is_dropped_by_retirement | A switch over td_api ids with static_assert(UpdateType::Size == 29). Dropped: updateNewMessage and updateMessageEdited in private chats and basic groups (common box, PTS); updatePollAnswer, updateChatMember, updateNewChatJoinRequest, updateChatBoost, updateMessageReaction(s), updateBusinessConnection, updateNewBusinessMessage, updateBusinessMessageEdited, updateBusinessMessagesDeleted, updatePaidMediaPurchased, updateManagedBot, updateNewGuestQuery, updateUserSubscription (QTS; origins traced in section 6.2). Everything else passes: queries, custom events, polls, drafts and state updates. | +35 (est.) |

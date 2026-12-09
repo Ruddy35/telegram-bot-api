@@ -366,6 +366,42 @@ learns it from `continue_restart` failing with `400 "Restart was cancelled"`.
   `webhooks_db`, whose value also carries `#allow<mask>`), and `allowed_updates` from the persistent TDLib option
   `xallowed_update_types`.
 
+#### Hot handover inside `Client` (fork, `--tdlib-restart-hot-handover`; constants in `Handover.h`)
+
+```
+None --prepare_restart(P0)--> Preparing   [getOption("session_count"); requests are not delayed]
+Preparing: has_hot_option_error_ or session_count < 2 -> log "without hot handover", state None, P0.ok (cold restart)
+           otherwise is_hot_restart_ = true; setOption(xprepare_successor_key=true); wait for updateOption
+           xsuccessor_key_ready=true received after that answer, or 10 s; on a timeout or an error reset the option;
+           state None, P0.ok
+restart (hot): as above, but can_finish_restart_pause() ignores the active request count
+continue_restart (hot): cut deadline = now + 2 s
+Draining (hot): -> GoingOffline at once; Offline (hot): quiet 0.1 s after the answer and the last TDLib update ->
+Retiring: setOption(xkeep_temp_auth_keys=true), setOption(xinvoke_without_updates=true); its answer is the cut:
+          is_update_buffering_ (updates go to pending_updates_); setDatabaseEncryptionKey("") (binlog barrier);
+          copy_database_and_switch on scheduler 10 of webhook certificates, which has no long tasks
+          (is_copying_ defers cancel_restart; the deadline is checked when the task starts and before the pointer is
+          written); a changed database is copied once more after a new barrier
+commit:   is_retired_, state Closing, dedup start, log "Hand over bot ...", process_pending_updates() through the gate,
+          webhook_id_.reset() (WebhookActor::hangup keeps the webhook), setNetworkType(Other), P2.ok
+retired:  check_retired_close every 50 ms from timeout_expired: can_close_for_restart() or 3600 s -> TDLib close;
+          finish_closing stops the Client; on_closed skips the rmrf and the webhook erase of logOut
+cancel_restart (hot, before the commit): reset the options of TDLib (xinvoke and xkeep after the cut, always
+          xprepare_successor_key), network on also after Retiring, replay pending_updates_ normally
+```
+
+* The start policy in `authorizationStateWaitTdlibParameters` sets `xreserved_main_session_count` (1 with the flag),
+  `xsingle_main_session` and `xkeep_temp_auth_keys` (true only for a successor), `xinvoke_without_updates`,
+  `xprepare_successor_key` and `xsuccessor_key_ready` (empty) before `setTdlibParameters`, also without the flag,
+  because the options are persistent; an error sets `has_hot_option_error_`. `database_directory` is `database_dir_`:
+  `dir_` or `dir_ + "1/"` if `dir_ + "db"` contains `1`. `start_up` reads that file: if it exists but can't be read or
+  contains anything but `0` or `1`, it logs an error and stops the `Client` at once (`need_close_`), so the request
+  gets `429 retry after 5` and a later one starts the bot again.
+* A successor (`is_successor_`) gets `on_predecessor_closed` from `ClientManager`: it clears `xsingle_main_session`,
+  then `xkeep_temp_auth_keys`, so it uses all its main sessions and its watchdog keeps the keys it took over.
+* `set_successor` gives the old instance the `ActorId` of the new one; updates added by the retired instance wake the
+  new instance up through `wakeup_updates` (all Clients run on one scheduler).
+
 ### Actors, threads and lifetimes (which scheduler/thread, actor ownership ActorOwn/ActorShared/ActorId, who creates/destroys what, message passing via send_closure/promises)
 
 | Actor / object | Scheduler | Owner / link | Created | Destroyed |
@@ -397,7 +433,8 @@ Message passing:
   `timeout_expired` disambiguates.
 * Heavy memory is freed off-thread: `~Client`, `updateDeleteMessages`, `clear_tqueue` and negative-offset
   `getUpdates` use `Scheduler::destroy_on_scheduler(SharedData::get_file_gc_scheduler_id() /*2*/, ...)`; `rmrf` of the
-  bot directories runs via `run_on_scheduler` on scheduler 2, webhook certificate copy/unlink on scheduler 10.
+  bot directories runs via `run_on_scheduler` on scheduler 2, webhook certificate copy/unlink and the database copy of
+  hot handovers on scheduler 10.
 
 Lifetime facts:
 * Two `Client`s never share a database directory: during a restart the new `Client` is created only in

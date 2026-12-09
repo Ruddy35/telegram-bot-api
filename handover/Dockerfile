@@ -1,12 +1,14 @@
-# Image of the live harness of hot handovers and of the offline wire test of td-patch 0003. Run from the root of a
-# telegram-bot-api checkout whose submodule td is checked out (git submodule update --init):
+# Image of the live harness of hot handovers and of the offline tests of the TDLib patches of hot handovers (the wire
+# test of td-patch 0003 and the successor-key test of td-patch 0004). Run from the root of a telegram-bot-api checkout
+# whose submodule td is checked out (git submodule update --init):
 #
 #   docker build -f handover/Dockerfile -t handover-harness .
 #
 # See handover/README.md for the experiments.
 #
-# TDLib in the image gets handover/0003-hot-handover-sessions.patch, handover/0004-elastic-main-sessions.patch and the
-# test-only handover/0006-test-only-fake-session-count.patch after td-patches/0001 and 0002; the server never does.
+# TDLib in the image gets the td-patches of the repository (0001-0004, the hot handover patches 0003 and 0004 among
+# them), as the server does, and the test-only patches handover/0006-test-only-fake-session-count.patch and
+# handover/0007-test-only-trust-test-rsa-key.patch after them; the server never gets 0006 or 0007.
 
 FROM debian:bookworm-slim AS build
 RUN apt-get update \
@@ -17,17 +19,16 @@ COPY . .
 # compilation of TDLib needs up to 3 GB of memory per job; decrease the number of jobs if the build runs out of memory
 ARG BUILD_JOBS=2
 RUN test -f td/CMakeLists.txt || { echo "td is empty: run git submodule update --init"; exit 1; } \
-  && cp handover/0003-hot-handover-sessions.patch handover/0004-elastic-main-sessions.patch \
-     handover/0006-test-only-fake-session-count.patch td-patches/ \
+  && cp handover/0006-test-only-fake-session-count.patch handover/0007-test-only-trust-test-rsa-key.patch td-patches/ \
   && cmake -S handover -B build -DCMAKE_BUILD_TYPE=Release \
-  && cmake --build build --target handover-harness wire-test -j "$BUILD_JOBS"
+  && cmake --build build --target handover-harness wire-test successor-key-test -j "$BUILD_JOBS"
 
 FROM debian:bookworm-slim
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl libssl3 zlib1g \
   && rm -rf /var/lib/apt/lists/* \
   && useradd --system --create-home --home-dir /data harness
-COPY --from=build /src/build/handover-harness /src/build/wire-test /usr/local/bin/
+COPY --from=build /src/build/handover-harness /src/build/wire-test /src/build/successor-key-test /usr/local/bin/
 COPY --from=build /src/td/td/generate/scheme/telegram_api.tl /src/td/td/generate/scheme/mtproto_api.tl /usr/local/share/handover/
 ENV HARNESS_DIR=/data
 USER harness

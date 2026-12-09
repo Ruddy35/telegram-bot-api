@@ -1,0 +1,241 @@
+Patch of TDLib sources: before a hot handover the old instance of a bot prepares the temporary key of the main
+session of its successor, so that the successor doesn't create one. It is applied after
+0003-hot-handover-sessions.patch.
+
+With Perfect Forward Secrecy, which the server requires if tmp_sessions > 1, the only main session of a successor
+(xsingle_main_session of 0003) created and bound its own temporary key at its start, which paused requests for about
+2.5 s at every hot handover. With the patch the successor connects with a key that is already bound.
+
+- xprepare_successor_key: set by the server on the old instance at the start of a restart, before the bot is paused.
+  A separate session of the main DC, which gets no queries, creates a new temporary key (valid for 23-24 hours),
+  binds it to the permanent key and closes. The bot keeps working meanwhile. The key is saved in the binlog, so the
+  copy of the database for the successor carries it, and auth.dropTempAuthKeys of the instance keeps it while the
+  option is set. Every change of the option erases the saved key at once and sets xsuccessor_key_ready to false, so
+  clearing the option cancels the preparation: nothing is saved later, and the instance drops the unused key.
+- xsuccessor_key_ready: set by TDLib to true when the key is bound and saved and its session is closed; the client
+  receives it as updateOption.
+- While xsingle_main_session is set, main sessions don't load the temporary keys saved under their names, because
+  the copy of the database has them from the old instance, which still uses them. The only main session of the main
+  DC takes the prepared key instead of creating one, erases it from the binlog, so that no other session uses it, and
+  saves it under its own name, so that later starts of the instance load it; the session keeps the key when the
+  instance grows (0003).
+
+The preparing session is one more main session of the bot for the server while it is open, so the old instance must
+leave one to it: xreserved_main_session_count >= 1 (0003) or xsingle_main_session. Both options are persistent, so
+the server sets them to empty at every start of an instance, before setTdlibParameters, like the other x-options.
+
+The patch is applied automatically by CMake. See td-patches/README.md.
+
+diff --git a/td/telegram/OptionManager.cpp b/td/telegram/OptionManager.cpp
+index 88299b4..8aef48e 100644
+--- a/td/telegram/OptionManager.cpp
++++ b/td/telegram/OptionManager.cpp
+@@ -596,6 +596,12 @@ bool OptionManager::is_synchronous_option(Slice name) {
+ }
+ 
+ void OptionManager::on_option_updated(Slice name) {
++  if (name == "xprepare_successor_key") {
++    // a preparation of the successor's temporary key starts anew or is cancelled; the saved key is dropped at once
++    G()->td_db()->get_binlog_pmc()->erase("tmp_auth_successor");
++    set_option_boolean("xsuccessor_key_ready", false);
++    G()->net_query_dispatcher().update_session_count();
++  }
+   switch (name[0]) {
+     case 'a':
+       if (name == "animated_emoji_zoom") {
+diff --git a/td/telegram/net/SessionMultiProxy.cpp b/td/telegram/net/SessionMultiProxy.cpp
+index 8b31208..a4e3a56 100644
+--- a/td/telegram/net/SessionMultiProxy.cpp
++++ b/td/telegram/net/SessionMultiProxy.cpp
+@@ -116,6 +116,7 @@ void SessionMultiProxy::update_options(int32 session_count, bool use_pfs, bool n
+     is_changed = true;
+     LOG(WARNING) << "Destroy auth key";
+   }
++  update_successor_key_session();
+ 
+   if (is_changed) {
+     init();
+@@ -130,6 +131,18 @@ void SessionMultiProxy::update_mtproto_header() {
+   }
+ }
+ 
++void SessionMultiProxy::update_successor_key_session() {
++  // while xprepare_successor_key is set, a separate session prepares a temporary key for the successor instance
++  bool need_session = is_main_ && is_primary_ && get_pfs_flag() && !need_destroy_auth_key_ &&
++                      G()->get_option_boolean("xprepare_successor_key");
++  if (need_session && successor_key_session_.empty()) {
++    successor_key_session_ = SessionProxy::create_successor_key_session(
++        PSLICE() << "Session" << get_name().substr(Slice("SessionMulti").size()) << "#successor", auth_data_);
++  } else if (!need_session) {
++    successor_key_session_.reset();
++  }
++}
++
+ void SessionMultiProxy::start_up() {
+   init();
+ }
+diff --git a/td/telegram/net/SessionMultiProxy.h b/td/telegram/net/SessionMultiProxy.h
+index fa67fbb..5ba30e4 100644
+--- a/td/telegram/net/SessionMultiProxy.h
++++ b/td/telegram/net/SessionMultiProxy.h
+@@ -35,6 +35,8 @@ class SessionMultiProxy final : public Actor {
+ 
+   void destroy_auth_key();
+ 
++  void update_successor_key_session();
++
+  private:
+   int32 session_count_ = 0;
+   std::shared_ptr<AuthDataShared> auth_data_;
+@@ -45,6 +47,7 @@ class SessionMultiProxy final : public Actor {
+   bool is_media_ = false;
+   bool is_cdn_ = false;
+   bool need_destroy_auth_key_ = false;
++  ActorOwn<SessionProxy> successor_key_session_;  // prepares the temporary key of the successor instance
+   struct SessionInfo {
+     ActorOwn<SessionProxy> proxy;
+     int query_count{0};
+diff --git a/td/telegram/net/SessionProxy.cpp b/td/telegram/net/SessionProxy.cpp
+index 0b9e2b1..1f8703c 100644
+--- a/td/telegram/net/SessionProxy.cpp
++++ b/td/telegram/net/SessionProxy.cpp
+@@ -95,7 +95,7 @@ class SessionCallback final : public Session::Callback {
+ 
+ SessionProxy::SessionProxy(unique_ptr<Callback> callback, std::shared_ptr<AuthDataShared> shared_auth_data,
+                            bool is_primary, bool is_main, bool allow_media_only, bool is_media, bool use_pfs,
+-                           bool persist_tmp_auth_key, bool is_cdn, bool need_destroy_auth_key)
++                           bool persist_tmp_auth_key, bool is_cdn, bool need_destroy_auth_key, bool is_successor_key)
+     : callback_(std::move(callback))
+     , auth_data_(std::move(shared_auth_data))
+     , is_primary_(is_primary)
+@@ -105,7 +105,21 @@ SessionProxy::SessionProxy(unique_ptr<Callback> callback, std::shared_ptr<AuthDa
+     , use_pfs_(use_pfs)
+     , persist_tmp_auth_key_(use_pfs && persist_tmp_auth_key)
+     , is_cdn_(is_cdn)
+-    , need_destroy_auth_key_(need_destroy_auth_key) {
++    , need_destroy_auth_key_(need_destroy_auth_key)
++    , is_successor_key_(is_successor_key) {
++}
++
++// the binlog key of the temporary key, which the instance prepared for the main session of its successor
++static const char SUCCESSOR_TMP_AUTH_KEY[] = "tmp_auth_successor";
++
++ActorOwn<SessionProxy> SessionProxy::create_successor_key_session(Slice name,
++                                                                  std::shared_ptr<AuthDataShared> auth_data) {
++  class Callback final : public SessionProxy::Callback {
++    void on_query_finished() final {
++    }
++  };
++  return create_actor<SessionProxy>(name, make_unique<Callback>(), std::move(auth_data), true, true, false, false, true,
++                                    false, false, false, true);
+ }
+ 
+ void SessionProxy::start_up() {
+@@ -126,8 +140,14 @@ void SessionProxy::start_up() {
+   };
+   auth_key_state_ = get_auth_key_state(auth_data_->get_auth_key());
+   auth_data_->add_auth_key_listener(make_unique<Listener>(actor_shared(this)));
++  if (is_successor_key_) {
++    return open_session();
++  }
+ 
+-  string saved_auth_key = G()->td_db()->get_binlog_pmc()->get(tmp_auth_key_key());
++  // a main session of a successor instance doesn't load the key saved under its name, because it is a key of the
++  // predecessor instance of the bot, which is still used
++  bool is_successor_session = is_primary_ && G()->get_option_boolean("xsingle_main_session");
++  string saved_auth_key = is_successor_session ? string() : G()->td_db()->get_binlog_pmc()->get(tmp_auth_key_key());
+   if (!saved_auth_key.empty()) {
+     if (persist_tmp_auth_key_) {
+       unserialize(tmp_auth_key_, saved_auth_key).ensure();
+@@ -141,6 +161,24 @@ void SessionProxy::start_up() {
+       G()->td_db()->get_binlog_pmc()->erase(tmp_auth_key_key());
+     }
+   }
++  if (is_successor_session && is_main_ && use_pfs_) {
++    // the only main session of a successor instance of the bot takes the key, which its predecessor prepared for it
++    auto successor_key = G()->td_db()->get_binlog_pmc()->get(SUCCESSOR_TMP_AUTH_KEY);
++    if (!successor_key.empty()) {
++      G()->td_db()->get_binlog_pmc()->erase(SUCCESSOR_TMP_AUTH_KEY);
++      unserialize(tmp_auth_key_, successor_key).ensure();
++      if (tmp_auth_key_.expires_at() < Time::now()) {
++        tmp_auth_key_ = {};
++      } else {
++        LOG(WARNING) << "Loaded successor tmp_auth_key " << tmp_auth_key_.id() << ": "
++                     << get_auth_key_state(tmp_auth_key_);
++        if (persist_tmp_auth_key_) {
++          // the key is loaded under the name of the session by the next starts of the instance
++          G()->td_db()->get_binlog_pmc()->set(tmp_auth_key_key(), successor_key);
++        }
++      }
++    }
++  }
+   open_session();
+ }
+ 
+@@ -197,7 +235,7 @@ void SessionProxy::close_session(const char *source) {
+ }
+ 
+ void SessionProxy::open_session(bool force) {
+-  if (!session_.empty()) {
++  if (!session_.empty() || successor_key_registration_ != nullptr) {
+     return;
+   }
+   // There are several assumption that make this code OK
+@@ -266,6 +304,24 @@ void SessionProxy::update_auth_key_state() {
+ 
+ void SessionProxy::on_tmp_auth_key_updated(mtproto::AuthKey auth_key) {
+   LOG(WARNING) << "Have tmp_auth_key " << auth_key.id() << ": " << get_auth_key_state(auth_key);
++  if (is_successor_key_) {
++    if (auth_key.empty() || !auth_key.auth_flag() || successor_key_registration_ != nullptr) {
++      return;
++    }
++    // the key is bound; it is used only by the successor, so the session is closed for good, and the watchdog of this
++    // instance keeps the key until the preparation is cancelled or the instance is closed
++    successor_key_registration_ = TempAuthKeyWatchdog::register_auth_key_id(auth_key.id());
++    close_session("successor key is ready");
++    send_lambda(G()->td(), [key = serialize(auth_key), id = auth_key.id()] {
++      if (G()->close_flag() || !G()->get_option_boolean("xprepare_successor_key")) {
++        return;  // the preparation was cancelled
++      }
++      G()->td_db()->get_binlog_pmc()->set(SUCCESSOR_TMP_AUTH_KEY, key);
++      LOG(WARNING) << "Saved successor tmp_auth_key " << id;
++      G()->set_option_boolean("xsuccessor_key_ready", true);
++    });
++    return;
++  }
+   tmp_auth_key_ = std::move(auth_key);
+   if (persist_tmp_auth_key_) {
+     G()->td_db()->get_binlog_pmc()->set(tmp_auth_key_key(), serialize(tmp_auth_key_));
+diff --git a/td/telegram/net/SessionProxy.h b/td/telegram/net/SessionProxy.h
+index c373761..3c47f33 100644
+--- a/td/telegram/net/SessionProxy.h
++++ b/td/telegram/net/SessionProxy.h
+@@ -9,6 +9,7 @@
+ #include "td/telegram/net/AuthDataShared.h"
+ #include "td/telegram/net/AuthKeyState.h"
+ #include "td/telegram/net/NetQuery.h"
++#include "td/telegram/net/TempAuthKeyWatchdog.h"
+ 
+ #include "td/mtproto/AuthData.h"
+ #include "td/mtproto/AuthKey.h"
+@@ -34,7 +35,10 @@ class SessionProxy final : public Actor {
+ 
+   SessionProxy(unique_ptr<Callback> callback, std::shared_ptr<AuthDataShared> shared_auth_data, bool is_primary,
+                bool is_main, bool allow_media_only, bool is_media, bool use_pfs, bool persist_tmp_auth_key, bool is_cdn,
+-               bool need_destroy_auth_key);
++               bool need_destroy_auth_key, bool is_successor_key = false);
++
++  // a session, which only creates and binds a temporary key for the main session of the successor instance of the bot
++  static ActorOwn<SessionProxy> create_successor_key_session(Slice name, std::shared_ptr<AuthDataShared> auth_data);
+ 
+   void send(NetQueryPtr query);
+ 
+@@ -59,6 +63,8 @@ class SessionProxy final : public Actor {
+   ActorOwn<Session> session_;
+   std::vector<NetQueryPtr> pending_queries_;
+   uint64 session_generation_ = 1;
++  bool is_successor_key_;
++  TempAuthKeyWatchdog::RegisteredAuthKey successor_key_registration_;  // the key is ready and is kept
+ 
+   void on_failed();
+   void on_closed();

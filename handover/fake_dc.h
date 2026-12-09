@@ -1,12 +1,17 @@
 // Fake DC and fake bot database for offline tests of TDLib networking: a local SOCKS5 proxy, which decodes the
 // obfuscated transport and decrypts the MTProto messages of a TDLib instance whose database holds known fake keys.
 // It answers only when a test asks it to: send_result() and send_push() encrypt a server message with the key of the
-// connection. Shared by wire_test.cpp and the dry-run mode of the live harness.
+// connection. Shared by wire_test.cpp, successor_key_test.cpp and the dry-run mode of the live harness.
 //
 // For the dry run of resizes and of reserve-1 handovers, and for docs/hot-handover/evidence/elastic: the session_id and
 // a tag of every query are recorded, answers can be sent to a session on its latest connection, a query handler is
 // called for every query, pings are answered and queries acknowledged like a real server does (set_auto_service), and
 // the life of each connection is recorded.
+//
+// For the successor key of td-patch 0004 (successor_key_test.cpp and the dry run): with set_rsa_key() the fake DC runs
+// the server side of the MTProto key exchange with a test RSA key, which TDLib trusts only with the test-only patch
+// handover/0007-test-only-trust-test-rsa-key.patch and the environment variable XTEST_RSA_PUBLIC_KEY; it creates
+// temporary (and permanent) keys, records them (created_keys()) and adds them to the keys it decrypts with.
 #pragma once
 
 #include "td/telegram/net/Proxy.h"
@@ -15,6 +20,7 @@
 
 #include "td/mtproto/AuthData.h"
 #include "td/mtproto/AuthKey.h"
+#include "td/mtproto/DhHandshake.h"
 #include "td/mtproto/KDF.h"
 
 #include "td/db/binlog/Binlog.h"
@@ -23,6 +29,7 @@
 #include "td/db/DbKey.h"
 
 #include "td/utils/as.h"
+#include "td/utils/BigNum.h"
 #include "td/utils/buffer.h"
 #include "td/utils/common.h"
 #include "td/utils/crypto.h"
@@ -30,6 +37,7 @@
 #include "td/utils/logging.h"
 #include "td/utils/misc.h"
 #include "td/utils/port/path.h"
+#include "td/utils/Random.h"
 #include "td/utils/Slice.h"
 #include "td/utils/Time.h"
 #include "td/utils/tl_helpers.h"
@@ -180,6 +188,45 @@ inline string tl_short_sent_message(int32 message_id, int32 pts, int32 date) {  
   return Tl().i32(0x9015e101).i32(2).i32(static_cast<uint32>(message_id)).i32(static_cast<uint32>(pts)).i32(1)
       .i32(static_cast<uint32>(date)).s;
 }
+// TL bytes of any length
+inline string tl_bytes(const string &x) {
+  string r;
+  if (x.size() < 254) {
+    r += static_cast<char>(x.size());
+  } else {
+    r += static_cast<char>(254);
+    r += static_cast<char>(x.size() & 255);
+    r += static_cast<char>((x.size() >> 8) & 255);
+    r += static_cast<char>((x.size() >> 16) & 255);
+  }
+  r += x;
+  r.append((4 - r.size() % 4) % 4, '\0');
+  return r;
+}
+inline string raw_bytes(const void *data, size_t size) {
+  return string(static_cast<const char *>(data), size);
+}
+// the DH prime which TDLib knows as good (td/telegram/DhCache.cpp)
+inline string dh_prime() {
+  return td::hex_decode(
+             "c71caeb9c6b1c9048e6c522f70f13f73980d40238e3e21c14934d037563d930f48198a0aa7c14058229493d22530f4db"
+             "fa336f6e0ac925139543aed44cce7c3720fd51f69458705ac68cd4fe6b6b13abdc9746512969328454f18faf8c595f64"
+             "2477fe96bb2a941d5bcd1d4ac8cc49880708fa9b378e3c4f3a9060bee67cf9a4a4a695811051907e162753b56b0f6b41"
+             "0dba74d8a84b2a14b3144e0ef1284754fd17ed950d5965b4b9dd46582db1178d169c6bc465b0d6ff9ca3928fef5b9ae4"
+             "e418fc15e83ebea0f87fa9ff5eed70050ded2849f47bf959d956850ce929851f0d8115f635b105ee2e4e15d04b2454bf"
+             "6f4fadf034b10403119cd8e3b92fcc5b")
+      .move_as_ok();
+}
+
+// a key created by the fake DC
+struct CreatedKey {
+  double time = 0;
+  int connection = 0;
+  uint64 id = 0;
+  bool is_temp = false;
+  int32 expires_in = 0;
+};
+
 inline string tl_bool_true() {
   return Tl().i32(0x997275b5).s;
 }
@@ -292,6 +339,22 @@ class FakeDc {
   void set_auto_service(bool auto_service) {
     auto_service_ = auto_service;
   }
+  // the server side of the key exchange: the RSA key whose public part TDLib trusts (n, d, fingerprint)
+  void set_rsa_key(td::BigNum n, td::BigNum d, int64 fingerprint) {
+    std::lock_guard<std::mutex> guard(keys_mutex_);
+    rsa_n_ = std::move(n);
+    rsa_d_ = std::move(d);
+    rsa_fingerprint_ = fingerprint;
+    can_create_keys_ = true;
+  }
+  vector<CreatedKey> created_keys() {
+    std::lock_guard<std::mutex> guard(keys_mutex_);
+    return created_keys_;
+  }
+  void add_key(uint64 id, const string &kind, const string &key) {
+    std::lock_guard<std::mutex> guard(keys_mutex_);
+    keys_[id] = {kind, key};
+  }
   vector<ConnectionLife> connection_lives() {
     std::lock_guard<std::mutex> guard(connections_mutex_);
     vector<ConnectionLife> result;
@@ -324,6 +387,22 @@ class FakeDc {
   std::function<void(FakeDc &, const WireMessage &)> query_handler_;
   std::atomic<bool> auto_service_{false};
   std::map<int, ConnectionLife> lives_;  // under connections_mutex_
+  std::mutex keys_mutex_;                // keys_ and the RSA key, because keys are added by the reading threads
+  bool can_create_keys_ = false;
+  td::BigNum rsa_n_;
+  td::BigNum rsa_d_;
+  int64 rsa_fingerprint_ = 0;
+  vector<CreatedKey> created_keys_;
+
+  // the state of a key exchange on a connection
+  struct Exchange {
+    td::UInt128 nonce;
+    td::UInt128 server_nonce;
+    td::UInt256 new_nonce;
+    bool is_temp = false;
+    int32 expires_in = 0;
+    td::mtproto::DhHandshake dh;
+  };
 
   struct Connection {
     int fd = -1;
@@ -335,6 +414,7 @@ class FakeDc {
     uint64 session_id = 0;
     bool has_session = false;
     uint32 seq_no = 0;
+    Exchange exchange;  // used only by the reading thread
   };
   std::mutex connections_mutex_;
   std::map<int, std::shared_ptr<Connection>> connections_;
@@ -516,23 +596,33 @@ class FakeDc {
       if (packet.size() >= 24) {
         base.key = "none";
         base.name = tl_name(td::as<uint32>(packet.begin() + 20));
-        add(std::move(base));
+        add(WireMessage(base));
+        if (can_create_keys_) {
+          exchange_keys(packet.substr(20), connection);
+        }
       }
       return;
     }
-    auto it = keys_.find(base.key_id);
-    if (it == keys_.end() || packet.size() < 24 + 32) {
+    std::pair<string, string> found_key;
+    {
+      std::lock_guard<std::mutex> guard(keys_mutex_);
+      auto it = keys_.find(base.key_id);
+      if (it != keys_.end()) {
+        found_key = it->second;
+      }
+    }
+    if (found_key.first.empty() || packet.size() < 24 + 32) {
       base.key = "unknown";
       add(std::move(base));
       return;
     }
-    base.key = it->second.first;
+    base.key = found_key.first;
     // MTProto 2.0, client to server: x = 0; the padding of the transport is cut by the 16-byte alignment
     size_t encrypted_size = (packet.size() - 24) / 16 * 16;
     auto msg_key = td::as<td::UInt128>(packet.begin() + 8);
     td::UInt256 aes_key;
     td::UInt256 aes_iv;
-    td::mtproto::KDF2(it->second.second, msg_key, 0, &aes_key, &aes_iv);
+    td::mtproto::KDF2(found_key.second, msg_key, 0, &aes_key, &aes_iv);
     string plain(encrypted_size, '\0');
     td::aes_ige_decrypt(as_slice(aes_key), as_mutable_slice(aes_iv), packet.substr(24, encrypted_size), plain);
     // salt:long session_id:long msg_id:long seq_no:int length:int body
@@ -547,7 +637,7 @@ class FakeDc {
     if (connection_state != nullptr) {
       std::lock_guard<std::mutex> guard(connection_state->write_mutex);
       connection_state->key_id = base.key_id;
-      connection_state->key = it->second.second;
+      connection_state->key = found_key.second;
       connection_state->salt = td::as<uint64>(plain.data());
       connection_state->session_id = base.session_id;
       connection_state->has_session = true;
@@ -557,6 +647,172 @@ class FakeDc {
       lives_[connection].session_id = base.session_id;
     }
     process_body(td::Slice(plain).substr(32, length), base, td::as<uint64>(plain.data() + 16));
+  }
+
+  bool send_plain(int id, const string &body) {
+    auto connection = get_connection(id);
+    if (connection == nullptr) {
+      return false;
+    }
+    std::lock_guard<std::mutex> guard(connection->write_mutex);
+    auto msg_id =
+        (static_cast<uint64>(td::Clocks::system()) << 32) | (static_cast<uint64>(++server_msg_counter_) << 2) | 1;
+    string frame = Tl().i32(static_cast<uint32>(20 + body.size()))
+                       .i64(0)
+                       .i64(msg_id)
+                       .i32(static_cast<uint32>(body.size()))
+                       .raw(body)
+                       .s;
+    connection->output.encrypt(frame, frame);
+    return write_all(connection->fd, frame.data(), frame.size());
+  }
+
+  // the server side of https://core.telegram.org/mtproto/auth_key, enough for TDLib
+  void exchange_keys(td::Slice body, int id) {
+    auto connection = get_connection(id);
+    if (connection == nullptr) {
+      return;
+    }
+    auto &ex = connection->exchange;
+    td::TlParser parser(body);
+    auto constructor = static_cast<uint32>(parser.fetch_int());
+    if (constructor == 0xbe7e8ef1) {  // req_pq_multi nonce:int128
+      ex.nonce = parser.fetch_binary<td::UInt128>();
+      td::Random::secure_bytes(ex.server_nonce.raw, sizeof(ex.server_nonce.raw));
+      string pq = td::hex_decode("17ED48941A08F981").move_as_ok();  // 0x494C553B * 0x53911073, the documented example
+      std::lock_guard<std::mutex> guard(keys_mutex_);
+      send_plain(id, Tl().i32(0x05162463)
+                         .raw(raw_bytes(ex.nonce.raw, 16))
+                         .raw(raw_bytes(ex.server_nonce.raw, 16))
+                         .raw(tl_bytes(pq))
+                         .vec({Tl().i64(static_cast<uint64>(rsa_fingerprint_)).s})
+                         .s);
+      return;
+    }
+    if (constructor == 0xd712e4be) {  // req_DH_params nonce server_nonce p q public_key_fingerprint encrypted_data
+      parser.fetch_binary<td::UInt128>();
+      parser.fetch_binary<td::UInt128>();
+      parser.fetch_string<string>();
+      parser.fetch_string<string>();
+      parser.fetch_long();
+      auto encrypted = parser.fetch_string<string>();
+      if (parser.get_error() || encrypted.size() != 256) {
+        return;
+      }
+      // RSA_PAD: key_aes_encrypted = temp_key_xor + aes_encrypted
+      string decrypted;
+      {
+        std::lock_guard<std::mutex> guard(keys_mutex_);
+        td::BigNumContext context;
+        td::BigNum m;
+        td::BigNum::mod_exp(m, td::BigNum::from_binary(encrypted), rsa_d_, rsa_n_, context);
+        decrypted = m.to_binary(256);
+      }
+      string aes_encrypted = decrypted.substr(32);
+      string temp_key(32, '\0');
+      td::sha256(aes_encrypted, temp_key);
+      for (size_t i = 0; i < 32; i++) {
+        temp_key[i] = static_cast<char>(temp_key[i] ^ decrypted[i]);
+      }
+      string data_with_hash(224, '\0');
+      string iv(32, '\0');
+      td::aes_ige_decrypt(temp_key, iv, aes_encrypted, data_with_hash);
+      string data = data_with_hash.substr(0, 192);
+      std::reverse(data.begin(), data.end());
+      string hash(32, '\0');
+      td::sha256(temp_key + data, hash);
+      if (hash != data_with_hash.substr(192)) {
+        return;
+      }
+      td::TlParser inner(data);
+      auto inner_constructor = static_cast<uint32>(inner.fetch_int());
+      if (inner_constructor != 0x56fddf88 && inner_constructor != 0xa9f55f95) {  // p_q_inner_data_temp_dc, _dc
+        return;
+      }
+      inner.fetch_string<td::Slice>();
+      inner.fetch_string<td::Slice>();
+      inner.fetch_string<td::Slice>();
+      inner.fetch_binary<td::UInt128>();
+      inner.fetch_binary<td::UInt128>();
+      ex.new_nonce = inner.fetch_binary<td::UInt256>();
+      inner.fetch_int();  // dc
+      ex.is_temp = inner_constructor == 0x56fddf88;
+      ex.expires_in = ex.is_temp ? inner.fetch_int() : 0;
+      // server_DH_inner_data nonce server_nonce g dh_prime g_a server_time
+      auto prime = dh_prime();
+      int32 g = td::BigNum::from_binary(prime) % 3 == 2 ? 3 : 4;  // the generator must be a quadratic residue
+      ex.dh = td::mtproto::DhHandshake();
+      ex.dh.set_config(g, prime);
+      string answer = Tl().i32(0xb5890dba)
+                          .raw(raw_bytes(ex.nonce.raw, 16))
+                          .raw(raw_bytes(ex.server_nonce.raw, 16))
+                          .i32(static_cast<uint32>(g))
+                          .raw(tl_bytes(prime))
+                          .raw(tl_bytes(ex.dh.get_g_b()))
+                          .i32(static_cast<uint32>(td::Clocks::system()))
+                          .s;
+      string answer_with_hash(20, '\0');
+      td::sha1(answer, reinterpret_cast<unsigned char *>(&answer_with_hash[0]));
+      answer_with_hash += answer;
+      answer_with_hash.append((16 - answer_with_hash.size() % 16) % 16, '\0');
+      td::UInt256 tmp_aes_key;
+      td::UInt256 tmp_aes_iv;
+      td::mtproto::tmp_KDF(ex.server_nonce, ex.new_nonce, &tmp_aes_key, &tmp_aes_iv);
+      td::aes_ige_encrypt(as_slice(tmp_aes_key), as_mutable_slice(tmp_aes_iv), answer_with_hash, answer_with_hash);
+      send_plain(id, Tl().i32(0xd0e8075c)
+                         .raw(raw_bytes(ex.nonce.raw, 16))
+                         .raw(raw_bytes(ex.server_nonce.raw, 16))
+                         .raw(tl_bytes(answer_with_hash))
+                         .s);
+      return;
+    }
+    if (constructor == 0xf5045f1f) {  // set_client_DH_params nonce server_nonce encrypted_data
+      parser.fetch_binary<td::UInt128>();
+      parser.fetch_binary<td::UInt128>();
+      auto encrypted = parser.fetch_string<string>();
+      if (parser.get_error() || encrypted.empty() || encrypted.size() % 16 != 0) {
+        return;
+      }
+      td::UInt256 tmp_aes_key;
+      td::UInt256 tmp_aes_iv;
+      td::mtproto::tmp_KDF(ex.server_nonce, ex.new_nonce, &tmp_aes_key, &tmp_aes_iv);
+      td::aes_ige_decrypt(as_slice(tmp_aes_key), as_mutable_slice(tmp_aes_iv), encrypted, encrypted);
+      td::TlParser inner(td::Slice(encrypted).substr(20));  // SHA1 + client_DH_inner_data + padding
+      if (static_cast<uint32>(inner.fetch_int()) != 0x6643b654) {
+        return;
+      }
+      inner.fetch_binary<td::UInt128>();
+      inner.fetch_binary<td::UInt128>();
+      inner.fetch_long();
+      auto g_b = inner.fetch_string<string>();
+      if (inner.get_error()) {
+        return;
+      }
+      ex.dh.set_g_a(g_b);
+      auto key = ex.dh.gen_key();
+      string key_sha1(20, '\0');
+      td::sha1(key.second, reinterpret_cast<unsigned char *>(&key_sha1[0]));
+      string new_nonce_hash(20, '\0');
+      td::sha1(raw_bytes(ex.new_nonce.raw, 32) + '\x01' + key_sha1.substr(0, 8),
+               reinterpret_cast<unsigned char *>(&new_nonce_hash[0]));
+      {
+        std::lock_guard<std::mutex> guard(keys_mutex_);
+        keys_[static_cast<uint64>(key.first)] = {ex.is_temp ? "temp" : "main", key.second};
+        CreatedKey created;
+        created.time = now();
+        created.connection = id;
+        created.id = static_cast<uint64>(key.first);
+        created.is_temp = ex.is_temp;
+        created.expires_in = ex.expires_in;
+        created_keys_.push_back(created);
+      }
+      send_plain(id, Tl().i32(0x3bcbf734)
+                         .raw(raw_bytes(ex.nonce.raw, 16))
+                         .raw(raw_bytes(ex.server_nonce.raw, 16))
+                         .raw(new_nonce_hash.substr(4, 16))
+                         .s);
+      return;
+    }
   }
 
   void process_body(td::Slice body, const WireMessage &base, uint64 msg_id) {
