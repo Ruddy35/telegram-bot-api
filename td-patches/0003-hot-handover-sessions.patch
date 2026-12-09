@@ -20,6 +20,10 @@ works as before, except for the graceful change of the number of main sessions d
 - xkeep_temp_auth_keys: auth.dropTempAuthKeys, which deletes all other temporary keys of the bot, is postponed while
   the other instance uses its own temporary key.
 
+Main sessions are named and their temporary keys are saved with their numbers as for the number of main sessions,
+which the server allows (session_count > 1), also while an instance uses fewer of them because of the options above,
+so that later starts of the instance find the keys.
+
 A running instance changes its number of main sessions gracefully. Without the patch, any change of the number of
 main sessions (session_count from the server's tmp_sessions, or the x-options above) closes all main sessions of
 every DC and opens new ones with new session_ids; every query in flight is returned with a resend error and sent
@@ -206,10 +210,18 @@ index d772c45..0be77db 100644
      net_query->on_net_write(net_query->query().size());
    } else {
 diff --git a/td/telegram/net/SessionMultiProxy.cpp b/td/telegram/net/SessionMultiProxy.cpp
-index b431261..4aebea1 100644
+index b431261..8b31208 100644
 --- a/td/telegram/net/SessionMultiProxy.cpp
 +++ b/td/telegram/net/SessionMultiProxy.cpp
-@@ -39,13 +39,14 @@ SessionMultiProxy::SessionMultiProxy(int32 session_count, std::shared_ptr<AuthDa
+@@ -6,6 +6,7 @@
+ //
+ #include "td/telegram/net/SessionMultiProxy.h"
+ 
++#include "td/telegram/Global.h"
+ #include "td/telegram/net/SessionProxy.h"
+ 
+ #include "td/utils/common.h"
+@@ -39,13 +40,14 @@ SessionMultiProxy::SessionMultiProxy(int32 session_count, std::shared_ptr<AuthDa
  void SessionMultiProxy::send(NetQueryPtr query) {
    size_t pos = 0;
    if (query->auth_flag() == NetQuery::AuthFlag::On) {
@@ -226,7 +238,7 @@ index b431261..4aebea1 100644
          if (sessions_[i].query_count < min_query_count) {
            pos = i;
            min_query_count = sessions_[pos].query_count;
-@@ -91,12 +92,13 @@ void SessionMultiProxy::update_options(int32 session_count, bool use_pfs, bool n
+@@ -91,12 +93,13 @@ void SessionMultiProxy::update_options(int32 session_count, bool use_pfs, bool n
    }
  
    bool is_changed = false;
@@ -242,7 +254,7 @@ index b431261..4aebea1 100644
    }
  
    if (use_pfs != use_pfs_) {
-@@ -116,6 +118,8 @@ void SessionMultiProxy::update_options(int32 session_count, bool use_pfs, bool n
+@@ -116,6 +119,8 @@ void SessionMultiProxy::update_options(int32 session_count, bool use_pfs, bool n
  
    if (is_changed) {
      init();
@@ -251,7 +263,7 @@ index b431261..4aebea1 100644
    }
  }
  
-@@ -134,16 +138,26 @@ bool SessionMultiProxy::get_pfs_flag() const {
+@@ -134,16 +139,29 @@ bool SessionMultiProxy::get_pfs_flag() const {
  }
  
  void SessionMultiProxy::init() {
@@ -273,24 +285,30 @@ index b431261..4aebea1 100644
 +    if (!info.proxy.empty()) {
 +      continue;
 +    }
++    // main sessions are numbered, and their temporary keys are saved, as for the number of main sessions allowed by
++    // the server, also while an instance uses fewer of them during a hot handover
++    bool is_numbered = session_count_ > 1 || (is_primary_ && G()->get_option_integer("session_count") > 1);
      string name = PSTRING() << "Session" << get_name().substr(Slice("SessionMulti").size())
-                             << format::cond(session_count_ > 1, format::concat("#", i));
+-                            << format::cond(session_count_ > 1, format::concat("#", i));
++                            << format::cond(is_numbered, format::concat("#", i));
  
 -    SessionInfo info;
      class Callback final : public SessionProxy::Callback {
       public:
        Callback(ActorId<SessionMultiProxy> parent, uint32 generation, int32 session_id)
-@@ -158,22 +172,38 @@ void SessionMultiProxy::init() {
+@@ -158,22 +176,37 @@ void SessionMultiProxy::init() {
        uint32 generation_;
        int32 session_id_;
      };
-+    info.generation = ++sessions_generation_;
-     info.proxy =
+-    info.proxy =
 -        create_actor<SessionProxy>(name, make_unique<Callback>(actor_id(this), sessions_generation_, i), auth_data_,
-+        create_actor<SessionProxy>(name, make_unique<Callback>(actor_id(this), info.generation, i), auth_data_,
-                                    is_primary_, is_main_, allow_media_only_, is_media_, get_pfs_flag(),
-                                    session_count_ > 1 && is_primary_, is_cdn_, need_destroy_auth_key_ && i == 0);
+-                                   is_primary_, is_main_, allow_media_only_, is_media_, get_pfs_flag(),
+-                                   session_count_ > 1 && is_primary_, is_cdn_, need_destroy_auth_key_ && i == 0);
 -    sessions_.push_back(std::move(info));
++    info.generation = ++sessions_generation_;
++    info.proxy = create_actor<SessionProxy>(name, make_unique<Callback>(actor_id(this), info.generation, i), auth_data_,
++                                            is_primary_, is_main_, allow_media_only_, is_media_, get_pfs_flag(),
++                                            is_numbered && is_primary_, is_cdn_, need_destroy_auth_key_ && i == 0);
 +  }
 +  close_idle_sessions();
 +}

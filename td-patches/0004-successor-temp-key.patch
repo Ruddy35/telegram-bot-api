@@ -14,9 +14,11 @@ With Perfect Forward Secrecy, which the server requires if tmp_sessions > 1, the
   clearing the option cancels the preparation: nothing is saved later, and the instance drops the unused key.
 - xsuccessor_key_ready: set by TDLib to true when the key is bound and saved and its session is closed; the client
   receives it as updateOption.
-- While xsingle_main_session is set, the only main session of the main DC takes the saved key instead of creating
-  one and erases it from the binlog, so that no other session uses it; the session keeps the key when the instance
-  grows (0003).
+- While xsingle_main_session is set, main sessions don't load the temporary keys saved under their names, because
+  the copy of the database has them from the old instance, which still uses them. The only main session of the main
+  DC takes the prepared key instead of creating one, erases it from the binlog, so that no other session uses it, and
+  saves it under its own name, so that later starts of the instance load it; the session keeps the key when the
+  instance grows (0003).
 
 The preparing session is one more main session of the bot for the server while it is open, so the old instance must
 leave one to it: xreserved_main_session_count >= 1 (0003) or xsingle_main_session. Both options are persistent, so
@@ -42,18 +44,10 @@ index 88299b4..8aef48e 100644
      case 'a':
        if (name == "animated_emoji_zoom") {
 diff --git a/td/telegram/net/SessionMultiProxy.cpp b/td/telegram/net/SessionMultiProxy.cpp
-index 4aebea1..89fd447 100644
+index 8b31208..a4e3a56 100644
 --- a/td/telegram/net/SessionMultiProxy.cpp
 +++ b/td/telegram/net/SessionMultiProxy.cpp
-@@ -6,6 +6,7 @@
- //
- #include "td/telegram/net/SessionMultiProxy.h"
- 
-+#include "td/telegram/Global.h"
- #include "td/telegram/net/SessionProxy.h"
- 
- #include "td/utils/common.h"
-@@ -115,6 +116,7 @@ void SessionMultiProxy::update_options(int32 session_count, bool use_pfs, bool n
+@@ -116,6 +116,7 @@ void SessionMultiProxy::update_options(int32 session_count, bool use_pfs, bool n
      is_changed = true;
      LOG(WARNING) << "Destroy auth key";
    }
@@ -61,7 +55,7 @@ index 4aebea1..89fd447 100644
  
    if (is_changed) {
      init();
-@@ -129,6 +131,18 @@ void SessionMultiProxy::update_mtproto_header() {
+@@ -130,6 +131,18 @@ void SessionMultiProxy::update_mtproto_header() {
    }
  }
  
@@ -102,7 +96,7 @@ index fa67fbb..5ba30e4 100644
      ActorOwn<SessionProxy> proxy;
      int query_count{0};
 diff --git a/td/telegram/net/SessionProxy.cpp b/td/telegram/net/SessionProxy.cpp
-index 0b9e2b1..009743f 100644
+index 0b9e2b1..1f8703c 100644
 --- a/td/telegram/net/SessionProxy.cpp
 +++ b/td/telegram/net/SessionProxy.cpp
 @@ -95,7 +95,7 @@ class SessionCallback final : public Session::Callback {
@@ -137,7 +131,7 @@ index 0b9e2b1..009743f 100644
  }
  
  void SessionProxy::start_up() {
-@@ -126,6 +140,9 @@ void SessionProxy::start_up() {
+@@ -126,8 +140,14 @@ void SessionProxy::start_up() {
    };
    auth_key_state_ = get_auth_key_state(auth_data_->get_auth_key());
    auth_data_->add_auth_key_listener(make_unique<Listener>(actor_shared(this)));
@@ -145,13 +139,19 @@ index 0b9e2b1..009743f 100644
 +    return open_session();
 +  }
  
-   string saved_auth_key = G()->td_db()->get_binlog_pmc()->get(tmp_auth_key_key());
+-  string saved_auth_key = G()->td_db()->get_binlog_pmc()->get(tmp_auth_key_key());
++  // a main session of a successor instance doesn't load the key saved under its name, because it is a key of the
++  // predecessor instance of the bot, which is still used
++  bool is_successor_session = is_primary_ && G()->get_option_boolean("xsingle_main_session");
++  string saved_auth_key = is_successor_session ? string() : G()->td_db()->get_binlog_pmc()->get(tmp_auth_key_key());
    if (!saved_auth_key.empty()) {
-@@ -141,6 +158,20 @@ void SessionProxy::start_up() {
+     if (persist_tmp_auth_key_) {
+       unserialize(tmp_auth_key_, saved_auth_key).ensure();
+@@ -141,6 +161,24 @@ void SessionProxy::start_up() {
        G()->td_db()->get_binlog_pmc()->erase(tmp_auth_key_key());
      }
    }
-+  if (tmp_auth_key_.empty() && is_primary_ && is_main_ && use_pfs_ && G()->get_option_boolean("xsingle_main_session")) {
++  if (is_successor_session && is_main_ && use_pfs_) {
 +    // the only main session of a successor instance of the bot takes the key, which its predecessor prepared for it
 +    auto successor_key = G()->td_db()->get_binlog_pmc()->get(SUCCESSOR_TMP_AUTH_KEY);
 +    if (!successor_key.empty()) {
@@ -162,13 +162,17 @@ index 0b9e2b1..009743f 100644
 +      } else {
 +        LOG(WARNING) << "Loaded successor tmp_auth_key " << tmp_auth_key_.id() << ": "
 +                     << get_auth_key_state(tmp_auth_key_);
++        if (persist_tmp_auth_key_) {
++          // the key is loaded under the name of the session by the next starts of the instance
++          G()->td_db()->get_binlog_pmc()->set(tmp_auth_key_key(), successor_key);
++        }
 +      }
 +    }
 +  }
    open_session();
  }
  
-@@ -197,7 +228,7 @@ void SessionProxy::close_session(const char *source) {
+@@ -197,7 +235,7 @@ void SessionProxy::close_session(const char *source) {
  }
  
  void SessionProxy::open_session(bool force) {
@@ -177,7 +181,7 @@ index 0b9e2b1..009743f 100644
      return;
    }
    // There are several assumption that make this code OK
-@@ -266,6 +297,24 @@ void SessionProxy::update_auth_key_state() {
+@@ -266,6 +304,24 @@ void SessionProxy::update_auth_key_state() {
  
  void SessionProxy::on_tmp_auth_key_updated(mtproto::AuthKey auth_key) {
    LOG(WARNING) << "Have tmp_auth_key " << auth_key.id() << ": " << get_auth_key_state(auth_key);
