@@ -5,23 +5,27 @@ order with safety checks and packs the results without secrets (`handover/run_te
 
 The harness runs the stage 0 and stage 1 experiments of the hot handover design on a real test bot. It doesn't use
 the Bot API server: the instances of the bot under test are TDLib clients inside the harness, built with TDLib and
-the td-patches exactly as the server is built, plus three patches that only the harness image gets:
-`0003-hot-handover-sessions.patch` (the hot handover), `0004-elastic-main-sessions.patch` (a running instance changes
-its number of main sessions without breaking requests in flight, and `xreserved_main_session_count`; see
-`docs/hot-handover/evidence/elastic/`) and the test-only `0006-test-only-fake-session-count.patch`
-(`xtest_session_count`, see "Reserve-1 tests"). A second bot posts numbered posts
-through `api.telegram.org`, and every received update, request, cut step and TDLib warning is written to an events
-file, which is analysed at the end.
+the td-patches of the repository exactly as the server is built, among them the patches of hot handovers:
+`td-patches/0003-hot-handover-sessions.patch` (the hot handover, and a running instance changes its number of main
+sessions without breaking requests in flight, `xreserved_main_session_count`; see `docs/hot-handover/evidence/elastic/`)
+and `td-patches/0004-successor-temp-key.patch` (the old instance prepares the temporary key of its successor's main
+session). td-patch 0003 contains the former drafts 0003 and 0004 of this directory, td-patch 0004 is the successor
+key, and draft 0005 of `docs/hot-handover/evidence/elastic` (fresh temporary keys while kept) was not adopted. Only
+the harness image gets two test-only patches of this directory: `0006-test-only-fake-session-count.patch`
+(`xtest_session_count`, see "Reserve-1 tests") and `0007-test-only-trust-test-rsa-key.patch` (the offline tests run
+the key exchange against a fake DC, see "Offline checks"). A second bot posts numbered posts through
+`api.telegram.org`, and every received update, request, cut step and TDLib warning is written to an events file,
+which is analysed at the end.
 
 | Mode | Experiment | What it answers |
 |---|---|---|
 | `stage0` | one ordinary instance | the server's `tmp_sessions` for the bot (`session_count`), PFS, whether the bot receives the poster's channel posts (gate G0) |
 | `overlap` | E1: instance A on the bot's database and instance B on a copy run together, one main session each | whether two instances of one bot run without `AUTH_KEY_*` errors; how pushes are distributed between them; latency of one main session |
 | `subscribe` | E4: overlap; then A wraps its queries in `invokeWithoutUpdates` and reconnects; then A is offline for a while | whether the subscription to updates is per connection or per session; whether pushes queued for an offline session are delivered to its unsubscribed reconnection (E4c) |
-| `handover` | E2/E3: repeated hot handovers, each cut as in the design | loss, duplicates, order, pauses of updates and requests, in-flight requests completing in the retired instance |
-| `resize` | one instance shrinks its main sessions at runtime and grows back, with requests in flight (`--sessions=reserve1`) | whether a running instance changes its number of main sessions without failing, duplicating or delaying requests in flight (td-patch 0004) |
+| `handover` | E2/E3: repeated hot handovers, each cut as in the design; with `--sessions=reserve1` each starts with the successor key | loss, duplicates, order, pauses of updates and requests, in-flight requests completing in the retired instance; the time of the successor key and the pause with and without it |
+| `resize` | one instance shrinks its main sessions at runtime and grows back, with requests in flight (`--sessions=reserve1`) | whether a running instance changes its number of main sessions without failing, duplicating or delaying requests in flight (td-patch 0003) |
 | `selftest` | offline | the analysis on synthetic events, the database copy and the pointer |
-| `dryrun` | offline | four handovers (three with one main session each, one reserve-1 handover) and a resize of real TDLib instances on fake databases behind local fake DCs |
+| `dryrun` | offline | six handovers (three with one main session each, three reserve-1 handovers, two of them with the successor key) and a resize of real TDLib instances on fake databases behind local fake DCs |
 | `analyze <file>` | offline | the analysis of an events file again |
 
 ## Safety
@@ -62,8 +66,8 @@ file, which is analysed at the end.
    HARNESS_POSTER_TOKEN=<token of P>
    HARNESS_CHAT_ID=<-100... identifier of C>
    HARNESS_USER_ID=<identifier of U>
-   # optional: a slow URL for sendVideo by URL, see "In-flight requests"
-   HARNESS_INFLIGHT_URL=http://<public address>:8099/video.mp4
+   # optional: a slow URL for sendVideo by URL, see "In-flight requests"; a host name on port 80
+   HARNESS_INFLIGHT_URL=http://<public IPv4 address>.nip.io/video.mp4
    ```
 
 5. Build the image from a checkout of the fork that contains this directory:
@@ -73,10 +77,17 @@ file, which is analysed at the end.
    docker build -f handover/Dockerfile -t handover-harness .
    ```
 
-   The build copies `handover/0003-hot-handover-sessions.patch`, `0004-elastic-main-sessions.patch` and
-   `0006-test-only-fake-session-count.patch` to `td-patches/` inside the image only, applies `td-patches/0001`-`0004`
-   and `0006` through the CMake of the repository and builds TDLib (about the same time as the server image). The server build of the checkout is not changed. Compilation of TDLib needs up to 3 GB of memory per job
-   (`--build-arg BUILD_JOBS=2` by default): don't build on a host whose memory is needed by a production server.
+   The build copies the test-only `handover/0006-test-only-fake-session-count.patch` and
+   `handover/0007-test-only-trust-test-rsa-key.patch` to `td-patches/` inside the image only, applies
+   `td-patches/0001`-`0004` of the repository and then `0006` and `0007` through the CMake of the repository and builds
+   TDLib (about the same time as the server image). The server build of the checkout is not changed. Compilation of
+   TDLib needs up to 3 GB of memory per job (`--build-arg BUILD_JOBS=2` by default): don't build on a host whose memory
+   is needed by a production server.
+
+   For a build outside Docker, copy the two test-only patches to `td-patches/` of a scratch checkout and run
+   `cmake -S handover -B build` once: `0006` changes lines of td-patch 0003, so after it the reverse check of CMake no
+   longer detects 0003 as applied, and a second configuration would try to apply 0003 again and fail. To configure the
+   same tree again, pass `-DTELEGRAM_BOT_API_APPLY_TD_PATCHES=OFF`.
 
 6. A data directory, which keeps T's harness database between runs:
 
@@ -91,12 +102,16 @@ file, which is analysed at the end.
 docker run --rm handover-harness selftest
 docker run --rm --user "$(id -u):$(id -g)" -v /tmp/hh-dry:/data handover-harness dryrun
 docker run --rm --entrypoint wire-test handover-harness /data/wire /usr/local/share/handover/telegram_api.tl /usr/local/share/handover/mtproto_api.tl
+docker run --rm --entrypoint successor-key-test handover-harness /data/sk /usr/local/share/handover/telegram_api.tl /usr/local/share/handover/mtproto_api.tl
 ```
 
-Expected: the wire test of td-patch 0003 (real TDLib against a fake DC) ends with
-`baseline: 31 passed, 0 failed; patch: 16 passed, 0 failed` and `ALL OK (patched TDLib)`;
-`selftest: ALL OK (0 failed)`; the dry run prints `dryrun: PASS ...` lines, `dryrun: 0 failed checks` and
-`RESULT: PASS`, with lines like
+`handover/run_tests.sh offline` runs all four. Expected: the wire test of td-patch 0003 (real TDLib against a fake
+DC) ends with `baseline: 31 passed, 0 failed; patch: 16 passed, 0 failed` and `ALL OK (patched TDLib)`; the
+successor-key test of td-patch 0004 (real TDLib against a fake DC that runs the server side of the MTProto key
+exchange with a test RSA key, generated at every run, which TDLib trusts only with the test-only patch 0007 and the
+environment variable `XTEST_RSA_PUBLIC_KEY`) ends with `baseline: 22 passed, 0 failed; patch: 30 passed, 0 failed`
+and `ALL OK (patched TDLib)`; `selftest: ALL OK (0 failed)`; the dry run prints `dryrun: PASS ...` lines,
+`dryrun: 0 failed checks` and `RESULT: PASS`, with lines like
 
 ```
 handover 1: T1 -> T2, cut 0.106 s (network off 0.000, quiet 0.101, retirement 0.000, barrier 0.002, copy 0.001, 14608 bytes)
@@ -105,7 +120,20 @@ dryrun: PASS  T1: every query after the cut is wrapped (1/1)
 dryrun: PASS  while T5 drains with 3 main sessions, T6 runs 1 (A + B = 4 <= Neff 4)
 dryrun: PASS  T6 grew to Neff - 1 = 3 main sessions after its predecessor closed: 3
 dryrun: PASS  when the requests completed, the instance runs 1 main session
+dryrun: PASS  the bot kept working during the key step: 2 of 2 probes answered, slowest 0.045514 s
+dryrun: PASS  T8 prepared the successor key in 0.069984 s; xsuccessor_key_ready = true came after the setOption answer
+dryrun: PASS  T9 logged "Loaded successor tmp_auth_key 15705729288466153799"
+dryrun: PASS  T9 made no key exchange: no key created after the cut
+dryrun: PASS  a preparation whose bind isn't answered is cancelled after 1.004385 s
+dryrun: PASS  T11 loaded no key and created and bound its own (fallback)
 ```
+
+In 3 dry runs on 2026-12-09 (GCC 13.3, Release, 4 cores) the successor connected 0.049 s after the cut with the
+prepared key and 0.113-0.146 s with its own key, and A prepared the key in 0.088-0.104 s (the `successor key <k>:`
+lines of the dry run's summary); these are local CPU times, not the network times of a live run.
+
+The dry run sets `XTEST_RSA_PUBLIC_KEY` itself, with a key it generates; the live modes refuse to run while the
+variable is set, so that a live run uses only Telegram's keys.
 
 ## Stage 0
 
@@ -208,9 +236,12 @@ after this answer are after the cut); makes its binlog consistent (`setDatabaseE
 copied to the other slot (the copy is redone once if the file changed during it); the pointer `bot-db` is written,
 which is the commit: any failure before it cancels the handover and clears the two options in A, nothing after it
 does. Then A goes online, B starts on the copy with one main session, and the bot's requests made during the cut are
-held and then sent to B. Around each cut the harness sends a request every 50 ms (`getMe`, and `testNetwork` 4 times
-per second). A finishes its in-flight requests (the in-flight video or document started 2 s before the cut) and is
-closed; then B lets its watchdog drop A's temporary key. `--successor-delay=S` starts B S seconds after the commit:
+held and then sent to B. Around each cut the harness sends a request every 50 ms (`getMe`, and `getCommands` 4 times
+per second, which needs the main session of the instance; bots may not call the `testNetwork` of earlier versions:
+`400 BOT_METHOD_INVALID`). Every instance first loads the owner's chat and the channel with `getChat`, as the server
+does for chats it doesn't know, and its requests to them wait for that. A finishes its in-flight requests (the
+in-flight video or document started 2 s before the cut) and is closed; then B lets its watchdog drop A's temporary
+key. `--successor-delay=S` starts B S seconds after the commit:
 updates dropped by A's gate must still arrive through B's catch-up (run it once with `--successor-delay=2`; the pause
 criteria don't apply then).
 
@@ -225,16 +256,16 @@ and the criteria:
 
 | Criterion | Pass |
 |---|---|
-| every post exactly once | no lost and no duplicated `#n`, after the gate of the retired instance and the dedup set of channel updates |
-| posts in order | no inversions |
+| every post exactly once | no lost and no duplicated post, after the gate of the retired instance and the dedup set of channel updates; posts are compared by message identifier, and only the poster's posts of this run count (a post of an earlier run with the same `#n` is ignored and counted in the summary) |
+| posts in order | no inversions of message identifiers |
 | every manual message and button exactly once | each `m<k>`, `b<k>` and chat member update once |
 | every prompted manual action was received | every prompted `m<k>` and `b<k>` was received by some instance; if you didn't make one, rerun `analyze <events> --unconfirmed-ok=1` |
 | every handover has at least 3 posts and 10 requests around it | otherwise the pause criteria prove nothing |
 | every instance set its x-options | all `setOption` of the x-options succeeded |
 | every in-flight request completed once | each `v<k>` sent by the retired instance, and exactly one copy in the channel |
-| no request failed | 0 failed requests |
-| update pause <= 1.0 s | the slowest post around a handover minus the baseline median (no posts around handovers fail it) |
-| request pause <= 1.0 s | the slowest request made around a handover minus the baseline median (no requests fail it) |
+| no request failed | 0 failed requests and `getChat` calls; `USER_IS_BLOCKED` while you keep the bot blocked after a prompt (from the `NOW:` line until 5 s after your last block or unblock) is counted apart and isn't a failure |
+| update pause <= 1.0 s | the slowest post around a handover minus the baseline median, each measured from the poster's `sendMessage` answer (the cloud Bot API sometimes answers the poster after 3-4 s, when the post has long reached the bot); no posts around handovers fail it; not checked in a control run with `--successor-key=off` |
+| request pause <= 1.0 s | the slowest request made around a handover minus the baseline median (no requests fail it); not checked in a control run with `--successor-key=off` (see "Successor key") |
 | all handovers switched | as many as `--count`, none cancelled |
 | no AUTH_KEY_*, logout, session or catch-up error | 0 such TDLib lines; catch-up errors are a getDifference after `differenceTooLong` or `updatePtsChanged`, and `PTS changes from`/`PTS decreases from`, which skip updates |
 | retired instances closed before the drain timeout | none closed at the timeout |
@@ -245,14 +276,20 @@ and the criteria:
 
 `--inflight=upload` sends a new random 20 MB document (`--upload-mb`) through the old instance before each cut.
 `--inflight=url` sends a video by `HARNESS_INFLIGHT_URL`; the harness appends `?k=<k>&r=<random>` so that Telegram
-downloads it every time. To make the download take 20-60 s, serve a video slowly from a port reachable from the
-Internet:
+downloads it every time. To make the download take 20-60 s, serve a video slowly from a host reachable from the
+Internet. The URL must use a host name on port 80: Telegram didn't download a URL with an IP address and gave up
+after about 15 s, while `http://<ip>.nip.io/...` (a public DNS name that resolves to the IP address in it) on port 80
+worked (`docs/hot-handover/evidence/live-2026-12-07`). So serve on port 80, or forward port 80 of the public host to
+the port of the server:
 
 ```
-python3 handover/slow_http.py /path/to/video.mp4 8099 100000   # 100 kB/s
+sudo python3 handover/slow_http.py /path/to/video.mp4 80 100000   # 100 kB/s
+# HARNESS_INFLIGHT_URL=http://203.0.113.10.nip.io/video.mp4 for the public address 203.0.113.10
 ```
 
-## Reserve-1 tests (td-patch 0004)
+`handover/run_tests.sh check` warns about a URL with an IP address or another port.
+
+## Reserve-1 tests (td-patch 0003)
 
 With `--sessions=reserve1` every instance runs `max(Neff - 1, 1)` main sessions instead of one
 (`xreserved_main_session_count = 1`), and a successor starts with one (`xsingle_main_session`). When its predecessor
@@ -262,20 +299,23 @@ and between handovers the bot has Neff - 1 of them. The default `--sessions=cap1
 main session per instance).
 
 The test bots have `session_count = 0` (the server allows one main session), so `Neff - 1` would be 1.
-`--fake-session-count=N` sets `xtest_session_count = N` (td-patch 0006) on every instance: TDLib acts as if the server
-allowed N main sessions (main session count, Perfect Forward Secrecy and file session counts). The bot then opens up
-to N main sessions on a server that allows fewer, which is a stronger test of the limit than `--ignore-session-limit=1`
-alone: the documented result is `AUTH_KEY_DUPLICATED`, which invalidates the key and aborts the run. The harness
-refuses `--fake-session-count` without `--ignore-session-limit=1` and when N doesn't exceed the server's value. Test
-bots only.
+`--fake-session-count=N` sets `xtest_session_count = N` (test-only patch 0006) on every instance: TDLib acts as if
+the server allowed N main sessions (main session count, Perfect Forward Secrecy and file session counts). The bot then
+opens up to N main sessions on a server that allows fewer, which is a stronger test of the limit than
+`--ignore-session-limit=1` alone: the documented result is `AUTH_KEY_DUPLICATED`, which invalidates the key and
+aborts the run. The harness refuses `--fake-session-count` without `--ignore-session-limit=1` and when N doesn't
+exceed the server's value. Test bots only.
 
 The runner passes `--sessions=reserve1 --fake-session-count=${HH_FAKE_SESSION_COUNT:-4} --ignore-session-limit=1`:
 
 ```
 handover/run_tests.sh overlap-reserve     # E1 with A at N-1 and B at 1 for 10 min; then A closes and B grows to N-1
-handover/run_tests.sh handover-reserve    # E2 as handover-upload, with N-1 sessions per instance
+handover/run_tests.sh handover-reserve    # E2 as handover-upload, with N-1 sessions per instance and the successor key
+handover/run_tests.sh handover-reserve-control  # 5 handovers as handover-reserve with --successor-key=off
 handover/run_tests.sh resize              # one instance: N-1 -> 1 -> N-1, twice, with requests in flight
 ```
+
+In `overlap-reserve` the harness closes A itself before B grows; that closing isn't a lost authorization.
 
 Expected, in addition to the criteria of the base modes (N = 4):
 
@@ -308,8 +348,53 @@ Before the guard has passed (no second instance runs yet) this line is only a no
 A shrink takes as long as the longest request in flight in a closing session: the in-flight request (a sendVideo by
 URL with `HARNESS_INFLIGHT_URL`, else an upload, whose main-session part comes at its end) lands in a random session,
 so the time to settle shows whether a busy session was drained. The main sessions are counted from TDLib's log lines
-`Generate new session_id ... for main DC<d>` and `Close idle session <i>` (td-patch 0004); the summary shows them over
-time for every instance.
+`Generate new session_id ... for main DC<d>` and `Close idle session <i>` (td-patch 0003); the summary shows them over
+time for every instance. The session `#successor` of the key step (below) isn't counted among them.
+
+### Successor key (td-patch 0004)
+
+With Perfect Forward Secrecy, which the server requires for parallel sessions, the only main session of a successor
+created and bound its own temporary key after the cut: about 1.6 s for the key, so requests paused for 2.2-2.8 s per
+handover in the live runs of 2026-12-07, against 0.5-0.8 s without PFS (`docs/hot-handover/evidence/live-2026-12-07`,
+"Pause of requests"). td-patch 0004 lets the old instance prepare that key before the cut, as the server does
+before it pauses the bot:
+
+1. Every instance sets `xprepare_successor_key` and `xsuccessor_key_ready` to empty at its start, with the other
+   x-options, because they persist in the database and the copy carries the predecessor's values.
+2. Before the cut sequence of a reserve1 handover (`--successor-key=on`, the default with `--sessions=reserve1`) A
+   sets `xprepare_successor_key = true`. TDLib of A opens a separate session `#successor` of the main DC, which gets no
+   queries, creates a temporary key, binds it and closes; A keeps serving the bot on its Neff - 1 sessions meanwhile,
+   so A with the preparing session runs Neff main sessions at most. TDLib saves the key in the binlog and sets
+   `xsuccessor_key_ready = true` (it sets it to false, before the setOption answer, at every change of
+   `xprepare_successor_key`, so only a true that arrives after that answer counts).
+3. The harness waits for that true for up to `--successor-key-timeout` seconds (10), then cuts. On a timeout or a
+   setOption error it resets `xprepare_successor_key` (TDLib erases the key, and A's watchdog drops it) and cuts anyway:
+   B creates its own key, as before (the fallback). A cut that is cancelled after a ready key resets it too.
+4. The copy of the database carries the key; B, which starts with `xsingle_main_session`, loads it for its only main
+   session (`Loaded successor tmp_auth_key <id>` in the TDLib log), erases it from its database and connects without a
+   key exchange and without a bind.
+
+The probes run from 1 s before the key step until 2 s after the cut, so the key step is measured too. The summary
+shows for every handover the key time, the key that A saved and B loaded, the keys that B's only main session created
+itself, B's connection after the cut and the slowest request around the cut:
+
+```
+successor key 3: T3 prepared it in 1.712 s (setOption answered after 0.001 s), saved key 1234567890123456789; T4 loaded it, created 0 key(s) of its own; T4 connected 0.412 s after the cut; slowest request around the cut 0.623 s (0.351 s above the baseline median)
+successor key: on; 10 of 10 key steps prepared the key, time p50 1.7 s, max 2.1 s; 0 key(s) created by successors; successors connected after the cut p50 0.41 s, max 0.62 s; slowest request around a cut p50 0.3 s, max 0.45 s above the baseline median
+  PASS  every handover prepared the successor key before its cut (10 of 10; time p50 1.7 s, max 2.1 s)
+  PASS  every successor loaded the key of its predecessor and created none of its own (10 of 10)
+  PASS  the bot kept working during the key steps (420 requests, slowest 0.4 s, 0.13 s above the baseline median)
+  PASS  request pause <= 1.0 s (0.45 s above the baseline median)
+```
+
+(values are examples). The pass criterion of the key is the request pause of at most 1.0 s above the baseline
+median, which the base criteria check. `handover-reserve-control` runs the same handovers with `--successor-key=off`:
+every successor creates its own key, and the summary reports the pauses for comparison instead of checking them
+(`control run (--successor-key=off): update pause ... and request pause ...`); expected about 2.2-2.8 s.
+
+Live checks that only a real server can answer: the server accepts a key bound by a session that closed and then
+used by a new session of another process; it doesn't count the closed preparing session (an `AUTH_KEY_*` line still
+aborts the run); B's first message may need one `bad_server_salt` round trip, because the key is saved without salts.
 
 ## Options
 
@@ -337,8 +422,10 @@ time for every instance.
 | `--unconfirmed-ok=1` | 0 | analyze: prompted manual actions that weren't made don't fail the run |
 | `--ignore-session-limit=1` | 0 | overlap, subscribe, handover, resize: run two instances even if the server allows fewer than 2 main sessions for the bot (G0 becomes a warning), to find out whether the limit is enforced; test bots only: the documented result is `AUTH_KEY_DUPLICATED`, which still aborts the run. `run_tests.sh` passes it when `HH_IGNORE_SESSION_LIMIT=1` |
 | `--sessions=cap1\|reserve1` | cap1 | overlap, subscribe, handover, resize (reserve1 only): the main session policy, see "Reserve-1 tests" |
-| `--fake-session-count=N` | none | overlap, subscribe, handover, resize: act as if the server allowed N main sessions (2-100, `xtest_session_count` of td-patch 0006); only with `--ignore-session-limit=1` and N above the server's `session_count`; test bots only |
+| `--fake-session-count=N` | none | overlap, subscribe, handover, resize: act as if the server allowed N main sessions (2-100, `xtest_session_count` of the test-only patch 0006); only with `--ignore-session-limit=1` and N above the server's `session_count`; test bots only |
 | `--grow-phase=S` | 30 | overlap, subscribe with reserve1: how long B runs after A closed and B grew |
+| `--successor-key=on\|off` | on with reserve1, else off | handover: A prepares the temporary key of B's main session before each cut (td-patch 0004, see "Successor key"); off for a control run; on needs Neff >= 2 |
+| `--successor-key-timeout=S` | 10 | handover: the longest wait for the successor key; then the preparation is cancelled and the cut runs anyway |
 | `--count=N` | 10 (2 in resize) | handover: number of handovers; resize: number of shrink-and-grow cycles |
 | `--summary=path` | `<data>/summary-<mode>-<time>.txt` | where the summary is written |
 

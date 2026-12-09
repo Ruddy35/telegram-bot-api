@@ -51,8 +51,9 @@ cd hh-src
 | `handover/RUNBOOK.ru.md` | эта инструкция |
 | `handover/run_tests.sh` | оркестратор всех шагов, проверки безопасности, сбор результатов |
 | `handover/Dockerfile` | образ с программой теста и офлайн-тестом патча |
-| `handover/handover_harness.cpp`, `fake_dc.h`, `wire_test.cpp` | программа теста и офлайн-тест |
-| `handover/0003-hot-handover-sessions.patch` | патч TDLib; накладывается только внутри образа |
+| `handover/handover_harness.cpp`, `fake_dc.h`, `wire_test.cpp`, `successor_key_test.cpp` | программа теста и офлайн-тесты |
+| `td-patches/0003-hot-handover-sessions.patch`, `td-patches/0004-successor-temp-key.patch` | патчи TDLib горячей передачи (0003 включает бывшие черновики 0003 и 0004, 0004 — ключ преемника) |
+| `handover/0006-*.patch`, `handover/0007-*.patch` | тестовые патчи TDLib; образ сам копирует их в `td-patches/`, сервер их не получает |
 | `handover/slow_http.py` | медленная раздача видео для теста `sendVideo` по URL |
 | `handover/README.md` | подробное описание режимов программы (англ.) |
 | `docs/hot-handover/README.md` | спецификация схемы (англ.) |
@@ -171,9 +172,9 @@ handover/run_tests.sh build
 handover/run_tests.sh build 1
 ```
 
-Занимает 20-60 мин. В выводе сборки должна быть строка `Applied .../0003-hot-handover-sessions.patch to TDLib
-sources`, сборка заканчивается созданием образа `handover-harness`. Если сборка упала с `Killed` или `signal 9`,
-памяти не хватило: `build 1` или больше памяти Docker.
+Занимает 20-60 мин. В выводе сборки должны быть строки `Applied .../0003-hot-handover-sessions.patch to TDLib
+sources` и такие же для 0004, 0006 и 0007, сборка заканчивается созданием образа `handover-harness`. Если сборка
+упала с `Killed` или `signal 9`, памяти не хватило: `build 1` или больше памяти Docker.
 
 ## 7. Офлайн-проверки (без токенов и сети)
 
@@ -181,8 +182,8 @@ sources`, сборка заканчивается созданием образ�
 handover/run_tests.sh offline
 ```
 
-2-3 минуты. Ожидается `selftest: PASS`, `dryrun: PASS`, `wire-test: PASS`. Если что-то не прошло, остановиться,
-выполнить `collect` и отправить архив.
+2-3 минуты. Ожидается `selftest: PASS`, `dryrun: PASS`, `wire-test: PASS`, `successor-key-test: PASS`. Если
+что-то не прошло, остановиться, выполнить `collect` и отправить архив.
 
 ## 8. Этап 0 на боевом сервере (только чтение)
 
@@ -350,6 +351,13 @@ nohup handover/run_tests.sh soak 86400 600 > /dev/null 2>&1 &
 минуты, так что 2 часа — запас в 100 с лишним раз; 24 часа нужны перед включением на боевом сервере, если короткая
 программа пройдена. Ручных действий нет. Нужно, чтобы не было `AUTH_KEY_*` и все критерии были `PASS`.
 
+### 10.7 Резерв 1 и ключ преемника (кратко)
+
+`handover-reserve` готовит ключ преемника перед каждым разрезом (по умолчанию), `handover-reserve-control` — 5
+передач без ключа (`--successor-key=off`), паузы этого контрольного прогона только выводятся для сравнения.
+`USER_IS_BLOCKED` во время блокировки по подсказке `NOW:` не считается ошибкой. Подробности, критерии и примеры
+вывода: `handover/README.md`, разделы "Reserve-1 tests" и "Successor key".
+
 ## 11. Медленный URL для `handover-url`
 
 Telegram сам скачивает видео по URL, поэтому адрес должен быть доступен из интернета. С домашней машины за NAT
@@ -363,18 +371,19 @@ Telegram сам скачивает видео по URL, поэтому адре�
 На машине с публичным адресом (нужен клон репозитория и mp4 размером 2-5 МБ, не больше 20 МБ):
 
 ```bash
-handover/run_tests.sh slow-http /path/video.mp4 8099 100000
+sudo handover/run_tests.sh slow-http /path/video.mp4 80 100000
 ```
 
-100000 байт/с дают для файла 3 МБ около 30 с скачивания. Порт 8099 должен быть открыт во внешнем файрволе. Затем
-агент на тестовой машине:
+100000 байт/с дают для файла 3 МБ около 30 с скачивания. URL должен содержать имя хоста и порт 80: по IP-адресу
+Telegram файл не скачивает (проверено 2026-12-07), а `http://<IP>.nip.io/...` работает. Порт 80 должен быть открыт во
+внешнем файрволе. Затем агент на тестовой машине:
 
 ```bash
-handover/run_tests.sh set HARNESS_INFLIGHT_URL http://<публичный IP>:8099/video.mp4
+handover/run_tests.sh set HARNESS_INFLIGHT_URL http://<публичный IPv4>.nip.io/video.mp4
 ```
 
-Если видео в тесте не отправляется с ошибками `WEBPAGE_CURL_FAILED` или `WEBPAGE_MEDIA_EMPTY`, Telegram не смог
-скачать файл: проверить файрвол, попробовать порт 80 (нужны права root).
+`check` предупреждает об IP-адресе или другом порте в URL. Если видео в тесте не отправляется с ошибками
+`WEBPAGE_CURL_FAILED` или `WEBPAGE_MEDIA_EMPTY`, Telegram не смог скачать файл: проверить файрвол и URL.
 
 ## 12. Если шаг не прошёл
 
