@@ -24,6 +24,7 @@
 
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <set>
 #include <string>
 #include <thread>
@@ -203,24 +204,17 @@ void test_dedup() {
 }
 
 void test_hooks() {
-  telegram_bot_api::HandoverTestHooks defaults;
-  CHECK_TEST(defaults.successor_key_timeout == telegram_bot_api::RESTART_SUCCESSOR_KEY_TIMEOUT &&
-                 defaults.cut_timeout == telegram_bot_api::RESTART_HOT_CUT_TIMEOUT &&
-                 defaults.retired_lifetime == telegram_bot_api::RETIRED_INSTANCE_MAX_LIFETIME &&
-                 defaults.fail_successor_init == 0,
-             "defaults");
-  CHECK_TEST(
-      defaults.successor_key_timeout == 10.0 && defaults.cut_timeout == 2.0 && defaults.retired_lifetime == 3600.0,
+  // the production values, which RESTARTS.md documents
+  static_assert(
+      telegram_bot_api::RESTART_SUCCESSOR_KEY_TIMEOUT == 10.0 && telegram_bot_api::RESTART_HOT_QUIET_DELAY == 0.1 &&
+          telegram_bot_api::RESTART_HOT_CUT_TIMEOUT == 2.0 && telegram_bot_api::RETIRED_INSTANCE_MAX_LIFETIME == 3600.0,
       "production values");
-  auto hooks = telegram_bot_api::parse_handover_test_hooks(
-      "successor_key_timeout_seconds=0.5, cut_timeout_seconds=0.05,retired_lifetime_seconds=3,fail_successor_init=2,"
-      "unknown_hook=1");
-  CHECK_TEST(hooks.successor_key_timeout == 0.5 && hooks.cut_timeout == 0.05 && hooks.retired_lifetime == 3 &&
-                 hooks.fail_successor_init == 2,
-             "parsed values");
-  auto empty = telegram_bot_api::parse_handover_test_hooks("");
-  CHECK_TEST(empty.successor_key_timeout == defaults.successor_key_timeout && empty.fail_successor_init == 0,
-             "empty value");
+  // the variable is read at the first call
+  setenv("TELEGRAM_BOT_API_TEST_HOOKS", "successor_key_timeout_seconds=0, cut_timeout_seconds=0.05", 1);
+  CHECK_TEST(telegram_bot_api::get_test_hook("successor_key_timeout_seconds", 10) == 0 &&
+                 telegram_bot_api::get_test_hook("cut_timeout_seconds", 2) == 0.05 &&
+                 telegram_bot_api::get_test_hook("retired_lifetime_seconds", 3600) == 3600,
+             "values of hooks and the default value");
 }
 
 std::string read(const std::string &path) {

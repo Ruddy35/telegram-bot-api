@@ -9,7 +9,6 @@
 #include "telegram-bot-api/BotMetrics.h"
 #include "telegram-bot-api/Client.h"
 #include "telegram-bot-api/CpuSampler.h"
-#include "telegram-bot-api/Handover.h"
 #include "telegram-bot-api/MetricsWriter.h"
 #include "telegram-bot-api/Query.h"
 #include "telegram-bot-api/Stats.h"

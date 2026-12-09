@@ -23,21 +23,9 @@ constexpr double RESTART_HOT_CUT_TIMEOUT = 2.0;
 // maximum time, during which the old instance finishes its active requests after the switch
 constexpr double RETIRED_INSTANCE_MAX_LIFETIME = 3600.0;
 
-// test only: values from the environment variable TELEGRAM_BOT_API_TEST_HOOKS, a comma-separated list of
-// <name>=<value>; without the variable all values are the production ones
-struct HandoverTestHooks {
-  double successor_key_timeout = RESTART_SUCCESSOR_KEY_TIMEOUT;  // successor_key_timeout_seconds; 0 skips the key step
-  double cut_timeout = RESTART_HOT_CUT_TIMEOUT;                  // cut_timeout_seconds
-  double retired_lifetime = RETIRED_INSTANCE_MAX_LIFETIME;       // retired_lifetime_seconds
-  td::int32 fail_successor_init = 0;  // fail_successor_init: the first new instances fail as if they couldn't start
-};
-
-HandoverTestHooks parse_handover_test_hooks(td::Slice value);
-
-const HandoverTestHooks &get_handover_test_hooks();
-
-// test only: returns true for the first get_handover_test_hooks().fail_successor_init calls
-bool need_fail_successor_init();
+// test only: the value of <name> in the environment variable TELEGRAM_BOT_API_TEST_HOOKS, a comma-separated list of
+// <name>=<value>, or default_value, which is the production value; see VERIFICATION.md for the names
+double get_test_hook(td::Slice name, double default_value);
 
 // what the old instance does with a TDLib update received after the switch; the new instance receives the updates
 // sent after the cut, so only the updates without a sequence and the updates of channel message boxes, which both

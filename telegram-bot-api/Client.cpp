@@ -6831,18 +6831,30 @@ class Client::TdOnRestartStepCallback final : public TdQueryCallback {
  public:
   using OnResult = void (Client::*)(td::uint64 restart_generation, object_ptr<td_api::Object> result);
 
-  TdOnRestartStepCallback(Client *client, td::uint64 restart_generation, OnResult on_result)
-      : client_(client), restart_generation_(restart_generation), on_result_(on_result) {
+  // with an error prefix an error cancels the restart, if it is still in progress, and on_result gets only successes
+  TdOnRestartStepCallback(Client *client, td::uint64 restart_generation, OnResult on_result,
+                          td::Slice error_prefix = td::Slice())
+      : client_(client), restart_generation_(restart_generation), on_result_(on_result), error_prefix_(error_prefix) {
   }
 
   void on_result(object_ptr<td_api::Object> result) final {
-    (client_->*on_result_)(restart_generation_, std::move(result));
+    if (!error_prefix_.empty() && result->get_id() == td_api::error::ID) {
+      if (restart_generation_ == client_->restart_generation_ && client_->is_restart_in_progress()) {
+        client_->cancel_restart(PSLICE() << error_prefix_
+                                         << static_cast<const td_api::error *>(result.get())->message_);
+      }
+      return;
+    }
+    if (on_result_ != nullptr) {
+      (client_->*on_result_)(restart_generation_, std::move(result));
+    }
   }
 
  private:
   Client *client_;
   td::uint64 restart_generation_;
   OnResult on_result_;
+  td::Slice error_prefix_;  // a string literal
 };
 
 class Client::TdOnGetStorageStatisticsFastCallback final : public TdQueryCallback {
@@ -8710,7 +8722,7 @@ void Client::on_restart_session_count(td::uint64 restart_generation, object_ptr<
   }
 
   is_hot_restart_ = true;
-  auto timeout = get_handover_test_hooks().successor_key_timeout;
+  auto timeout = get_test_hook("successor_key_timeout_seconds", RESTART_SUCCESSOR_KEY_TIMEOUT);
   if (timeout <= 0.0) {
     return finish_restart_preparation("disabled");
   }
@@ -8792,7 +8804,7 @@ void Client::continue_restart(td::Promise<td::Unit> promise) {
   restart_promise_ = std::move(promise);
   if (is_hot_restart_) {
     restart_cut_start_time_ = td::Time::now();
-    restart_deadline_ = restart_cut_start_time_ + get_handover_test_hooks().cut_timeout;
+    restart_deadline_ = restart_cut_start_time_ + get_test_hook("cut_timeout_seconds", RESTART_HOT_CUT_TIMEOUT);
   }
   check_restart();
 }
@@ -8901,10 +8913,12 @@ void Client::check_restart() {
         // copied for the new instance; the answer to the second request is the cut
         do_send_request(
             make_object<td_api::setOption>("xkeep_temp_auth_keys", make_object<td_api::optionValueBoolean>(true)),
-            td::make_unique<TdOnRestartStepCallback>(this, restart_generation_, &Client::on_restart_retire_step));
+            td::make_unique<TdOnRestartStepCallback>(this, restart_generation_, nullptr,
+                                                     "failed to retire TDLib instance: "));
         return do_send_request(
             make_object<td_api::setOption>("xinvoke_without_updates", make_object<td_api::optionValueBoolean>(true)),
-            td::make_unique<TdOnRestartStepCallback>(this, restart_generation_, &Client::on_restart_retired));
+            td::make_unique<TdOnRestartStepCallback>(this, restart_generation_, &Client::on_restart_retired,
+                                                     "failed to retire TDLib instance: "));
       }
       if (now < restart_offline_check_time_) {
         return set_timeout_at(restart_offline_check_time_);
@@ -9031,39 +9045,21 @@ void Client::reset_hot_restart_options(bool need_reset_retirement) {
   reset_option("xprepare_successor_key");
 }
 
-void Client::on_restart_retire_step(td::uint64 restart_generation, object_ptr<td_api::Object> result) {
-  if (restart_generation != restart_generation_ || restart_state_ != RestartState::Retiring) {
-    return;
-  }
-  if (result->get_id() == td_api::error::ID) {
-    return cancel_restart(PSLICE() << "failed to retire TDLib instance: "
-                                   << static_cast<const td_api::error *>(result.get())->message_);
-  }
-}
-
 void Client::on_restart_retired(td::uint64 restart_generation, object_ptr<td_api::Object> result) {
   if (restart_generation != restart_generation_ || restart_state_ != RestartState::Retiring) {
     return;
   }
-  if (result->get_id() == td_api::error::ID) {
-    return cancel_restart(PSLICE() << "failed to retire TDLib instance: "
-                                   << static_cast<const td_api::error *>(result.get())->message_);
-  }
   // the cut: the saved update state is the state, from which the new instance continues; updates received after it
   // are kept until the commit; the database is written to the file before the next answer
   is_update_buffering_ = true;
-  do_send_request(
-      make_object<td_api::setDatabaseEncryptionKey>(),
-      td::make_unique<TdOnRestartStepCallback>(this, restart_generation_, &Client::on_restart_database_saved));
+  do_send_request(make_object<td_api::setDatabaseEncryptionKey>(),
+                  td::make_unique<TdOnRestartStepCallback>(
+                      this, restart_generation_, &Client::on_restart_database_saved, "failed to save the database: "));
 }
 
-void Client::on_restart_database_saved(td::uint64 restart_generation, object_ptr<td_api::Object> result) {
+void Client::on_restart_database_saved(td::uint64 restart_generation, object_ptr<td_api::Object> /*result*/) {
   if (restart_generation != restart_generation_ || restart_state_ != RestartState::Retiring) {
     return;
-  }
-  if (result->get_id() == td_api::error::ID) {
-    return cancel_restart(PSLICE() << "failed to save the database: "
-                                   << static_cast<const td_api::error *>(result.get())->message_);
   }
   if (td::Time::now() >= restart_deadline_) {
     return cancel_restart("the cut wasn't finished in time");
@@ -9093,7 +9089,8 @@ void Client::on_restart_database_copied(td::uint64 restart_generation, td::Resul
       is_copy_retried_ = true;
       return do_send_request(
           make_object<td_api::setDatabaseEncryptionKey>(),
-          td::make_unique<TdOnRestartStepCallback>(this, restart_generation_, &Client::on_restart_database_saved));
+          td::make_unique<TdOnRestartStepCallback>(this, restart_generation_, &Client::on_restart_database_saved,
+                                                   "failed to save the database: "));
     }
     auto reason = deferred_cancel_reason_.empty() ? r_size.error().message().str() : deferred_cancel_reason_;
     return cancel_restart(reason);
@@ -9132,7 +9129,7 @@ void Client::process_pending_updates() {
 void Client::check_retired_close() {
   auto now = td::Time::now();
   bool is_idle = can_close_for_restart();
-  if (!is_idle && now < retired_time_ + get_handover_test_hooks().retired_lifetime) {
+  if (!is_idle && now < retired_time_ + get_test_hook("retired_lifetime_seconds", RETIRED_INSTANCE_MAX_LIFETIME)) {
     return set_timeout_in(RESTART_CHECK_INTERVAL);
   }
   // active requests, which weren't finished in time, fail
@@ -10155,32 +10152,28 @@ void Client::on_update_authorization_state() {
       {
         // options of hot handovers are persistent, so they are set at every start, also without hot handovers; the new
         // instance of a hot handover uses one main session and keeps the temporary keys, which the old instance uses,
-        // until the old instance is closed; see RESTARTS.md, "Hot handover"
-        auto set_handover_option = [this](td::Slice name, object_ptr<td_api::OptionValue> value) {
+        // until the old instance is closed, and every instance leaves a main session to the next one; see RESTARTS.md,
+        // "Hot handover"
+        auto set_handover_option = [this](td::Slice name, bool is_set, bool is_integer = false) {
+          object_ptr<td_api::OptionValue> value = make_object<td_api::optionValueEmpty>();
+          if (is_set && is_integer) {
+            value = make_object<td_api::optionValueInteger>(1);
+          } else if (is_set) {
+            value = make_object<td_api::optionValueBoolean>(true);
+          }
           send_request(make_object<td_api::setOption>(name.str(), std::move(value)),
                        td::make_unique<TdOnRestartStepCallback>(this, 0, &Client::on_start_option_set));
         };
-        auto true_or_empty = [](bool is_true) -> object_ptr<td_api::OptionValue> {
-          if (is_true) {
-            return make_object<td_api::optionValueBoolean>(true);
-          }
-          return make_object<td_api::optionValueEmpty>();
-        };
-        object_ptr<td_api::OptionValue> reserved_session_count;
-        if (parameters_->tdlib_restart_hot_handover_) {
-          // a main session is left for the next instance during hot handovers
-          reserved_session_count = make_object<td_api::optionValueInteger>(1);
-        } else {
-          reserved_session_count = make_object<td_api::optionValueEmpty>();
-        }
-        set_handover_option("xreserved_main_session_count", std::move(reserved_session_count));
-        set_handover_option("xsingle_main_session", true_or_empty(is_successor_));
-        set_handover_option("xkeep_temp_auth_keys", true_or_empty(is_successor_));
-        set_handover_option("xinvoke_without_updates", true_or_empty(false));
-        set_handover_option("xprepare_successor_key", true_or_empty(false));
-        set_handover_option("xsuccessor_key_ready", true_or_empty(false));
+        set_handover_option("xreserved_main_session_count", parameters_->tdlib_restart_hot_handover_, true);
+        set_handover_option("xsingle_main_session", is_successor_);
+        set_handover_option("xkeep_temp_auth_keys", is_successor_);
+        set_handover_option("xinvoke_without_updates", false);
+        set_handover_option("xprepare_successor_key", false);
+        set_handover_option("xsuccessor_key_ready", false);
       }
-      if (is_successor_ && need_fail_successor_init()) {
+      static int failed_successor_count = 0;  // all Clients run on the same scheduler
+      if (is_successor_ && failed_successor_count < get_test_hook("fail_successor_init", 0)) {
+        failed_successor_count++;
         LOG(WARNING) << "Close the new TDLib instance because of a test hook";
         return close();
       }
@@ -10617,10 +10610,11 @@ void Client::on_update(object_ptr<td_api::Object> result) {
               static_cast<td::uint64>(move_object_as<td_api::optionValueInteger>(update->value_)->value_);
         }
       }
-      if (name == "xsuccessor_key_ready" && restart_state_ == RestartState::Preparing && is_successor_key_requested_) {
-        bool is_ready = update->value_->get_id() == td_api::optionValueBoolean::ID &&
-                        static_cast<const td_api::optionValueBoolean *>(update->value_.get())->value_;
-        finish_restart_preparation(is_ready ? td::Slice() : td::Slice("TDLib failed to prepare the key"));
+      if (name == "xsuccessor_key_ready" && restart_state_ == RestartState::Preparing && is_successor_key_requested_ &&
+          update->value_->get_id() == td_api::optionValueBoolean::ID &&
+          static_cast<const td_api::optionValueBoolean *>(update->value_.get())->value_) {
+        // TDLib reports only a prepared key; a failure ends by the timeout
+        finish_restart_preparation(td::Slice());
       }
       if (name == "unix_time" && update->value_->get_id() != td_api::optionValueEmpty::ID) {
         CHECK(update->value_->get_id() == td_api::optionValueInteger::ID);
@@ -20314,10 +20308,10 @@ void Client::process_new_message_queue(int64 chat_id, int state) {
       update_type = is_edited ? UpdateType::EditedMessage : UpdateType::Message;
     }
     if (chat->type == ChatInfo::Type::Supergroup && need_deduplicate_update(update_type) &&
-        dedup_->is_duplicate(dedup_instance_id_,
-                             get_message_dedup_key(chat_id, message_info->id, message_info->edit_date,
-                                                   message_info->content->get_id()),
-                             td::Time::now())) {
+        dedup_->is_duplicate(
+            dedup_instance_id_,
+            get_message_dedup_key(chat_id, message_info->id, message_info->edit_date, message_info->content->get_id()),
+            td::Time::now())) {
       continue;  // messages of supergroups and channels can be received by both instances during a hot handover
     }
 

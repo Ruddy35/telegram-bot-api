@@ -59,26 +59,17 @@ if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/td-patches/0002-container-retired-slots.
   endforeach()
 endif()
 
-# the server sets options of td-patches 0003 and 0004 for hot handovers (--tdlib-restart-hot-handover); without the
-# patches TDLib ignores them, and the old and the new instance of a bot would open more main sessions than the server
-# allows, which makes it invalidate the bot's key; so a changed line of each patch is checked, also if they are applied
-# manually
+# without td-patches 0003 and 0004 TDLib ignores the options of hot handovers, and two instances of a bot would open more
+# main sessions than the Telegram server allows; so changed lines of both patches are checked, as for the patch 0002
 foreach (TD_HANDOVER_CHECK
-         "0003-hot-handover-sessions|net/NetQueryDispatcher.cpp|\"xsingle_main_session\""
-         "0003-hot-handover-sessions|UpdatesManager.cpp|retired_qts_"
          "0003-hot-handover-sessions|net/NetQueryDispatcher.cpp|\"xreserved_main_session_count\""
-         "0003-hot-handover-sessions|net/SessionMultiProxy.cpp|resize_sessions"
-         "0004-successor-temp-key|net/SessionMultiProxy.cpp|update_successor_key_session"
+         "0003-hot-handover-sessions|UpdatesManager.cpp|retired_qts_"
          "0004-successor-temp-key|net/SessionProxy.cpp|\"tmp_auth_successor\"")
   string(REPLACE "|" ";" TD_HANDOVER_CHECK "${TD_HANDOVER_CHECK}")
   list(GET TD_HANDOVER_CHECK 0 TD_HANDOVER_PATCH)
   list(GET TD_HANDOVER_CHECK 1 TD_HANDOVER_FILE)
   list(GET TD_HANDOVER_CHECK 2 TD_HANDOVER_MARKER)
-  set(TD_HANDOVER_PATH "${CMAKE_CURRENT_SOURCE_DIR}/td/td/telegram/${TD_HANDOVER_FILE}")
-  if (NOT EXISTS "${TD_HANDOVER_PATH}")
-    message(FATAL_ERROR "TDLib sources aren't found in td; run git submodule update --init --recursive")
-  endif()
-  file(READ "${TD_HANDOVER_PATH}" TD_HANDOVER_SOURCE)
+  file(READ "${CMAKE_CURRENT_SOURCE_DIR}/td/td/telegram/${TD_HANDOVER_FILE}" TD_HANDOVER_SOURCE)
   string(FIND "${TD_HANDOVER_SOURCE}" "${TD_HANDOVER_MARKER}" TD_HANDOVER_POSITION)
   if (TD_HANDOVER_POSITION EQUAL -1)
     message(FATAL_ERROR "TDLib sources don't contain td-patches/${TD_HANDOVER_PATCH}.patch; see td-patches/README.md")

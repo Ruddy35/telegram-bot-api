@@ -8,7 +8,6 @@
 
 #include "td/utils/algorithm.h"
 #include "td/utils/filesystem.h"
-#include "td/utils/logging.h"
 #include "td/utils/misc.h"
 #include "td/utils/port/config.h"
 #include "td/utils/port/path.h"
@@ -16,7 +15,6 @@
 #include "td/utils/SliceBuilder.h"
 #include "td/utils/Time.h"
 
-#include <atomic>
 #include <cstdlib>
 
 #if TD_PORT_POSIX
@@ -26,37 +24,18 @@
 
 namespace telegram_bot_api {
 
-HandoverTestHooks parse_handover_test_hooks(td::Slice value) {
-  HandoverTestHooks hooks;
-  for (auto item : td::full_split(value, ',')) {
+double get_test_hook(td::Slice name, double default_value) {
+  static const td::string hooks = [] {
+    const char *value = std::getenv("TELEGRAM_BOT_API_TEST_HOOKS");
+    return value == nullptr ? td::string() : td::string(value);
+  }();
+  for (auto item : td::full_split(td::Slice(hooks), ',')) {
     auto name_value = td::split(td::trim(item), '=');
-    if (name_value.first == "successor_key_timeout_seconds") {
-      hooks.successor_key_timeout = td::to_double(name_value.second);
-    } else if (name_value.first == "cut_timeout_seconds") {
-      hooks.cut_timeout = td::to_double(name_value.second);
-    } else if (name_value.first == "retired_lifetime_seconds") {
-      hooks.retired_lifetime = td::to_double(name_value.second);
-    } else if (name_value.first == "fail_successor_init") {
-      hooks.fail_successor_init = td::to_integer<td::int32>(name_value.second);
-    } else if (!name_value.first.empty()) {
-      LOG(WARNING) << "Ignore unknown test hook " << name_value.first;
+    if (name_value.first == name) {
+      return td::to_double(name_value.second);
     }
   }
-  return hooks;
-}
-
-const HandoverTestHooks &get_handover_test_hooks() {
-  static const HandoverTestHooks hooks = [] {
-    const char *value = std::getenv("TELEGRAM_BOT_API_TEST_HOOKS");
-    return value == nullptr ? HandoverTestHooks() : parse_handover_test_hooks(td::Slice(value));
-  }();
-  return hooks;
-}
-
-bool need_fail_successor_init() {
-  static std::atomic<td::int32> call_count{0};
-  return get_handover_test_hooks().fail_successor_init > 0 &&
-         call_count.fetch_add(1, std::memory_order_relaxed) < get_handover_test_hooks().fail_successor_init;
+  return default_value;
 }
 
 RetiredUpdateAction get_retired_update_action(td::int32 td_api_update_id) {

@@ -420,23 +420,18 @@ void ClientManager::start_restart(td::uint64 id, td::Slice reason) {
   auto now = td::Time::now();
   LOG(WARNING) << "Start graceful restart of TDLib instance of bot " << get_bot_label(*client_info) << " with uptime "
                << (now - client_info->start_time_) << " because of " << reason;
-  client_info->restart_state_ = ClientInfo::RestartState::Pausing;
+  client_info->restart_state_ = ClientInfo::RestartState::Preparing;
   client_info->restart_start_time_ = now;
   client_info->is_restart_requested_ = false;
   restarting_client_id_ = id;
   next_restart_time_ = now + parameters_->tdlib_restart_cooldown_;
-  if (parameters_->tdlib_restart_hot_handover_) {
-    // the Client decides whether the restart is a hot handover and prepares it; queries aren't delayed meanwhile
-    client_info->restart_state_ = ClientInfo::RestartState::Preparing;
-    send_closure(client_info->client_, &Client::prepare_restart,
-                 td::PromiseCreator::lambda([actor_id = actor_id(this), id](td::Result<td::Unit> result) {
-                   send_closure(actor_id, &ClientManager::on_restart_prepared, id, std::move(result));
-                 }));
-    return;
+  if (!parameters_->tdlib_restart_hot_handover_) {
+    return on_restart_prepared(id, td::Unit());
   }
-  send_closure(client_info->client_, &Client::restart, parameters_->tdlib_restart_drain_timeout_,
+  // the Client decides whether the restart is a hot handover and prepares it; queries aren't delayed meanwhile
+  send_closure(client_info->client_, &Client::prepare_restart,
                td::PromiseCreator::lambda([actor_id = actor_id(this), id](td::Result<td::Unit> result) {
-                 send_closure(actor_id, &ClientManager::on_restart_paused, id, std::move(result));
+                 send_closure(actor_id, &ClientManager::on_restart_prepared, id, std::move(result));
                }));
 }
 
@@ -517,15 +512,10 @@ void ClientManager::finish_restart(td::uint64 id) {
   CHECK(client_info->restart_state_ == ClientInfo::RestartState::Closing);
   auto now = td::Time::now();
   bool is_hot = !client_info->old_client_.empty();
-  if (is_hot) {
-    LOG(WARNING) << "Handed over bot " << get_bot_label(*client_info) << " to a new TDLib instance for restart in "
-                 << (now - client_info->restart_start_time_) << " seconds; have "
-                 << client_info->restart_queries_.size() << " delayed queries";
-  } else {
-    LOG(WARNING) << "Closed TDLib instance of bot " << get_bot_label(*client_info) << " for restart in "
-                 << (now - client_info->restart_start_time_) << " seconds; have "
-                 << client_info->restart_queries_.size() << " delayed queries";
-  }
+  LOG(WARNING) << (is_hot ? "Handed over bot " : "Closed TDLib instance of bot ") << get_bot_label(*client_info)
+               << (is_hot ? " to a new TDLib instance" : "") << " for restart in "
+               << (now - client_info->restart_start_time_) << " seconds; have " << client_info->restart_queries_.size()
+               << " delayed queries";
   client_info->restart_state_ = ClientInfo::RestartState::None;
   client_info->restart_count_++;
   client_info->failed_restart_count_ = 0;

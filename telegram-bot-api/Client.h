@@ -616,8 +616,6 @@ class Client final : public WebhookActor::Callback {
 
   void finish_restart_preparation(td::Slice error);
 
-  void on_restart_retire_step(td::uint64 restart_generation, object_ptr<td_api::Object> result);
-
   void on_restart_retired(td::uint64 restart_generation, object_ptr<td_api::Object> result);
 
   void on_restart_database_saved(td::uint64 restart_generation, object_ptr<td_api::Object> result);
