@@ -1,0 +1,2560 @@
+#!/usr/bin/env python3
+"""Server-level live acceptance test of hot handovers: the patched Bot API server in a container of the test image
+(handover/server-test.Dockerfile) with --tdlib-restart-hot-handover, checked through its HTTP API, its log and its
+metrics only. TEST ONLY, test bots only. See the section "Server-level acceptance test" in handover/README.md.
+
+  server_test.py run --env-file <file> [options]  a live run; the environment file of handover/run_tests.sh
+  server_test.py analyze <run directory>          analyse the events and the server log of a run again
+  server_test.py selftest                          the analysis and the helpers on synthetic data (offline)
+  server_test.py dry [--out <dir>]                 whole runs against a local mock of the server, its statistics port
+                                                   and the cloud Bot API (offline)
+  server_test.py mock --http-port ... --stat-port ... --cloud-port ... --log <file>
+                                                   the mock alone, for the offline test of run_tests.sh with a docker
+                                                   stand-in; it reads the server's variables from its environment
+
+The bot under test T is used only through the server's HTTP API: getUpdates, probes (getMe, getChat of the channel C
+and of the owner U, sendChatAction), a message to C every 10 s and one in-flight request per handover (sendVideo by
+HARNESS_INFLIGHT_URL, else sendDocument of a generated file). The poster bot P posts to C through the cloud Bot API and
+observes T's posts in C. Restarts are requested through the statistics port with a token generated for the run, the
+next one only after the old instance of the previous one was closed (its log line).
+
+Exit codes: 0 pass, 1 a criterion failed, 2 usage or setup error, 3 aborted for safety at the first AUTH_KEY_ or
+Logging out line. The tokens of T and P, api_hash and the statistics token are read from the environment file or
+generated; they are never passed on a command line, and every output and artifact is redacted and then checked for
+them. Python 3 standard library only.
+"""
+import argparse
+import collections
+import concurrent.futures
+import http.server
+import json
+import os
+import queue
+import random
+import re
+import secrets
+import shutil
+import signal
+import socket
+import socketserver
+import statistics
+import string
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import traceback
+import urllib.error
+import urllib.parse
+import urllib.request
+
+EXIT_PASS, EXIT_FAIL, EXIT_USAGE, EXIT_ABORT = 0, 1, 2, 3
+DEFAULT_IMAGE = 'telegram-bot-api:hh-test'
+CLOUD_API = 'https://api.telegram.org'
+TOKEN_RE = re.compile(r'[0-9]{5,}:[A-Za-z0-9_-]{30,}')
+TOKEN_FULL_RE = re.compile(r'^[0-9]{5,}:[A-Za-z0-9_-]{30,}$')
+ALLOWED_UPDATES = ['message', 'callback_query', 'my_chat_member', 'chat_member', 'channel_post', 'edited_channel_post']
+MIB = 1024 * 1024
+
+# log lines of the server and of the TDLib patches (RESTARTS.md, "Log messages"; telegram-bot-api/Client.cpp and
+# ClientManager.cpp; td-patches/0003; handover/0006); the first group of every line with a bot is the bot's label
+NUM = r'([-+0-9.eE]+|inf|nan)'
+LOG_PATTERNS = [
+    ('L0', re.compile(r'Start graceful restart of TDLib instance of bot (\S+) with uptime ' + NUM +
+                      r' because of (.+)$')),
+    ('L7', re.compile(r'Restart TDLib instance of bot (\S+) without hot handover: (.+)$')),
+    ('L1', re.compile(r'Prepared temporary key for the next TDLib instance of bot (\S+) in ' + NUM + r' seconds$')),
+    ('L2', re.compile(r'Failed to prepare temporary key for the next TDLib instance of bot (\S+) in ' + NUM +
+                      r' seconds: (.*)$')),
+    ('pause', re.compile(r'Start graceful restart of TDLib instance after (\d+) updates received in ' + NUM)),
+    ('L3', re.compile(r'Hand over bot (\S+) to a new TDLib instance: cut in ' + NUM +
+                      r' seconds, copied (\d+) bytes of the database')),
+    ('L4', re.compile(r'Handed over bot (\S+) to a new TDLib instance for restart in ' + NUM +
+                      r' seconds; have (\d+) delayed queries')),
+    ('cold', re.compile(r'Closed TDLib instance of bot (\S+) for restart in ' + NUM + r' seconds; have (\d+) delayed')),
+    ('L5', re.compile(r'Close retired TDLib instance of bot (\S+) after ' + NUM +
+                      r' seconds(, because of the lifetime limit)?: (\d+) updates dropped, (\d+) forwarded, (\d+) '
+                      r'duplicates skipped')),
+    ('L6', re.compile(r'Previous TDLib instance of bot (\S+) was closed')),
+    ('requested', re.compile(r'Graceful restart of TDLib instance of bot (\S+) was requested')),
+    ('cancel', re.compile(r'Cancel graceful restart of TDLib instance: (.+)$')),
+    ('failed', re.compile(r'Failed to restart TDLib instance of bot (\S+): (.+)$')),
+    ('sc_change', re.compile(r'Change session_count from (\d+) to (\d+)')),
+    ('sc', re.compile(r'\[session_count:(\d+)\]')),
+    ('test_count', re.compile(r'TDLIB_TEST_SESSION_COUNT=(\d+): acting as if the server allowed (\d+) main sessions')),
+    ('option_error', re.compile(r'Failed to set an option of hot handovers')),
+    # lines that a run never causes: the bot was closed during the drain, or its slot pointer is broken
+    ('old_closed', re.compile(r'Close the old TDLib instance of bot (\S+), because the new one was closed')),
+    ('slot_error', re.compile(r'Failed to read the database slot of bot (\S+): (.+)$')),
+]
+BOT_KINDS = ('L0', 'L7', 'L1', 'L2', 'L3', 'L4', 'cold', 'L5', 'L6', 'requested', 'failed', 'old_closed', 'slot_error')
+UNEXPECTED_KINDS = ('old_closed', 'slot_error', 'option_error')
+HOT_KINDS = ('L1', 'L2', 'L3', 'L4', 'L5', 'L6')
+# plan section 11.6, criterion 7; the run is aborted at the first line with one of ABORT
+FORBIDDEN = ['AUTH_KEY_', 'Logging out', 'Destroy auth key', 'Invalidate main key', 'Truncate', 'CRC',
+             'from on updates_differenceTooLong', 'from updatePtsChanged', 'PTS changes from', 'PTS decreases from',
+             'Lost promise', 'Failed to initialize']
+ABORT = ['AUTH_KEY_', 'Logging out']
+LOG_PREFIX = re.compile(r'^\[\s*(\d+)\]\[t\s*(\d+)\]\[(\d+\.\d+)\]\[([^\]]*)\]((?:\[[#!&][^\]]*\])*)\t(.*)$')
+BLOCKED_TEXT = 'bot was blocked by the user'  # USER_IS_BLOCKED (telegram-bot-api/Client.cpp)
+PROBE_KINDS = ('getMe', 'getChatC', 'getChatU', 'action', 'msgC')
+
+
+class SetupError(Exception):
+    pass
+
+
+class Abort(Exception):
+    pass
+
+
+class RunFailed(Exception):
+    pass
+
+
+# ------------------------------------------------------------------------------------------------ secrets and output
+class Redactor:
+    """Replaces the secrets of the run and everything that looks like a bot token."""
+
+    def __init__(self):
+        self.values = []
+
+    def add(self, value):
+        if value and len(value) >= 8 and value not in self.values:
+            self.values.append(value)
+            self.values.sort(key=len, reverse=True)
+
+    def __call__(self, text):
+        for value in self.values:
+            if value in text:
+                text = text.replace(value, '<redacted>')
+        return TOKEN_RE.sub('<token>', text)
+
+
+REDACT = Redactor()
+START = time.time()
+OUT_LOCK = threading.Lock()
+
+
+def say(fmt, *args):
+    text = fmt % args if args else fmt
+    with OUT_LOCK:
+        sys.stdout.write('[%8.3f] %s\n' % (time.time() - START, REDACT(text)))
+        sys.stdout.flush()
+
+
+class Events:
+    """The events of a run, one JSON object per line, redacted before they are kept or written."""
+
+    def __init__(self, path=None):
+        self.lock = threading.Lock()
+        self.lines = []
+        self.file = open(path, 'a', encoding='utf-8') if path else None
+
+    def emit(self, ev, **fields):
+        record = {'t': round(fields.pop('t', time.time()), 6), 'ev': ev}
+        record.update(fields)
+        line = REDACT(json.dumps(record, ensure_ascii=False))
+        with self.lock:
+            self.lines.append(json.loads(line))
+            if self.file is not None:
+                self.file.write(line + '\n')
+                self.file.flush()
+
+    def close(self):
+        with self.lock:
+            if self.file is not None:
+                self.file.close()
+                self.file = None
+
+
+def scan_secrets(directory, values):
+    """Returns the files of the directory, which contain one of the values; such files are redacted in place."""
+    found = []
+    values = [v for v in values if v and len(v) >= 8]
+    for root, _, files in os.walk(directory):
+        for name in files:
+            path = os.path.join(root, name)
+            try:
+                with open(path, 'rb') as f:
+                    data = f.read()
+            except OSError:
+                continue
+            hit = False
+            for value in values:
+                raw = value.encode()
+                if raw in data:
+                    hit = True
+                    data = data.replace(raw, b'<redacted>')
+            if hit:
+                found.append(path)
+                with open(path, 'wb') as f:
+                    f.write(data)
+    return found
+
+
+# ------------------------------------------------------------------------------------------------ environment file
+def read_env_file(path):
+    env = {}
+    with open(path, encoding='utf-8') as f:
+        for line in f:
+            line = line.rstrip('\r\n')
+            if not line or line.lstrip().startswith('#') or '=' not in line:
+                continue
+            name, value = line.split('=', 1)
+            env[name.strip()] = value
+    return env
+
+
+def check_env(env, need_inflight_url=False):
+    """Validates the environment file of run_tests.sh without printing its values; refuses production bots."""
+    problems = []
+    for name in ('HARNESS_API_ID', 'HARNESS_API_HASH', 'HARNESS_BOT_TOKEN', 'HARNESS_POSTER_TOKEN', 'HARNESS_CHAT_ID',
+                 'HARNESS_USER_ID'):
+        if not env.get(name):
+            problems.append('missing: ' + name)
+    if problems:
+        raise SetupError('; '.join(problems))
+    t, p = env['HARNESS_BOT_TOKEN'], env['HARNESS_POSTER_TOKEN']
+    if not TOKEN_FULL_RE.match(t):
+        problems.append("HARNESS_BOT_TOKEN isn't a bot token")
+    if not TOKEN_FULL_RE.match(p):
+        problems.append("HARNESS_POSTER_TOKEN isn't a bot token")
+    if t.split(':')[0] == p.split(':')[0]:
+        problems.append('the bot under test and the poster must be different bots')
+    for prod in env.get('HARNESS_PRODUCTION_BOT_IDS', '').split(','):
+        prod = prod.strip()
+        if prod in ('', 'none'):
+            continue
+        if prod == t.split(':')[0]:
+            problems.append('REFUSED: the bot under test is a production bot')
+        if prod == p.split(':')[0]:
+            problems.append('REFUSED: the poster is a production bot')
+    if not re.match(r'^[0-9]+$', env['HARNESS_API_ID']):
+        problems.append('HARNESS_API_ID must be a number')
+    if not re.match(r'^[0-9a-f]{32}$', env['HARNESS_API_HASH']):
+        problems.append('HARNESS_API_HASH must be 32 hex digits')
+    if not re.match(r'^-100[0-9]+$', env['HARNESS_CHAT_ID']):
+        problems.append('HARNESS_CHAT_ID must be -100...')
+    if not re.match(r'^[0-9]+$', env['HARNESS_USER_ID']):
+        problems.append('HARNESS_USER_ID must be a number')
+    if need_inflight_url and not env.get('HARNESS_INFLIGHT_URL'):
+        problems.append("HARNESS_INFLIGHT_URL isn't set")
+    if problems:
+        raise SetupError('; '.join(problems))
+
+
+# ------------------------------------------------------------------------------------------------ HTTP
+_DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+ApiResult = collections.namedtuple('ApiResult', 'code ok result err ts lat')
+
+
+def is_local_url(url):
+    host = urllib.parse.urlsplit(url).hostname or ''
+    return host in ('127.0.0.1', 'localhost', '::1')
+
+
+def http_request(url, data=None, headers=None, timeout=30.0):
+    """Returns (HTTP status, body, error text); the status is 0 without an answer. Error texts never contain the URL."""
+    opener = _DIRECT if is_local_url(url) else urllib.request.build_opener()
+    request = urllib.request.Request(url, data=data, headers=headers or {})
+    try:
+        with opener.open(request, timeout=timeout) as response:
+            return response.status, response.read(), ''
+    except urllib.error.HTTPError as e:
+        try:
+            body = e.read()
+        except Exception:  # noqa: BLE001 - any failure to read the body of an error
+            body = b''
+        return e.code, body, 'HTTP %d' % e.code
+    except Exception as e:  # noqa: BLE001 - network errors and timeouts
+        reason = getattr(e, 'reason', e)
+        return 0, b'', '%s: %s' % (type(e).__name__, reason)
+
+
+def multipart(fields, files):
+    boundary = '----hh' + secrets.token_hex(12)
+    parts = []
+    for name, value in fields.items():
+        parts.append(('--%s\r\nContent-Disposition: form-data; name="%s"\r\n\r\n%s\r\n' %
+                      (boundary, name, value)).encode())
+    for name, (filename, data) in files.items():
+        parts.append(('--%s\r\nContent-Disposition: form-data; name="%s"; filename="%s"\r\n'
+                      'Content-Type: application/octet-stream\r\n\r\n' % (boundary, name, filename)).encode())
+        parts.append(data)
+        parts.append(b'\r\n')
+    parts.append(('--%s--\r\n' % boundary).encode())
+    return b''.join(parts), 'multipart/form-data; boundary=' + boundary
+
+
+class BotApi:
+    """A Bot API endpoint; the token is only in the path of the requests."""
+
+    def __init__(self, base, token):
+        self.base = base.rstrip('/')
+        self.token = token
+
+    def call(self, method, params=None, timeout=30.0, files=None):
+        url = '%s/bot%s/%s' % (self.base, self.token, method)
+        params = {k: v for k, v in (params or {}).items() if v is not None}
+        if files:
+            body, ctype = multipart(params, files)
+        else:
+            body = urllib.parse.urlencode(params).encode()
+            ctype = 'application/x-www-form-urlencoded'
+        ts = time.time()
+        code, raw, err = http_request(url, body, {'Content-Type': ctype}, timeout)
+        lat = time.time() - ts
+        ok = False
+        result = None
+        if raw:
+            try:
+                answer = json.loads(raw.decode('utf-8'))
+                ok = bool(answer.get('ok'))
+                result = answer.get('result')
+                if not ok:
+                    err = '%s %s' % (answer.get('error_code', code), answer.get('description', ''))
+            except ValueError:
+                err = err or 'invalid JSON'
+        elif not err:
+            err = 'empty answer'
+        return ApiResult(code, ok, result, '' if ok else REDACT(err), ts, lat)
+
+
+def stat_request(base, token, query, timeout=10.0):
+    """A request to the statistics port; its pages contain the tokens of bots, so they are never kept."""
+    return http_request(base + query, headers={'Authorization': 'Bearer ' + token}, timeout=timeout)
+
+
+METRIC_LINE = re.compile(r'^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{(.*)\})?\s+(\S+)$')
+METRIC_LABEL = re.compile(r'([a-zA-Z_][a-zA-Z0-9_]*)="((?:[^"\\]|\\.)*)"')
+
+
+def parse_metrics(text):
+    result = {}
+    for line in text.splitlines():
+        if not line or line.startswith('#'):
+            continue
+        m = METRIC_LINE.match(line)
+        if m is None:
+            continue
+        labels = dict(METRIC_LABEL.findall(m.group(2) or ''))
+        try:
+            result[(m.group(1), tuple(sorted(labels.items())))] = float(m.group(3))
+        except ValueError:
+            pass
+    return result
+
+
+def metric_key(name, labels):
+    return name + ('{' + ','.join('%s=%s' % kv for kv in labels) + '}' if labels else '')
+
+
+# ------------------------------------------------------------------------------------------------ log lines
+def parse_log_line(line):
+    """Parses a line of the server's log (the TDLib log format); kind is the id of the line, or None."""
+    line = line.rstrip('\r\n')
+    if not line:
+        return None
+    rec = {'raw': line, 't': None, 'file': '', 'tag': '', 'actor': '', 'text': line, 'kind': None, 'm': (),
+           'bot': None}
+    p = LOG_PREFIX.match(line)
+    if p is not None:
+        rec['t'] = float(p.group(3))
+        rec['file'] = p.group(4)
+        for item in re.findall(r'\[([#!&])([^\]]*)\]', p.group(5)):
+            if item[0] == '#':
+                rec['tag'] = item[1]
+            elif item[0] == '!':
+                rec['actor'] = item[1]
+        rec['text'] = p.group(6)
+    for kind, pattern in LOG_PATTERNS:
+        m = pattern.search(rec['text'])
+        if m is not None:
+            rec['kind'] = kind
+            rec['m'] = m.groups()
+            if kind in BOT_KINDS:
+                rec['bot'] = m.group(1)
+            break
+    return rec
+
+
+def is_forbidden(line):
+    return [s for s in FORBIDDEN if s in line]
+
+
+def is_abort(line):
+    return any(s in line for s in ABORT)
+
+
+class LiveState:
+    """The parsed log lines of a running server, for the orchestration."""
+
+    def __init__(self):
+        self.cond = threading.Condition()
+        self.records = []
+        self.abort_reason = None
+
+    def add(self, rec):
+        with self.cond:
+            self.records.append(rec)
+            self.cond.notify_all()
+
+    def mark(self):
+        with self.cond:
+            return len(self.records)
+
+    def find(self, start, kinds, labels=None):
+        for rec in self.records[start:]:
+            if rec['kind'] in kinds and (labels is None or rec['bot'] is None or rec['bot'] in labels):
+                return rec
+        return None
+
+    def wait(self, predicate, timeout):
+        deadline = time.time() + timeout
+        with self.cond:
+            while True:
+                if self.abort_reason:
+                    raise Abort(self.abort_reason)
+                result = predicate()
+                if result is not None:
+                    return result
+                left = deadline - time.time()
+                if left <= 0:
+                    return None
+                self.cond.wait(min(left, 0.2))
+
+
+# ------------------------------------------------------------------------------------------------ backends
+SERVER_DIR = '/var/lib/telegram-bot-api'
+
+
+def docker_run_argv(docker, name, image, env_file, http_port, stat_port, volume):
+    """The docker run command: every secret is in the environment file, never on the command line."""
+    return [docker, 'run', '-d', '--name', name, '--stop-timeout', '60', '--env-file', env_file,
+            '-p', '127.0.0.1:%d:8081' % http_port, '-p', '127.0.0.1:%d:8082' % stat_port,
+            '-v', '%s:%s' % (volume, SERVER_DIR), image]
+
+
+def write_env_file(path, values):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        for name, value in values.items():
+            if '\n' in str(value) or '\r' in str(value):
+                raise SetupError('the value of %s contains a line break' % name)
+            f.write('%s=%s\n' % (name, value))
+
+
+def port_is_free(port):
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        # connections in TIME_WAIT of a previous run don't keep the port from being published
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind(('127.0.0.1', port))
+            return True
+        except OSError:
+            return False
+
+
+class DockerBackend:
+    """The server in a container of the test image; a fresh volume per run, so that the server's session_count comes
+    from the first config of this run (TDLib doesn't reload the config at a start; the expiry is up to 1 h)."""
+
+    def __init__(self, docker, image, name, http_port, stat_port, keep_volume=False):
+        self.docker = docker
+        self.image = image
+        self.name = name
+        self.volume = name + '-data'
+        self.http_port = http_port
+        self.stat_port = stat_port
+        self.keep_volume = keep_volume
+        self.proc = None
+        self.started = False
+        self.attempted = False
+
+    def describe(self):
+        return {'backend': 'docker', 'image': self.image, 'container': self.name, 'volume': self.volume}
+
+    def start(self, server_env):
+        for port in (self.http_port, self.stat_port):
+            if not port_is_free(port):
+                raise SetupError('the local port %d is in use' % port)
+        tmp = tempfile.mkdtemp(prefix='hh-server-env-')
+        try:
+            path = os.path.join(tmp, 'server.env')
+            write_env_file(path, server_env)
+            argv = docker_run_argv(self.docker, self.name, self.image, path, self.http_port, self.stat_port,
+                                   self.volume)
+            say('docker run %s (the environment is in a temporary file of mode 600)', self.name)
+            self.attempted = True
+            p = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        if p.returncode != 0:
+            raise SetupError('docker run failed: ' + REDACT(p.stderr.decode('utf-8', 'replace').strip()))
+        self.started = True
+        return self.http_port, self.stat_port
+
+    def log_lines(self):
+        self.proc = subprocess.Popen([self.docker, 'logs', '-f', self.name], stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT)
+        for raw in self.proc.stdout:
+            yield raw.decode('utf-8', 'replace').rstrip('\r\n')
+        self.proc.wait()
+
+    def stop(self):
+        if self.started:
+            say('docker stop %s', self.name)
+            subprocess.run([self.docker, 'stop', '-t', '60', self.name], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=180)
+
+    def cleanup(self):
+        if not self.attempted:
+            return
+        # also a container that was created, but didn't start
+        subprocess.run([self.docker, 'rm', '-f', self.name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=120)
+        if self.keep_volume:
+            say('kept the volume %s (it contains the database and the key of the bot under test)', self.volume)
+        else:
+            subprocess.run([self.docker, 'volume', 'rm', '-f', self.volume], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=120)
+
+
+class MockBackend:
+    """The mock server in this process (dry mode)."""
+
+    def __init__(self, fault='', timings=None):
+        self.fault = fault
+        self.timings = timings
+        self.mock = None
+        self.lines = queue.Queue()
+
+    def describe(self):
+        return {'backend': 'mock', 'fault': self.fault}
+
+    def start(self, server_env):
+        self.mock = MockServer(server_env, self.lines.put, fault=self.fault, timings=self.timings)
+        self.mock.start()
+        return self.mock.http_port, self.mock.stat_port
+
+    def log_lines(self):
+        while True:
+            line = self.lines.get()
+            if line is None:
+                return
+            yield line
+
+    def stop(self):
+        if self.mock is not None:
+            self.mock.shutdown()
+            self.lines.put(None)
+
+    def cleanup(self):
+        pass
+
+
+# ------------------------------------------------------------------------------------------------ the live run
+class ServerTest:
+    def __init__(self, args, env, backend, out_dir, stat_token=None):
+        self.args = args
+        self.backend = backend
+        self.out_dir = out_dir
+        self.t_token = env['HARNESS_BOT_TOKEN']
+        self.p_token = env['HARNESS_POSTER_TOKEN']
+        self.api_id = env['HARNESS_API_ID']
+        self.api_hash = env['HARNESS_API_HASH']
+        self.bot_id = self.t_token.split(':')[0]
+        self.labels = (self.bot_id, self.bot_id + '_test')
+        self.chat_id = int(env['HARNESS_CHAT_ID'])
+        self.user_id = int(env.get('HARNESS_USER_ID') or 0)
+        self.inflight_url = env.get('HARNESS_INFLIGHT_URL', '') if args.inflight != 'upload' else ''
+        if args.inflight == 'url' and not self.inflight_url:
+            raise SetupError("--inflight=url needs HARNESS_INFLIGHT_URL")
+        self.stat_token = stat_token or secrets.token_urlsafe(24)
+        for value in (self.t_token, self.p_token, self.api_hash, self.stat_token):
+            REDACT.add(value)
+        self.tag = secrets.token_hex(3)
+        self.events = Events(os.path.join(out_dir, 'events.jsonl'))
+        self.log_path = os.path.join(out_dir, 'server.log')
+        self.state = LiveState()
+        self.follower_done = threading.Event()
+        self.last_lines = collections.deque(maxlen=8)
+        self.stop = threading.Event()
+        self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=64)
+        self.threads = []
+        self.dense_from = float('inf')
+        self.dense_until = float('-inf')
+        self.post_times = []
+        self.post_lock = threading.Lock()
+        self.post_n = 0
+        self.msg_n = 0
+        self.last_trigger = 0.0
+        self.inflight_threads = []
+        self.cloud = args.cloud_api_url or CLOUD_API
+
+    # ---------------------------------------------------------------- setup
+    def server_env(self):
+        a = self.args
+        env = collections.OrderedDict()
+        env['TELEGRAM_API_ID'] = self.api_id
+        env['TELEGRAM_API_HASH'] = self.api_hash
+        env['TELEGRAM_HTTP_STAT_TOKEN'] = self.stat_token
+        env['TELEGRAM_TDLIB_RESTART_HOT_HANDOVER'] = 'true'
+        env['TELEGRAM_TDLIB_RESTART_COOLDOWN_SECONDS'] = str(a.cooldown_seconds)
+        # WARNING lines; the verbosity 3 and higher logs requests with secrets
+        env['TELEGRAM_VERBOSITY'] = '2'
+        if a.fake_session_count > 0:
+            env['TDLIB_TEST_SESSION_COUNT'] = str(a.fake_session_count)
+        if a.test_hooks:
+            env['TELEGRAM_BOT_API_TEST_HOOKS'] = a.test_hooks
+        for item in a.server_env or []:
+            name, _, value = item.partition('=')
+            if not re.match(r'^(TELEGRAM|TDLIB)_[A-Z0-9_]+$', name) or name in ('TELEGRAM_API_ID', 'TELEGRAM_API_HASH',
+                                                                                'TELEGRAM_HTTP_STAT_TOKEN'):
+                raise SetupError('--server-env takes TELEGRAM_<NAME>=<value> of a non-secret option')
+            env[name] = value
+        return env
+
+    def follow_logs(self):
+        try:
+            self.read_logs()
+        finally:
+            self.follower_done.set()
+
+    def read_logs(self):
+        with open(self.log_path, 'a', encoding='utf-8') as log:
+            for line in self.backend.log_lines():
+                line = REDACT(line)
+                log.write(line + '\n')
+                log.flush()
+                self.last_lines.append(line)
+                rec = parse_log_line(line)
+                if rec is None:
+                    continue
+                if is_abort(line) and not self.state.abort_reason:
+                    self.state.abort_reason = 'the server logged: ' + line[:300]
+                    say('ABORT: %s', self.state.abort_reason)
+                if rec['kind'] is not None:
+                    self.state.add(rec)
+                elif is_forbidden(line):
+                    with self.state.cond:
+                        self.state.cond.notify_all()
+
+    def thread(self, target, *args):
+        t = threading.Thread(target=self.guard, args=(target,) + args, daemon=True)
+        t.start()
+        self.threads.append(t)
+        return t
+
+    def guard(self, target, *args):
+        try:
+            target(*args)
+        except Exception as e:  # noqa: BLE001 - a failed helper thread is reported, the run goes on
+            self.events.emit('run_error', what='thread %s: %s' % (target.__name__, REDACT(repr(e))))
+            say('ERROR in %s: %s', target.__name__, repr(e))
+
+    def check(self):
+        if self.state.abort_reason:
+            raise Abort(self.state.abort_reason)
+
+    def sleep_until(self, t):
+        while True:
+            self.check()
+            left = t - time.time()
+            if left <= 0:
+                return
+            time.sleep(min(left, 0.1))
+
+    # ---------------------------------------------------------------- requests of T
+    def t_call(self, kind, method, params=None, timeout=60.0, files=None, k=0):
+        r = self.t_api.call(method, params, timeout=timeout, files=files)
+        self.events.emit('req', kind=kind, k=k, ts=round(r.ts, 6), te=round(r.ts + r.lat, 6), lat=round(r.lat, 6),
+                         code=r.code, ok=int(r.ok), err=r.err)
+        return r
+
+    def probe(self, kind, k=0):
+        if kind == 'getMe':
+            return self.t_call(kind, 'getMe')
+        if kind == 'getChatC':
+            return self.t_call(kind, 'getChat', {'chat_id': self.chat_id})
+        if kind == 'getChatU':
+            return self.t_call(kind, 'getChat', {'chat_id': self.user_id})
+        if kind == 'action':
+            return self.t_call(kind, 'sendChatAction', {'chat_id': self.user_id or self.chat_id, 'action': 'typing'})
+        if kind in ('msgC', 'first-msgC'):
+            self.msg_n += 1
+            text = '%s %d %s' % ('load' if kind == 'msgC' else 'after', self.msg_n, self.tag)
+            return self.t_call(kind, 'sendMessage', {'chat_id': self.chat_id, 'text': text,
+                                                     'disable_notification': 'true'}, k=k)
+        if kind == 'fileop':
+            data = os.urandom(256 * 1024)
+            return self.t_call(kind, 'sendDocument', {'chat_id': self.chat_id, 'caption': 'f%d %s' % (k, self.tag),
+                                                      'disable_notification': 'true'},
+                               files={'document': ('file-%d.bin' % k, data)}, timeout=300, k=k)
+        raise ValueError(kind)
+
+    def submit(self, fn, *args):
+        try:
+            self.pool.submit(self.guard, fn, *args)
+        except RuntimeError:
+            pass  # the pool is shut down at the end of the run
+
+    def load_loop(self):
+        a = self.args
+        i = 0
+        now = time.time()
+        next_probe = next_action = now
+        next_msg = now + 5
+        while not self.stop.is_set():
+            now = time.time()
+            dense = self.dense_from <= now <= self.dense_until
+            if now >= next_probe:
+                kinds = ('getMe', 'getChatC', 'getMe', 'getChatU') if self.user_id else ('getMe', 'getChatC')
+                self.submit(self.probe, kinds[i % len(kinds)])
+                i += 1
+                next_probe = now + (a.probe_interval_seconds if dense else a.load_interval_seconds)
+            if now >= next_action:
+                self.submit(self.probe, 'action')
+                next_action = now + 1.0
+            if a.message_interval_seconds > 0 and now >= next_msg:
+                self.submit(self.probe, 'msgC')
+                next_msg = now + a.message_interval_seconds
+            self.stop.wait(max(0.005, min(0.05, next_probe - time.time())))
+
+    def updates_loop(self):
+        offset = 0
+        r = self.t_api.call('getUpdates', {'offset': -1, 'timeout': 0}, timeout=30)
+        if r.ok and r.result:
+            offset = r.result[-1]['update_id'] + 1
+            self.events.emit('stale_updates', last=offset - 1)
+        while not self.stop.is_set():
+            r = self.t_api.call('getUpdates', {'offset': offset, 'timeout': self.args.poll_timeout_seconds,
+                                               'allowed_updates': json.dumps(ALLOWED_UPDATES)},
+                                timeout=self.args.poll_timeout_seconds + 30)
+            if not r.ok:
+                self.events.emit('req', kind='getUpdates', k=0, ts=round(r.ts, 6), te=round(r.ts + r.lat, 6),
+                                 lat=round(r.lat, 6), code=r.code, ok=0, err=r.err)
+                self.stop.wait(0.5)
+                continue
+            t = time.time()
+            for u in r.result or []:
+                offset = max(offset, u['update_id'] + 1)
+                self.on_update(u, t)
+
+    def on_update(self, u, t):
+        fields = {'uid': u.get('update_id'), 't': t}
+        if 'channel_post' in u or 'edited_channel_post' in u:
+            m = u.get('channel_post') or u.get('edited_channel_post')
+            fields.update(kind='post' if 'channel_post' in u else 'edit', chat=m['chat']['id'], mid=m['message_id'],
+                          text=(m.get('text') or m.get('caption') or '')[:64])
+        elif 'message' in u:
+            m = u['message']
+            text = m.get('text') or ''
+            km = re.match(r'^m(\d+)$', text.strip())
+            fields.update(kind='dm' if m['chat']['id'] == self.user_id else 'message', chat=m['chat']['id'],
+                          mid=m['message_id'], text=text[:64], k=int(km.group(1)) if km else 0)
+        elif 'callback_query' in u:
+            q = u['callback_query']
+            data = q.get('data') or ''
+            km = re.match(r'^b(\d+)$', data)
+            fields.update(kind='cb', qid=str(q['id']), text=data[:64], k=int(km.group(1)) if km else 0)
+            say('button %s pressed', data)
+            self.submit(self.t_call, 'answer', 'answerCallbackQuery', {'callback_query_id': q['id'],
+                                                                        'text': data + ' received'})
+        elif 'my_chat_member' in u or 'chat_member' in u:
+            m = u.get('my_chat_member') or u.get('chat_member')
+            fields.update(kind='member' if 'my_chat_member' in u else 'chat_member', chat=m['chat']['id'],
+                          date=m.get('date', 0), old=m.get('old_chat_member', {}).get('status', ''),
+                          new=m.get('new_chat_member', {}).get('status', ''))
+            say('chat member update in %s: %s', m['chat']['id'], fields['new'])
+        else:
+            fields.update(kind='other', text=','.join(sorted(k for k in u if k != 'update_id')))
+        self.events.emit('upd', **fields)
+
+    # ---------------------------------------------------------------- the poster P
+    def poster_loop(self):
+        next_periodic = time.time() + 1
+        while not self.stop.is_set():
+            now = time.time()
+            due = False
+            with self.post_lock:
+                if self.post_times and self.post_times[0] <= now:
+                    self.post_times.pop(0)
+                    due = True
+            if not due and now >= next_periodic:
+                due = True
+                next_periodic = now + self.args.post_interval_seconds
+            if due:
+                self.post_n += 1
+                threading.Thread(target=self.guard, args=(self.post, self.post_n), daemon=True).start()
+            self.stop.wait(0.02)
+
+    def post_at(self, t):
+        with self.post_lock:
+            self.post_times.append(t)
+            self.post_times.sort()
+
+    def post(self, n):
+        r = self.p_api.call('sendMessage', {'chat_id': self.chat_id, 'text': '#%d %s' % (n, self.tag),
+                                            'disable_notification': 'true'}, timeout=15)
+        mid = r.result.get('message_id', 0) if r.ok and isinstance(r.result, dict) else 0
+        self.events.emit('p_send', n=n, mid=mid, ts=round(r.ts, 6), lat=round(r.lat, 6), code=r.code, err=r.err)
+        if not r.ok:
+            say('poster: #%d failed: %s', n, r.err)
+
+    def observer_loop(self):
+        offset = 0
+        r = self.p_api.call('getUpdates', {'offset': -1, 'timeout': 0}, timeout=30)
+        if r.code == 409:
+            self.events.emit('p_obs_disabled', code=409)
+            say('observer: the poster bot has a webhook or another getUpdates consumer; copies in C are not checked')
+            return
+        if r.ok and r.result:
+            offset = r.result[-1]['update_id'] + 1
+        while not self.stop.is_set():
+            r = self.p_api.call('getUpdates', {'offset': offset, 'timeout': 5,
+                                               'allowed_updates': json.dumps(['channel_post', 'edited_channel_post'])},
+                                timeout=20)
+            if r.code == 409:
+                self.events.emit('p_obs_disabled', code=409)
+                say('observer: the poster bot has a webhook or another getUpdates consumer; copies are not checked')
+                return
+            if not r.ok:
+                self.events.emit('p_obs_err', code=r.code, err=r.err)
+                self.stop.wait(1.0)
+                continue
+            for u in r.result or []:
+                offset = max(offset, u['update_id'] + 1)
+                for field in ('channel_post', 'edited_channel_post'):
+                    m = u.get(field)
+                    if m and m['chat']['id'] == self.chat_id:
+                        self.events.emit('p_obs', field=field, mid=m['message_id'],
+                                         text=(m.get('caption') or m.get('text') or '')[:64])
+
+    # ---------------------------------------------------------------- statistics port
+    def stats_state(self):
+        code, body, _ = stat_request(self.stat_base, self.stat_token, '/?id=' + self.bot_id)
+        if code != 200:
+            return None
+        state = 'none'
+        delayed = 0
+        current = None
+        for line in body.decode('utf-8', 'replace').splitlines():
+            name, _, value = line.partition('\t')
+            if name == 'id':
+                current = value
+            elif current == self.bot_id and name == 'tdlib_restart_state':
+                state = value
+            elif current == self.bot_id and name == 'tdlib_restart_delayed_query_count':
+                delayed = int(value) if value.isdigit() else 0
+        del body
+        return state, delayed
+
+    def metrics_snapshot(self):
+        code, body, err = stat_request(self.stat_base, self.stat_token, '/metrics')
+        if code != 200:
+            self.events.emit('metrics_err', code=code, err=err)
+            return None
+        values = {}
+        for (name, labels), value in parse_metrics(body.decode('utf-8', 'replace')).items():
+            label_map = dict(labels)
+            if name.startswith('tgbotapi_tdlib_') or label_map.get('bot') in self.labels:
+                if name.startswith('tgbotapi_bot_requests_total') or name.startswith('tgbotapi_bot_updates_total') \
+                        or 'restart' in name or 'uptime' in name or name.startswith('tgbotapi_tdlib_'):
+                    values[metric_key(name, labels)] = value
+        return values
+
+    def metrics_loop(self):
+        last = None
+        last_state = None
+        next_metrics = 0.0
+        while not self.stop.is_set():
+            now = time.time()
+            dense = self.dense_from - 1 <= now <= self.dense_until + 2
+            if now >= next_metrics:
+                values = self.metrics_snapshot()
+                if values is not None and values != last:
+                    self.events.emit('metrics', v=values)
+                    last = values
+                next_metrics = now + (0.5 if dense else self.args.metrics_interval_seconds)
+            if dense:
+                st = self.stats_state()
+                if st is not None and st != last_state:
+                    self.events.emit('state', state=st[0], delayed=st[1])
+                    last_state = st
+            self.stop.wait(0.25 if dense else 0.5)
+
+    def trigger(self, k):
+        for attempt in range(10):
+            self.check()
+            code, body, err = stat_request(self.stat_base, self.stat_token, '/?restart=' + self.bot_id)
+            m = re.search(rb'tdlib_restart_requested\t(\d+)', body)
+            n = int(m.group(1)) if m else 0
+            del body
+            self.events.emit('trigger', k=k, code=code, n=n, attempt=attempt, err=err)
+            if code == 200 and n > 0:
+                return
+            if code in (401, 403):
+                raise SetupError('the statistics port denied the restart request (HTTP %d)' % code)
+            time.sleep(1.0)
+        raise RunFailed("the server didn't accept the restart request of handover %d" % k)
+
+    # ---------------------------------------------------------------- in-flight requests
+    def inflight(self, k):
+        caption = 'v%d %s' % (k, self.tag)
+        if self.inflight_url:
+            url = self.inflight_url + ('&' if '?' in self.inflight_url else '?') + 'hh=%s-%d' % (self.tag, k)
+            what = 'sendVideo by URL'
+            self.events.emit('inflight_start', k=k, what=what)
+            r = self.t_call('inflight', 'sendVideo', {'chat_id': self.chat_id, 'video': url, 'caption': caption,
+                                                      'supports_streaming': 'true', 'disable_notification': 'true'},
+                            timeout=self.args.inflight_timeout_seconds, k=k)
+        else:
+            what = 'sendDocument %d MiB' % self.args.upload_mib
+            self.events.emit('inflight_start', k=k, what=what)
+            data = os.urandom(self.args.upload_mib * MIB)
+            r = self.t_call('inflight', 'sendDocument', {'chat_id': self.chat_id, 'caption': caption,
+                                                         'disable_notification': 'true'},
+                            files={'document': ('inflight-%d.bin' % k, data)},
+                            timeout=self.args.inflight_timeout_seconds,
+                            k=k)
+            del data
+        mid = r.result.get('message_id', 0) if r.ok and isinstance(r.result, dict) else 0
+        self.events.emit('inflight_done', k=k, ok=int(r.ok), code=r.code, err=r.err, mid=mid,
+                         te=round(r.ts + r.lat, 6), dur=round(r.lat, 3))
+        say('in-flight request %d (%s): %s after %.1f s', k, what, 'sent' if r.ok else 'FAILED ' + r.err, r.lat)
+
+    def start_inflight(self, k):
+        t = threading.Thread(target=self.guard, args=(self.inflight, k), daemon=True)
+        t.start()
+        self.inflight_threads.append(t)
+
+    # ---------------------------------------------------------------- one handover
+    def handover(self, k):
+        a = self.args
+        expect_switch = ('cold', 'L4', 'failed')
+        # time for the button message, the in-flight request and the probes before the restart request
+        lead = max(a.prompt_lead_seconds, a.inflight_lead_seconds, 3.0) + 1.0
+        t_trigger = max(time.time() + lead, self.last_trigger + a.interval_seconds)
+        manual = a.manual_every > 0 and k % a.manual_every == 0 and self.user_id != 0
+        if manual:
+            self.sleep_until(t_trigger - a.prompt_lead_seconds)
+            markup = json.dumps({'inline_keyboard': [[{'text': 'b%d' % k, 'callback_data': 'b%d' % k}]]})
+            self.submit(self.t_call, 'prompt-msg', 'sendMessage', {
+                'chat_id': self.user_id, 'reply_markup': markup,
+                'text': 'handover %d: when the harness says NOW, send m%d, press b%d, then block and unblock the bot'
+                        % (k, k, k)}, 60.0, None, k)
+        self.sleep_until(t_trigger - a.inflight_lead_seconds)
+        if a.inflight != 'none':
+            self.start_inflight(k)
+        self.sleep_until(t_trigger - 3.0)
+        self.dense_from = t_trigger - 3.0
+        self.dense_until = float('inf')
+        self.post_at(t_trigger - 0.5)
+        self.sleep_until(t_trigger)
+        mark = self.state.mark()
+        self.last_trigger = time.time()
+        say('handover %d: restart requested', k)
+        self.trigger(k)
+        if manual:
+            self.sleep_until(time.time() + a.now_delay_seconds)
+            self.events.emit('prompt', k=k)
+            say('NOW: send m%d to the bot, press b%d, then block and unblock the bot', k, k)
+        decision = self.state.wait(lambda: self.state.find(mark, ('L1', 'L2', 'L7', 'pause'), self.labels), 30)
+        now = time.time()
+        for delay in (0.0, 0.5, 1.5):
+            self.post_at(now + delay)
+        if decision is None:
+            raise RunFailed('handover %d: no decision line (L1, L2 or L7) in 30 s after the request' % k)
+        switch = self.state.wait(lambda: self.state.find(mark, expect_switch, self.labels), a.switch_timeout_seconds)
+        if switch is None:
+            raise RunFailed("handover %d: the bot wasn't switched in %d s" % (k, a.switch_timeout_seconds))
+        now = time.time()
+        self.dense_until = now + 3.0
+        if switch['kind'] == 'failed':
+            say('handover %d: the restart failed: %s', k, switch['m'][1])
+            return
+        self.submit(self.probe, 'first-msgC', k)
+        self.submit(self.probe, 'fileop', k)
+        if switch['kind'] == 'L4':
+            closed = self.state.wait(lambda: self.state.find(mark, ('L5',), self.labels), a.drain_timeout_seconds)
+            if closed is None:
+                raise RunFailed("handover %d: the retired instance wasn't closed in %d s" %
+                                (k, a.drain_timeout_seconds))
+            self.state.wait(lambda: self.state.find(mark, ('L6',), self.labels), 10)
+        say('handover %d: done (%s)', k, switch['kind'])
+
+    # ---------------------------------------------------------------- the whole run
+    def wait_ready(self):
+        deadline = time.time() + self.args.ready_timeout_seconds
+        while time.time() < deadline:
+            self.check()
+            if self.follower_done.is_set():
+                raise SetupError('the server exited; the last lines of its log:\n  ' + '\n  '.join(self.last_lines))
+            r = self.t_api.call('getMe', timeout=30)
+            if r.ok:
+                self.events.emit('ready', username=(r.result or {}).get('username', ''))
+                return
+            if r.code == 401:
+                raise SetupError('the server refused the token of the bot under test (401)')
+            time.sleep(1.0)
+        raise SetupError("the server didn't answer getMe in %d s" % self.args.ready_timeout_seconds)
+
+    def run(self):
+        a = self.args
+        rc = None
+        failed = False
+        server_env = self.server_env()
+        info = {'expect': a.expect, 'count': a.count, 'fake': a.fake_session_count, 'hooks': a.test_hooks or '',
+                'interval': a.interval_seconds, 'inflight': a.inflight, 'upload_mib': a.upload_mib, 'bot': self.bot_id,
+                'chat': self.chat_id, 'user': self.user_id, 'tag': self.tag, 'max_key': a.max_key_seconds,
+                'max_cut': a.max_cut_seconds, 'name': a.name, 'cloud': 'local' if a.cloud_api_url else 'telegram'}
+        info.update(self.backend.describe())
+        self.events.emit('start', **info)
+        say('server test %s: expect %s, %d restarts, fake session count %s, test hooks %s, run tag %s', a.name,
+            a.expect, a.count, a.fake_session_count or 'none', a.test_hooks or 'none', self.tag)
+        follower = None
+        try:
+            http_port, stat_port = self.backend.start(server_env)
+            self.t_api = BotApi('http://127.0.0.1:%d' % http_port, self.t_token)
+            self.p_api = BotApi(self.cloud, self.p_token)
+            self.stat_base = 'http://127.0.0.1:%d' % stat_port
+            follower = threading.Thread(target=self.follow_logs, daemon=True)
+            follower.start()
+            self.wait_ready()
+            say('the server answers getMe')
+            if a.fake_session_count > 1:
+                seen = self.state.wait(lambda: self.state.find(0, ('test_count',)), a.ready_timeout_seconds)
+                if seen is None:
+                    raise SetupError('no TDLIB_TEST_SESSION_COUNT warning in the log: is %s the test image?' %
+                                     a.image)
+                say('the server acts as if %s main sessions were allowed', seen['m'][0])
+            for target in (self.updates_loop, self.observer_loop, self.poster_loop, self.load_loop,
+                           self.metrics_loop):
+                self.thread(target)
+            say('baseline for %d s', a.settle_seconds)
+            self.sleep_until(time.time() + a.settle_seconds)
+            if a.fake_session_count <= 1 and self.state.find(0, ('test_count',)):
+                raise SetupError('the server acts on TDLIB_TEST_SESSION_COUNT, although the run has no fake count')
+            for k in range(1, a.count + 1):
+                self.handover(k)
+            self.dense_from = float('inf')
+            say('tail for %d s', a.tail_seconds)
+            self.sleep_until(time.time() + a.tail_seconds)
+        except Abort as e:
+            self.events.emit('abort', reason=str(e))
+            rc = EXIT_ABORT
+        except SetupError as e:
+            self.events.emit('setup_error', what=str(e))
+            say('SETUP ERROR: %s', e)
+            rc = EXIT_USAGE
+        except RunFailed as e:
+            self.events.emit('run_error', what=str(e))
+            say('RUN FAILED: %s', e)
+            failed = True
+        except KeyboardInterrupt:
+            self.events.emit('run_error', what='interrupted')
+            say('interrupted')
+            rc = EXIT_USAGE
+        finally:
+            self.stop.set()
+            for t in self.inflight_threads:
+                t.join(timeout=5 if rc is not None or failed else a.inflight_timeout_seconds)
+            if getattr(self, 'stat_base', None):
+                values = self.metrics_snapshot()
+                if values is not None:
+                    self.events.emit('metrics', v=values, final=1)
+            self.events.emit('end')
+            try:
+                self.pool.shutdown(wait=False, cancel_futures=True)
+            except TypeError:  # Python 3.8
+                self.pool.shutdown(wait=False)
+            try:
+                self.backend.stop()
+            finally:
+                if follower is not None:
+                    follower.join(timeout=90)
+                self.backend.cleanup()
+        return self.finish(rc)
+
+    def finish(self, rc):
+        self.events.close()
+        log_lines = []
+        if os.path.exists(self.log_path):
+            with open(self.log_path, encoding='utf-8', errors='replace') as f:
+                log_lines = f.read().splitlines()
+        report = analyze(self.events.lines, log_lines)
+        self.report = report
+        leaks = scan_secrets(self.out_dir, [self.t_token, self.p_token, self.api_hash, self.stat_token])
+        report.criterion('no token, api_hash or statistics token in the artifacts (%d files with one, redacted now)' %
+                         len(leaks), not leaks)
+        text = report.to_string()
+        with open(os.path.join(self.out_dir, 'summary.txt'), 'w', encoding='utf-8') as f:
+            f.write(REDACT(text))
+        sys.stdout.write('\n' + REDACT(text))
+        sys.stdout.write('summary: %s\n' % os.path.join(self.out_dir, 'summary.txt'))
+        sys.stdout.flush()
+        if rc is not None and rc != EXIT_ABORT:
+            return rc
+        if report.aborted:
+            return EXIT_ABORT
+        return EXIT_PASS if report.passed() else EXIT_FAIL
+
+
+# ------------------------------------------------------------------------------------------------ analysis
+class Report:
+    def __init__(self):
+        self.lines = []
+        self.criteria = []
+        self.aborted = False
+
+    def add(self, line):
+        self.lines.append(line)
+
+    def criterion(self, text, ok):
+        self.criteria.append((text, bool(ok)))
+
+    def passed(self):
+        return not self.aborted and all(ok for _, ok in self.criteria)
+
+    def to_string(self):
+        out = [line + '\n' for line in self.lines]
+        out.append('criteria:\n')
+        for text, ok in self.criteria:
+            out.append('  %s  %s\n' % ('PASS' if ok else 'FAIL', text))
+        out.append('RESULT: %s\n' % ('ABORTED' if self.aborted else 'PASS' if self.passed() else 'FAIL'))
+        return ''.join(out)
+
+    def get(self, prefix):
+        for text, ok in self.criteria:
+            if text.startswith(prefix):
+                return ok
+        return None
+
+
+def median(values):
+    return statistics.median(values) if values else float('nan')
+
+
+def fmt(value):
+    return 'n/a' if value is None or value != value else '%.3f' % value
+
+
+def merge_windows(times, gap, before, after):
+    windows = []
+    for t in sorted(times):
+        if windows and t - before <= windows[-1][1]:
+            windows[-1][1] = max(windows[-1][1], t + after)
+        else:
+            windows.append([t - before, t + after])
+    return windows
+
+
+def in_windows(t, windows):
+    return any(w[0] <= t <= w[1] for w in windows)
+
+
+def analyze(events, log_lines, unconfirmed_ok=False):
+    rep = Report()
+    by = collections.defaultdict(list)
+    for e in events:
+        by[e['ev']].append(e)
+    if not by['start']:
+        rep.criterion('the events have a start event', False)
+        return rep
+    st = by['start'][0]
+    expect = st['expect']
+    count = int(st['count'])
+    fake = int(st.get('fake') or 0)
+    bot = str(st['bot'])
+    labels = (bot, bot + '_test')
+    tag = st.get('tag', '')
+    max_key = float(st.get('max_key', 5.0))
+    max_cut = float(st.get('max_cut', 0.5))
+    t_begin = st['t']
+    t_end = by['end'][-1]['t'] if by['end'] else max(e['t'] for e in events)
+    rep.add('mode: server-%s, %d restarts requested, fake session count %s, test hooks %s, image %s' %
+            (expect, count, fake or 'none', st.get('hooks') or 'none', st.get('image', st.get('backend', '?'))))
+    for e in by['abort']:
+        rep.aborted = True
+        rep.add('ABORTED: ' + e.get('reason', ''))
+    for e in by['setup_error']:
+        rep.add('setup error: ' + e.get('what', ''))
+    for e in by['run_error']:
+        rep.add('run error: ' + e.get('what', ''))
+
+    # ------------------------------------------------ the server's log
+    recs = [r for r in (parse_log_line(line) for line in log_lines) if r is not None]
+    forbidden = [r for r in recs if is_forbidden(r['raw'])]
+
+    def is_mine(r):
+        if r['kind'] in BOT_KINDS:
+            return r['bot'] in labels
+        if r['kind'] in ('sc_change', 'sc', 'cancel', 'option_error'):  # Client and TDLib lines of the bot
+            return r['tag'] in labels or r['tag'] == ''
+        return r['kind'] == 'test_count'
+    mine = [r for r in recs if r['kind'] is not None and is_mine(r)]
+    l0_idx = [i for i, r in enumerate(mine) if r['kind'] == 'L0']
+    hs = []
+    for n, i in enumerate(l0_idx):
+        j = l0_idx[n + 1] if n + 1 < len(l0_idx) else len(mine)
+        seg = mine[i + 1:j]
+        h = {'k': n + 1, 'L0': mine[i], 'seg': seg}
+        for kind in ('L7', 'L1', 'L2', 'pause', 'L3', 'L4', 'cold', 'L5', 'L6', 'cancel', 'failed', 'sc_change',
+                     'option_error'):
+            h[kind] = [r for r in seg if r['kind'] == kind]
+        first = lambda kind, h=h: h[kind][0] if h[kind] else None  # noqa: E731
+        h['first'] = first
+        anchor = first('L3') or first('cold')
+        h['t_l0'] = mine[i]['t']
+        h['t_cut'] = anchor['t'] if anchor else None
+        sw = first('L4') or first('cold')
+        h['t_switch'] = sw['t'] if sw else None
+        hs.append(h)
+    test_counts = [r for r in mine if r['kind'] == 'test_count']
+    sc_values = [int(r['m'][0]) for r in mine if r['kind'] == 'sc']
+
+    # ------------------------------------------------ outages of the test machine: P got no HTTP answer
+    outage_times = [e['ts'] for e in by['p_send'] if e.get('code') == 0] + \
+                   [e['t'] for e in by['p_obs_err'] if e.get('code') == 0]
+    outages = merge_windows(outage_times, 30, 10, 60)
+    if outages:
+        rep.add('network outages of the test machine (the poster got no answer): ' +
+                ', '.join('+%.0f..+%.0f s' % (w[0] - t_begin, w[1] - t_begin) for w in outages))
+
+    # ------------------------------------------------ per handover
+    triggers = {}
+    for e in by['trigger']:
+        if e.get('code') == 200 and int(e.get('n') or 0) > 0:
+            triggers.setdefault(int(e['k']), e)
+    probes_ok = [e for e in by['req'] if e['kind'] in PROBE_KINDS and e['ok']]
+    reqs = by['req']
+    exclusion = []
+    for h in hs:
+        end = h['t_switch'] if h['t_switch'] is not None else h['t_l0'] + 30
+        exclusion.append((h['t_l0'] - 3.0, end + 5.0))
+    for e in by['trigger']:
+        exclusion.append((e['t'] - 3.0, e['t'] + 3.0))
+    t_ready = by['ready'][0]['t'] if by['ready'] else t_begin
+    baseline_req = [e['lat'] for e in probes_ok
+                    if e['ts'] > t_ready + 5 and not any(a <= e['te'] <= b for a, b in exclusion)]
+    posts = {}
+    for e in by['p_send']:
+        if e.get('mid'):
+            posts[int(e['mid'])] = e
+    deliveries = collections.defaultdict(list)
+    foreign = 0
+    for e in by['upd']:
+        if e['kind'] == 'post' and e.get('mid') is not None:
+            if int(e['mid']) in posts:
+                deliveries[int(e['mid'])].append(e)
+            elif not (e.get('text') or '').endswith(' ' + tag) or not (e.get('text') or '').startswith('#'):
+                foreign += 1
+    post_delay = {}
+    for mid, p in posts.items():
+        if deliveries[mid]:
+            post_delay[mid] = (deliveries[mid][0]['t'] - (p['ts'] + p['lat']), p['ts'] + p['lat'])
+    post_excl = [(h['t_l0'] - 3.0, (h['t_switch'] or h['t_l0'] + 30) + 10.0) for h in hs]
+    baseline_post = [d for d, ta in post_delay.values() if not any(a <= ta <= b for a, b in post_excl)]
+    base_req_median = median(baseline_req)
+    base_post_median = median(baseline_post)
+
+    bad = collections.defaultdict(list)
+    req_pauses = []
+    upd_pauses = []
+    thin = []
+    for h in hs:
+        k = h['k']
+        f = h['first']
+        line = 'handover %d:' % k
+        l1, l2, l7 = f('L1'), h['L2'], f('L7')
+        if l1:
+            line += ' key %s s (L1),' % l1['m'][1]
+        for r in l2:
+            line += ' L2 after %s s: %s,' % (r['m'][1], r['m'][2])
+        if l7:
+            line += ' without hot handover: %s,' % l7['m'][1]
+        if f('L3'):
+            line += ' cut %s s, %s bytes copied,' % (f('L3')['m'][1], f('L3')['m'][2])
+        sw = f('L4') or f('cold')
+        if sw:
+            line += ' %s %s s after L0 with %s delayed queries,' % ('switched' if f('L4') else 'closed (cold)',
+                                                                    sw['m'][1], sw['m'][2])
+        if f('L5'):
+            m = f('L5')['m']
+            line += ' retired instance closed after %s s%s (%s dropped, %s forwarded, %s duplicates),' % (
+                m[1], ' at the lifetime limit' if m[2] else '', m[3], m[4], m[5])
+        if f('L6'):
+            line += ' L6 %.3f s after L5,' % (f('L6')['t'] - f('L5')['t'] if f('L5') else float('nan'))
+        for r in h['cancel'] + h['failed']:
+            line += ' CANCELLED: %s,' % r['m'][-1]
+        # the mode's lines
+        if expect == 'hot':
+            excused = l2 and all(in_windows(r['t'], outages) for r in l2)
+            key_ok = (l1 is not None and float(l1['m'][1]) <= max_key and not l2) or (l1 is None and excused)
+            if not key_ok:
+                bad['key'].append(k)
+        elif expect == 'control':
+            if l1 is not None or not l2 or l2[0]['m'][2] != 'disabled':
+                bad['key'].append(k)
+        if expect in ('hot', 'control'):
+            l3, l4, l5, l6 = f('L3'), f('L4'), f('L5'), f('L6')
+            seg = h['seg']
+            pos = {id(r): i for i, r in enumerate(seg)}
+            if l7 is not None or l3 is None or float(l3['m'][1]) >= max_cut or l4 is None or pos[id(l4)] < pos[id(l3)]:
+                bad['cut'].append(k)
+            if l5 is None or l5['m'][2] or l6 is None or (l4 is not None and pos[id(l5)] < pos[id(l4)]) or \
+                    pos[id(l6)] < pos[id(l5)]:
+                bad['close'].append(k)
+            if l4 is not None and l6 is not None:
+                between = [r for r in h['sc_change'] if pos[id(l4)] < pos[id(r)] < pos[id(l6)]]
+                after = [r for r in h['sc_change'] if pos[id(r)] > pos[id(l6)]]
+                per_dc = collections.Counter()
+                wrong = 0
+                for r in after:
+                    dc = re.search(r'SessionMultiProxy:(\d+):main', r['actor'])
+                    per_dc[dc.group(1) if dc else '?'] += 1
+                    target = int(r['m'][1])
+                    if int(r['m'][0]) != 1 or (fake > 1 and target != fake - 1) or target < 2:
+                        wrong += 1
+                if after:
+                    line += ' sessions %s after L6,' % ', '.join('%s->%s' % r['m'] for r in after)
+                if between or not after or wrong or any(c != 1 for c in per_dc.values()):
+                    bad['sessions'].append(k)
+            else:
+                bad['sessions'].append(k)
+        if expect == 'cold':
+            reason = l7['m'][1] if l7 else ''
+            m = re.match(r'session_count is (\d+)$', reason)
+            if m is None or int(m.group(1)) >= 2 or f('cold') is None:
+                bad['cold'].append(k)
+            if any(h[kind] for kind in HOT_KINDS):
+                bad['hot_lines'].append(k)
+        if h['cancel'] or h['failed']:
+            bad['cancel'].append(k)
+        # pauses and evidence around the cut
+        t_cut = h['t_cut']
+        if t_cut is not None:
+            window = [e['lat'] for e in probes_ok if t_cut - 1.0 <= e['te'] <= t_cut + 2.0]
+            req_pause = max(window) - base_req_median if window else float('nan')
+            win_posts = [d for d, ta in post_delay.values() if h['t_l0'] - 1.0 <= ta <= t_cut + 5.0]
+            upd_pause = max(win_posts) - base_post_median if win_posts else float('nan')
+            n_posts = sum(1 for p in posts.values() if t_cut - 1.0 <= p['ts'] <= t_cut + 5.0)
+            req_pauses.append(req_pause)
+            upd_pauses.append(upd_pause)
+            line += ' request pause %s s, update pause %s s, %d posts and %d probes around the cut' % (
+                fmt(req_pause), fmt(upd_pause), n_posts, len(window))
+            if n_posts < 3 or len(window) < 10:
+                thin.append(k)
+        else:
+            thin.append(k)
+        rep.add(line.rstrip(','))
+
+    # ------------------------------------------------ requests
+    prompts = by['prompt']
+    member_updates = [e for e in by['upd'] if e['kind'] == 'member' and int(e.get('chat') or 0) > 0]
+    block_windows = []
+    for p in prompts:
+        last = max([u['t'] for u in member_updates if p['t'] <= u['t'] <= p['t'] + 600] or [0])
+        block_windows.append((p['t'] - 1.0, last + 5.0 if last else p['t'] + 120.0))
+    req_errors = []
+    blocked = 0
+    excused_429 = 0
+    for e in reqs:
+        if e['ok']:
+            continue
+        if BLOCKED_TEXT in (e.get('err') or '') and any(a <= e['te'] <= b for a, b in block_windows):
+            blocked += 1
+            continue
+        if e['kind'] == 'action' and str(e.get('code')) == '429' and \
+                any(w[0] <= e['te'] <= w[1] + 120 for w in outages):
+            excused_429 += 1
+            continue
+        req_errors.append(e)
+    for e in req_errors[:8]:
+        rep.add('  request %s failed at +%.3f s: %s' % (e['kind'], e['te'] - t_begin, e.get('err', '')))
+    if blocked:
+        rep.add('requests refused with USER_IS_BLOCKED while the owner kept the bot blocked after a prompt: %d '
+                '(not failures)' % blocked)
+    if excused_429:
+        rep.add('chat actions refused with 429 right after a network outage: %d (not failures)' % excused_429)
+
+    # ------------------------------------------------ the first requests after each switch (plan section 6)
+    first_bad = []
+    file_bad = []
+    for h in hs:
+        if h['t_switch'] is None:
+            continue
+        for kind in ('getChatC', 'getChatU', 'first-msgC'):
+            after = sorted((e for e in reqs if e['kind'] == kind and e['ts'] >= h['t_switch']), key=lambda e: e['ts'])
+            if kind == 'getChatU' and not int(st.get('user') or 0):
+                continue
+            if not after or not after[0]['ok']:
+                first_bad.append('%s of handover %d' % (kind, h['k']))
+        ops = [e for e in reqs if e['kind'] == 'fileop' and int(e.get('k') or 0) == h['k']]
+        if not ops or not ops[0]['ok']:
+            file_bad.append(h['k'])
+        else:
+            rep.add('first file operation after the switch of handover %d: %.3f s' % (h['k'], ops[0]['lat']))
+
+    # ------------------------------------------------ updates
+    uids = [e['uid'] for e in by['upd'] if e.get('uid') is not None]
+    uid_dups = len(uids) - len(set(uids))
+    uid_inv = sum(1 for i in range(1, len(uids)) if uids[i] <= uids[i - 1])
+    lost = []
+    dups = []
+    for mid, p in sorted(posts.items()):
+        n = len(deliveries[mid])
+        # a post answered less than 10 s before the end may still be on its way
+        if n == 0 and p['ts'] + p['lat'] < t_end - 10:
+            lost.append(mid)
+        elif n > 1:
+            dups.append(mid)
+    for mid in lost[:10]:
+        rep.add('  LOST post #%s (message %d) sent at +%.1f s' % (posts[mid]['n'], mid, posts[mid]['ts'] - t_begin))
+    for mid in dups[:10]:
+        rep.add('  DUPLICATE post #%s (message %d) delivered %d times' % (posts[mid]['n'], mid, len(deliveries[mid])))
+    order = sorted((d[0]['t'], mid) for mid, d in deliveries.items() if d)
+    inversions = sum(1 for i in range(1, len(order)) if order[i][1] < order[i - 1][1])
+    manual = collections.Counter()
+    for e in by['upd']:
+        if e['kind'] == 'dm':
+            manual['dm:%s:%s' % (e['chat'], e['mid'])] += 1
+        elif e['kind'] == 'cb':
+            manual['cb:%s' % e['qid']] += 1
+        elif e['kind'] in ('member', 'chat_member'):
+            manual['member:%s:%s:%s:%s' % (e['chat'], e['date'], e['old'], e['new'])] += 1
+    manual_bad = sum(1 for v in manual.values() if v != 1)
+    missing = []
+    for p in prompts:
+        k = int(p['k'])
+        if not any(e['kind'] == 'dm' and int(e.get('k') or 0) == k for e in by['upd']):
+            missing.append('m%d' % k)
+        if not any(e['kind'] == 'cb' and int(e.get('k') or 0) == k for e in by['upd']):
+            missing.append('b%d' % k)
+        if not any(e['t'] >= p['t'] for e in member_updates):
+            missing.append('block/unblock %d' % k)
+
+    # ------------------------------------------------ in-flight requests
+    observer = not by['p_obs_disabled']
+    inflight_bad = 0
+    done = {int(e['k']): e for e in by['inflight_done']}
+    for s in by['inflight_start']:
+        k = int(s['k'])
+        d = done.get(k)
+        h = hs[k - 1] if 0 < k <= len(hs) else None
+        after_cut = d is not None and h is not None and h['t_cut'] is not None and d['te'] > h['t_cut']
+        caption = 'v%d %s' % (k, tag)
+        copies = sum(1 for o in by['p_obs'] if o.get('field') == 'channel_post' and o.get('text') == caption)
+        if d is None or not d['ok'] or not observer or copies != 1:
+            inflight_bad += 1
+        rep.add('in-flight v%d (%s): %s%s, channel copies seen by the poster: %s' % (
+            k, s.get('what', ''), 'not completed' if d is None else
+            ('sent after %s s' % d['dur'] if d['ok'] else 'FAILED %s' % d.get('err', '')),
+            ', after the cut' if after_cut else '', copies if observer else 'not observed'))
+
+    # ------------------------------------------------ metrics
+    snaps = by['metrics']
+    m_first = snaps[0]['v'] if snaps else {}
+    m_last = snaps[-1]['v'] if snaps else {}
+
+    def msum(values, name):
+        return sum(v for key, v in values.items() if key == name or key.startswith(name + '{'))
+    restarts_delta = msum(m_last, 'tgbotapi_bot_tdlib_restarts_total') - \
+        msum(m_first, 'tgbotapi_bot_tdlib_restarts_total')
+    failed_total = msum(m_last, 'tgbotapi_tdlib_failed_restarts_total')
+    in_progress_max = max([msum(s['v'], 'tgbotapi_bot_tdlib_restart_in_progress') for s in snaps] or [0])
+    delayed_max = max([msum(s['v'], 'tgbotapi_bot_tdlib_restart_delayed_requests') for s in snaps] or [0])
+    uptime_resets = 0
+    prev = None
+    for s in snaps:
+        u = msum(s['v'], 'tgbotapi_bot_instance_uptime_seconds')
+        if prev is not None and u < prev:
+            uptime_resets += 1
+        prev = u
+    non200 = sorted('%s %g' % (key, value - m_first.get(key, 0)) for key, value in m_last.items()
+                    if key.startswith('tgbotapi_bot_requests_total') and 'code=200' not in key and
+                    value - m_first.get(key, 0) > 0)
+    rep.add('metrics: restarts +%g, failed restarts %g, restart_in_progress max %g, delayed requests max %g, instance '
+            'uptime reset %d times; non-200 answers: %s' % (restarts_delta, failed_total, in_progress_max, delayed_max,
+                                                            uptime_resets, '; '.join(non200) or 'none'))
+    states = collections.Counter(e['state'] for e in by['state'])
+    if states:
+        rep.add('statistics page tdlib_restart_state seen: ' + ', '.join('%s %d' % kv for kv in sorted(states.items())))
+    if sc_values:
+        rep.add('main sessions of the bot ([session_count:N]): %s' % ', '.join(str(v) for v in sc_values[-6:]))
+    rep.add('posts: sent %d, lost %d, duplicates %d, order inversions %d; ignored %d posts not sent by the poster in '
+            'this run' % (len(posts), len(lost), len(dups), inversions, foreign))
+    rep.add('post latency after the poster\'s answer: baseline median %s s; request latency: baseline median %s s' %
+            (fmt(base_post_median), fmt(base_req_median)))
+    if forbidden:
+        for r in forbidden[:5]:
+            rep.add('  FORBIDDEN: ' + r['raw'][:300])
+
+    # ------------------------------------------------ criteria
+    n_l0 = len(hs)
+    rep.criterion('every requested restart started (L0 %d, accepted requests %d, requested %d)' %
+                  (n_l0, len(triggers), count), n_l0 == count and len(triggers) == count)
+    if expect == 'hot':
+        rep.criterion('every handover prepared the successor key (L1) in <= %g s (%d bad: %s)' %
+                      (max_key, len(bad['key']), bad['key'] or 'none'), not bad['key'])
+    elif expect == 'control':
+        rep.criterion("every handover ran without the successor key: L2 'disabled' (%d bad: %s)" %
+                      (len(bad['key']), bad['key'] or 'none'), not bad['key'])
+    if expect in ('hot', 'control'):
+        rep.criterion('every cut took < %g s (L3) and L4 followed (%d bad: %s)' %
+                      (max_cut, len(bad['cut']), bad['cut'] or 'none'), not bad['cut'])
+        rep.criterion('every retired instance closed without the lifetime limit (L5), then L6 (%d bad: %s)' %
+                      (len(bad['close']), bad['close'] or 'none'), not bad['close'])
+        rep.criterion("one 'Change session_count from 1 to %s' per DC after every L6, none between L4 and L6 (%d bad: "
+                      "%s)" % (fake - 1 if fake > 1 else 'N-1', len(bad['sessions']), bad['sessions'] or 'none'),
+                      not bad['sessions'])
+        rep.criterion('the server acts on TDLIB_TEST_SESSION_COUNT=%d (warning lines: %d)' % (fake, len(test_counts)),
+                      fake > 1 and bool(test_counts) and int(test_counts[0]['m'][0]) == fake)
+    if expect == 'cold':
+        rep.criterion("every restart was cold: L7 'session_count is <n>' with n < 2 and 'Closed TDLib instance' "
+                      "(%d bad: %s)" % (len(bad['cold']), bad['cold'] or 'none'), not bad['cold'])
+        rep.criterion('no hot handover line L1-L6 (%d restarts with one)' % len(bad['hot_lines']),
+                      not bad['hot_lines'] and not any(r['kind'] in HOT_KINDS for r in mine))
+        rep.criterion('the server ignores TDLIB_TEST_SESSION_COUNT (warning lines: %d)' % len(test_counts),
+                      not test_counts)
+    rep.criterion('no cancelled or failed restart (%d)' % len(bad['cancel']), not bad['cancel'])
+    unexpected = [r for r in mine if r['kind'] in UNEXPECTED_KINDS]
+    for r in unexpected[:5]:
+        rep.add('  UNEXPECTED: ' + r['text'][:300])
+    rep.criterion('no line about a closed bot, a broken database slot or a failed option of hot handovers (%d)' %
+                  len(unexpected), not unexpected)
+    rep.criterion('metrics: the restarts of the bot increased by %d (+%g), failed restarts %g' %
+                  (count, restarts_delta, failed_total), bool(snaps) and restarts_delta == count and failed_total == 0)
+    rep.criterion('every post exactly once (lost %d, duplicates %d)' % (len(lost), len(dups)), not lost and not dups)
+    rep.criterion('posts in order (inversions %d)' % inversions, inversions == 0)
+    rep.criterion('every update_id once and increasing (%d updates, %d duplicates, %d inversions)' %
+                  (len(uids), uid_dups, uid_inv), uid_dups == 0 and uid_inv == 0)
+    rep.criterion('every manual message, button and chat member update exactly once (%d keys, %d bad)' %
+                  (len(manual), manual_bad), manual_bad == 0)
+    rep.criterion('every prompted manual action was received (missing: %s)' % (', '.join(missing) or 'none'),
+                  not missing or unconfirmed_ok)
+    rep.criterion('every in-flight request completed once, with one copy in the channel (%d, %d bad%s)' %
+                  (len(by['inflight_start']), inflight_bad, '' if observer else ', the observer was disabled'),
+                  inflight_bad == 0)
+    rep.criterion('no request failed (%d)' % len(req_errors), not req_errors)
+    req_pause = max([p for p in req_pauses if p == p] or [float('nan')])
+    upd_pause = max([p for p in upd_pauses if p == p] or [float('nan')])
+    if expect == 'hot':
+        rep.criterion('request pause <= 1.0 s (%s s above the baseline median)' % fmt(req_pause),
+                      req_pause == req_pause and req_pause <= 1.0)
+        rep.criterion('update pause <= 1.0 s (%s s above the baseline median, from the poster\'s answer)' %
+                      fmt(upd_pause), upd_pause == upd_pause and upd_pause <= 1.0)
+    else:
+        rep.add('%s run: request pause %s s and update pause %s s above the baseline medians, reported, not checked' %
+                (expect, fmt(req_pause), fmt(upd_pause)))
+    rep.criterion('every restart has at least 3 posts and 10 probes around its cut (%d without: %s)' %
+                  (len(thin), thin or 'none'), not thin and hs)
+    rep.criterion('the first getChat(C), getChat(U) and message to C after every switch succeeded (bad: %s)' %
+                  (', '.join(first_bad) or 'none'), not first_bad and hs)
+    rep.criterion('the first file operation after every switch succeeded (bad: %s)' % (file_bad or 'none'),
+                  not file_bad and hs)
+    rep.criterion('no forbidden log line: AUTH_KEY_, Logging out, Destroy auth key, ... (%d)' % len(forbidden),
+                  not forbidden)
+    rep.criterion('the run completed (%s)' % ('; '.join(e['what'] for e in by['run_error'] + by['setup_error'])
+                                              or 'no error'), not by['run_error'] and not by['setup_error'])
+    return rep
+
+
+# ------------------------------------------------------------------------------------------------ the mock server
+MOCK_TIMINGS = {'key': 0.3, 'cut': 0.1, 'own_key': 0.6, 'cold': 0.5, 'inflight': 1.5, 'update_delay': 0.05,
+                'user': (0.4, 0.8, 1.2, 2.0), 'retired_lifetime': 60.0}
+
+
+def parse_body(headers, body):
+    ctype = headers.get('Content-Type') or ''
+    params = {}
+    if ctype.startswith('application/x-www-form-urlencoded'):
+        params.update({k: v[-1] for k, v in urllib.parse.parse_qs(body.decode('utf-8', 'replace')).items()})
+    elif ctype.startswith('application/json') and body:
+        params.update(json.loads(body.decode('utf-8')))
+    elif ctype.startswith('multipart/form-data'):
+        boundary = ctype.split('boundary=', 1)[1].strip().encode()
+        for part in body.split(b'--' + boundary):
+            head, _, value = part.partition(b'\r\n\r\n')
+            m = re.search(rb'name="([^"]+)"', head)
+            if m is None:
+                continue
+            if b'filename=' in head:
+                params[m.group(1).decode()] = '<file of %d bytes>' % max(0, len(value) - 2)
+            else:
+                params[m.group(1).decode()] = value[:-2].decode('utf-8', 'replace')
+    return params
+
+
+class MockServer:
+    """Imitates the patched server for one bot: the Bot API of T, the statistics port with restarts and metrics, the
+    log lines of the patch, the cloud Bot API of P, and the owner U, who acts at every restart after a prompt."""
+
+    def __init__(self, env, log_sink, http_port=0, stat_port=0, cloud_port=0, fault='', timings=None):
+        self.env = env
+        self.log_sink = log_sink
+        self.fault = fault
+        self.tm = dict(MOCK_TIMINGS)
+        self.tm.update(timings or {})
+        self.stat_token = env.get('TELEGRAM_HTTP_STAT_TOKEN', '')
+        try:
+            self.fake = int(env.get('TDLIB_TEST_SESSION_COUNT', '0'))
+        except ValueError:
+            self.fake = 0
+        self.key_disabled = 'successor_key_timeout_seconds=0' in env.get('TELEGRAM_BOT_API_TEST_HOOKS', '').replace(
+            ' ', '')
+        self.hot_flag = env.get('TELEGRAM_TDLIB_RESTART_HOT_HANDOVER') == 'true'
+        self.cond = threading.Condition()
+        self.token = None
+        self.bot_id = None
+        self.updates = []
+        self.next_uid = 7000
+        self.p_updates = []
+        self.p_next_uid = 900
+        self.channel_mid = 300
+        self.user_mid = 40
+        self.state = 'none'
+        self.held = []
+        self.active = set()
+        self.active_n = 0
+        self.blocked = False
+        self.prompts = []
+        self.handover_no = 0
+        self.restarts = 0
+        self.delayed = 0
+        self.requests = collections.Counter()
+        self.instance_start = time.time()
+        self.servers = []
+        self.ports = (http_port, stat_port, cloud_port)
+        self.closed = False
+
+    # ---------------------------------------------------------------- log
+    def log(self, file, line, actor, text, tag=None, level=2):
+        prefix = '[%2d][t%2d][%.9f][%s:%d]' % (level, 3, time.time(), file, line)
+        if tag:
+            prefix += '[#%s]' % tag
+        if actor:
+            prefix += '[!%s]' % actor
+        self.log_sink(prefix + '\t' + text)
+
+    def log_client(self, line, text):
+        self.log('Client.cpp', line, 'Client/%s' % self.token, text, tag=self.bot_id)
+
+    def log_cm(self, line, text):
+        self.log('ClientManager.cpp', line, 'ClientManager', text)
+
+    # ---------------------------------------------------------------- lifecycle
+    def start(self):
+        for kind, port in zip(('local', 'stat', 'cloud'), self.ports):
+            server = socketserver.ThreadingTCPServer(('127.0.0.1', port), self.make_handler(kind),
+                                                     bind_and_activate=False)
+            server.allow_reuse_address = True
+            server.daemon_threads = True
+            server.server_bind()
+            server.server_activate()
+            threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.1}, daemon=True).start()
+            self.servers.append(server)
+        self.http_port, self.stat_port, self.cloud_port = (s.server_address[1] for s in self.servers)
+        self.log('telegram-bot-api.cpp', 520, '', 'Bot API mock started, hot handover %s' % self.hot_flag, level=1)
+
+    def shutdown(self):
+        with self.cond:
+            self.closed = True
+            self.cond.notify_all()
+        self.log('ClientManager.cpp', 900, 'ClientManager', 'Stop ClientManager', level=2)
+        for server in self.servers:
+            server.shutdown()
+            server.server_close()
+
+    def make_handler(self, kind):
+        mock = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = 'HTTP/1.1'
+
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.handle_any()
+
+            def do_POST(self):
+                self.handle_any()
+
+            def handle_any(self):
+                length = int(self.headers.get('Content-Length') or 0)
+                body = self.rfile.read(length) if length else b''
+                try:
+                    code, ctype, payload = mock.dispatch(kind, self.path, self.headers, body)
+                except Exception as e:  # noqa: BLE001 - the mock answers 500 on its own errors
+                    code, ctype, payload = 500, 'text/plain', ('mock error %r' % e).encode()
+                self.send_response(code)
+                self.send_header('Content-Type', ctype)
+                self.send_header('Content-Length', str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+        return Handler
+
+    @staticmethod
+    def answer(code, result=None, description=None):
+        if code == 200:
+            data = {'ok': True, 'result': result}
+        else:
+            data = {'ok': False, 'error_code': code, 'description': description}
+        return code, 'application/json', json.dumps(data).encode()
+
+    def dispatch(self, kind, path, headers, body):
+        url = urllib.parse.urlsplit(path)
+        params = {k: v[-1] for k, v in urllib.parse.parse_qs(url.query).items()}
+        if kind == 'stat':
+            return self.stat(url.path, params, headers)
+        params.update(parse_body(headers, body))
+        m = re.match(r'^/bot([^/]+)/(\w+)$', url.path)
+        if m is None or not TOKEN_FULL_RE.match(m.group(1)):
+            return self.answer(404, description='Not Found')
+        token, method = m.group(1), m.group(2)
+        if kind == 'cloud':
+            return self.cloud(method, params)
+        with self.cond:
+            if self.token is None:
+                self.token = token
+                self.bot_id = token.split(':')[0]
+                threading.Thread(target=self.authorized, daemon=True).start()
+            elif token != self.token:
+                return self.answer(401, description='Unauthorized')
+        code, ctype, payload = self.local(method, params)
+        self.requests[(method.lower(), code)] += 1
+        return code, ctype, payload
+
+    def authorized(self):
+        self.log('SessionMultiProxy.cpp', 157, 'SessionMultiProxy:2:main', '[session_count:1]', tag=self.bot_id)
+        time.sleep(0.2)
+        if self.fake > 1:
+            self.log('ConfigManager.cpp', 1181, 'ConfigManager',
+                     'TDLIB_TEST_SESSION_COUNT=%d: acting as if the server allowed %d main sessions' %
+                     (self.fake, self.fake), tag=self.bot_id)
+            if self.hot_flag:
+                self.log('SessionMultiProxy.cpp', 100, 'SessionMultiProxy:2:main',
+                         'Change session_count from 1 to %d' % (self.fake - 1), tag=self.bot_id)
+                self.log('SessionMultiProxy.cpp', 157, 'SessionMultiProxy:2:main',
+                         '[session_count:%d]' % (self.fake - 1), tag=self.bot_id)
+
+    # ---------------------------------------------------------------- updates
+    def deliver(self, update):
+        with self.cond:
+            if self.state in ('cut', 'closing', 'own_key'):
+                self.held.append(update)
+                return
+            self.push(update)
+
+    def push(self, update):
+        update['update_id'] = self.next_uid
+        self.next_uid += 1
+        self.updates.append(update)
+        self.cond.notify_all()
+
+    def release(self):
+        with self.cond:
+            self.state = 'none'
+            held, self.held = self.held, []
+            for update in held:
+                self.push(update)
+            if self.fault == 'duplicate' and self.handover_no == 2:
+                posts = [u for u in self.updates if 'channel_post' in u]
+                if posts:
+                    self.push(json.loads(json.dumps({'channel_post': posts[-1]['channel_post']})))
+            self.cond.notify_all()
+
+    def gate(self):
+        with self.cond:
+            if self.state in ('cut', 'closing', 'own_key'):
+                self.delayed += 1
+                while self.state in ('cut', 'closing', 'own_key') and not self.closed:
+                    self.cond.wait(0.05)
+                self.delayed -= 1
+
+    def channel_post_for_p(self, mid, chat_id, text):
+        with self.cond:
+            self.p_updates.append({'update_id': self.p_next_uid, 'channel_post': {
+                'message_id': mid, 'chat': {'id': chat_id, 'type': 'channel'}, 'date': int(time.time()),
+                'caption' if text.startswith('v') or text.startswith('f') else 'text': text}})
+            self.p_next_uid += 1
+            self.cond.notify_all()
+
+    # ---------------------------------------------------------------- the local Bot API of T
+    def local(self, method, params):
+        self.gate()
+        if method == 'getUpdates':
+            return self.get_updates(params, self.updates, False)
+        time.sleep(0.003)
+        chat_id = int(params.get('chat_id') or 0)
+        if method == 'getMe':
+            return self.answer(200, {'id': int(self.bot_id), 'is_bot': True, 'first_name': 'T', 'username': 'mock_bot'})
+        if method == 'getChat':
+            return self.answer(200, {'id': chat_id, 'type': 'channel' if chat_id < 0 else 'private'})
+        if method == 'sendChatAction':
+            if chat_id > 0 and self.blocked:
+                return self.answer(403, description='Forbidden: ' + BLOCKED_TEXT)
+            return self.answer(200, True)
+        if method == 'answerCallbackQuery':
+            return self.answer(200, True)
+        if method in ('sendMessage', 'sendDocument', 'sendVideo'):
+            text = params.get('text') or params.get('caption') or ''
+            if method != 'sendMessage':
+                with self.cond:
+                    self.active_n += 1
+                    rid = self.active_n
+                    self.active.add(rid)
+                try:
+                    time.sleep(self.tm['inflight'] if text.startswith('v') else 0.1)
+                finally:
+                    with self.cond:
+                        self.active.discard(rid)
+                        self.cond.notify_all()
+            if chat_id > 0:
+                if self.blocked:
+                    return self.answer(403, description='Forbidden: ' + BLOCKED_TEXT)
+                markup = params.get('reply_markup') or ''
+                k = re.search(r'"callback_data": ?"b(\d+)"', markup)
+                if k:
+                    with self.cond:
+                        self.prompts.append(int(k.group(1)))
+                with self.cond:
+                    self.user_mid += 1
+                    mid = self.user_mid
+                return self.answer(200, {'message_id': mid, 'chat': {'id': chat_id, 'type': 'private'}, 'text': text})
+            with self.cond:
+                self.channel_mid += 1
+                mid = self.channel_mid
+            self.channel_post_for_p(mid, chat_id, text)
+            return self.answer(200, {'message_id': mid, 'chat': {'id': chat_id, 'type': 'channel'}})
+        return self.answer(404, description='Not Found: method not found')
+
+    def get_updates(self, params, store, is_p):
+        offset = int(params.get('offset') or 0)
+        timeout = float(params.get('timeout') or 0)
+        deadline = time.time() + timeout
+        with self.cond:
+            while True:
+                if offset < 0:
+                    result = store[offset:]
+                else:
+                    result = [u for u in store if u['update_id'] >= offset]
+                if result or time.time() >= deadline or self.closed:
+                    return self.answer(200, result[:100])
+                self.cond.wait(min(0.2, max(0.01, deadline - time.time())))
+
+    # ---------------------------------------------------------------- the cloud Bot API of P
+    def cloud(self, method, params):
+        if method == 'getUpdates':
+            return self.get_updates(params, self.p_updates, True)
+        if method == 'sendMessage':
+            chat_id = int(params.get('chat_id') or 0)
+            with self.cond:
+                self.channel_mid += 1
+                mid = self.channel_mid
+                lost = self.fault == 'lost' and self.handover_no == 2 and self.state != 'none'
+            update = {'channel_post': {'message_id': mid, 'chat': {'id': chat_id, 'type': 'channel'},
+                                       'date': int(time.time()), 'text': params.get('text', '')}}
+            if not lost:
+                threading.Timer(self.tm['update_delay'], self.deliver, args=(update,)).start()
+            time.sleep(0.02)
+            return self.answer(200, {'message_id': mid, 'chat': {'id': chat_id, 'type': 'channel'}})
+        return self.answer(404, description='Not Found: method not found')
+
+    # ---------------------------------------------------------------- the statistics port
+    def stat(self, path, params, headers):
+        if not self.stat_token:
+            return 403, 'text/plain', b'Forbidden: access is disabled, because the access token isn\'t set'
+        if headers.get('Authorization') != 'Bearer ' + self.stat_token:
+            return 401, 'text/plain', b'Unauthorized: the header "Authorization: Bearer <token>" is required'
+        if path == '/metrics':
+            return 200, 'text/plain; version=0.0.4; charset=utf-8', self.metrics().encode()
+        out = []
+        restart = params.get('restart')
+        if restart:
+            n = 0
+            with self.cond:
+                if self.bot_id is not None and restart in ('all', self.bot_id) and self.state == 'none':
+                    self.state = 'preparing'
+                    n = 1
+            if n:
+                self.log_cm(298, 'Graceful restart of TDLib instance of bot %s was requested' % self.bot_id)
+                threading.Thread(target=self.restart, daemon=True).start()
+            out.append('tdlib_restart_requested\t%d' % n)
+        out.append('uptime\t1')
+        out.append('tdlib_restart_count\t%d' % self.restarts)
+        if self.token:
+            out += ['', 'id\t%s' % self.bot_id, 'token\t%s' % self.token, 'username\tmock_bot']
+            if self.state != 'none':
+                out.append('tdlib_restart_state\t%s' % {'preparing': 'preparing', 'pausing': 'pausing',
+                                                        'cut': 'draining', 'own_key': 'closing',
+                                                        'closing': 'closing'}[self.state])
+                out.append('tdlib_restart_delayed_query_count\t%d' % self.delayed)
+        return 200, 'text/plain', ('\n'.join(out) + '\n').encode()
+
+    def metrics(self):
+        bot = self.bot_id or '0'
+        lines = ['tgbotapi_tdlib_restarts_total %d' % self.restarts, 'tgbotapi_tdlib_failed_restarts_total 0',
+                 'tgbotapi_bot_tdlib_restarts_total{bot="%s"} %d' % (bot, self.restarts),
+                 'tgbotapi_bot_tdlib_restart_in_progress{bot="%s"} %d' % (bot, self.state != 'none'),
+                 'tgbotapi_bot_tdlib_restart_delayed_requests{bot="%s"} %d' % (bot, self.delayed),
+                 'tgbotapi_bot_instance_uptime_seconds{bot="%s"} %.3f' % (bot, time.time() - self.instance_start)]
+        for (method, code), n in sorted(self.requests.items()):
+            lines.append('tgbotapi_bot_requests_total{bot="%s",method="%s",code="%d",reason=""} %d' %
+                         (bot, method, code, n))
+        return '\n'.join(lines) + '\n'
+
+    # ---------------------------------------------------------------- a restart
+    def user_acts(self, k):
+        user = 0
+        bot_user = {'id': int(self.bot_id), 'is_bot': True, 'first_name': 'T'}
+        with self.cond:
+            self.user_mid += 1
+            mid = self.user_mid
+        user = 555000111
+        times = self.tm['user']
+        sender = {'id': user, 'is_bot': False, 'first_name': 'U'}
+        chat = {'id': user, 'type': 'private'}
+
+        def member(old, new, blocked):
+            with self.cond:
+                self.blocked = blocked
+            self.deliver({'my_chat_member': {'chat': chat, 'from': sender, 'date': int(time.time()),
+                                             'old_chat_member': {'user': bot_user, 'status': old},
+                                             'new_chat_member': {'user': bot_user, 'status': new}}})
+        threading.Timer(times[0], self.deliver, args=({'message': {
+            'message_id': mid, 'from': sender, 'chat': chat, 'date': int(time.time()), 'text': 'm%d' % k}},)).start()
+        threading.Timer(times[1], self.deliver, args=({'callback_query': {
+            'id': str(random.randint(10 ** 12, 10 ** 13)), 'from': sender, 'chat_instance': '1',
+            'data': 'b%d' % k}},)).start()
+        threading.Timer(times[2], member, args=('member', 'kicked', True)).start()
+        threading.Timer(times[3], member, args=('kicked', 'member', False)).start()
+
+    def restart(self):
+        self.handover_no += 1
+        h = self.handover_no
+        t0 = time.time()
+        bot = self.bot_id
+        self.log_cm(421, 'Start graceful restart of TDLib instance of bot %s with uptime %f because of request' %
+                    (bot, t0 - self.instance_start))
+        with self.cond:
+            prompts, self.prompts = self.prompts, []
+        for k in prompts:
+            self.user_acts(k)
+        if self.fault == 'auth' and h == 2:
+            self.log('Session.cpp', 1234, 'Session:2:main', 'Receive error AUTH_KEY_UNREGISTERED', tag=bot, level=1)
+        if not self.hot_flag:
+            return self.cold_restart(t0)
+        if self.fake < 2:
+            self.log_client(8707, 'Restart TDLib instance of bot %s without hot handover: session_count is %d' %
+                            (bot, max(self.fake, 0) if self.fake < 2 else self.fake))
+            return self.cold_restart(t0)
+        if self.key_disabled:
+            self.log_client(8745, 'Failed to prepare temporary key for the next TDLib instance of bot %s in %f '
+                                  'seconds: disabled' % (bot, time.time() - t0))
+        else:
+            time.sleep(self.tm['key'])
+            self.log_client(8741, 'Prepared temporary key for the next TDLib instance of bot %s in %f seconds' %
+                            (bot, time.time() - t0))
+        self.log_client(8764, 'Start graceful restart of TDLib instance after 100 updates received in %f seconds' %
+                        (time.time() - self.instance_start))
+        with self.cond:
+            self.state = 'cut'
+        t_cut = time.time()
+        time.sleep(self.tm['cut'])
+        with self.cond:
+            old = set(self.active)
+            delayed = self.delayed
+        self.log_client(9110, 'Hand over bot %s to a new TDLib instance: cut in %f seconds, copied 12412 bytes of the '
+                              'database' % (bot, time.time() - t_cut))
+        self.log_cm(521, 'Handed over bot %s to a new TDLib instance for restart in %f seconds; have %d delayed '
+                         'queries' % (bot, time.time() - t0, delayed))
+        t_retired = time.time()
+        with self.cond:
+            self.restarts += 1
+            self.instance_start = time.time()
+            if self.key_disabled:
+                self.state = 'own_key'
+        if self.key_disabled:
+            time.sleep(self.tm['own_key'])
+        self.release()
+        with self.cond:
+            while old & self.active and time.time() < t_retired + self.tm['retired_lifetime'] and not self.closed:
+                self.cond.wait(0.05)
+            lifetime = bool(old & self.active)
+        self.log_client(9137, 'Close retired TDLib instance of bot %s after %f seconds%s: 0 updates dropped, 0 '
+                              'forwarded, 0 duplicates skipped' %
+                        (bot, time.time() - t_retired, ', because of the lifetime limit' if lifetime else ''))
+        time.sleep(0.01)
+        self.log_client(9156, 'Previous TDLib instance of bot %s was closed' % bot)
+        self.log('SessionMultiProxy.cpp', 100, 'SessionMultiProxy:2:main',
+                 'Change session_count from 1 to %d' % (self.fake - 1), tag=bot)
+
+    def cold_restart(self, t0):
+        bot = self.bot_id
+        self.log_client(8764, 'Start graceful restart of TDLib instance after 100 updates received in %f seconds' %
+                        (time.time() - self.instance_start))
+        with self.cond:
+            self.state = 'pausing'
+            while self.active and not self.closed:
+                self.cond.wait(0.05)
+            self.state = 'closing'
+        self.log_client(8923, 'Close TDLib instance for restart')
+        time.sleep(self.tm['cold'])
+        with self.cond:
+            self.restarts += 1
+            self.instance_start = time.time()
+            delayed = self.delayed
+        self.log_cm(525, 'Closed TDLib instance of bot %s for restart in %f seconds; have %d delayed queries' %
+                    (bot, time.time() - t0, delayed))
+        self.release()
+
+
+def run_mock(args):
+    """The standalone mock: the server's variables come from the environment, as in a container."""
+    lock = threading.Lock()
+    with open(args.log, 'a', encoding='utf-8') as log:
+        def sink(line):
+            with lock:
+                log.write(line + '\n')
+                log.flush()
+        mock = MockServer(os.environ, sink, args.http_port, args.stat_port, args.cloud_port, fault=args.fault,
+                          timings=json.loads(args.timings) if args.timings else None)
+        mock.start()
+        stopped = threading.Event()
+        signal.signal(signal.SIGTERM, lambda *_: stopped.set())
+        signal.signal(signal.SIGINT, lambda *_: stopped.set())
+        while not stopped.wait(0.2):
+            pass
+        mock.shutdown()
+    return 0
+
+
+# ------------------------------------------------------------------------------------------------ selftest
+def fake_token(rng):
+    alphabet = string.ascii_letters + string.digits + '_-'
+    return '%d:%s' % (rng.randint(10 ** 9, 10 ** 10 - 1), ''.join(rng.choice(alphabet) for _ in range(35)))
+
+
+def synth(expect='hot', count=3, fault=None, fake=4):
+    """Synthetic events and log lines of a run, as ServerTest and the server would write them."""
+    fault = fault or set()
+    bot = '7000000001'
+    token_actor = 'Client/<redacted>'
+    ev = []
+    log = []
+    t = 1800000000.0
+
+    def e(name, at, **fields):
+        fields['t'] = at
+        fields['ev'] = name
+        ev.append(fields)
+
+    def line(at, file, actor, text, tag=None):
+        log.append('[ 2][t 3][%.9f][%s]%s[!%s]\t%s' % (at, file, '[#%s]' % tag if tag else '', actor, text))
+    e('start', t, expect=expect, count=count, fake=fake if expect != 'cold' else 0, hooks='', interval=60,
+      bot=bot, chat=-1001, user=55, tag='abc123', max_key=5.0, max_cut=0.5, image='test')
+    e('ready', t + 1)
+    if expect != 'cold':
+        line(t + 2, 'ConfigManager.cpp:1181', 'ConfigManager',
+             'TDLIB_TEST_SESSION_COUNT=%d: acting as if the server allowed %d main sessions' % (fake, fake), bot)
+    e('metrics', t + 3, v={'tgbotapi_tdlib_failed_restarts_total': 0, 'tgbotapi_bot_tdlib_restarts_total{bot=%s}' %
+                           bot: 0})
+    uid = [100]
+    mid = [1000]
+    pn = [0]
+
+    def post(at, delay=0.2, lat=0.15, copies=1):
+        pn[0] += 1
+        mid[0] += 1
+        e('p_send', at + lat, n=pn[0], mid=mid[0], ts=at, lat=lat, code=200, err='')
+        for _ in range(copies):
+            uid[0] += 1
+            e('upd', at + lat + delay, uid=uid[0], kind='post', chat=-1001, mid=mid[0], text='#%d abc123' % pn[0])
+
+    def req(kind, ts, lat=0.02, ok=1, err='', k=0, code=200):
+        e('req', ts + lat, kind=kind, k=k, ts=ts, te=ts + lat, lat=lat, code=code if ok else code or 400, ok=ok,
+          err=err)
+    for i in range(60):  # the baseline
+        post(t + 10 + i)
+        req(('getMe', 'getChatC', 'getMe', 'getChatU', 'action')[i % 5], t + 12 + i * 0.7)
+    tt = t + 100
+    for k in range(1, count + 1):
+        t0 = tt + 0.4
+        e('trigger', tt, k=k, code=200, n=1, attempt=0, err='')
+        line(t0, 'ClientManager.cpp:421', 'ClientManager',
+             'Start graceful restart of TDLib instance of bot %s with uptime 60.1 because of request' % bot)
+        e('prompt', tt + 0.3, k=k)
+        key = 1.6 if 'slow_key' not in fault else 6.0
+        if expect == 'cold':
+            line(t0 + 0.01, 'Client.cpp:8707', token_actor,
+                 'Restart TDLib instance of bot %s without hot handover: session_count is 0' % bot, bot)
+            t_cut = t0 + 1.5
+            line(t_cut, 'ClientManager.cpp:525', 'ClientManager',
+                 'Closed TDLib instance of bot %s for restart in 1.5 seconds; have 7 delayed queries' % bot)
+            if 'hot_line' in fault:
+                line(t_cut + 0.1, 'Client.cpp:9156', token_actor, 'Previous TDLib instance of bot %s was closed' % bot,
+                     bot)
+            t_switch = t_cut
+        else:
+            if expect == 'control' or 'l2' in fault:
+                line(t0 + 0.001, 'Client.cpp:8745', token_actor, 'Failed to prepare temporary key for the next TDLib '
+                     'instance of bot %s in 0.0001 seconds: %s' % (bot, 'disabled' if expect == 'control' else
+                                                                   'timeout'), bot)
+                key = 0.001
+            else:
+                line(t0 + key, 'Client.cpp:8741', token_actor, 'Prepared temporary key for the next TDLib instance '
+                     'of bot %s in %g seconds' % (bot, key), bot)
+            line(t0 + key, 'Client.cpp:8764', token_actor, 'Start graceful restart of TDLib instance after 9 updates '
+                 'received in 60 seconds', bot)
+            cut = 0.11 if 'slow_cut' not in fault else 0.7
+            t_cut = t0 + key + cut
+            if 'no_l3' not in fault:
+                line(t_cut, 'Client.cpp:9110', token_actor, 'Hand over bot %s to a new TDLib instance: cut in %g '
+                     'seconds, copied 12412 bytes of the database' % (bot, cut), bot)
+            t_switch = t_cut + 0.001
+            line(t_switch, 'ClientManager.cpp:521', 'ClientManager', 'Handed over bot %s to a new TDLib instance for '
+                 'restart in %g seconds; have 3 delayed queries' % (bot, t_switch - t0))
+            if 'early_sc' in fault:
+                line(t_switch + 1, 'SessionMultiProxy.cpp:100', 'SessionMultiProxy:2:main',
+                     'Change session_count from 3 to 1', bot)
+            t5 = t_switch + 20
+            line(t5, 'Client.cpp:9137', token_actor, 'Close retired TDLib instance of bot %s after 20 seconds%s: 0 '
+                 'updates dropped, 2 forwarded, 1 duplicates skipped' %
+                 (bot, ', because of the lifetime limit' if 'lifetime' in fault else ''), bot)
+            line(t5 + 0.002, 'Client.cpp:9156', token_actor, 'Previous TDLib instance of bot %s was closed' % bot, bot)
+            line(t5 + 0.003, 'SessionMultiProxy.cpp:100', 'SessionMultiProxy:2:main',
+                 'Change session_count from 1 to %d' % (fake - 1), bot)
+        if 'old_closed' in fault and k == 2:
+            line(t_cut + 5, 'ClientManager.cpp:1071', 'ClientManager', 'Close the old TDLib instance of bot %s, '
+                 'because the new one was closed' % bot)
+        if 'cancel' in fault and k == 2:
+            line(t_cut + 0.5, 'Client.cpp:8979', token_actor, "Cancel graceful restart of TDLib instance: the cut "
+                 "wasn't finished in time", bot)
+        # probes every 50 ms around the cut, the requests delayed by the cut take up to 0.15 s
+        p = tt - 3
+        i = 0
+        while p < t_switch + 3:
+            lat = 0.15 if t_cut - 0.15 <= p <= t_cut else 0.02
+            if 'slow_requests' in fault and t_cut - 0.1 <= p <= t_cut:
+                lat = 1.8
+            req(('getMe', 'getChatC', 'getMe', 'getChatU')[i % 4], p, lat)
+            i += 1
+            p += 0.05
+        req('action', t_cut + 0.5, err='403 Forbidden: ' + BLOCKED_TEXT, ok=0, code=403)
+        if 'blocked_outside' in fault:
+            req('action', tt + 500, err='403 Forbidden: ' + BLOCKED_TEXT, ok=0, code=403)
+        if 'failed_request' in fault and k == 1:
+            req('getMe', t_cut + 0.2, ok=0, err='500 Internal Server Error', code=500)
+        req('first-msgC', t_switch + 0.01, lat=0.3, k=k)
+        req('fileop', t_switch + 0.01, lat=1.6, k=k, ok=0 if 'fileop' in fault else 1,
+            err='400 Bad Request' if 'fileop' in fault else '')
+        for at in (tt - 0.5, t_cut - 0.2, t_cut + 0.3, t_cut + 1.3):
+            post(at, delay=0.2 if not ('update_pause' in fault and at > t_cut - 0.3) else 2.0,
+                 copies=2 if 'dup_post' in fault and at == t_cut + 0.3 and k == 1 else 1)
+        if 'lost_post' in fault and k == 1:
+            pn[0] += 1
+            mid[0] += 1
+            e('p_send', t_cut + 0.1, n=pn[0], mid=mid[0], ts=t_cut, lat=0.1, code=200, err='')
+        # the owner's actions: m<k>, b<k>, block, unblock
+        uid[0] += 1
+        e('upd', tt + 0.9, uid=uid[0], kind='dm', chat=55, mid=500 + k, text='m%d' % k, k=k)
+        if 'missing_button' not in fault or k != 2:
+            uid[0] += 1
+            e('upd', tt + 2.1, uid=uid[0], kind='cb', qid='q%d' % k, text='b%d' % k, k=k)
+        for j, (old, new) in enumerate((('member', 'kicked'), ('kicked', 'member'))):
+            uid[0] += 1
+            e('upd', tt + 3 + j * 2.5, uid=uid[0], kind='member', chat=55, date=int(tt) + 3 + j * 3, old=old, new=new)
+        if 'dup_uid' in fault and k == 1:
+            e('upd', tt + 9, uid='repeat', kind='member', chat=55, date=int(tt) + 99, old='member', new='member')
+        e('inflight_start', tt - 3, k=k, what='sendDocument 45 MiB')
+        e('inflight_done', t_switch + 10, k=k, ok=1, code=200, err='', mid=9000 + k, te=t_switch + 10, dur=13.0)
+        for _ in range(2 if 'two_copies' in fault and k == 1 else 1):
+            e('p_obs', t_switch + 11, field='channel_post', mid=9000 + k, text='v%d abc123' % k)
+        tt += 60
+    restarts = count if 'metrics' not in fault else count - 1
+    e('metrics', tt, v={'tgbotapi_tdlib_failed_restarts_total': 0, 'tgbotapi_bot_tdlib_restarts_total{bot=%s}' % bot:
+                        restarts}, final=1)
+    if 'auth' in fault:
+        log.append('[ 1][t 4][%.9f][Session.cpp:1][#%s][!Session:2:main]\tReceive error AUTH_KEY_UNREGISTERED' %
+                   (tt, bot))
+        e('abort', tt, reason='the server logged: AUTH_KEY_UNREGISTERED')
+    if 'run_error' in fault:
+        e('run_error', tt, what="handover 3: the bot wasn't switched in 120 s")
+    e('end', tt + 40)
+    ev.sort(key=lambda x: x['t'])
+    # update identifiers grow in the order of receipt; a repeated one has 'uid': 'repeat'
+    next_uid = 100
+    for x in ev:
+        if x['ev'] == 'upd':
+            if x['uid'] == 'repeat':
+                x['uid'] = next_uid - 1
+            else:
+                x['uid'] = next_uid
+                next_uid += 1
+    return ev, log
+
+
+def selftest():
+    failures = []
+    checks = [0]
+
+    def expect(cond, what):
+        checks[0] += 1
+        if not cond:
+            failures.append(what)
+            print('  FAILED: ' + what)
+
+    def crit(rep, prefix):
+        value = rep.get(prefix)
+        if value is None:
+            failures.append('no criterion ' + prefix)
+            print('  FAILED: no criterion ' + prefix)
+        return value
+
+    # the parser on the formats of the real log (out-server smoke log of the server tests, the token redacted)
+    real = [
+        '[ 2][t 3][1796769919.026680231][ClientManager.cpp:421][!ClientManager]\tStart graceful restart of TDLib '
+        'instance of bot 1087968824 with uptime 0.899625 because of request',
+        '[ 2][t 3][1796769920.028372049][Client.cpp:8744][#1087968824][!Client/<redacted>]\tFailed to prepare '
+        'temporary key for the next TDLib instance of bot 1087968824 in 1.001657 seconds: timeout',
+        '[ 2][t 3][1796769920.133526086][Client.cpp:9108][#1087968824][!Client/<redacted>]\tHand over bot 1087968824 '
+        'to a new TDLib instance: cut in 0.105057 seconds, copied 12412 bytes of the database',
+        '[ 2][t 3][1796769920.133559226][ClientManager.cpp:521][!ClientManager]\tHanded over bot 1087968824 to a new '
+        'TDLib instance for restart in 1.106882 seconds; have 1 delayed queries',
+        '[ 2][t 3][1796769920.183825016][Client.cpp:9135][#1087968824][!Client/<redacted>]\tClose retired TDLib '
+        'instance of bot 1087968824 after 0.050299 seconds: 0 updates dropped, 0 forwarded, 0 duplicates skipped',
+        '[ 2][t 3][1796769920.185841083][Client.cpp:9154][#1087968824][!Client/<redacted>]\tPrevious TDLib instance '
+        'of bot 1087968824 was closed',
+        '[ 2][t12][1796769920.187029600][SessionMultiProxy.cpp:100][#1087968824][!SessionMultiProxy:2:main]\tChange '
+        'session_count from 1 to 3',
+        '[ 2][t12][1796769918.139245748][SessionMultiProxy.cpp:157][#1087968824][!SessionMultiProxy:2:main]\t'
+        '[session_count:3]',
+    ]
+    kinds = [parse_log_line(line)['kind'] for line in real]
+    expect(kinds == ['L0', 'L2', 'L3', 'L4', 'L5', 'L6', 'sc_change', 'sc'], 'real log lines are parsed: %s' % kinds)
+    r = parse_log_line(real[2])
+    expect(r['bot'] == '1087968824' and r['m'][1] == '0.105057' and r['tag'] == '1087968824' and
+           abs(r['t'] - 1796769920.133526) < 1e-5, 'L3 fields')
+    r = parse_log_line(real[6])
+    expect(r['actor'] == 'SessionMultiProxy:2:main' and r['m'] == ('1', '3'), 'session_count change fields')
+    expect(parse_log_line('[ 2][t 3][1.0][Client.cpp:1][#5_test][!Client/x]\tRestart TDLib instance of bot 5_test '
+                          'without hot handover: session_count is 0')['m'] == ('5_test', 'session_count is 0'),
+           'L7 of a test DC bot')
+    expect(parse_log_line('x\tPrepared temporary key for the next TDLib instance of bot 5 in 1.5e-05 seconds')['kind']
+           == 'L1', 'L1 with an exponent')
+    expect(parse_log_line('[ 2][t 3][1.0][a.cpp:1]\tClose retired TDLib instance of bot 5 after 3600.2 seconds, '
+                          'because of the lifetime limit: 1 updates dropped, 2 forwarded, 3 duplicates skipped')['m'][2]
+           is not None, 'L5 with the lifetime limit')
+    expect(is_abort('...\tReceive error AUTH_KEY_UNREGISTERED') and is_abort('Logging out') and
+           not is_abort('Truncate binlog'), 'abort patterns')
+    expect(is_forbidden('Lost promise') and is_forbidden('CRC mismatch') and not is_forbidden('Hand over bot'),
+           'forbidden patterns')
+    # redaction and the docker command line
+    rng = random.Random(5)
+    token = fake_token(rng)
+    REDACT.add('0123456789abcdef0123456789abcdef')
+    text = REDACT('[!Client/%s] api 0123456789abcdef0123456789abcdef other 1234567:%s' % (token, 'A' * 35))
+    expect(token not in text and '0123456789abcdef' not in text and 'AAAA' not in text, 'redaction: %s' % text)
+    argv = docker_run_argv('docker', 'hh-x', 'img', '/tmp/e.env', 18081, 18082, 'hh-x-data')
+    expect('--env-file' in argv and '127.0.0.1:18081:8081' in argv and '127.0.0.1:18082:8082' in argv and
+           'hh-x-data:/var/lib/telegram-bot-api' in argv and not any('TELEGRAM' in a for a in argv),
+           'docker run arguments carry no variable')
+    args = parse_args(['run', '--env-file', '/dev/null', '--fake-session-count', '4', '--test-hooks',
+                       'successor_key_timeout_seconds=0'])
+    env = {'HARNESS_API_ID': '12345', 'HARNESS_API_HASH': '0123456789abcdef0123456789abcdef',
+           'HARNESS_BOT_TOKEN': token, 'HARNESS_POSTER_TOKEN': fake_token(rng), 'HARNESS_CHAT_ID': '-1001',
+           'HARNESS_USER_ID': '55'}
+    tmp = tempfile.mkdtemp(prefix='hh-selftest-')
+    try:
+        test = ServerTest(args, env, MockBackend(), tmp, stat_token='s' * 24)
+        senv = test.server_env()
+        expect(senv['TELEGRAM_API_ID'] == '12345' and senv['TELEGRAM_API_HASH'] == env['HARNESS_API_HASH'] and
+               senv['TELEGRAM_HTTP_STAT_TOKEN'] == 's' * 24 and senv['TELEGRAM_TDLIB_RESTART_HOT_HANDOVER'] == 'true'
+               and senv['TELEGRAM_VERBOSITY'] == '2' and senv['TDLIB_TEST_SESSION_COUNT'] == '4' and
+               senv['TELEGRAM_BOT_API_TEST_HOOKS'] == 'successor_key_timeout_seconds=0' and
+               token not in json.dumps(senv), 'server environment')
+        path = os.path.join(tmp, 'e.env')
+        write_env_file(path, senv)
+        expect(oct(os.stat(path).st_mode & 0o777) == '0o600', 'the environment file has mode 600')
+        test.events.close()
+        with open(os.path.join(tmp, 'x.txt'), 'w') as f:
+            f.write('leak %s here' % token)
+        leaks = scan_secrets(tmp, [token])
+        with open(os.path.join(tmp, 'x.txt')) as f:
+            expect(len(leaks) == 1 and token not in f.read(), 'a leaked token is found and redacted')
+        try:
+            check_env(dict(env, HARNESS_PRODUCTION_BOT_IDS=token.split(':')[0]))
+            expect(False, 'a production bot is refused')
+        except SetupError as e:
+            expect('REFUSED' in str(e) and token not in str(e), 'a production bot is refused without its token')
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    # the analysis
+    rep = analyze(*synth('hot'))
+    expect(rep.passed(), 'a clean hot run passes:\n' + rep.to_string())
+    rep = analyze(*synth('control'))
+    expect(rep.passed(), 'a clean control run passes:\n' + rep.to_string())
+    rep = analyze(*synth('cold'))
+    expect(rep.passed(), 'a clean cold run passes:\n' + rep.to_string())
+    cases = [
+        ('hot', 'dup_post', 'every post exactly once'),
+        ('hot', 'lost_post', 'every post exactly once'),
+        ('hot', 'slow_key', 'every handover prepared the successor key'),
+        ('hot', 'l2', 'every handover prepared the successor key'),
+        ('hot', 'slow_cut', 'every cut took'),
+        ('hot', 'no_l3', 'every cut took'),
+        ('hot', 'lifetime', 'every retired instance closed'),
+        ('hot', 'early_sc', "one 'Change session_count"),
+        ('hot', 'cancel', 'no cancelled or failed restart'),
+        ('hot', 'old_closed', 'no line about a closed bot'),
+        ('hot', 'blocked_outside', 'no request failed'),
+        ('hot', 'failed_request', 'no request failed'),
+        ('hot', 'slow_requests', 'request pause <= 1.0 s'),
+        ('hot', 'update_pause', 'update pause <= 1.0 s'),
+        ('hot', 'two_copies', 'every in-flight request completed once'),
+        ('hot', 'dup_uid', 'every update_id once'),
+        ('hot', 'missing_button', 'every prompted manual action was received'),
+        ('hot', 'metrics', 'metrics: the restarts of the bot'),
+        ('hot', 'fileop', 'the first file operation'),
+        ('hot', 'auth', 'no forbidden log line'),
+        ('hot', 'run_error', 'the run completed'),
+        ('cold', 'hot_line', 'no hot handover line'),
+    ]
+    for mode, fault, prefix in cases:
+        rep = analyze(*synth(mode, fault={fault}))
+        expect(crit(rep, prefix) is False and not rep.passed(), '%s/%s fails "%s"' % (mode, fault, prefix))
+    rep = analyze(*synth('hot', fault={'auth'}))
+    expect(rep.aborted and 'RESULT: ABORTED' in rep.to_string(), 'an AUTH_KEY_ line aborts the run')
+    ev, log = synth('hot')
+    expect(crit(analyze(ev, log[:-3]), 'every requested restart started') is True, 'the last handover is partial')
+    rep = analyze(*synth('control', fault={'slow_requests'}))
+    expect(rep.passed(), 'the pauses of a control run are reported, not checked')
+    ev, log = synth('cold')
+    expect(analyze(ev, log + ['[ 2][t 3][%.9f][ConfigManager.cpp:1][#7000000001][!ConfigManager]\t'
+                              'TDLIB_TEST_SESSION_COUNT=4: acting as if the server allowed 4 main sessions' %
+                              ev[-1]['t']]).get('the server ignores TDLIB_TEST_SESSION_COUNT') is False,
+           'a cold run with the fake count fails')
+    print('selftest: %s %d checks' % ('ALL OK' if not failures else '%d FAILED of' % len(failures), checks[0]))
+    return EXIT_PASS if not failures else EXIT_FAIL
+
+
+# ------------------------------------------------------------------------------------------------ dry runs
+DRY_SCENARIOS = [
+    # name, expect, fake, hooks, fault of the mock, count, expected exit code, the criterion that must fail
+    ('hot', 'hot', 4, '', '', 3, EXIT_PASS, None),
+    ('control', 'control', 4, 'successor_key_timeout_seconds=0', '', 2, EXIT_PASS, None),
+    ('cold', 'cold', 0, '', '', 2, EXIT_PASS, None),
+    ('duplicate', 'hot', 4, '', 'duplicate', 2, EXIT_FAIL, 'every post exactly once'),
+    ('lost', 'hot', 4, '', 'lost', 2, EXIT_FAIL, 'every post exactly once'),
+    ('abort', 'hot', 4, '', 'auth', 3, EXIT_ABORT, 'no forbidden log line'),
+]
+DRY_ARGS = ['--interval-seconds', '8', '--settle-seconds', '8', '--tail-seconds', '12',
+            '--post-interval-seconds', '1', '--load-interval-seconds', '0.25', '--message-interval-seconds', '3',
+            '--manual-every', '2', '--upload-mib', '1', '--inflight-lead-seconds', '1', '--prompt-lead-seconds', '2',
+            '--switch-timeout-seconds', '20', '--drain-timeout-seconds', '30', '--poll-timeout-seconds', '2',
+            '--metrics-interval-seconds', '1', '--inflight-timeout-seconds', '60']
+
+
+def dry(out, only=None):
+    rng = random.Random()
+    results = []
+    for name, expect, fake, hooks, fault, count, want, failing in DRY_SCENARIOS:
+        if only and name not in only:
+            continue
+        env = {'HARNESS_API_ID': '12345', 'HARNESS_API_HASH': secrets.token_hex(16), 'HARNESS_BOT_TOKEN':
+               fake_token(rng), 'HARNESS_POSTER_TOKEN': fake_token(rng), 'HARNESS_CHAT_ID': '-1001234567890',
+               'HARNESS_USER_ID': '555000111'}
+        argv = ['run', '--env-file', '/dev/null', '--name', 'dry-' + name, '--expect', expect, '--count', str(count),
+                '--fake-session-count', str(fake), '--inflight', 'upload'] + DRY_ARGS
+        if hooks:
+            argv += ['--test-hooks', hooks]
+        args = parse_args(argv)
+        run_dir = os.path.join(out, 'dry-%s' % name)
+        shutil.rmtree(run_dir, ignore_errors=True)
+        os.makedirs(run_dir)
+        print('== dry %s: expect %s, fault %s, exit code %d expected' % (name, expect, fault or 'none', want))
+        sys.stdout.flush()
+        backend = MockBackend(fault=fault)
+        test = ServerTest(args, env, backend, run_dir)
+        # P posts to the mock's cloud API, which is known only after the start
+        original_start = backend.start
+
+        def start(server_env, original_start=original_start, test=test, backend=backend):
+            ports = original_start(server_env)
+            test.cloud = 'http://127.0.0.1:%d' % backend.mock.cloud_port
+            return ports
+        backend.start = start
+        rc = test.run()
+        leaks = scan_secrets(run_dir, [env['HARNESS_BOT_TOKEN'], env['HARNESS_POSTER_TOKEN'],
+                                       env['HARNESS_API_HASH'], test.stat_token])
+        report = getattr(test, 'report', None)
+        why = report is not None and (failing is None or report.get(failing) is False)
+        ok = rc == want and not leaks and why
+        results.append((name, rc, want, ok))
+        print('== dry %s: exit code %d (expected %d)%s%s: %s' % (
+            name, rc, want, ', SECRETS IN %s' % leaks if leaks else '',
+            '' if failing is None else ', "%s" %s' % (failing, 'failed' if why else "DIDN'T FAIL"),
+            'OK' if ok else 'FAILED'))
+    bad = [r for r in results if not r[3]]
+    print('DRY: %s (%d scenarios)' % ('ALL OK' if not bad else 'FAILED: ' + ', '.join(r[0] for r in bad),
+                                      len(results)))
+    return EXIT_PASS if not bad else EXIT_FAIL
+
+
+# ------------------------------------------------------------------------------------------------ command line
+def parse_args(argv):
+    parser = argparse.ArgumentParser(description='Server-level live acceptance test of hot handovers (test bots '
+                                                 'only); see handover/README.md')
+    sub = parser.add_subparsers(dest='command')
+    run = sub.add_parser('run', help='a live run in docker')
+    run.add_argument('--env-file', required=True, help='the environment file of handover/run_tests.sh (mode 600)')
+    run.add_argument('--out', default='.', help='the directory, in which the directory of the run is created')
+    run.add_argument('--name', default='server-test', help='the name of the run and of its container')
+    run.add_argument('--image', default=DEFAULT_IMAGE)
+    run.add_argument('--docker', default='docker')
+    run.add_argument('--expect', choices=('hot', 'control', 'cold'), default='hot',
+                     help='hot: A1; control: A2, the key step disabled by a test hook; cold: A5, without the fake '
+                          'count')
+    run.add_argument('--count', type=int, default=20, help='the number of restarts')
+    run.add_argument('--interval-seconds', type=float, default=60, help='seconds between restart requests, at least')
+    run.add_argument('--fake-session-count', type=int, default=4,
+                     help='TDLIB_TEST_SESSION_COUNT of the test image; 0 omits it')
+    run.add_argument('--test-hooks', default='', help='TELEGRAM_BOT_API_TEST_HOOKS of the server')
+    run.add_argument('--server-env', action='append', help='another non-secret TELEGRAM_<NAME>=<value> of the server')
+    run.add_argument('--cooldown-seconds', type=int, default=10, help='TELEGRAM_TDLIB_RESTART_COOLDOWN_SECONDS')
+    run.add_argument('--http-port', type=int, default=18081)
+    run.add_argument('--stat-port', type=int, default=18082)
+    run.add_argument('--keep-volume', action='store_true', help="keep the server's volume (the bot's database)")
+    run.add_argument('--inflight', choices=('auto', 'url', 'upload', 'none'), default='auto',
+                     help='auto: sendVideo by HARNESS_INFLIGHT_URL if it is set, else an upload')
+    run.add_argument('--upload-mib', type=int, default=45,
+                     help='the in-flight upload (the server allows 50 MB without --local)')
+    run.add_argument('--inflight-lead-seconds', type=float, default=3,
+                     help='seconds between the in-flight request and the restart request')
+    run.add_argument('--inflight-timeout-seconds', type=float, default=900)
+    run.add_argument('--manual-every', type=int, default=5,
+                     help='prompt the manual actions every N handovers; 0: never')
+    run.add_argument('--prompt-lead-seconds', type=float, default=8,
+                     help='seconds between the button message and the restart')
+    run.add_argument('--now-delay-seconds', type=float, default=0.3,
+                     help='seconds between the restart request and NOW:')
+    run.add_argument('--settle-seconds', type=int, default=60,
+                     help='baseline after the start, before the first restart')
+    run.add_argument('--tail-seconds', type=int, default=30)
+    run.add_argument('--switch-timeout-seconds', type=int, default=120,
+                     help='seconds from the request to L4 or the cold line')
+    run.add_argument('--drain-timeout-seconds', type=int, default=900, help='seconds from the request to L5')
+    run.add_argument('--ready-timeout-seconds', type=int, default=120)
+    run.add_argument('--post-interval-seconds', type=float, default=5)
+    run.add_argument('--load-interval-seconds', type=float, default=1, help='the probe interval outside the restarts')
+    run.add_argument('--probe-interval-seconds', type=float, default=0.05,
+                     help='the probe interval around the restarts')
+    run.add_argument('--message-interval-seconds', type=float, default=10,
+                     help='a message of T to the channel every N s')
+    run.add_argument('--poll-timeout-seconds', type=int, default=20, help='the timeout of getUpdates of T')
+    run.add_argument('--metrics-interval-seconds', type=float, default=5)
+    run.add_argument('--max-key-seconds', type=float, default=5.0)
+    run.add_argument('--max-cut-seconds', type=float, default=0.5)
+    run.add_argument('--cloud-api-url', default=os.environ.get('HH_CLOUD_API_URL', ''),
+                     help='offline tests only: http://127.0.0.1:<port> instead of https://api.telegram.org')
+    an = sub.add_parser('analyze', help='analyse a run directory again')
+    an.add_argument('dir')
+    an.add_argument('--unconfirmed-ok', action='store_true',
+                    help="prompted manual actions that weren't made don't fail the run")
+    sub.add_parser('selftest', help='the analysis on synthetic data')
+    d = sub.add_parser('dry', help='whole runs against the mock')
+    d.add_argument('--out', default='')
+    d.add_argument('--only', action='append')
+    mock = sub.add_parser('mock', help='the mock alone')
+    mock.add_argument('--http-port', type=int, required=True)
+    mock.add_argument('--stat-port', type=int, required=True)
+    mock.add_argument('--cloud-port', type=int, required=True)
+    mock.add_argument('--log', required=True)
+    mock.add_argument('--fault', default='')
+    mock.add_argument('--timings', default='', help='JSON overrides of the mock timings')
+    args = parser.parse_args(argv)
+    if args.command is None:
+        parser.print_help()
+        sys.exit(EXIT_USAGE)
+    if args.command == 'run':
+        if args.cloud_api_url and not re.match(r'^http://127\.0\.0\.1:\d+$', args.cloud_api_url):
+            parser.error('--cloud-api-url (HH_CLOUD_API_URL) must be http://127.0.0.1:<port>: the poster token is '
+                         'sent there')
+        if args.expect == 'cold' and args.fake_session_count:
+            parser.error('--expect=cold needs --fake-session-count=0')
+        if args.expect == 'control' and 'successor_key_timeout_seconds=0' not in args.test_hooks.replace(' ', ''):
+            parser.error('--expect=control needs --test-hooks=successor_key_timeout_seconds=0')
+        if args.expect == 'hot' and args.fake_session_count < 2 and not args.test_hooks:
+            parser.error('--expect=hot needs --fake-session-count >= 2 (a test bot has 1 main session)')
+        if not re.match(r'^[a-zA-Z0-9][a-zA-Z0-9_.-]*$', args.name):
+            parser.error('--name must be a valid container name')
+    return args
+
+
+def cmd_run(args):
+    try:
+        env = read_env_file(args.env_file)
+        check_env(env, need_inflight_url=args.inflight == 'url')
+    except (OSError, SetupError) as e:
+        print('ERROR: %s' % REDACT(str(e)))
+        return EXIT_USAGE
+    if args.inflight == 'auto':
+        args.inflight = 'url' if env.get('HARNESS_INFLIGHT_URL') else 'upload'
+    stamp = time.strftime('%Y%m%d-%H%M%S')
+    # run_tests.sh collects <data>/server-*, and its lock looks for running containers hh-server-*
+    base = '%s-%s' % (args.name if args.name.startswith('server') else 'server-' + args.name, stamp)
+    run_dir = os.path.join(args.out, base)
+    os.makedirs(run_dir, mode=0o700, exist_ok=False)
+    name = 'hh-' + base
+    backend = DockerBackend(args.docker, args.image, name, args.http_port, args.stat_port, args.keep_volume)
+    say('run directory: %s', run_dir)
+    try:
+        test = ServerTest(args, env, backend, run_dir)
+    except SetupError as e:
+        print('ERROR: %s' % REDACT(str(e)))
+        return EXIT_USAGE
+    signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
+    return test.run()
+
+
+def cmd_analyze(args):
+    with open(os.path.join(args.dir, 'events.jsonl'), encoding='utf-8') as f:
+        events = [json.loads(line) for line in f if line.strip()]
+    with open(os.path.join(args.dir, 'server.log'), encoding='utf-8', errors='replace') as f:
+        log_lines = f.read().splitlines()
+    report = analyze(events, log_lines, args.unconfirmed_ok)
+    sys.stdout.write(REDACT(report.to_string()))
+    return EXIT_ABORT if report.aborted else EXIT_PASS if report.passed() else EXIT_FAIL
+
+
+def main(argv):
+    args = parse_args(argv)
+    try:
+        if args.command == 'run':
+            return cmd_run(args)
+        if args.command == 'analyze':
+            return cmd_analyze(args)
+        if args.command == 'selftest':
+            return selftest()
+        if args.command == 'dry':
+            out = args.out or tempfile.mkdtemp(prefix='hh-server-dry-')
+            os.makedirs(out, exist_ok=True)
+            print('dry runs in %s' % out)
+            return dry(out, args.only)
+        if args.command == 'mock':
+            return run_mock(args)
+    except KeyboardInterrupt:
+        return EXIT_USAGE
+    except Exception:  # noqa: BLE001 - an unexpected error is printed without secrets
+        sys.stdout.write(REDACT(traceback.format_exc()))
+        return EXIT_USAGE
+    return EXIT_USAGE
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))
