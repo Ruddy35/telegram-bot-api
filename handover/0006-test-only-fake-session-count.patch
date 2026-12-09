@@ -6,10 +6,12 @@ The server's tmp_sessions (the option session_count) decides the number of main 
 Secrecy is used and the numbers of file sessions. A test bot whose server value is 1 can't test the hot handover with
 reserved main sessions (td-patch 0003), because max(1 - 1, 1) = 1. Two ways to pretend more:
 
-- The option xtest_session_count (an integer > 0), set by the harness on each instance: these three use its value
-  instead of session_count, and a change of it at runtime is applied like a change of session_count. Everything else
-  that depends on how the server treats the bot keeps reading session_count, so the harness still sees the server's
-  value.
+- The option xtest_session_count (an integer > 0), set by the harness on each instance: these three, and the
+  numbering of main sessions of td-patch 0003 (the names under which their temporary keys are saved, so that the only
+  main session of a successor is "#0" and saves the prepared key of td-patch 0004, as in production), use its value
+  instead of session_count, and a change of it at runtime is applied like a change of session_count (a session that
+  is already open keeps its name). Everything else that depends on how the server treats the bot keeps reading
+  session_count, so the harness still sees the server's value.
 - The environment variable TDLIB_TEST_SESSION_COUNT=n (an integer > 1), for a test image of the server, which sets no
   test options: ConfigManager treats the server's tmp_sessions as max(tmp_sessions, n), so the option session_count
   itself is n, and everything that reads it, including the server's check of session_count and the bot-specific
@@ -124,3 +126,20 @@ index 6ea085e..7fe3027 100644
  }
  
  NetQueryDispatcher::NetQueryDispatcher(const std::function<ActorShared<>()> &create_reference) {
+diff --git a/td/telegram/net/SessionMultiProxy.cpp b/td/telegram/net/SessionMultiProxy.cpp
+index a4e3a56..3923068 100644
+--- a/td/telegram/net/SessionMultiProxy.cpp
++++ b/td/telegram/net/SessionMultiProxy.cpp
+@@ -171,7 +171,11 @@ void SessionMultiProxy::resize_sessions() {
+     }
+     // main sessions are numbered, and their temporary keys are saved, as for the number of main sessions allowed by
+     // the server, also while an instance uses fewer of them during a hot handover
+-    bool is_numbered = session_count_ > 1 || (is_primary_ && G()->get_option_integer("session_count") > 1);
++    // test only (handover/0006-test-only-fake-session-count.patch): numbered as for the fake count too
++    auto test_session_count = G()->get_option_integer("xtest_session_count");
++    auto server_session_count =
++        test_session_count > 0 ? test_session_count : G()->get_option_integer("session_count");
++    bool is_numbered = session_count_ > 1 || (is_primary_ && server_session_count > 1);
+     string name = PSTRING() << "Session" << get_name().substr(Slice("SessionMulti").size())
+                             << format::cond(is_numbered, format::concat("#", i));
+ 

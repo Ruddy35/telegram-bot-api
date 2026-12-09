@@ -592,9 +592,11 @@ string check_key_args(const string &mode, const string &key, const string &timeo
 
 // the main sessions of an instance on its main DC, from TDLib's log: a SessionProxy logs "Generate new session_id ...
 // for main DC<d>" for every new Session, and SessionMultiProxy (td-patch 0003) logs "Close idle session <i>" when it
-// closes a session after its queries finished; a session is named by its SessionProxy: "" if it was created as the
-// only one, "#<i>" otherwise. The session "#successor" (td-patch 0004) only prepares the successor's temporary key and
-// closes when it is bound; it isn't one of the instance's main sessions and is reported as "key_session"
+// closes a session after its queries finished; a session is named by its SessionProxy: "#<i>" if the server allows
+// more than one main session (session_count, or xtest_session_count of the test-only patch 0006), also while the
+// instance uses fewer of them (td-patch 0003), and "" otherwise. The session "#successor" (td-patch 0004) only prepares
+// the successor's temporary key and closes when it is bound; it isn't one of the instance's main sessions and is
+// reported as "key_session"
 struct MainSessions {
   int dc = 0;
   std::set<string> slots;
@@ -828,7 +830,7 @@ struct KeyStep {
 struct KeyLogLine {
   string what;
   string id;    // the identifier of the key
-  string slot;  // "own": the main session, "" for the only one or "#<i>"
+  string slot;  // "own": the main session, "" (the server allows one main session) or "#<i>"
 };
 
 KeyLogLine parse_key_log(const string &text) {
@@ -1819,7 +1821,7 @@ class Harness {
         .emit();
     if (key.what == "loaded") {
       say("%s: loaded the successor key %s prepared by its predecessor", inst.name.c_str(), key.id.c_str());
-    } else if (key.what == "own" && inst.successor && key.slot.empty()) {
+    } else if (key.what == "own" && inst.successor && (key.slot.empty() || key.slot == "#0")) {
       say("%s: its main session created a temporary key of its own", inst.name.c_str());
     }
   }
@@ -2530,8 +2532,10 @@ void analyze_successor_key(Report &report, const string &mode, const string &key
       }
       if (e.ev == "key_loaded") {
         loaded = e.text;
-      } else if (e.ev == "key_own" && e.field.empty()) {
-        own++;  // the successor's only main session created a key of its own
+      } else if (e.ev == "key_own" && (e.field.empty() || e.field == "#0")) {
+        // the successor's only main session created a key of its own: "#0" if the server allows more than one main
+        // session (or with the fake count of 0006), "" otherwise; until its predecessor closed it runs no other
+        own++;
       }
     }
     double slowest = 0;
@@ -2982,8 +2986,10 @@ Report analyze(const vector<string> &lines) {
         }
       }
       delivery_order.emplace_back(first, it.first);
-      // the update pause counts from the poster's sendMessage answer: the cloud Bot API answered the poster after 3-4 s
-      // at times, when the post had reached the bot long before (docs/hot-handover/evidence/live-2026-12-07)
+      // the update pause counts from the poster's sendMessage answer: in docs/hot-handover/evidence/live-2026-12-07
+      // (events-handover-*.jsonl, p_send against the first upd) T received each post 0.00-0.11 s before that answer
+      // (once 0.29 s after), even when the answer took 2-7 s, so the cloud Bot API creates the post just before it
+      // answers, and the time of the request would count the slow creation as a pause
       double sent_at = p.lat >= 0 ? p.ts + p.lat : p.ts;
       if (p.lat >= 0) {
         poster_lat.push_back(p.lat);
@@ -3165,11 +3171,14 @@ Report analyze(const vector<string> &lines) {
       delayed_successor |= st.delayed != 0;
     }
     int64 run_neff = 0;
+    bool reserve = false;
     for (auto &g : guards) {
       run_neff = std::max(run_neff, g.size);
+      reserve |= g.mode == "reserve1";
     }
-    // --successor-key=off with Perfect Forward Secrecy: every successor creates its own key, a control run
-    bool control = mode == "handover" && key_mode == "off" && run_neff >= 2;
+    // --successor-key=off with reserve1 and Perfect Forward Secrecy: every successor creates its own key, a control
+    // run; the key is on by default with reserve1, so off there was given explicitly, while off is the default of cap1
+    bool control = mode == "handover" && key_mode == "off" && reserve && run_neff >= 2;
     report.criterion(PSTRING() << "every post exactly once (lost " << lost << ", duplicates " << dups << ")",
                      lost == 0 && dups == 0);
     report.criterion(PSTRING() << "posts in order (inversions " << inversions << ")", inversions == 0);
@@ -4028,10 +4037,11 @@ int Harness::run_dryrun() {
              PSTRING() << "the request in flight completed in " << ka.name << ", which closed then");
       auto keys_after_cut = dc.created_keys().size();
       bool grown = pump_until([&] { return kb.main.slots.size() == 3; }, 5);
-      expect(grown && kb.main.slots.count(string()) == 1 && kb.main.restarts == 0 &&
+      // td-patch 0003 numbers the main sessions by the (fake) session count, so the successor's only session is #0
+      expect(grown && kb.main.slots.count("#0") == 1 && kb.main.restarts == 0 &&
                  dc.created_keys().size() == keys_after_cut,
              PSTRING() << kb.name << " grew to 3 main sessions after its predecessor closed, keeping its first session "
-                       << "with the prepared key and creating no key: " << kb.main.slots.size());
+                       << "#0 with the prepared key and creating no key: " << kb.main.slots.size());
       close_instance(kb);
       dc.stop();
     }
@@ -4404,10 +4414,14 @@ int run_selftest() {
            "--successor-key and --successor-key-timeout are checked");
   }
   // a synthetic reserve1 handover with the key step: T1 prepares the key from 8.0 to 9.7, the cut is at 9.9
-  auto key_run = [&](const string &what) {
+  auto key_run = [&](const string &what_arg) {
+    // off_cap1: the key off by default with cap1 on a bot with 4 main sessions, which is no control run
+    bool cap1 = what_arg == "off_cap1";
+    string what = cap1 ? "off" : what_arg;
     auto l = base();
     l.push_back(ev(0.5, "successor_key").str("mode", what == "off" ? "off" : "on").line());
-    l.push_back(ev(1, "guard").str("inst", "T1").str("mode", "reserve1").num("size", 4).num("code", 3).line());
+    l.push_back(
+        ev(1, "guard").str("inst", "T1").str("mode", cap1 ? "cap1" : "reserve1").num("size", 4).num("code", 3).line());
     for (int n = 1; n <= 6; n++) {
       l.push_back(post(n * 5 - 4.4, n * 5 - 4.4 < 10 ? "T1" : "T2", n));
     }
@@ -4446,6 +4460,14 @@ int run_selftest() {
     if (what == "own" || what == "off" || what == "timeout") {
       l.push_back(ev(10.3, "key_own").num("k", 0).str("inst", "T2").str("text", "888").str("field", "").line());
     }
+    if (what == "own0") {
+      // td-patch 0003 names the successor's only main session "#0" when the server allows more than one
+      l.push_back(ev(10.3, "key_own").num("k", 0).str("inst", "T2").str("text", "888").str("field", "#0").line());
+    }
+    if (what == "own1") {
+      // a key of session #1, which the successor opens only after its predecessor closed at 13
+      l.push_back(ev(13.5, "key_own").num("k", 0).str("inst", "T2").str("text", "889").str("field", "#1").line());
+    }
     if (what == "off") {
       l.push_back(
           ev(12.6, "req").str("inst", "T2").str("kind", "probe").dbl("te", 1010.0).dbl("lat", 2.6).num("ok", 1).line());
@@ -4464,6 +4486,10 @@ int run_selftest() {
            "a successor that didn't load the prepared key fails the run");
     expect(!criterion(key_run("own"), "every successor loaded the key"),
            "a successor that created a key of its own fails the run");
+    expect(!criterion(key_run("own0"), "every successor loaded the key"),
+           "a successor whose only main session #0 created a key of its own fails the run");
+    expect(criterion(key_run("own1"), "every successor loaded the key"),
+           "a key of a session that the successor opened after its predecessor closed doesn't count");
     expect(!criterion(key_run("slow"), "the bot kept working during the key steps"),
            "a request delayed by 2 s during the key step fails the run");
     auto c = key_run("off");
@@ -4477,6 +4503,17 @@ int run_selftest() {
     }
     expect(reported && !checked,
            "a control run without the key reports its pauses (2.5 s here) instead of checking them");
+    auto cap1 = key_run("off_cap1");
+    bool cap1_reported = false;
+    bool cap1_checked = false;
+    for (auto &line : cap1.lines) {
+      cap1_reported |= line.find("control run") != string::npos;
+    }
+    for (auto &cr : cap1.criteria) {
+      cap1_checked |= cr.first.compare(0, 13, "request pause") == 0 && !cr.second;
+    }
+    expect(!cap1_reported && cap1_checked,
+           "a cap1 run, whose key is off by default, is no control run: its pauses are checked (2.5 s fails)");
   }
   std::printf("selftest: main session policies\n");
   {
@@ -4712,6 +4749,12 @@ int main(int argc, char **argv) {
     // test-only patch 0007 makes TDLib trust the RSA key in this variable; a live run must use only Telegram's keys
     if (!env("XTEST_RSA_PUBLIC_KEY").empty()) {
       std::printf("XTEST_RSA_PUBLIC_KEY is set: it is only for offline tests; unset it\n");
+      return 2;
+    }
+    // test-only patch 0006 makes TDLib act on this variable as if the server allowed more main sessions, which would
+    // bypass the guard of the session limit and G0; the harness fakes the count only with --fake-session-count
+    if (!env("TDLIB_TEST_SESSION_COUNT").empty()) {
+      std::printf("TDLIB_TEST_SESSION_COUNT is set: it is only for the server-test image; use --fake-session-count\n");
       return 2;
     }
   } else {

@@ -159,6 +159,14 @@ cmd_check() {
         ;;
     esac
   done
+  # test-only variables: run_step passes the whole file into the harness container, where TDLIB_TEST_SESSION_COUNT
+  # would bypass the guard of the session limit (handover/0006) and XTEST_RSA_PUBLIC_KEY would trust a test RSA key
+  for name in TDLIB_TEST_SESSION_COUNT XTEST_RSA_PUBLIC_KEY; do
+    if grep -Eq "^$name=" "$HH_ENV"; then
+      echo "$name: remove this test-only variable (server_test.py sets TDLIB_TEST_SESSION_COUNT itself)"
+      bad=1
+    fi
+  done
   [ $bad = 0 ] || die "fix $HH_ENV"
   local t p tid pid id
   t=$(env_get HARNESS_BOT_TOKEN)

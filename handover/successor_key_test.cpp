@@ -1013,6 +1013,32 @@ int main(int argc, char **argv) {
     }
     patch(P2 != 0 && saved_successor_key_raw(dir_c).empty() && retired_key.id() == P2,
           "C consumed P2; only the retired database of B still holds it");
+
+    // td-patches 0003 and 0004 of the server branch at 29e2b8f: a successor saves the prepared key under the name of
+    // its main session #0
+    std::printf("S4b a cold restart of C after the handovers: its main sessions load their saved keys\n");
+    sampler.set_phase("C cold");
+    auto t_cold = now();
+    auto c2 = open_instance(driver, *server, dir_c, "C2", -1, start_options(false));
+    bool c2_up = wait_sessions_with_keys(driver, *server, N - 1);
+    auto u = make_tags("u", 6);
+    send_tags(driver, *c2, u);
+    bool u_arrived = wait_arrivals(driver, *server, u);
+    std::set<uint64> cold_keys;
+    for (auto &msg : wire(*server, t_cold)) {
+      if (msg.key == "temp") {
+        cold_keys.insert(msg.key_id);
+      }
+    }
+    std::printf("  keys of the cold instance: %s (P2 = %s)\n", ids(cold_keys).c_str(), hex(P2).c_str());
+    baseline(c2->ready && c2_up && u_arrived, "the cold instance runs N - 1 = 3 main sessions");
+    patch(P2 != 0 && cold_keys == std::set<uint64>{P2, K1, K2} && count_log({"Loaded tmp_auth_key"}, t_cold) == 3,
+          "its main sessions load {P2, #1, #2}: main session #0 loads P2, a valid key, instead of A's dropped key #0");
+    baseline(count_unencrypted(*server, t_cold) == 0 && created_since(*server, t_cold).empty(),
+             "the cold instance made no key exchange");
+    answer_tags(*server, u);
+    wait_responses(driver, *c2, u);
+    close_instance(driver, *c2);
     server->dc->stop();
   }
 

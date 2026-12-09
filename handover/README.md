@@ -265,8 +265,8 @@ and the criteria:
 | every instance set its x-options | all `setOption` of the x-options succeeded |
 | every in-flight request completed once | each `v<k>` sent by the retired instance, and exactly one copy in the channel |
 | no request failed | 0 failed requests and `getChat` calls; `USER_IS_BLOCKED` while you keep the bot blocked after a prompt (from the `NOW:` line until 5 s after your last block or unblock) is counted apart and isn't a failure |
-| update pause <= 1.0 s | the slowest post around a handover minus the baseline median, each measured from the poster's `sendMessage` answer (the cloud Bot API sometimes answers the poster after 3-4 s, when the post has long reached the bot); no posts around handovers fail it; not checked in a control run with `--successor-key=off` |
-| request pause <= 1.0 s | the slowest request made around a handover minus the baseline median (no requests fail it); not checked in a control run with `--successor-key=off` (see "Successor key") |
+| update pause <= 1.0 s | the slowest post around a handover minus the baseline median, each measured from the poster's `sendMessage` answer: in `docs/hot-handover/evidence/live-2026-12-07` (`events-handover-*.jsonl`, `p_send` against the first `upd`) T received each post 0.00-0.11 s before that answer (once 0.29 s after), even when the answer took 2-7 s, so the cloud Bot API creates the post just before it answers; no posts around handovers fail it; not checked in a control run (`--sessions=reserve1 --successor-key=off`) |
+| request pause <= 1.0 s | the slowest request made around a handover minus the baseline median (no requests fail it); not checked in a control run (`--sessions=reserve1 --successor-key=off`, see "Successor key"); a cap1 run, whose key is off by default, is checked |
 | all handovers switched | as many as `--count`, none cancelled |
 | no AUTH_KEY_*, logout, session or catch-up error | 0 such TDLib lines; catch-up errors are a getDifference after `differenceTooLong` or `updatePtsChanged`, and `PTS changes from`/`PTS decreases from`, which skip updates |
 | retired instances closed before the drain timeout | none closed at the timeout |
@@ -301,11 +301,14 @@ main session per instance).
 
 The test bots have `session_count = 0` (the server allows one main session), so `Neff - 1` would be 1.
 `--fake-session-count=N` sets `xtest_session_count = N` (test-only patch 0006) on every instance: TDLib acts as if
-the server allowed N main sessions (main session count, Perfect Forward Secrecy and file session counts). The bot then
+the server allowed N main sessions (main session count, Perfect Forward Secrecy, file session counts and the
+numbering of main sessions, so that their temporary keys are saved as in production). The bot then
 opens up to N main sessions on a server that allows fewer, which is a stronger test of the limit than
 `--ignore-session-limit=1` alone: the documented result is `AUTH_KEY_DUPLICATED`, which invalidates the key and
 aborts the run. The harness refuses `--fake-session-count` without `--ignore-session-limit=1` and when N doesn't
-exceed the server's value. Test bots only.
+exceed the server's value, and every live mode refuses to run with `TDLIB_TEST_SESSION_COUNT` in its environment
+(that variable is for the server-test image; `run_tests.sh check` refuses it in the environment file). Test bots
+only.
 
 The runner passes `--sessions=reserve1 --fake-session-count=${HH_FAKE_SESSION_COUNT:-4} --ignore-session-limit=1`:
 
@@ -340,11 +343,15 @@ resize 2: grow of T1 from 1 to 3 main sessions (xreserved_main_session_count = 1
   PASS  no AUTH_KEY_*, logout, session or catch-up error (0)
 ```
 
-Sessions `#<i>` save their temporary keys. After a reserve-1 run the last instance's watchdog has dropped the key of
-its predecessor's session `#0` on the server, which is still saved in the databases; the first instance of the next run
-loads it, the server doesn't know it, and TDLib logs `Invalidate tmp_key` and creates a new key, as after any restart.
-Before the guard has passed (no second instance runs yet) this line is only a note
-(`replaced a saved temporary key that the server no longer knows`); later it fails the run as before.
+Main sessions are named `#<i>` and save their temporary keys whenever the server allows more than one of them
+(`session_count`, here the fake count of 0006), also while an instance runs fewer (td-patch 0003). A successor's
+only main session `#0` doesn't load the key saved under its name, which its predecessor still uses, and saves the
+prepared key of td-patch 0004 under that name instead (or the key it creates itself, if the preparation failed), so
+the next start of the bot loads a key that the server knows. A saved key that the server no longer knows (for
+example after a run of an older harness, or a database restored from an earlier run) still makes TDLib log
+`Invalidate tmp_key` and create a new key, as after any restart; before the guard has passed (no second instance runs
+yet) this line is only a note (`replaced a saved temporary key that the server no longer knows`); later it fails the
+run as before.
 
 A shrink takes as long as the longest request in flight in a closing session: the in-flight request (a sendVideo by
 URL with `HARNESS_INFLIGHT_URL`, else an upload, whose main-session part comes at its end) lands in a random session,
@@ -372,8 +379,9 @@ before it pauses the bot:
    setOption error it resets `xprepare_successor_key` (TDLib erases the key, and A's watchdog drops it) and cuts anyway:
    B creates its own key, as before (the fallback). A cut that is cancelled after a ready key resets it too.
 4. The copy of the database carries the key; B, which starts with `xsingle_main_session`, loads it for its only main
-   session (`Loaded successor tmp_auth_key <id>` in the TDLib log), erases it from its database and connects without a
-   key exchange and without a bind.
+   session `#0` (`Loaded successor tmp_auth_key <id>` in the TDLib log), erases it from the slot of the prepared key,
+   saves it under the name of `#0` for later starts and connects without a key exchange and without a bind. Its
+   sessions don't load the keys saved under their own names while `xsingle_main_session` is set, because A uses them.
 
 The probes run from 1 s before the key step until 2 s after the cut, so the key step is measured too. The summary
 shows for every handover the key time, the key that A saved and B loaded, the keys that B's only main session created
