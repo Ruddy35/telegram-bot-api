@@ -2,8 +2,10 @@
 """Serves one file slowly, so that Telegram downloads a URL video for 20-60 s (sendVideo by URL stays in flight).
 
 Usage: slow_http.py <file> <port> [bytes per second]
-The URL is http://<public address>:<port>/video.mp4?anything; query strings are ignored, so the harness can make each
-URL unique. The port must be reachable from the Internet (Telegram's servers download the file).
+The URL is http://<public IPv4 address>.nip.io/video.mp4?anything; query strings are ignored, so the harness can make
+each URL unique. Telegram's servers download the file, so the port must be reachable from the Internet, and the URL
+must have a host name on port 80: Telegram didn't download a URL with an IP address and gave up after about 15 s
+(docs/hot-handover/evidence/live-2026-12-07). Serve on port 80, or forward port 80 of the public host to the port.
 """
 import http.server
 import os

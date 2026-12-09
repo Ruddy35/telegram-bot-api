@@ -1,4 +1,5 @@
-// Live harness for hot handovers of a bot between two TDLib instances (td-patch 0003-hot-handover-sessions).
+// Live harness for hot handovers of a bot between two TDLib instances (td-patch 0003-hot-handover-sessions, with the
+// successor key of td-patch 0004-successor-temp-key).
 //
 // Runs the stage 0 and stage 1 experiments of the design on a real test bot directly with TDLib, without the Bot API
 // server: the instances of the bot under test are TDLib clients in this process, the poster bot posts numbered posts
@@ -9,15 +10,18 @@
 //   subscribe  E4: overlap; then A sends queries in invokeWithoutUpdates and reconnects; then A is offline for a while
 //   handover   E2/E3: repeated hot handovers exactly as the design cuts them, with posts, bursts, load, manual
 //              messages and buttons, and an in-flight request that must complete in the old instance after the cut
-//   resize     one instance shrinks its main sessions at runtime and grows back (td-patch 0004), with requests in
+//   resize     one instance shrinks its main sessions at runtime and grows back (td-patch 0003), with requests in
 //              flight
 //
 // --sessions=reserve1 runs every instance with max(Neff - 1, 1) main sessions and a successor with one until its
 // predecessor closed, instead of one main session each (cap1); --fake-session-count=N makes Neff = N on a bot whose
-// server allows fewer (td-patch 0006, test bots only, with --ignore-session-limit=1).
+// server allows fewer (test-only patch 0006, test bots only, with --ignore-session-limit=1). In reserve1 handovers the
+// old instance first prepares the temporary key of its successor's main session (td-patch 0004), so that the successor
+// doesn't create one after the cut; --successor-key=off skips this step for a control run.
 //   analyze    analyse an events file again
 //   selftest   offline: the analysis on synthetic events and the database copy (no network, no token)
-//   dryrun     offline: real TDLib instances on a fake database behind a local fake DC, 3 handovers (no token)
+//   dryrun     offline: real TDLib instances on a fake database behind local fake DCs, which also create keys with a
+//              test RSA key (test-only patch 0007); handovers, a resize and the successor key (no token)
 //
 // Tokens and identifiers are read only from environment variables; see README.md.
 
@@ -26,6 +30,9 @@
 #include "td/telegram/Client.h"
 #include "td/telegram/td_api.h"
 
+#include "td/mtproto/RSA.h"
+
+#include "td/utils/BigNum.h"
 #include "td/utils/common.h"
 #include "td/utils/filesystem.h"
 #include "td/utils/JsonBuilder.h"
@@ -36,6 +43,11 @@
 #include "td/utils/Random.h"
 #include "td/utils/Slice.h"
 #include "td/utils/Status.h"
+
+#include <openssl/bio.h>
+#include <openssl/bn.h>
+#include <openssl/evp.h>
+#include <openssl/pem.h>
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -523,9 +535,9 @@ string classify_td_log(const string &text) {
 // ------------------------------------------------------------------------------------------------ main sessions
 // The main session policy of an instance (--sessions):
 //   cap1      every instance runs one main session (xsingle_main_session of td-patch 0003)
-//   reserve1  every instance runs max(Neff - 1, 1) main sessions (xreserved_main_session_count = 1 of td-patch 0004),
+//   reserve1  every instance runs max(Neff - 1, 1) main sessions (xreserved_main_session_count = 1 of td-patch 0003),
 //             a successor starts with one (xsingle_main_session) and grows when its predecessor has closed
-// Neff is the server's session_count, or --fake-session-count (xtest_session_count of td-patch 0006).
+// Neff is the server's session_count, or --fake-session-count (xtest_session_count of the test-only patch 0006).
 size_t expected_main_sessions(const string &sessions, bool successor, int64 neff) {
   if (sessions != "reserve1" || successor) {
     return 1;
@@ -561,16 +573,36 @@ string check_session_args(const string &mode, const string &sessions, const stri
   return string();
 }
 
+// checks --successor-key and --successor-key-timeout; returns an error text
+string check_key_args(const string &mode, const string &key, const string &timeout) {
+  if (!key.empty() && key != "on" && key != "off") {
+    return "--successor-key must be on or off";
+  }
+  if ((!key.empty() || !timeout.empty()) && mode != "handover") {
+    return "--successor-key and --successor-key-timeout apply to handover";
+  }
+  if (!timeout.empty()) {
+    auto value = std::atof(timeout.c_str());
+    if (!(value > 0 && value <= 60)) {
+      return "--successor-key-timeout must be a number of seconds above 0, at most 60";
+    }
+  }
+  return string();
+}
+
 // the main sessions of an instance on its main DC, from TDLib's log: a SessionProxy logs "Generate new session_id ...
-// for main DC<d>" for every new Session, and SessionMultiProxy (td-patch 0004) logs "Close idle session <i>" when it
-// closes a session after its queries finished; a session is named by its SessionProxy: "" if it was created as the
-// only one, "#<i>" otherwise
+// for main DC<d>" for every new Session, and SessionMultiProxy (td-patch 0003) logs "Close idle session <i>" when it
+// closes a session after its queries finished; a session is named by its SessionProxy: "#<i>" if the server allows
+// more than one main session (session_count, or xtest_session_count of the test-only patch 0006), also while the
+// instance uses fewer of them (td-patch 0003), and "" otherwise. The session "#successor" (td-patch 0004) only prepares
+// the successor's temporary key and closes when it is bound; it isn't one of the instance's main sessions and is
+// reported as "key_session"
 struct MainSessions {
   int dc = 0;
   std::set<string> slots;
   int restarts = 0;  // a new Session of an open slot: TDLib recreated it after a failure
 
-  // returns "start", "restart", "close" or an empty string
+  // returns "start", "restart", "close", "key_session" or an empty string
   string on_log(const string &text, string &slot) {
     if (text.find("Generate new session_id") != string::npos) {
       auto p = text.find("for main DC");
@@ -586,6 +618,9 @@ struct MainSessions {
       auto begin = q + tag.size();
       auto end = text.find(']', begin);
       slot = end == string::npos ? string() : text.substr(begin, end - begin);
+      if (slot == "#successor") {
+        return "key_session";
+      }
       if (slots.insert(slot).second) {
         return "start";
       }
@@ -771,6 +806,69 @@ struct PendingSend {
   bool held = false;
 };
 
+// a request to a chat, which waits until the instance loaded the chats with getChat (see Harness::load_chats)
+struct DeferredRequest {
+  string kind;
+  td_api::object_ptr<td_api::Function> f;
+  double t_enqueue;
+  bool held;
+};
+
+// the preparation of the successor's temporary key by an old instance (td-patch 0004)
+struct KeyStep {
+  int64 k = 0;
+  bool active = false;  // xprepare_successor_key is set on the instance
+  double t_start = 0;
+  double t_answer = 0;  // the answer to setOption(xprepare_successor_key = true)
+  double t_ready = 0;   // xsuccessor_key_ready = true after that answer
+  string error;
+};
+
+// a line of TDLib's log about the successor key: "saved" (the old instance saved the prepared key), "loaded" (the only
+// main session of a successor took it), "own" (a main session created a new temporary key of its own: "Have
+// tmp_auth_key <id>: NoAuth"; not the preparing session "#successor"), or an empty what
+struct KeyLogLine {
+  string what;
+  string id;    // the identifier of the key
+  string slot;  // "own": the main session, "" (the server allows one main session) or "#<i>"
+};
+
+KeyLogLine parse_key_log(const string &text) {
+  KeyLogLine r;
+  auto find_id = [&](const char *prefix) {
+    auto p = text.find(prefix);
+    if (p == string::npos) {
+      return false;
+    }
+    p += std::strlen(prefix);
+    auto e = p;
+    while (e < text.size() && std::isdigit(static_cast<unsigned char>(text[e]))) {
+      e++;
+    }
+    r.id = text.substr(p, e - p);
+    return !r.id.empty();
+  };
+  if (find_id("Saved successor tmp_auth_key ")) {
+    r.what = "saved";
+  } else if (find_id("Loaded successor tmp_auth_key ")) {
+    r.what = "loaded";
+  } else if (text.find(": NoAuth") != string::npos && find_id("Have tmp_auth_key ")) {
+    auto actor = text.find("[!SessionProxy:");
+    auto end = actor == string::npos ? string::npos : text.find(']', actor);
+    auto main = actor == string::npos ? string::npos : text.find(":main", actor);
+    if (end != string::npos && main != string::npos && main < end) {
+      r.slot = text.substr(main + 5, end - main - 5);
+      if (r.slot != "#successor") {
+        r.what = "own";
+      }
+    }
+  }
+  if (r.what.empty()) {
+    r.id.clear();
+  }
+  return r;
+}
+
 struct Instance {
   string name;
   int client = 0;
@@ -794,13 +892,19 @@ struct Instance {
   string sessions = "cap1";  // the main session policy at its start
   MainSessions main;
   td::unique_ptr<fake_dc::FakeDc> dry_dc;  // dryrun only
+  bool chats_ready = false;                // getChat of the owner's chat and of the channel answered
+  int chats_pending = 0;
+  vector<DeferredRequest> deferred;  // requests to chats sent before that
+  KeyStep key;                       // the last preparation of a successor key by this instance
 };
 
 // dryrun: answers the start queries of TDLib like a server and holds every bots.setBotCommands, identified by its
-// lang_code, until the test answers it
+// lang_code, until the test answers it; auth.bindTempAuthKey is answered, or ignored while hold_binds is set
 struct DryServer {
   std::mutex mutex;
   std::map<string, vector<fake_dc::WireMessage>> held;
+  std::atomic<bool> hold_binds{false};
+  vector<fake_dc::WireMessage> binds;  // every auth.bindTempAuthKey
 
   void handle(fake_dc::FakeDc &dc, const fake_dc::WireMessage &m) {
     if (m.key != "temp" && m.key != "main") {
@@ -813,7 +917,16 @@ struct DryServer {
     }
     auto date = static_cast<int32>(td::Clocks::system());
     string answer;
-    if (m.name == "help.getConfig") {
+    if (m.name == "auth.bindTempAuthKey") {
+      {
+        std::lock_guard<std::mutex> guard(mutex);
+        binds.push_back(m);
+      }
+      if (hold_binds) {
+        return;
+      }
+      answer = fake_dc::tl_bool_true();
+    } else if (m.name == "help.getConfig") {
       answer = fake_dc::tl_config(0, date);  // the server allows no parallel sessions; only the fake count does
     } else if (m.name == "updates.getState") {
       answer = fake_dc::tl_updates_state(100, 50, date);
@@ -848,7 +961,60 @@ struct DryServer {
       }
     }
   }
+
+  size_t bind_count() {
+    std::lock_guard<std::mutex> guard(mutex);
+    return binds.size();
+  }
 };
+
+// dryrun: the RSA key of the fake DCs that create keys; TDLib trusts its public part through XTEST_RSA_PUBLIC_KEY
+// (test-only patch 0007), which main() sets before the first TDLib instance is created
+struct DryRsaKey {
+  bool is_set = false;
+  td::BigNum n;
+  td::BigNum d;
+  int64 fingerprint = 0;
+};
+DryRsaKey g_dry_rsa;
+
+td::BigNum to_big_num(const BIGNUM *x) {
+  string binary(static_cast<size_t>(BN_num_bytes(x)), '\0');
+  BN_bn2bin(x, reinterpret_cast<unsigned char *>(&binary[0]));
+  return td::BigNum::from_binary(binary);
+}
+
+// a fresh 2048-bit RSA key; returns the public key in PEM, or an empty string
+string generate_dry_rsa_key() {
+  EVP_PKEY *key = EVP_RSA_gen(2048);
+  if (key == nullptr) {
+    return string();
+  }
+  BIGNUM *n = nullptr;
+  BIGNUM *d = nullptr;
+  string pem;
+  if (EVP_PKEY_get_bn_param(key, "n", &n) == 1 && EVP_PKEY_get_bn_param(key, "d", &d) == 1) {
+    g_dry_rsa.n = to_big_num(n);
+    g_dry_rsa.d = to_big_num(d);
+    BIO *bio = BIO_new(BIO_s_mem());
+    if (bio != nullptr && PEM_write_bio_PUBKEY(bio, key) == 1) {
+      char *data = nullptr;
+      auto size = BIO_get_mem_data(bio, &data);
+      pem = string(data, static_cast<size_t>(size));
+    }
+    BIO_free(bio);
+  }
+  BN_free(n);
+  BN_clear_free(d);
+  EVP_PKEY_free(key);
+  auto r_rsa = td::mtproto::RSA::from_pem_public_key(pem);
+  if (pem.empty() || r_rsa.is_error()) {
+    return string();
+  }
+  g_dry_rsa.fingerprint = r_rsa.ok().get_fingerprint();
+  g_dry_rsa.is_set = true;
+  return pem;
+}
 
 struct HeldRequest {
   string kind;
@@ -936,6 +1102,9 @@ class Harness {
     td_.send(inst->client, option("xkeep_temp_auth_keys", options == Options::Successor || keep_all_ ? 1 : -1),
              on_option);
     td_.send(inst->client, option("xinvoke_without_updates", -1), on_option);
+    // td-patch 0004: a successor loads a prepared key by itself; the copy carries its predecessor's values of these
+    td_.send(inst->client, option("xprepare_successor_key", -1), on_option);
+    td_.send(inst->client, option("xsuccessor_key_ready", -1), on_option);
     auto parameters = td_api::make_object<td_api::setTdlibParameters>();
     parameters->use_test_dc_ = cfg.test_dc;
     parameters->database_directory_ = slot_dir(slot);
@@ -952,12 +1121,20 @@ class Harness {
     return *instances_.back();
   }
 
+  // the harness closes an instance itself; the event tells the analysis that its closing is no lost authorization
+  void send_close(Instance &inst, const char *reason) {
+    inst.closing = true;
+    Ev("inst_close").str("inst", inst.name).str("reason", reason).emit();
+    td_.send(inst.client, td_api::make_object<td_api::close>());
+  }
+
   void close_instance(Instance &inst, double timeout = 30) {
     if (inst.closed) {
       return;
     }
-    inst.closing = true;
-    td_.send(inst.client, td_api::make_object<td_api::close>());
+    if (!inst.closing) {
+      send_close(inst, "harness");
+    }
     pump_until([&] { return inst.closed; }, timeout);
   }
 
@@ -986,9 +1163,8 @@ class Harness {
     Ev("abort").str("reason", reason).emit();
     aborting_ = true;
     for (auto &inst : instances_) {
-      if (!inst->closed) {
-        inst->closing = true;
-        td_.send(inst->client, td_api::make_object<td_api::close>());
+      if (!inst->closed && !inst->closing) {
+        send_close(*inst, "abort");
       }
     }
     pump_until(
@@ -1045,7 +1221,7 @@ class Harness {
     if (main_sessions != expected) {
       abort_run(PSTRING() << "the instance runs " << main_sessions << " main session(s), but its policy "
                           << inst.sessions << " with Neff = " << neff_ << " expects " << expected
-                          << ": a td-patch (0003, 0004 or 0006) is missing or not applied");
+                          << ": td-patch 0003 or the test-only patch 0006 is missing");
     }
     if (!bypass_session_count && fake_session_count_ > 0 && fake_session_count_ <= n) {
       abort_run(PSTRING() << "REFUSED: --fake-session-count=" << fake_session_count_
@@ -1104,6 +1280,7 @@ class Harness {
           inst.ready = true;
           inst.t_ready = now();
           say("%s: authorized %.3f s after creation", inst.name.c_str(), inst.t_ready - inst.t_create);
+          load_chats(inst);
         } else if (id == td_api::authorizationStateLoggingOut::ID || id == td_api::authorizationStateClosing::ID ||
                    id == td_api::authorizationStateClosed::ID) {
           if (id == td_api::authorizationStateClosed::ID) {
@@ -1128,6 +1305,23 @@ class Harness {
         auto &update = static_cast<td_api::updateOption &>(*object);
         if (update.name_ == "use_pfs" || update.name_ == "session_count") {
           Ev("option").str("inst", inst.name).str("name", update.name_).emit();
+        }
+        if (update.name_ == "xsuccessor_key_ready") {
+          // td-patch 0004 sets it to false at every change of xprepare_successor_key, before the setOption answer,
+          // and to true when the key is bound and saved; only a true after that answer is a fresh signal (results and
+          // updates arrive in one ordered stream)
+          bool ready = update.value_ != nullptr && update.value_->get_id() == td_api::optionValueBoolean::ID &&
+                       static_cast<const td_api::optionValueBoolean &>(*update.value_).value_;
+          bool fresh = ready && inst.key.active && inst.key.t_answer > 0 && inst.key.t_ready == 0;
+          Ev("key_option")
+              .str("inst", inst.name)
+              .str("state", ready ? "true" : "false")
+              .num("k", inst.key.k)
+              .num("ok", fresh)
+              .emit();
+          if (fresh) {
+            inst.key.t_ready = now();
+          }
         }
         return;
       }
@@ -1320,7 +1514,7 @@ class Harness {
     draining_ = nullptr;
   }
 
-  // reserve1: the successor grows to max(Neff - 1, 1) main sessions (td-patch 0004 keeps its session and its queries
+  // reserve1: the successor grows to max(Neff - 1, 1) main sessions (td-patch 0003 keeps its session and its queries
   // in flight) and then lets its watchdog drop the predecessor's temporary keys, in this order: the new sessions
   // reuse the saved keys of the predecessor's closed sessions, which the watchdog keeps once they are registered
   void on_predecessor_closed(Instance &b) {
@@ -1340,7 +1534,7 @@ class Harness {
   }
 
   // resize: sets xreserved_main_session_count at runtime and waits until the instance runs the expected number of main
-  // sessions; sessions after the first ones close only when their queries in flight finished (td-patch 0004)
+  // sessions; sessions after the first ones close only when their queries in flight finished (td-patch 0003)
   bool resize_step(Instance &inst, int64 k, int64 reserve, size_t expected, double timeout,
                    const std::function<void()> &after_option = nullptr) {
     auto before = inst.main.slots.size();
@@ -1383,7 +1577,58 @@ class Harness {
     send_request(*active_, kind, make(), now(), false);
   }
 
+  // like the Bot API server, which calls getChat for a chat it doesn't know (Client::check_chat in
+  // telegram-bot-api/Client.cpp), every instance loads the owner's private chat and the channel once it is authorized,
+  // and its requests to chats wait for that: a new instance (every successor) doesn't know these chats, and
+  // sendChatAction or sendMessage would fail with "Chat not found"
+  void load_chats(Instance &inst) {
+    vector<int64> chats;
+    if (cfg.user_id != 0) {
+      chats.push_back(cfg.user_id);
+    }
+    if (cfg.chat_id != 0) {
+      chats.push_back(cfg.chat_id);
+    }
+    inst.chats_pending = static_cast<int>(chats.size());
+    if (chats.empty()) {
+      return chats_loaded(inst);
+    }
+    for (auto chat : chats) {
+      auto t_start = now();
+      td_.send(inst.client, td_api::make_object<td_api::getChat>(chat), [this, &inst, chat, t_start](Object r) {
+        auto error = error_text(r);
+        Ev("get_chat")
+            .str("inst", inst.name)
+            .num("chat", chat)
+            .num("ok", error.empty())
+            .str("err", error)
+            .dbl("lat", now() - t_start)
+            .emit();
+        if (!error.empty()) {
+          say("%s: getChat(%" PRId64 ") failed: %s", inst.name.c_str(), chat, error.c_str());
+        }
+        check_error_text(error);
+        if (--inst.chats_pending == 0) {
+          chats_loaded(inst);
+        }
+      });
+    }
+  }
+
+  void chats_loaded(Instance &inst) {
+    inst.chats_ready = true;
+    auto deferred = std::move(inst.deferred);
+    inst.deferred.clear();
+    for (auto &d : deferred) {
+      send_request(inst, d.kind, std::move(d.f), d.t_enqueue, d.held);
+    }
+  }
+
   void send_request(Instance &inst, const string &kind, Function f, double t_enqueue, bool held) {
+    if (!inst.chats_ready && (f->get_id() == td_api::sendChatAction::ID || f->get_id() == td_api::sendMessage::ID)) {
+      inst.deferred.push_back({kind, std::move(f), t_enqueue, held});
+      return;
+    }
     bool is_send = f->get_id() == td_api::sendMessage::ID;
     inst.pending_requests++;
     td_.send(inst.client, std::move(f), [this, &inst, kind, t_enqueue, held, is_send](Object r) {
@@ -1449,9 +1694,35 @@ class Harness {
       bool idle = a.pending_sends.empty() && a.pending_requests == 0 && t >= a.t_retired + min_drain_;
       if (idle || t >= a.drain_deadline) {
         say("%s: closing the retired instance (%s)", a.name.c_str(), idle ? "idle" : "drain timeout");
-        a.closing = true;
-        td_.send(a.client, td_api::make_object<td_api::close>());
+        send_close(a, idle ? "drained" : "drain timeout");
       }
+    }
+    // dense probes around a cut or a resize, every 50 ms: getMe is answered by TDLib itself (routing and holding);
+    // every 5th probe needs the main session of the instance: getCommands (bots.getBotCommands), at most 4 per second.
+    // The fake DC of the dry run answers only testNetwork, and its fake database has no user for getMe, so the dry run
+    // sends testNetwork and testSquareInt (bots may not call help.getNearestDc of testNetwork: 400 BOT_METHOD_INVALID)
+    if (probe_from_ > 0 && t >= probe_from_ && (probe_until_ == 0 || t <= probe_until_) && t >= next_probe_) {
+      next_probe_ = std::max(next_probe_ + 0.05, t - 0.05);
+      bool dry = cfg.mode == "dryrun";
+      if (probe_index_++ % 5 == 0) {
+        route("probe-net", string(), [dry]() -> Function {
+          if (dry) {
+            return td_api::make_object<td_api::testNetwork>();
+          }
+          return td_api::make_object<td_api::getCommands>(nullptr, string());
+        });
+      } else {
+        route("probe", string(), [dry]() -> Function {
+          if (dry) {
+            return td_api::make_object<td_api::testSquareInt>(3);
+          }
+          return td_api::make_object<td_api::getMe>();
+        });
+      }
+    }
+    if (probe_until_ > 0 && t > probe_until_) {
+      probe_from_ = 0;
+      probe_until_ = 0;
     }
     for (auto it = timers_.begin(); it != timers_.end() && it->first <= t;) {
       auto f = std::move(it->second);
@@ -1469,6 +1740,7 @@ class Harness {
     for (auto &line : lines) {
       td_log_by_client_[line.client].push_back(line.text);
       track_main_sessions(line);
+      track_key_log(line);
       auto level = classify_td_log(line.text);
       if (level.empty()) {
         continue;
@@ -1512,6 +1784,11 @@ class Harness {
     if (what.empty()) {
       return;
     }
+    if (what == "key_session") {
+      Ev("key_session", line.t).str("inst", inst.name).str("what", "start").num("k", inst.key.k).emit();
+      say("%s: the session preparing the successor's key started", inst.name.c_str());
+      return;
+    }
     Ev("main_session", line.t)
         .str("inst", inst.name)
         .str("what", what)
@@ -1521,6 +1798,31 @@ class Harness {
     if (what != "restart") {
       say("%s: %zu main session(s) (%s %s)", inst.name.c_str(), inst.main.slots.size(), what.c_str(),
           slot.empty() ? "the single session" : slot.c_str());
+    }
+  }
+
+  // the successor key in TDLib's log (td-patch 0004): A saved the prepared key, B loaded it, or a main session
+  // created a key of its own
+  void track_key_log(const TdLogLine &line) {
+    auto it = by_client_.find(line.client);
+    if (it == by_client_.end()) {
+      return;
+    }
+    auto key = parse_key_log(line.text);
+    if (key.what.empty()) {
+      return;
+    }
+    auto &inst = *it->second;
+    Ev(("key_" + key.what).c_str(), line.t)
+        .str("inst", inst.name)
+        .str("text", key.id)
+        .str("field", key.slot)
+        .num("k", inst.key.k)
+        .emit();
+    if (key.what == "loaded") {
+      say("%s: loaded the successor key %s prepared by its predecessor", inst.name.c_str(), key.id.c_str());
+    } else if (key.what == "own" && inst.successor && (key.slot.empty() || key.slot == "#0")) {
+      say("%s: its main session created a temporary key of its own", inst.name.c_str());
     }
   }
 
@@ -1542,6 +1844,12 @@ class Harness {
       if (retired) {  // a cancelled retirement: TDLib saves its state again
         td_.send(a.client, option("xinvoke_without_updates", -1));
         td_.send(a.client, option("xkeep_temp_auth_keys", -1));
+      }
+      if (a.key.active) {  // the prepared key is erased, and A's watchdog drops it
+        a.key.active = false;
+        td_.send(a.client, option("xprepare_successor_key", -1), [name = a.name, k](Object r) {
+          Ev("key_reset").num("k", k).str("inst", name).num("ok", is_ok(r)).str("err", error_text(r)).emit();
+        });
       }
       td_.send(a.client, td_api::make_object<td_api::setNetworkType>(td_api::make_object<td_api::networkTypeOther>()));
       holding_ = false;
@@ -1630,25 +1938,84 @@ class Harness {
     return true;
   }
 
-  // around a cut or a resize at t_trigger: 4 posts, dense probes from -1 s to +2 s and the in-flight request, which
-  // starts --inflight-lead seconds before
-  void schedule_around(int64 k, double t_trigger, const string &inflight, int64 upload_mb) {
+  // td-patch 0004: before the cut A prepares the temporary key of its successor's main session in a separate session,
+  // while the bot keeps working on A's sessions; only xsuccessor_key_ready = true after the answer to
+  // setOption(xprepare_successor_key = true) counts. Returns true when the key is ready within --successor-key-timeout
+  // (10 s); otherwise the preparation is cancelled, and the cut runs anyway: the successor creates its own key
+  bool prepare_successor_key(Instance &a, int64 k) {
+    auto timeout = cfg.num("successor-key-timeout", 10);
+    a.key = KeyStep();
+    a.key.k = k;
+    a.key.active = true;
+    a.key.t_start = now();
+    Ev("key_start").num("k", k).str("inst", a.name).emit();
+    say("handover %" PRId64 ": %s prepares the temporary key of its successor", k, a.name.c_str());
+    td_.send(a.client, option("xprepare_successor_key", 1), [&a, k](Object r) {
+      if (a.key.k != k) {
+        return;
+      }
+      a.key.t_answer = now();
+      a.key.error = error_text(r);
+      Ev("key_answer")
+          .num("k", k)
+          .str("inst", a.name)
+          .num("ok", a.key.error.empty())
+          .str("err", a.key.error)
+          .dbl("dur", a.key.t_answer - a.key.t_start)
+          .emit();
+    });
+    pump_until([&] { return a.key.t_ready > 0 || !a.key.error.empty() || a.closing; }, timeout);
+    if (a.key.t_ready > 0) {
+      Ev("key_ready")
+          .num("k", k)
+          .str("inst", a.name)
+          .dbl("dur", a.key.t_ready - a.key.t_start)
+          .dbl("after", a.key.t_ready - a.key.t_answer)
+          .emit();
+      say("handover %" PRId64 ": the successor key is ready after %.3f s", k, a.key.t_ready - a.key.t_start);
+      return true;
+    }
+    auto reason = !a.key.error.empty() ? "setOption: " + a.key.error
+                  : a.closing          ? string("the instance is closing")
+                              : PSTRING() << "no xsuccessor_key_ready in " << td::StringBuilder::FixedDouble(timeout, 1)
+                                          << " s";
+    Ev("key_timeout").num("k", k).str("inst", a.name).str("reason", reason).dbl("dur", now() - a.key.t_start).emit();
+    say("handover %" PRId64 ": the successor key isn't ready (%s); the successor will create its own key", k,
+        reason.c_str());
+    a.key.active = false;
+    auto r = call(a, option("xprepare_successor_key", -1), 5);
+    Ev("key_reset").num("k", k).str("inst", a.name).num("ok", is_ok(r)).str("err", error_text(r)).emit();
+    return false;
+  }
+
+  // the 4 posts around a cut or a resize at t_cut: one just before, three after
+  void schedule_posts(double t_cut) {
     for (double offset : {-0.2, 0.05, 0.15, 0.4}) {
-      poster_.schedule(t_trigger + offset);
+      poster_.schedule(t_cut + offset);
     }
-    // dense probes from -1 s to +2 s: getMe is answered by TDLib itself (routing and holding), testNetwork needs the
-    // connection of the instance (help.getConfig) and is sent at most 4 times per second
-    for (int i = -20; i <= 40; i++) {
-      at(t_trigger + i * 0.05, [this, i] {
-        if (i % 5 == 0) {
-          route("probe-net", string(), [] { return td_api::make_object<td_api::testNetwork>(); });
-        } else {
-          route("probe", string(), [] { return td_api::make_object<td_api::getMe>(); });
-        }
-      });
-    }
+  }
+
+  // dense probes from `from` until `until` (0: until the cut sets the end), see tick()
+  void start_probes(double from, double until) {
+    probe_from_ = from;
+    probe_until_ = until;
+    next_probe_ = from;
+    probe_index_ = 0;
+  }
+
+  // around a resize at t_trigger: 4 posts, dense probes from -1 s to +2 s and the in-flight request, which starts
+  // --inflight-lead seconds before
+  void schedule_around(int64 k, double t_trigger, const string &inflight, int64 upload_mb) {
+    schedule_posts(t_trigger);
+    start_probes(t_trigger - 1.0, t_trigger + 2.0);
+    schedule_inflight(k, t_trigger - cfg.num("inflight-lead", 2), inflight, upload_mb);
+  }
+
+  // the in-flight request of handover or resize k: a sendVideo by URL or an upload in the active instance, which must
+  // complete in that instance after the cut
+  void schedule_inflight(int64 k, double t_start, const string &inflight, int64 upload_mb) {
     if (inflight != "none" && cfg.chat_id != 0) {
-      at(t_trigger - cfg.num("inflight-lead", 2), [this, k, inflight, upload_mb] {
+      at(t_start, [this, k, inflight, upload_mb] {
         auto &inst = *active_;
         td_api::object_ptr<td_api::InputMessageContent> content;
         if (inflight == "url") {
@@ -1734,6 +2101,10 @@ class Harness {
   int64 neff_ = 0;  // the session count the instances act on: the fake or the server's one, known after the guard
   bool started_ = false;  // the first instance passed the guard
   std::set<int64> inflight_finished_;  // in-flight requests that completed, successfully or not
+  double probe_from_ = 0;              // the window of dense probes, see tick()
+  double probe_until_ = 0;
+  double next_probe_ = 0;
+  int64 probe_index_ = 0;
 
  public:
   Poster poster_;
@@ -1893,7 +2264,7 @@ size_t check_inflight(Report &report, const vector<E> &inflight_start, const vec
   return inflight_bad;
 }
 
-// main sessions of each instance over time (td-patch 0004 logs, see MainSessions); for each predecessor and its
+// main sessions of each instance over time (td-patch 0003 logs, see MainSessions); for each predecessor and its
 // successor: the most main sessions at once, the successor's start with 1 session and, for reserve1, its growth to
 // max(Neff - 1, 1) after the predecessor closed
 void analyze_main_sessions(Report &report, const vector<E> &events, const std::map<string, InstInfo> &insts,
@@ -2013,7 +2384,7 @@ void analyze_main_sessions(Report &report, const vector<E> &events, const std::m
 
 // what the Bot API would deliver: the gate of the retired instance and the dedup set of channel updates
 struct Delivery {
-  string key;  // "post:<n>", "dm:<k>", "cb:<qid>", "msg:<chat>:<mid>", "edit:<chat>:<mid>:<edit>"
+  string key;  // "post:<mid>", "dm:<k>", "cb:<qid>", "msg:<chat>:<mid>", "edit:<chat>:<mid>:<edit>"
   string inst;
   double t;
   bool delivered;  // false: dropped by the gate or skipped by the dedup set
@@ -2032,7 +2403,7 @@ vector<Delivery> apply_gate(const vector<E> &updates, const std::map<string, Ins
     }
     string key;
     if (u.kind == "post") {
-      key = "post:" + td::to_string(u.n);
+      key = "post:" + td::to_string(u.mid);  // the number #n repeats in every run, the message identifier doesn't
     } else if (u.kind == "dm") {
       key = "dm:" + td::to_string(u.k);
     } else if (u.kind == "cb") {
@@ -2067,6 +2438,195 @@ vector<Delivery> apply_gate(const vector<E> &updates, const std::map<string, Ins
   return result;
 }
 
+// a prompted block of the bot by the owner: from the NOW prompt until 5 s after the owner's last chat member update
+// (block, unblock) of a private chat within 600 s, or 120 s if none arrived; requests to the owner fail with
+// USER_IS_BLOCKED meanwhile, which isn't a failure of the handover
+struct BlockWindow {
+  double from;
+  double to;
+};
+
+vector<BlockWindow> get_block_windows(const vector<E> &prompts, const vector<E> &updates) {
+  vector<BlockWindow> windows;
+  for (auto &p : prompts) {
+    double last_member = 0;
+    for (auto &u : updates) {
+      if (u.kind == "member" && u.chat > 0 && u.t >= p.t && u.t <= p.t + 600) {
+        last_member = std::max(last_member, u.t);
+      }
+    }
+    windows.push_back({p.t - 1.0, last_member > 0 ? last_member + 5.0 : p.t + 120.0});
+  }
+  return windows;
+}
+
+bool is_prompted_block(const E &r, const vector<BlockWindow> &windows) {
+  if (r.ok != 0 || r.err.find("USER_IS_BLOCKED") == string::npos) {
+    return false;
+  }
+  for (auto &w : windows) {
+    if (r.te >= w.from && r.te <= w.to) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// a key step of td-patch 0004 in the events: the old instance A prepares the successor's key before the cut of k
+struct KeyInfo {
+  int64 k = 0;
+  string a;
+  double t_start = 0, t_end = 0;  // the end: ready, or cancelled after a timeout or an error
+  double dur = -1, answer = -1;
+  bool ready = false;
+  bool reset_ok = false;
+  string reason, saved;
+};
+
+// the number of main sessions of an instance at time t, from its main_session events
+int64 main_sessions_at(const vector<E> &main_session_events, const string &inst, double t) {
+  int64 n = 0;
+  for (auto &m : main_session_events) {
+    if (m.inst == inst && m.t <= t) {
+      n = m.n;
+    }
+  }
+  return n;
+}
+
+// the successor key (td-patch 0004): per handover the key time, the successor's loaded key and own keys, its
+// connection after the cut and the slowest request around the cut; with --successor-key=on the key criteria, with
+// --successor-key=off (a control run with PFS) the pauses are only reported. reqs are the successful requests that
+// the pause criteria use
+void analyze_successor_key(Report &report, const string &mode, const string &key_mode, bool control,
+                           const vector<E> &events, const std::map<string, InstInfo> &insts, const vector<E> &switches,
+                           const vector<E> &starts, const vector<E> &reqs, const vector<E> &main_session_events,
+                           const std::map<int64, KeyInfo> &keys, double req_baseline_median, int64 neff) {
+  if (keys.empty() && key_mode != "off") {
+    return;
+  }
+  size_t prepared = 0, loaded_ok = 0, own_total = 0, with_key = 0;
+  vector<double> key_times, connect_after_cut, pauses;
+  double key_step_max = 0;
+  size_t key_step_requests = 0;
+  int64 max_with_key_session = 0;
+  for (auto &st : switches) {
+    double t_cut = st.t_retired;
+    for (auto &s : starts) {
+      if (s.k == st.k && s.t <= st.t) {
+        t_cut = s.t;
+      }
+    }
+    auto it = keys.find(st.k);
+    const KeyInfo *key = it == keys.end() || it->second.a != st.from ? nullptr : &it->second;
+    auto b_it = insts.find(st.to);
+    auto a_it = insts.find(st.from);
+    double b_connected =
+        b_it != insts.end() && b_it->second.t_connected > 0 ? b_it->second.t_connected - st.t_retired : -1;
+    double a_closed = a_it != insts.end() && a_it->second.t_closed > 0 ? a_it->second.t_closed : 1e100;
+    string loaded;
+    size_t own = 0;
+    for (auto &e : events) {
+      if (e.inst != st.to || e.t > a_closed) {
+        continue;
+      }
+      if (e.ev == "key_loaded") {
+        loaded = e.text;
+      } else if (e.ev == "key_own" && (e.field.empty() || e.field == "#0")) {
+        // the successor's only main session created a key of its own: "#0" if the server allows more than one main
+        // session (or with the fake count of 0006), "" otherwise; until its predecessor closed it runs no other
+        own++;
+      }
+    }
+    double slowest = 0;
+    for (auto &r : reqs) {
+      if (r.te >= t_cut - 1.0 && r.te <= t_cut + 2.0) {
+        slowest = std::max(slowest, r.lat);
+      }
+    }
+    if (b_connected >= 0) {
+      connect_after_cut.push_back(b_connected);
+    }
+    pauses.push_back(slowest - req_baseline_median);
+    own_total += own;
+    string key_text;
+    if (key != nullptr) {
+      with_key++;
+      if (key->ready) {
+        prepared++;
+        key_times.push_back(key->dur);
+        bool ok = !loaded.empty() && loaded == key->saved && own == 0;
+        loaded_ok += ok;
+        key_text = PSTRING() << st.from << " prepared it in " << td::StringBuilder::FixedDouble(key->dur, 3)
+                             << " s (setOption answered after " << td::StringBuilder::FixedDouble(key->answer, 3)
+                             << " s), saved key " << (key->saved.empty() ? string("not logged") : key->saved) << "; "
+                             << st.to
+                             << (loaded.empty()         ? string(" did NOT load it")
+                                 : loaded == key->saved ? string(" loaded it")
+                                                        : " loaded ANOTHER key " + loaded);
+      } else {
+        key_text = PSTRING() << st.from << " did NOT prepare it: " << key->reason << " after "
+                             << td::StringBuilder::FixedDouble(key->dur, 3) << " s, preparation cancelled"
+                             << (key->reset_ok ? "" : " (the reset FAILED)") << "; " << st.to
+                             << (loaded.empty() ? string(" loaded no key") : " loaded key " + loaded);
+      }
+      for (auto &r : reqs) {
+        if (r.te >= key->t_start && r.te < t_cut - 1.0) {
+          key_step_requests++;
+          key_step_max = std::max(key_step_max, r.lat);
+        }
+      }
+      for (auto &e : events) {
+        if (e.ev == "key_session" && e.inst == st.from && e.t >= key->t_start && e.t <= key->t_end + 0.1) {
+          max_with_key_session =
+              std::max(max_with_key_session, main_sessions_at(main_session_events, st.from, e.t) + 1);
+        }
+      }
+    } else {
+      key_text = PSTRING() << "off; " << st.to << (loaded.empty() ? string(" loaded no key") : " loaded key " + loaded);
+    }
+    report.add(PSTRING() << "successor key " << st.k << ": " << key_text << ", created " << own
+                         << " key(s) of its own; " << st.to << " connected "
+                         << (b_connected >= 0 ? PSTRING() << td::StringBuilder::FixedDouble(b_connected, 3) << " s"
+                                              : string("never"))
+                         << " after the cut; slowest request around the cut "
+                         << td::StringBuilder::FixedDouble(slowest, 3) << " s ("
+                         << td::StringBuilder::FixedDouble(slowest - req_baseline_median, 3)
+                         << " s above the baseline median)");
+  }
+  report.add(PSTRING() << "successor key: " << (key_mode.empty() ? string("not recorded") : key_mode) << "; "
+                       << prepared << " of " << with_key << " key steps prepared the key, time p50 "
+                       << percentile(key_times, 0.5) << " s, max " << percentile(key_times, 1.0) << " s; " << own_total
+                       << " key(s) created by successors; successors connected after the cut p50 "
+                       << percentile(connect_after_cut, 0.5) << " s, max " << percentile(connect_after_cut, 1.0)
+                       << " s; slowest request around a cut p50 " << percentile(pauses, 0.5) << " s, max "
+                       << percentile(pauses, 1.0) << " s above the baseline median");
+  if (control) {
+    report.add(PSTRING() << "control run without the successor key (--successor-key=off): request pause "
+                         << percentile(pauses, 1.0)
+                         << " s above the baseline median (reported for comparison; with the key it must be <= 1.0 s)");
+  }
+  if (mode != "handover" || key_mode != "on") {
+    return;
+  }
+  report.criterion(PSTRING() << "every handover prepared the successor key before its cut (" << prepared << " of "
+                             << switches.size() << "; time p50 " << percentile(key_times, 0.5) << " s, max "
+                             << percentile(key_times, 1.0) << " s)",
+                   !switches.empty() && prepared == switches.size());
+  report.criterion(PSTRING() << "every successor loaded the key of its predecessor and created none of its own ("
+                             << loaded_ok << " of " << prepared << ")",
+                   loaded_ok == prepared && own_total == 0);
+  report.criterion(PSTRING() << "the bot kept working during the key steps (" << key_step_requests
+                             << " requests, slowest " << key_step_max << " s, "
+                             << std::max(0.0, key_step_max - req_baseline_median) << " s above the baseline median)",
+                   key_step_max - req_baseline_median <= 1.0);
+  if (max_with_key_session > 0) {
+    report.criterion(PSTRING() << "the old instance with its key-preparing session never ran more main sessions than "
+                               << "Neff (max " << max_with_key_session << ", Neff " << neff << ")",
+                     max_with_key_session <= std::max<int64>(neff, 2));
+  }
+}
+
 Report analyze(const vector<string> &lines) {
   Report report;
   vector<E> events;
@@ -2082,11 +2642,46 @@ Report analyze(const vector<string> &lines) {
   double t_end = events.empty() ? 0 : events.back().t;
   std::map<string, InstInfo> insts;
   vector<E> updates, switches, starts, cancels, reqs, inflight_done, inflight_start, closes, guards, phases, prompts;
-  std::map<int64, E> posts_sent;
-  vector<E> td_logs, p_obs, option_results, resize_steps, resize_settled, main_session_events;
+  std::map<int64, E> posts_sent;  // the poster's posts of this run by message identifier
+  size_t posts_failed = 0;        // sendMessage of the poster failed or its answer was lost
+  vector<E> td_logs, p_obs, option_results, resize_steps, resize_settled, main_session_events, get_chats;
+  std::set<string> closed_by_harness;
+  std::map<int64, KeyInfo> keys;  // key steps by handover
+  string key_mode;                // the successor key: "on", "off" or "" (an events file of an earlier version)
+  int64 dry_switches = 4, dry_cancels = 1;
   for (auto &e : events) {
     if (e.ev == "run") {
       mode = e.mode;
+    } else if (e.ev == "successor_key") {
+      key_mode = e.mode;
+    } else if (e.ev == "key_start") {
+      auto &key = keys[e.k];
+      key.k = e.k;
+      key.a = e.inst;
+      key.t_start = e.t;
+    } else if (e.ev == "key_answer" && keys.count(e.k)) {
+      keys[e.k].answer = e.dur;
+    } else if (e.ev == "key_ready" && keys.count(e.k)) {
+      auto &key = keys[e.k];
+      key.ready = true;
+      key.dur = e.dur;
+      key.t_end = e.t;
+    } else if (e.ev == "key_timeout" && keys.count(e.k)) {
+      auto &key = keys[e.k];
+      key.reason = e.reason;
+      key.dur = e.dur;
+      key.t_end = e.t;
+    } else if (e.ev == "key_reset" && keys.count(e.k)) {
+      keys[e.k].reset_ok = e.ok != 0;
+    } else if (e.ev == "key_saved" && keys.count(e.k) && keys[e.k].a == e.inst) {
+      keys[e.k].saved = e.text;
+    } else if (e.ev == "dry_handovers") {
+      dry_switches = e.n;
+      dry_cancels = e.k;
+    } else if (e.ev == "get_chat") {
+      get_chats.push_back(e);
+    } else if (e.ev == "inst_close") {
+      closed_by_harness.insert(e.inst);
     } else if (e.ev == "abort") {
       report.aborted = true;
       report.add("ABORT: " + e.reason);
@@ -2113,7 +2708,11 @@ Report analyze(const vector<string> &lines) {
     } else if (e.ev == "handover_cancel") {
       cancels.push_back(e);
     } else if (e.ev == "p_send") {
-      posts_sent[e.n] = e;
+      if (e.code == 200 && e.mid > 0) {
+        posts_sent[e.mid] = e;
+      } else {
+        posts_failed++;
+      }
     } else if (e.ev == "req") {
       reqs.push_back(e);
     } else if (e.ev == "inflight_start") {
@@ -2169,10 +2768,13 @@ Report analyze(const vector<string> &lines) {
                            << g.main_sessions << ", with temporary keys = " << g.temp_main_sessions
                            << ", [session_count:N] warnings = " << g.session_count_warnings);
     }
-    size_t posts = 0;
+    std::set<int64> received;
     for (auto &u : updates) {
-      posts += u.kind == "post";
+      if (u.kind == "post" && posts_sent.count(u.mid)) {
+        received.insert(u.mid);
+      }
     }
+    auto posts = received.size();
     report.add(PSTRING() << "posts sent by the poster: " << posts_sent.size() << ", received: " << posts);
     report.criterion("no AUTH_KEY_*, logout or session error", log_fail + log_abort == 0);
     bool ignored = n < 2 && cfg.num("ignore-session-limit", 0) > 0;
@@ -2198,9 +2800,13 @@ Report analyze(const vector<string> &lines) {
         it.second.predecessor = first;
       }
     }
+    // an instance that logs out, or closes without the harness closing it (reserve1 closes A before B grows), lost its
+    // authorization; the final closes of an events file of an earlier version had no inst_close events
     bool lost_auth = false;
     for (auto &e : events) {
-      lost_auth |= e.ev == "auth_state" && (e.state == "loggingOut" || e.state == "closing") && e.t < t_end - 30;
+      lost_auth |=
+          e.ev == "auth_state" &&
+          (e.state == "loggingOut" || (e.state == "closing" && !closed_by_harness.count(e.inst) && e.t < t_end - 30));
     }
     std::map<string, std::pair<double, double>> phase_ranges;
     for (size_t i = 0; i < phases.size(); i++) {
@@ -2222,13 +2828,13 @@ Report analyze(const vector<string> &lines) {
       size_t sent = 0;
       for (auto &it : posts_sent) {
         auto &p = it.second;
-        if (p.ts < range.first || p.ts >= range.second || p.code != 200) {
+        if (p.ts < range.first || p.ts >= range.second) {
           continue;
         }
         sent++;
         vector<std::pair<string, double>> receipts;
         for (auto &u : updates) {
-          if (u.kind == "post" && u.n == it.first) {
+          if (u.kind == "post" && u.mid == it.first) {
             receipts.emplace_back(u.inst, u.t);
           }
         }
@@ -2296,6 +2902,9 @@ Report analyze(const vector<string> &lines) {
       lat_by[r.inst].push_back(r.lat);
       req_errors += r.ok == 0;
     }
+    for (auto &g : get_chats) {
+      req_errors += g.ok == 0;
+    }
     for (auto &l : lat_by) {
       report.add(PSTRING() << "requests of " << l.first << ": " << l.second.size() << ", latency p50 "
                            << percentile(l.second, 0.5) << " s, p99 " << percentile(l.second, 0.99) << " s");
@@ -2318,13 +2927,15 @@ Report analyze(const vector<string> &lines) {
       gated += d.reason == "gate";
       deduped += d.reason == "dedup";
     }
-    // posts
+    // posts: only the poster's posts of this run count, by message identifier; a post of an earlier run with the same
+    // number #n, or a post whose sendMessage answer was lost, is ignored
     size_t lost = 0;
     size_t dups = 0;
-    size_t sent_ok = 0;
+    size_t sent_ok = posts_sent.size();
     size_t inversions = 0;
     vector<double> baseline_lat;
     vector<double> window_lat;
+    vector<double> poster_lat;
     vector<double> trigger_times;
     for (auto &s : starts) {
       trigger_times.push_back(s.t);
@@ -2337,13 +2948,15 @@ Report analyze(const vector<string> &lines) {
       }
       return false;
     };
+    std::set<int64> foreign_posts;
+    for (auto &u : updates) {
+      if (u.kind == "post" && !posts_sent.count(u.mid)) {
+        foreign_posts.insert(u.mid);
+      }
+    }
     vector<std::pair<double, int64>> delivery_order;
     for (auto &it : posts_sent) {
       auto &p = it.second;
-      if (p.code != 200) {
-        continue;
-      }
-      sent_ok++;
       auto key = "post:" + td::to_string(it.first);
       size_t delivered = 0;
       double first = 0;
@@ -2359,7 +2972,8 @@ Report analyze(const vector<string> &lines) {
         if (p.ts < t_end - 30) {
           lost++;
           if (lost <= 10) {
-            report.add(PSTRING() << "  LOST post #" << it.first << " sent at +" << (p.ts - t_begin) << " s");
+            report.add(PSTRING() << "  LOST post #" << p.n << " (message " << it.first << ") sent at +"
+                                 << (p.ts - t_begin) << " s");
           }
         }
         continue;
@@ -2367,16 +2981,24 @@ Report analyze(const vector<string> &lines) {
       if (delivered > 1) {
         dups++;
         if (dups <= 10) {
-          report.add(PSTRING() << "  DUPLICATE post #" << it.first << " delivered " << delivered << " times");
+          report.add(PSTRING() << "  DUPLICATE post #" << p.n << " (message " << it.first << ") delivered " << delivered
+                               << " times");
         }
       }
       delivery_order.emplace_back(first, it.first);
-      auto lat = first - p.ts;
-      (near_trigger(p.ts, 1.0, 5.0) ? window_lat : baseline_lat).push_back(lat);
+      // the update pause counts from the poster's sendMessage answer: in docs/hot-handover/evidence/live-2026-12-07
+      // (events-handover-*.jsonl, p_send against the first upd) T received each post 0.00-0.11 s before that answer
+      // (once 0.29 s after), even when the answer took 2-7 s, so the cloud Bot API creates the post just before it
+      // answers, and the time of the request would count the slow creation as a pause
+      double sent_at = p.lat >= 0 ? p.ts + p.lat : p.ts;
+      if (p.lat >= 0) {
+        poster_lat.push_back(p.lat);
+      }
+      (near_trigger(p.ts, 1.0, 5.0) ? window_lat : baseline_lat).push_back(first - sent_at);
     }
     std::sort(delivery_order.begin(), delivery_order.end());
     for (size_t i = 1; i < delivery_order.size(); i++) {
-      inversions += delivery_order[i].second < delivery_order[i - 1].second;
+      inversions += delivery_order[i].second < delivery_order[i - 1].second;  // channel message ids grow
     }
     // manual messages and buttons
     std::map<string, size_t> manual;
@@ -2416,20 +3038,62 @@ Report analyze(const vector<string> &lines) {
         unconfirmed += PSTRING() << " b" << k;
       }
     }
-    // requests
+    // the key steps before the cuts (td-patch 0004): their requests are reported apart from the baseline
+    vector<std::pair<double, double>> key_ranges;
+    for (auto &it : keys) {
+      double end = std::max(it.second.t_start, it.second.t_end);
+      for (auto &s : starts) {
+        if (s.k == it.first && s.t >= it.second.t_start) {
+          end = std::max(end, s.t);
+        }
+      }
+      key_ranges.emplace_back(it.second.t_start, end);
+    }
+    auto in_key_step = [&](double t) {
+      for (auto &range : key_ranges) {
+        if (t >= range.first && t <= range.second) {
+          return true;
+        }
+      }
+      return false;
+    };
+    // requests; USER_IS_BLOCKED while the owner keeps the bot blocked after a prompt is counted apart
+    auto block_windows = get_block_windows(prompts, updates);
     size_t req_errors = 0;
+    size_t blocked = 0;
     vector<double> req_baseline;
     vector<double> req_window;
+    vector<E> pause_reqs;  // the successful requests of the pause criteria
     for (auto &r : reqs) {
       if (mode == "dryrun" && r.kind == "inflight-probe") {
         continue;  // never answered by the fake DC; aborted when the retired instance is closed at the deadline
       }
+      if (is_prompted_block(r, block_windows)) {
+        blocked++;
+        continue;
+      }
       req_errors += r.ok == 0;
       if (r.ok != 0 && r.kind != "held") {  // dryrun: held by the fake DC on purpose
-        (near_trigger(r.te, 1.0, 2.0) ? req_window : req_baseline).push_back(r.lat);
+        pause_reqs.push_back(r);
+        if (near_trigger(r.te, 1.0, 2.0)) {
+          req_window.push_back(r.lat);
+        } else if (!in_key_step(r.te)) {
+          req_baseline.push_back(r.lat);
+        }
       }
       if (r.ok == 0 && req_errors <= 5) {
         report.add("  request " + r.kind + " in " + r.inst + " failed: " + r.err);
+      }
+    }
+    vector<double> get_chat_lat;  // the first requests of successors to the owner's chat and the channel
+    for (auto &g : get_chats) {
+      if (g.ok == 0) {
+        req_errors++;
+        if (req_errors <= 5) {
+          report.add(PSTRING() << "  getChat(" << g.chat << ") in " << g.inst << " failed: " << g.err);
+        }
+      } else if (insts.count(g.inst) && !insts[g.inst].predecessor.empty()) {
+        get_chat_lat.push_back(g.lat);
       }
     }
     // in-flight requests
@@ -2448,18 +3112,32 @@ Report analyze(const vector<string> &lines) {
                            << " s (network off " << s.net_off << ", quiet " << s.quiet << ", barrier " << s.barrier
                            << ", copy " << s.copy << ", " << s.size << " bytes); " << s.to << " authorized after "
                            << (b.t_ready > 0 ? b.t_ready - b.t_create : -1) << " s, connected after "
-                           << (b.t_connected > 0 ? b.t_connected - b.t_create : -1) << " s; " << s.from << " closed "
-                           << (a.t_closed > 0 ? a.t_closed - s.t_retired : -1) << " s after the cut");
+                           << (b.t_connected > 0 ? b.t_connected - b.t_create : -1) << " s ("
+                           << (b.t_connected > 0 ? b.t_connected - s.t_retired : -1) << " s after the cut); " << s.from
+                           << " closed " << (a.t_closed > 0 ? a.t_closed - s.t_retired : -1) << " s after the cut");
     }
     report.add(PSTRING() << "posts: sent " << sent_ok << ", lost " << lost << ", duplicates " << dups
                          << ", order inversions " << inversions << "; dropped by the gate " << gated
-                         << ", skipped by the dedup set " << deduped);
-    report.add(PSTRING() << "post latency: baseline p50 " << percentile(baseline_lat, 0.5) << " p99 "
-                         << percentile(baseline_lat, 0.99) << " s; around handovers p50 " << percentile(window_lat, 0.5)
-                         << " max " << percentile(window_lat, 1.0) << " s");
+                         << ", skipped by the dedup set " << deduped << "; ignored: " << foreign_posts.size()
+                         << " received posts not sent by the poster in this run, " << posts_failed
+                         << " sends of the poster without an answer");
+    report.add(PSTRING() << "post latency after the poster's answer: baseline p50 " << percentile(baseline_lat, 0.5)
+                         << " p99 " << percentile(baseline_lat, 0.99) << " s; around handovers p50 "
+                         << percentile(window_lat, 0.5) << " max " << percentile(window_lat, 1.0)
+                         << " s; the poster's sendMessage took p50 " << percentile(poster_lat, 0.5) << " max "
+                         << percentile(poster_lat, 1.0) << " s");
     report.add(PSTRING() << "request latency: baseline p50 " << percentile(req_baseline, 0.5) << " p99 "
                          << percentile(req_baseline, 0.99) << " s; around handovers max " << percentile(req_window, 1.0)
                          << " s");
+    if (blocked > 0) {
+      report.add(PSTRING() << "requests refused with USER_IS_BLOCKED while the owner kept the bot blocked after a "
+                           << "prompt: " << blocked << " (not failures)");
+    }
+    if (!get_chat_lat.empty()) {
+      report.add(PSTRING() << "getChat of the owner's chat and the channel in successors: " << get_chat_lat.size()
+                           << ", latency p50 " << percentile(get_chat_lat, 0.5) << " max "
+                           << percentile(get_chat_lat, 1.0) << " s");
+    }
     if (!unconfirmed.empty()) {
       report.add("manual actions not received; if they weren't made, rerun analyze with --unconfirmed-ok:" +
                  unconfirmed);
@@ -2473,7 +3151,7 @@ Report analyze(const vector<string> &lines) {
       size_t posts_near = 0;
       size_t reqs_near = 0;
       for (auto &it : posts_sent) {
-        posts_near += it.second.code == 200 && it.second.ts >= st.t_retired - 1.0 && it.second.ts <= st.t_retired + 5.0;
+        posts_near += it.second.ts >= st.t_retired - 1.0 && it.second.ts <= st.t_retired + 5.0;
       }
       for (auto &rq : reqs) {
         reqs_near += rq.ok != 0 && rq.te >= st.t_retired - 1.0 && rq.te <= st.t_retired + 2.0;
@@ -2492,6 +3170,15 @@ Report analyze(const vector<string> &lines) {
     for (auto &st : switches) {
       delayed_successor |= st.delayed != 0;
     }
+    int64 run_neff = 0;
+    bool reserve = false;
+    for (auto &g : guards) {
+      run_neff = std::max(run_neff, g.size);
+      reserve |= g.mode == "reserve1";
+    }
+    // --successor-key=off with reserve1 and Perfect Forward Secrecy: every successor creates its own key, a control
+    // run; the key is on by default with reserve1, so off there was given explicitly, while off is the default of cap1
+    bool control = mode == "handover" && key_mode == "off" && reserve && run_neff >= 2;
     report.criterion(PSTRING() << "every post exactly once (lost " << lost << ", duplicates " << dups << ")",
                      lost == 0 && dups == 0);
     report.criterion(PSTRING() << "posts in order (inversions " << inversions << ")", inversions == 0);
@@ -2504,6 +3191,10 @@ Report analyze(const vector<string> &lines) {
     report.criterion(PSTRING() << "no request failed (" << req_errors << ")", req_errors == 0);
     if (delayed_successor) {
       report.add("the successor was started later on purpose: the pause criteria don't apply");
+    } else if (control) {
+      report.add(PSTRING() << "control run (--successor-key=off): update pause " << update_pause
+                           << " s and request pause " << request_pause
+                           << " s above the baseline median, reported for comparison, not checked");
     } else {
       report.criterion(PSTRING() << "update pause <= 1.0 s (" << update_pause << " s above the baseline median)",
                        (mode == "dryrun" || !window_lat.empty()) && update_pause <= 1.0);
@@ -2522,9 +3213,12 @@ Report analyze(const vector<string> &lines) {
                                << option_errors << " errors)",
                      !option_results.empty() && option_errors == 0);
     report.criterion(PSTRING() << "all handovers switched (" << switches.size() << " of "
-                               << (requested ? requested : starts.size()) << ", cancelled " << cancels.size()
-                               << ", max cut " << percentile(cuts, 1.0) << " s)",
-                     mode == "dryrun" ? switches.size() == 4 && cancels.size() == 1
+                               << (mode == "dryrun" ? static_cast<size_t>(dry_switches)
+                                   : requested      ? requested
+                                                    : starts.size())
+                               << ", cancelled " << cancels.size() << ", max cut " << percentile(cuts, 1.0) << " s)",
+                     mode == "dryrun" ? switches.size() == static_cast<size_t>(dry_switches) &&
+                                            cancels.size() == static_cast<size_t>(dry_cancels)
                                       : cancels.empty() && switches.size() == (requested ? requested : starts.size()));
     report.criterion(PSTRING() << "no AUTH_KEY_*, logout, session or catch-up error (" << log_fail + log_abort << ")",
                      log_fail + log_abort == 0);
@@ -2532,6 +3226,8 @@ Report analyze(const vector<string> &lines) {
                                << drain_timeouts << " at the timeout)",
                      drain_timeouts == 0 || mode == "dryrun");
     analyze_main_sessions(report, events, insts, t_begin);
+    analyze_successor_key(report, mode, key_mode, control, events, insts, switches, starts, pause_reqs,
+                          main_session_events, keys, percentile(req_baseline, 0.5), run_neff);
     return report;
   }
 
@@ -2542,6 +3238,9 @@ Report analyze(const vector<string> &lines) {
       if (r.ok == 0 && req_errors <= 5) {
         report.add("  request " + r.kind + " in " + r.inst + " failed: " + r.err);
       }
+    }
+    for (auto &g : get_chats) {
+      req_errors += g.ok == 0;
     }
     auto inflight_bad = check_inflight(report, inflight_start, inflight_done, p_obs);
     size_t bad_count = 0;
@@ -2801,6 +3500,14 @@ int Harness::run_handover() {
   }
   check_guard(a);
   active_ = &a;
+  // td-patch 0004: by default every reserve1 handover starts with the preparation of the successor's key; the key
+  // needs Perfect Forward Secrecy, which TDLib uses only with Neff >= 2
+  bool key = cfg.str("successor-key", sessions_ == "reserve1" ? "on" : "off") == "on";
+  if (key && neff_ < 2) {
+    abort_run(PSTRING() << "--successor-key=on needs at least 2 main sessions (Neff = " << neff_ << ")", 2);
+  }
+  Ev("successor_key").str("mode", key ? "on" : "off").dbl("dur", cfg.num("successor-key-timeout", 10)).emit();
+  say("successor key: %s", key ? "on (A prepares it before every cut)" : "off (every successor creates its own key)");
   if (!cfg.poster_token.empty() && cfg.chat_id != 0) {
     poster_.start(cfg.num("post-interval", 5));
     observer_.start();
@@ -2816,9 +3523,16 @@ int Harness::run_handover() {
       abort_run("the previous retired instance didn't close");
     }
     pump(1.0);  // let the successor clear xkeep_temp_auth_keys
+    // the handover starts at t_trigger: with the key step that is its start, and the cut follows when the key is
+    // ready; the probes run from 1 s before the start until 2 s after the cut
     auto t_trigger = std::max(now() + 10, last_trigger + interval);
-    schedule_around(k, t_trigger, inflight, upload_mb);
-    if (manual_every > 0 && k % manual_every == 0 && cfg.user_id != 0) {
+    schedule_inflight(k, t_trigger - cfg.num("inflight-lead", 2), inflight, upload_mb);
+    start_probes(t_trigger - 1.0, 0);
+    if (!key) {
+      schedule_posts(t_trigger);
+    }
+    bool manual = manual_every > 0 && k % manual_every == 0 && cfg.user_id != 0;
+    if (manual) {
       at(t_trigger - 8, [this, k] {
         route("prompt", string(), [k] {
           vector<vector<td_api::object_ptr<td_api::inlineKeyboardButton>>> rows(1);
@@ -2834,13 +3548,23 @@ int Harness::run_handover() {
                   nullptr, false));
         });
       });
-      at(t_trigger + 0.3, [k] {
+    }
+    pump_until([&] { return now() >= t_trigger; }, t_trigger - now() + 1);
+    last_trigger = t_trigger;
+    auto t_cut = t_trigger;
+    if (key) {
+      prepare_successor_key(*active_, k);
+      t_cut = now() + 0.2;  // the first post around the cut is sent 0.2 s before it
+      schedule_posts(t_cut);
+      pump_until([&] { return now() >= t_cut; }, 1.0);
+    }
+    probe_until_ = t_cut + 2.0;
+    if (manual) {
+      at(t_cut + 0.3, [k] {
         Ev("prompt").num("k", k).emit();
         say("NOW: send m%" PRId64 " to the bot, press b%" PRId64 ", then block and unblock the bot", k, k);
       });
     }
-    pump_until([&] { return now() >= t_trigger; }, t_trigger - now() + 1);
-    last_trigger = t_trigger;
     hot_handover(k);
   }
   pump_until([&] { return draining_ == nullptr; }, drain_timeout_ + 60);
@@ -2856,7 +3580,7 @@ int Harness::run_handover() {
   finish(0);
 }
 
-// one instance with Neff >= 3 changes its number of main sessions at runtime (td-patch 0004) with requests in flight:
+// one instance with Neff >= 3 changes its number of main sessions at runtime (td-patch 0003) with requests in flight:
 // it shrinks from Neff - 1 to 1 main session and waits for the drain, then grows back to Neff - 1, --count times
 int Harness::run_resize() {
   drain_timeout_ = cfg.num("drain-timeout", 300);
@@ -2912,6 +3636,7 @@ int Harness::run_dryrun() {
   // the instances are handed over faster than that, so that each retired instance reconnects at once
   drain_timeout_ = cfg.num("drain-timeout", 2.5);
   min_drain_ = 0.5;
+  Ev("successor_key").str("mode", "per handover (sections 6a and 6b)").emit();
   for (auto path : {slot_dir(0), slot_dir(1), cfg.dir + "/files"}) {
     td::rmrf(path).ignore();
   }
@@ -3043,9 +3768,9 @@ int Harness::run_dryrun() {
   expect(successor_wrapped == 0, "the last successor never wrapped a query");
 
   // 4. a reserve1 handover with a fake session count: the database has no session_count (the server allows one main
-  // session) and xtest_session_count = 4 (td-patch 0006) makes the instances act on 4. Every main session has a saved
-  // temporary key and the fake DC answers like a server, so that the sessions work; a session without a saved key (the
-  // successor's single one) can't get a key offline, which doesn't matter for the counts
+  // session) and xtest_session_count = 4 (test-only patch 0006) makes the instances act on 4. Every main session has a
+  // saved temporary key and the fake DC answers like a server, so that the sessions work; a session without a saved key
+  // (the successor's single one) creates its key with the fake DC, which knows the test RSA key (test-only patch 0007)
   sessions_ = "reserve1";
   fake_session_count_ = 4;
   drain_timeout_ = 10;
@@ -3067,6 +3792,9 @@ int Harness::run_dryrun() {
     auto fake = td::make_unique<fake_dc::FakeDc>(std::move(key_map));
     fake->set_auto_service(true);
     fake->set_query_handler([server](fake_dc::FakeDc &d, const fake_dc::WireMessage &m) { server->handle(d, m); });
+    if (g_dry_rsa.is_set) {
+      fake->set_rsa_key(g_dry_rsa.n.clone(), g_dry_rsa.d.clone(), g_dry_rsa.fingerprint);
+    }
     return fake;
   };
   std::map<string, int> held_results;  // lang_code of a held setCommands -> 1 if it succeeded
@@ -3204,6 +3932,156 @@ int Harness::run_dryrun() {
     close_instance(rz);
     rz.dry_dc->stop();
   }
+
+  // 6. the successor key (td-patch 0004): A prepares the temporary key of its successor's main session with the fake
+  // DC, which creates keys, and its successor B, on the same fake DC, uses the key without a key exchange; then a
+  // preparation that can't finish (the fake DC doesn't answer the bind) is cancelled after --successor-key-timeout,
+  // the cut runs anyway, and the successor creates its own key
+  auto key_log = [&](Instance &inst, const char *what) {
+    drain_td_log();
+    string id;
+    for (auto &line : td_log_by_client_[inst.client]) {
+      auto key = parse_key_log(line);
+      if (key.what == what) {
+        id = key.id;
+      }
+    }
+    return id;
+  };
+  auto queries_with_key = [](fake_dc::FakeDc &dc, uint64 key_id, double since, double until, vector<string> *names) {
+    size_t count = 0;
+    for (auto &m : dc.messages()) {
+      if (m.is_query && m.key_id == key_id && m.time >= since && m.time < until) {
+        count++;
+        if (names != nullptr) {
+          names->push_back(m.name);
+        }
+      }
+    }
+    return count;
+  };
+  if (!g_dry_rsa.is_set) {
+    expect(false, "the fake DC has a test RSA key, which TDLib trusts (XTEST_RSA_PUBLIC_KEY)");
+  } else {
+    {
+      auto &ka = start_dry_instance("successor key");
+      auto *server = dry_servers_.back().get();
+      auto &dc = *ka.dry_dc;
+      active_ = &ka;
+      pump(0.5);
+      auto keys_before = dc.created_keys().size();
+      send_held(ka, "ka");  // in flight in A during the key step and the cut
+      pump_until([&] { return arrivals(*server, "ka", nullptr) == 1; }, 5);
+      auto t_key = now();
+      start_probes(t_key, 0);  // the bot keeps working during the key step: probes through A's main sessions
+      bool ready = prepare_successor_key(ka, 6);
+      auto t_key_end = now();
+      probe_until_ = t_key_end;
+      pump(0.3);
+      size_t probes = 0, probes_ok = 0;
+      double probe_max = 0;
+      for (auto &line : g_events.lines()) {
+        auto e = parse_event(line);
+        if (e.ev == "req" && (e.kind == "probe" || e.kind == "probe-net") && e.te >= t_key && e.te <= t_key_end) {
+          probes++;
+          probes_ok += e.ok != 0;
+          probe_max = std::max(probe_max, e.lat);
+        }
+      }
+      expect(probes > 0 && probes_ok == probes && probe_max < 0.5,
+             PSTRING() << "the bot kept working during the key step: " << probes_ok << " of " << probes
+                       << " probes answered, slowest " << probe_max << " s");
+      auto created = dc.created_keys();
+      expect(ready && ka.key.t_answer > 0 && ka.key.t_ready > ka.key.t_answer,
+             PSTRING() << ka.name << " prepared the successor key in " << (ka.key.t_ready - ka.key.t_start)
+                       << " s; xsuccessor_key_ready = true came after the setOption answer");
+      bool one_temp = created.size() == keys_before + 1 && created.back().is_temp &&
+                      created.back().expires_in >= 23 * 3600 && created.back().expires_in <= 24 * 3600;
+      expect(one_temp, PSTRING() << "the fake DC created exactly one key, a temporary one for 23-24 h: "
+                                 << created.size() - keys_before << " created");
+      auto prepared = one_temp ? created.back().id : 0;
+      auto saved = key_log(ka, "saved");
+      expect(!saved.empty() && saved == td::to_string(prepared),
+             PSTRING() << ka.name << " logged \"Saved successor tmp_auth_key " << saved << "\" for that key");
+      vector<string> names;
+      auto prepare_queries = queries_with_key(dc, prepared, t_key, now(), &names);
+      bool bind_only = prepare_queries > 0;
+      for (auto &name : names) {
+        bind_only &= name == "auth.bindTempAuthKey";
+      }
+      expect(bind_only && server->bind_count() == 1,
+             PSTRING() << "the key-preparing session sent only auth.bindTempAuthKey (" << prepare_queries << ")");
+      expect(ka.main.slots.size() == 3, PSTRING() << ka.name << " kept its 3 main sessions during the key step");
+      auto ok = hot_handover(6);  // the copy refers to the same fake DC
+      expect(ok, "the handover with the successor key switched");
+      auto &kb = *active_;
+      auto t_switch = now();
+      expect(pump_until([&] { return kb.ready; }, 5), PSTRING() << kb.name << " is authorized from the copy");
+      pump_until([&] { return queries_with_key(dc, prepared, t_switch, 1e100, nullptr) > 0; }, 5);
+      pump(0.3);
+      auto loaded = key_log(kb, "loaded");
+      expect(!loaded.empty() && loaded == saved,
+             PSTRING() << kb.name << " logged \"Loaded successor tmp_auth_key " << loaded << "\"");
+      expect(dc.created_keys().size() == keys_before + 1 && key_log(kb, "own").empty(),
+             PSTRING() << kb.name << " made no key exchange: no key created after the cut");
+      auto b_queries = queries_with_key(dc, prepared, t_switch, 1e100, nullptr);
+      expect(b_queries > 0 && server->bind_count() == 1,
+             PSTRING() << kb.name << "'s queries use the prepared key without a bind (" << b_queries << " queries)");
+      expect(kb.main.slots.size() == 1 && ka.main.slots.size() == 3,
+             PSTRING() << "while " << ka.name << " drains with 3 main sessions, " << kb.name << " runs 1");
+      expect(get_option(kb, "xprepare_successor_key") == "empty" && get_option(kb, "xsuccessor_key_ready") != "true",
+             "the successor reset the key options of its predecessor at its start");
+      server->answer(dc, "ka");
+      bool a_closed = pump_until([&] { return ka.closed; }, drain_timeout_ + 5);
+      expect(a_closed && held_results["ka"] == 1,
+             PSTRING() << "the request in flight completed in " << ka.name << ", which closed then");
+      auto keys_after_cut = dc.created_keys().size();
+      bool grown = pump_until([&] { return kb.main.slots.size() == 3; }, 5);
+      // td-patch 0003 numbers the main sessions by the (fake) session count, so the successor's only session is #0
+      expect(grown && kb.main.slots.count("#0") == 1 && kb.main.restarts == 0 &&
+                 dc.created_keys().size() == keys_after_cut,
+             PSTRING() << kb.name << " grew to 3 main sessions after its predecessor closed, keeping its first session "
+                       << "#0 with the prepared key and creating no key: " << kb.main.slots.size());
+      close_instance(kb);
+      dc.stop();
+    }
+    {
+      auto &fa = start_dry_instance("successor key fallback");
+      auto *server = dry_servers_.back().get();
+      auto &dc = *fa.dry_dc;
+      active_ = &fa;
+      pump(0.5);
+      server->hold_binds = true;
+      cfg.args["successor-key-timeout"] = "1";
+      auto t_key = now();
+      bool ready = prepare_successor_key(fa, 7);
+      cfg.args.erase("successor-key-timeout");
+      auto took = now() - t_key;
+      expect(!ready && took < 2.0 && get_option(fa, "xprepare_successor_key") == "empty",
+             PSTRING() << "a preparation whose bind isn't answered is cancelled after " << took << " s");
+      expect(key_log(fa, "saved").empty() && get_option(fa, "xsuccessor_key_ready") != "true",
+             "the cancelled preparation saved no key and never reported ready");
+      server->hold_binds = false;
+      auto keys_before = dc.created_keys().size();
+      auto binds_before = server->bind_count();
+      auto ok = hot_handover(7);
+      expect(ok, "the cut runs anyway after the cancelled preparation");
+      auto &fb = *active_;
+      expect(pump_until([&] { return fb.ready; }, 5), PSTRING() << fb.name << " is authorized from the copy");
+      pump_until([&] { return dc.created_keys().size() > keys_before && server->bind_count() > binds_before; }, 5);
+      expect(key_log(fb, "loaded").empty() && dc.created_keys().size() == keys_before + 1 &&
+                 server->bind_count() == binds_before + 1,
+             PSTRING() << fb.name << " loaded no key and created and bound its own (fallback)");
+      expect(pump_until([&] { return fa.closed; }, drain_timeout_ + 5), PSTRING() << fa.name << " closed");
+      bool fb_grown = pump_until([&] { return fb.main.slots.size() == 3; }, 5);
+      expect(fb_grown,
+             PSTRING() << fb.name << " grew to 3 main sessions after its predecessor closed: " << fb.main.slots.size());
+      close_instance(fb);
+      dc.stop();
+    }
+  }
+  // the analysis checks that every handover switched: sections 2, 4 and 6, and the cancelled one of section 3
+  Ev("dry_handovers").num("n", 6).num("k", 1).emit();
   say("dryrun: %d failed checks", failures);
   Ev("dry_result").num("failures", failures).emit();
   if (failures != 0) {
@@ -3237,13 +4115,25 @@ int run_selftest() {
                     .line());
     l.push_back(ev(13, "retired_closed").str("inst", "T1").dbl("after", 3).num("timeout", 0).line());
     for (int n = 1; n <= 6; n++) {
-      l.push_back(ev(n * 5 - 4.5, "p_send").num("n", n).num("code", 200).dbl("ts", 1000 + n * 5 - 4.6).line());
+      l.push_back(ev(n * 5 - 4.5, "p_send")
+                      .num("n", n)
+                      .num("mid", 100 + n)
+                      .num("code", 200)
+                      .dbl("ts", 1000 + n * 5 - 4.6)
+                      .line());
     }
     l.push_back(ev(100, "end").line());
     return l;
   };
-  auto post = [&](double t, const char *inst, int n, const char *box = "channel") {
-    return ev(t, "upd").str("inst", inst).str("kind", "post").str("box", box).num("n", n).line();
+  // a received post #n; the poster's posts of the run have the message identifiers 100 + n
+  auto post = [&](double t, const char *inst, int n, const char *box = "channel", int64 mid = 0) {
+    return ev(t, "upd")
+        .str("inst", inst)
+        .str("kind", "post")
+        .str("box", box)
+        .num("n", n)
+        .num("mid", mid != 0 ? mid : 100 + n)
+        .line();
   };
   auto criterion = [](const Report &r, const char *prefix) {
     for (auto &c : r.criteria) {
@@ -3375,7 +4265,8 @@ int run_selftest() {
                       .dbl("lat", 0.01).num("ok", 1).line());
     }
     for (int n = 7; n <= 9; n++) {
-      l.push_back(ev(10, "p_send").num("n", n).num("code", 200).dbl("ts", 1010 + (n - 7) * 0.2).line());
+      l.push_back(
+          ev(10, "p_send").num("n", n).num("mid", 100 + n).num("code", 200).dbl("ts", 1010 + (n - 7) * 0.2).line());
       l.push_back(post(10.2 + (n - 7) * 0.2, "T2", n));
     }
     expect(criterion(analyze(l), "every handover has at least"), "with 3 posts and 12 requests around it, it passes");
@@ -3404,6 +4295,226 @@ int run_selftest() {
     expect(criterion(analyze(l), "G0"), "stage 0 with session_count = 0 passes G0 only with --ignore-session-limit=1");
     cfg.args.erase("ignore-session-limit");
     expect(!criterion(analyze(l), "G0"), "stage 0 with session_count = 0 is NO-GO without the option");
+  }
+  std::printf("selftest: fixes after the live runs of 2026-12-07\n");
+  {
+    auto l = base();
+    for (int n = 1; n <= 6; n++) {
+      l.push_back(post(n * 5 - 4.4, n * 5 - 4.4 < 10 ? "T1" : "T2", n));
+    }
+    l.push_back(post(10.5, "T2", 2, "channel", 50));  // #2 of an earlier run: another message identifier
+    auto r = analyze(l);
+    expect(criterion(r, "every post exactly once") && criterion(r, "posts in order"),
+           "a post of an earlier run with the same number is ignored (posts are counted by message identifier)");
+  }
+  {
+    // the poster's answer took 3 s, but the bot received the post 0.2 s after that answer: the pause counts from it
+    auto l = base();
+    for (int n = 1; n <= 6; n++) {
+      if (n != 3) {
+        l.push_back(post(n * 5 - 4.5, n * 5 - 4.4 < 10 ? "T1" : "T2", n));
+      }
+    }
+    l.push_back(
+        ev(13.5, "p_send").num("n", 3).num("mid", 103).num("code", 200).dbl("ts", 1010.3).dbl("lat", 3.0).line());
+    l.push_back(post(13.5, "T2", 3));
+    expect(criterion(analyze(l), "update pause"), "the update pause counts from the poster's sendMessage answer");
+    l.push_back(post(15.0, "T2", 7, "channel", 107));
+    l.push_back(
+        ev(11.0, "p_send").num("n", 7).num("mid", 107).num("code", 200).dbl("ts", 1010.5).dbl("lat", 0.2).line());
+    expect(!criterion(analyze(l), "update pause"), "a post received 4.3 s after the poster's answer fails it");
+  }
+  {
+    // the owner blocks the bot after the prompt: requests to the owner fail until the unblock
+    auto l = base();
+    l.push_back(ev(10.4, "prompt").num("k", 5).line());
+    l.push_back(ev(12.0, "upd")
+                    .str("inst", "T2")
+                    .str("kind", "member")
+                    .str("box", "qts")
+                    .num("chat", 7)
+                    .num("edit", 1012)
+                    .str("text", "banned")
+                    .line());
+    l.push_back(ev(14.0, "upd")
+                    .str("inst", "T2")
+                    .str("kind", "member")
+                    .str("box", "qts")
+                    .num("chat", 7)
+                    .num("edit", 1014)
+                    .str("text", "member")
+                    .line());
+    auto blocked = [&](double te) {
+      return ev(te - 999.6, "req")
+          .str("inst", "T2")
+          .str("kind", "action")
+          .dbl("te", te)
+          .dbl("lat", 0.3)
+          .num("ok", 0)
+          .str("err", "400 USER_IS_BLOCKED")
+          .line();
+    };
+    l.push_back(blocked(1011.9));
+    l.push_back(blocked(1013.2));
+    auto r = analyze(l);
+    expect(criterion(r, "no request failed"), "USER_IS_BLOCKED during a prompted block isn't a failure");
+    bool counted = false;
+    for (auto &line : r.lines) {
+      counted |= line.find("USER_IS_BLOCKED while the owner kept the bot blocked after a prompt: 2") != string::npos;
+    }
+    expect(counted, "it is counted apart");
+    l.push_back(blocked(1050));
+    expect(!criterion(analyze(l), "no request failed"), "USER_IS_BLOCKED long after the unblock is a failure");
+  }
+  {
+    // reserve1 overlap: the harness closes A itself before B grows
+    auto overlap = [&](bool closed_by_harness) {
+      vector<string> l{ev(0, "run").str("mode", "overlap").line(),
+                       ev(0, "inst_create").str("inst", "A").str("mode", "reserve1").line(),
+                       ev(2, "inst_create").str("inst", "B").num("successor", 1).str("mode", "reserve1").line()};
+      if (closed_by_harness) {
+        l.push_back(ev(49.9, "inst_close").str("inst", "A").str("reason", "harness").line());
+      }
+      l.push_back(ev(50, "auth_state").str("inst", "A").str("state", "closing").line());
+      l.push_back(ev(50.1, "auth_state").str("inst", "A").str("state", "closed").line());
+      l.push_back(ev(120, "end").line());
+      return analyze(l);
+    };
+    expect(criterion(overlap(true), "both instances stayed authorized"),
+           "an instance that the harness closed itself didn't lose its authorization");
+    expect(!criterion(overlap(false), "both instances stayed authorized"),
+           "an instance that closed by itself lost its authorization");
+  }
+  std::printf("selftest: successor key\n");
+  {
+    auto log = [](const char *actor, const char *text) {
+      return PSTRING() << "[ 2][t 4][1.0][SessionProxy.cpp:313][#1][!" << actor << "]\t" << text;
+    };
+    auto saved = parse_key_log(log("Td", "Saved successor tmp_auth_key 1957086741158627771"));
+    auto loaded = parse_key_log(log("SessionProxy:2:main", "Loaded successor tmp_auth_key 1957086741158627771: OK"));
+    auto own = parse_key_log(log("SessionProxy:2:main", "Have tmp_auth_key 555: NoAuth"));
+    auto own_slot = parse_key_log(log("SessionProxy:2:main#1", "Have tmp_auth_key 556: NoAuth"));
+    expect(saved.what == "saved" && saved.id == "1957086741158627771" && loaded.what == "loaded" &&
+               loaded.id == saved.id && own.what == "own" && own.slot.empty() && own_slot.what == "own" &&
+               own_slot.slot == "#1",
+           "the successor key lines of TDLib are recognized: saved, loaded and new keys of main sessions");
+    expect(parse_key_log(log("SessionProxy:2:main#successor", "Have tmp_auth_key 13019738401077289149: NoAuth"))
+                   .what.empty() &&
+               parse_key_log(log("SessionProxy:2:main", "Have tmp_auth_key 555: OK")).what.empty() &&
+               parse_key_log(log("SessionProxy:4:upload#0", "Have tmp_auth_key 5: NoAuth")).what.empty(),
+           "the preparing session, a bound key and file sessions are not new keys of main sessions");
+    MainSessions m;
+    string slot;
+    auto start = log("SessionProxy:2:main#successor", "Generate new session_id 1 for temp auth key 0 for main DC2");
+    expect(m.on_log(start, slot) == "key_session" && m.slots.empty(),
+           "the key-preparing session isn't one of the instance's main sessions");
+    expect(check_key_args("handover", "on", "10").empty() && check_key_args("handover", "off", "").empty() &&
+               !check_key_args("handover", "yes", "").empty() && !check_key_args("overlap", "on", "").empty() &&
+               !check_key_args("handover", "", "0").empty(),
+           "--successor-key and --successor-key-timeout are checked");
+  }
+  // a synthetic reserve1 handover with the key step: T1 prepares the key from 8.0 to 9.7, the cut is at 9.9
+  auto key_run = [&](const string &what_arg) {
+    // off_cap1: the key off by default with cap1 on a bot with 4 main sessions, which is no control run
+    bool cap1 = what_arg == "off_cap1";
+    string what = cap1 ? "off" : what_arg;
+    auto l = base();
+    l.push_back(ev(0.5, "successor_key").str("mode", what == "off" ? "off" : "on").line());
+    l.push_back(
+        ev(1, "guard").str("inst", "T1").str("mode", cap1 ? "cap1" : "reserve1").num("size", 4).num("code", 3).line());
+    for (int n = 1; n <= 6; n++) {
+      l.push_back(post(n * 5 - 4.4, n * 5 - 4.4 < 10 ? "T1" : "T2", n));
+    }
+    for (int i = 0; i < 20; i++) {
+      l.push_back(ev(30 + i, "req")
+                      .str("inst", "T2")
+                      .str("kind", "action")
+                      .dbl("te", 1030 + i)
+                      .dbl("lat", 0.1)
+                      .num("ok", 1)
+                      .line());
+    }
+    l.push_back(
+        ev(10.5, "req").str("inst", "T2").str("kind", "probe").dbl("te", 1009.95).dbl("lat", 0.5).num("ok", 1).line());
+    l.push_back(ev(8.6, "req")
+                    .str("inst", "T1")
+                    .str("kind", "probe")
+                    .dbl("te", 1008.5)
+                    .dbl("lat", what == "slow" ? 2.0 : 0.1)
+                    .num("ok", 1)
+                    .line());
+    if (what != "off") {
+      l.push_back(ev(8.0, "key_start").num("k", 1).str("inst", "T1").line());
+      l.push_back(ev(8.001, "key_answer").num("k", 1).str("inst", "T1").num("ok", 1).dbl("dur", 0.001).line());
+      if (what == "timeout") {
+        l.push_back(ev(9.7, "key_timeout").num("k", 1).str("inst", "T1").str("reason", "x").dbl("dur", 1.7).line());
+        l.push_back(ev(9.71, "key_reset").num("k", 1).str("inst", "T1").num("ok", 1).line());
+      } else {
+        l.push_back(ev(9.69, "key_saved").num("k", 1).str("inst", "T1").str("text", "777").line());
+        l.push_back(ev(9.7, "key_ready").num("k", 1).str("inst", "T1").dbl("dur", 1.7).dbl("after", 1.699).line());
+      }
+    }
+    if (what != "unloaded" && what != "timeout" && what != "off") {
+      l.push_back(ev(10.2, "key_loaded").num("k", 0).str("inst", "T2").str("text", "777").line());
+    }
+    if (what == "own" || what == "off" || what == "timeout") {
+      l.push_back(ev(10.3, "key_own").num("k", 0).str("inst", "T2").str("text", "888").str("field", "").line());
+    }
+    if (what == "own0") {
+      // td-patch 0003 names the successor's only main session "#0" when the server allows more than one
+      l.push_back(ev(10.3, "key_own").num("k", 0).str("inst", "T2").str("text", "888").str("field", "#0").line());
+    }
+    if (what == "own1") {
+      // a key of session #1, which the successor opens only after its predecessor closed at 13
+      l.push_back(ev(13, "auth_state").str("inst", "T1").str("state", "closed").line());
+      l.push_back(ev(13.5, "key_own").num("k", 0).str("inst", "T2").str("text", "889").str("field", "#1").line());
+    }
+    if (what == "off") {
+      l.push_back(
+          ev(12.6, "req").str("inst", "T2").str("kind", "probe").dbl("te", 1010.0).dbl("lat", 2.6).num("ok", 1).line());
+    }
+    return analyze(l);
+  };
+  {
+    auto r = key_run("ok");
+    expect(criterion(r, "every handover prepared the successor key") &&
+               criterion(r, "every successor loaded the key") &&
+               criterion(r, "the bot kept working during the key steps") && criterion(r, "request pause"),
+           "a handover whose successor loaded the prepared key passes the key criteria");
+    expect(!criterion(key_run("timeout"), "every handover prepared the successor key"),
+           "a key step that timed out fails the run");
+    expect(!criterion(key_run("unloaded"), "every successor loaded the key"),
+           "a successor that didn't load the prepared key fails the run");
+    expect(!criterion(key_run("own"), "every successor loaded the key"),
+           "a successor that created a key of its own fails the run");
+    expect(!criterion(key_run("own0"), "every successor loaded the key"),
+           "a successor whose only main session #0 created a key of its own fails the run");
+    expect(criterion(key_run("own1"), "every successor loaded the key"),
+           "a key of a session that the successor opened after its predecessor closed doesn't count");
+    expect(!criterion(key_run("slow"), "the bot kept working during the key steps"),
+           "a request delayed by 2 s during the key step fails the run");
+    auto c = key_run("off");
+    bool reported = false;
+    bool checked = false;
+    for (auto &line : c.lines) {
+      reported |= line.find("control run (--successor-key=off): update pause") != string::npos;
+    }
+    for (auto &cr : c.criteria) {
+      checked |= cr.first.compare(0, 13, "request pause") == 0 || cr.first.find("successor key") != string::npos;
+    }
+    expect(reported && !checked,
+           "a control run without the key reports its pauses (2.5 s here) instead of checking them");
+    auto cap1 = key_run("off_cap1");
+    bool cap1_reported = false;
+    bool cap1_checked = false;
+    for (auto &line : cap1.lines) {
+      cap1_reported |= line.find("control run") != string::npos;
+    }
+    for (auto &cr : cap1.criteria) {
+      cap1_checked |= cr.first.compare(0, 13, "request pause") == 0 && !cr.second;
+    }
+    expect(!cap1_reported && cap1_checked,
+           "a cap1 run, whose key is off by default, is no control run: its pauses are checked (2.5 s fails)");
   }
   std::printf("selftest: main session policies\n");
   {
@@ -3629,8 +4740,30 @@ int main(int argc, char **argv) {
   if (cfg.mode != "dryrun") {
     auto error = check_session_args(cfg.mode, cfg.str("sessions", "cap1"), cfg.str("fake-session-count", string()),
                                     cfg.num("ignore-session-limit", 0) > 0);
+    if (error.empty()) {
+      error = check_key_args(cfg.mode, cfg.str("successor-key", string()), cfg.str("successor-key-timeout", string()));
+    }
     if (!error.empty()) {
       std::printf("%s\n", error.c_str());
+      return 2;
+    }
+    // test-only patch 0007 makes TDLib trust the RSA key in this variable; a live run must use only Telegram's keys
+    if (!env("XTEST_RSA_PUBLIC_KEY").empty()) {
+      std::printf("XTEST_RSA_PUBLIC_KEY is set: it is only for offline tests; unset it\n");
+      return 2;
+    }
+    // test-only patch 0006 makes TDLib act on this variable as if the server allowed more main sessions, which would
+    // bypass the guard of the session limit and G0; the harness fakes the count only with --fake-session-count
+    if (!env("TDLIB_TEST_SESSION_COUNT").empty()) {
+      std::printf("TDLIB_TEST_SESSION_COUNT is set: it is only for the server-test image; use --fake-session-count\n");
+      return 2;
+    }
+  } else {
+    // the fake DCs of the dry run create keys with a test RSA key, which TDLib trusts through test-only patch 0007;
+    // TDLib reads the variable when its first instance starts
+    auto pem = generate_dry_rsa_key();
+    if (pem.empty() || setenv("XTEST_RSA_PUBLIC_KEY", pem.c_str(), 1) != 0) {
+      std::printf("can't generate the test RSA key of the dry run\n");
       return 2;
     }
   }

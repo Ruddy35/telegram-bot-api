@@ -1,0 +1,31 @@
+Test-only patch of TDLib sources: TDLib also trusts the RSA public key in the environment variable
+XTEST_RSA_PUBLIC_KEY (PEM) for the main DCs, so that an offline test can run the MTProto key exchange against a fake
+DC, which has the private key. Never in a server. It is applied after 0006-test-only-fake-session-count.patch in the
+image of the hot handover harness (handover/Dockerfile), for the offline tests successor-key-test and the dry run of
+the harness, which set the variable; without the variable TDLib is unchanged, and the harness refuses its live modes
+if the variable is set.
+
+diff --git a/td/telegram/net/PublicRsaKeySharedMain.cpp b/td/telegram/net/PublicRsaKeySharedMain.cpp
+index abdbff5..4b535e2 100644
+--- a/td/telegram/net/PublicRsaKeySharedMain.cpp
++++ b/td/telegram/net/PublicRsaKeySharedMain.cpp
+@@ -9,6 +9,8 @@
+ #include "td/utils/Slice.h"
+ #include "td/utils/SliceBuilder.h"
+ 
++#include <cstdlib>
++
+ namespace td {
+ 
+ std::shared_ptr<PublicRsaKeySharedMain> PublicRsaKeySharedMain::create(bool is_test) {
+@@ -45,6 +47,10 @@ std::shared_ptr<PublicRsaKeySharedMain> PublicRsaKeySharedMain::create(bool is_t
+               "t6N/byY9Nw9p21Og3AoXSL2q/2IJ1WRUhebgAdGVMlV1fkuOQoEzR7EdpqtQD9Cs\n"
+               "5+bfo3Nhmcyvk5ftB0WkJ9z6bNZ7yxrP8wIDAQAB\n"
+               "-----END RSA PUBLIC KEY-----");
++      auto test_public_key = std::getenv("XTEST_RSA_PUBLIC_KEY");  // test only: the key of a fake DC
++      if (test_public_key != nullptr) {
++        add_pem(keys, CSlice(test_public_key));
++      }
+       return std::make_shared<PublicRsaKeySharedMain>(std::move(keys));
+     }();
+     return main_public_rsa_key;

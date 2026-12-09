@@ -8,10 +8,14 @@
 #   HH_IGNORE_SESSION_LIMIT=1  run live steps even if the server doesn't allow 2 main sessions for the bot
 #             (--ignore-session-limit=1 of the harness); test bots only, the documented result is AUTH_KEY_DUPLICATED
 #   HH_FAKE_SESSION_COUNT  the main session count that the steps overlap-reserve, handover-reserve and resize act on,
-#             whatever the server allows (--fake-session-count of the harness, default 4)
+#             whatever the server allows (--fake-session-count of the harness, default 4), and that server-handover and
+#             server-control give the server's TDLib (TDLIB_TEST_SESSION_COUNT of the test image)
 #   HH_ENV    the environment file with tokens (default ~/handover-harness.env, mode 600)
 #   HH_DATA   the data directory of the harness (default ~/handover-data)
 #   HH_IMAGE  the image name (default handover-harness)
+#   HH_SERVER_IMAGE  the test image of the server for the server-* steps (default telegram-bot-api:hh-test)
+#   HH_SERVER_TEST_ARGS  more arguments of handover/server_test.py run for the server-* steps, after the step's own,
+#             for example '--http-port=28081 --stat-port=28082'; later arguments override earlier ones
 #
 # The script never prints the values of HH_ENV. Exit code: the exit code of the last harness run (0 pass, 1 a criterion
 # failed, 2 usage or setup error, 3 aborted for safety).
@@ -21,6 +25,7 @@ set -u
 HH_ENV=${HH_ENV:-$HOME/handover-harness.env}
 HH_DATA=${HH_DATA:-$HOME/handover-data}
 HH_IMAGE=${HH_IMAGE:-handover-harness}
+HH_SERVER_IMAGE=${HH_SERVER_IMAGE:-telegram-bot-api:hh-test}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CONSOLE=$HH_DATA/console
 STATUS=$HH_DATA/status.tsv
@@ -59,10 +64,11 @@ Preparation:
                       for programs that obtain them (for example, a token from @BotFather); the value isn't shown
   cloud-logout-t      log the bot under test out of the cloud Bot API once (it can't use the cloud for 10 minutes)
   build [jobs]        build the image $HH_IMAGE (default 2 compilation jobs, up to 3 GB of memory each)
-  slow-http <video> [port] [bytes/s]  serve a video slowly for the in-flight URL test (run on a public host)
+  slow-http <video> [port] [bytes/s]  serve a video slowly for the in-flight URL test (run on a public host;
+                      port 80 by default: Telegram downloads URLs with a host name, for example <ip>.nip.io, on 80)
   prod-stage0 <container>  on the production host: read session_count from the logs of the server (read-only)
 Tests, in this order (each prints PASS or FAIL and appends to $STATUS):
-  offline             selftest, dry run and wire test; no tokens, no network
+  offline             selftest, dry run, wire test and successor-key test; no tokens, no network
   stage0              the bot under test: session_count, PFS, channel posts (gate G0), 2 min
   overlap             E1: two instances for 10 min
   subscribe           E4: per-connection or per-session subscription, about 5 min, manual buttons b1-b3
@@ -73,13 +79,29 @@ Tests, in this order (each prints PASS or FAIL and appends to $STATUS):
   soak [seconds] [upload every seconds]  E1 soak: two instances at once with uploads; default 7200 s with
                       uploads every 120 s (the short run); 'soak 86400 600' is the full 24-h run
   all                 check, offline and every test above except soak, stopping at the first failure
-Reserve-1 tests (td-patch 0004): every instance runs N-1 main sessions, a successor 1 until its predecessor closed.
+Reserve-1 tests (td-patch 0003): every instance runs N-1 main sessions, a successor 1 until its predecessor closed.
 They act on N = HH_FAKE_SESSION_COUNT (default 4) main sessions whatever the server allows, so the bot may open more
 main sessions than its server allows; test bots only, their keys may be invalidated. Not part of 'all':
   overlap-reserve     A with N-1 sessions and B with 1 for 10 min, then B grows to N-1 after A closed
-  handover-reserve    10 hot handovers as handover-upload, with N-1 sessions per instance; B grows after A closed
+  handover-reserve    10 hot handovers as handover-upload, with N-1 sessions per instance; B grows after A closed;
+                      A prepares B's temporary key before each cut (td-patch 0004)
+  handover-reserve-control  5 handovers as handover-reserve without the successor key (--successor-key=off): the
+                      control run, whose pauses are reported for comparison
   resize              one instance shrinks from N-1 main sessions to 1 and grows back, twice, with requests in flight
                       (sendVideo by URL if HARNESS_INFLIGHT_URL is set, else a 100 MB upload)
+Server-level acceptance test (handover/server_test.py): the patched Bot API server in a container of the test image
+$HH_SERVER_IMAGE with --tdlib-restart-hot-handover, checked through its HTTP API, its log and its metrics. With
+TDLIB_TEST_SESSION_COUNT the server acts as if the bot had HH_FAKE_SESSION_COUNT (default 4) main sessions; test bots
+only, their keys may be invalidated. Not part of 'all':
+  server-build [jobs] build the test image $HH_SERVER_IMAGE from handover/server-test.Dockerfile
+  server-offline      selftest and dry runs of server_test.py against a local mock; no tokens, no network
+  server-handover     A1: 50 hot handovers with the successor key, an in-flight request and probes around each,
+                      manual actions at every 5th (every one: HH_SERVER_TEST_ARGS=--manual-every=1), about 60 min
+  server-control      A2: 5 handovers without the successor key (the server's test hook
+                      successor_key_timeout_seconds=0): the control run, whose pauses are reported for comparison
+  server-cold         A5: 3 restarts without TDLIB_TEST_SESSION_COUNT and without an in-flight request: the bot has 1
+                      main session, so every restart is cold (L7)
+  server-all          server-offline, server-handover, server-control and server-cold, stopping at the first failure
 Results:
   status              results so far and the last lines of the latest run
   analyze <events file name> [--unconfirmed-ok=1]  analyse an events file again
@@ -108,7 +130,8 @@ HARNESS_USER_ID=
 # identifiers of all production bots (the number before ':' in their tokens), comma-separated;
 # the runner refuses to run if T or P is one of them
 HARNESS_PRODUCTION_BOT_IDS=
-# optional: the slow URL of a video for the in-flight sendVideo by URL test, see slow-http
+# optional: the slow URL of a video for the in-flight sendVideo by URL test, see slow-http; a host name on port 80,
+# for example http://<public IPv4 address>.nip.io/video.mp4 (Telegram doesn't download URLs with an IP address)
 HARNESS_INFLIGHT_URL=
 EOF
   )
@@ -136,6 +159,14 @@ cmd_check() {
         ;;
     esac
   done
+  # test-only variables: run_step passes the whole file into the harness container, where TDLIB_TEST_SESSION_COUNT
+  # would bypass the guard of the session limit (handover/0006) and XTEST_RSA_PUBLIC_KEY would trust a test RSA key
+  for name in TDLIB_TEST_SESSION_COUNT XTEST_RSA_PUBLIC_KEY; do
+    if grep -Eq "^$name=" "$HH_ENV"; then
+      echo "$name: remove this test-only variable (server_test.py sets TDLIB_TEST_SESSION_COUNT itself)"
+      bad=1
+    fi
+  done
   [ $bad = 0 ] || die "fix $HH_ENV"
   local t p tid pid id
   t=$(env_get HARNESS_BOT_TOKEN)
@@ -158,8 +189,37 @@ cmd_check() {
   [ $bad = 0 ] || die "fix $HH_ENV"
   local url
   url=$(env_get HARNESS_INFLIGHT_URL) || url=
-  [ -n "$url" ] && url=set || url="not set (handover-url is skipped)"
+  if [ -n "$url" ]; then
+    url_warning "$url"
+    url=set
+  else
+    url="not set (handover-url is skipped)"
+  fi
   echo "OK: bot under test $tid, poster $pid, in-flight URL $url"
+}
+
+# Telegram didn't download a URL with an IP address and gave up after about 15 s; a host name on port 80 worked
+# (http://<ip>.nip.io/..., docs/hot-handover/evidence/live-2026-12-07)
+url_warning() {
+  local hostport host port
+  hostport=${1#*://}
+  hostport=${hostport%%/*}
+  hostport=${hostport%%\?*}
+  port=80
+  case $hostport in
+    \[*) # an IPv6 address
+      host=${hostport%%]*}]
+      [ "$host" = "$hostport" ] || port=${hostport#*]:} ;;
+    *)
+      host=${hostport%%:*}
+      [ "$host" = "$hostport" ] || port=${hostport#*:} ;;
+  esac
+  if printf '%s' "$host" | grep -Eq '^[0-9.]+$|^\['; then
+    echo "WARNING: HARNESS_INFLIGHT_URL uses an IP address; Telegram doesn't download it: use a host name, for example <ip>.nip.io"
+  fi
+  case $1 in
+    http://*) [ "$port" = 80 ] || echo "WARNING: HARNESS_INFLIGHT_URL uses port $port; only port 80 was seen to work" ;;
+  esac
 }
 
 # curl to the cloud Bot API; the token goes through curl's configuration on stdin, never on a command line
@@ -257,8 +317,13 @@ cmd_build() {
 cmd_slow_http() {
   [ $# -ge 1 ] || die "usage: $0 slow-http <video.mp4> [port] [bytes per second]"
   need python3
-  echo "serving $1 on port ${2:-8099}; set HARNESS_INFLIGHT_URL=http://<public address>:${2:-8099}/video.mp4"
-  exec python3 "$ROOT/handover/slow_http.py" "$1" "${2:-8099}" "${3:-100000}"
+  local port=${2:-80}
+  if [ "$port" = 80 ]; then
+    echo "serving $1 on port 80 (needs root or a forwarded port); set HARNESS_INFLIGHT_URL=http://<public IPv4 address>.nip.io/video.mp4"
+  else
+    echo "serving $1 on port $port: forward port 80 of the public host to it and set HARNESS_INFLIGHT_URL=http://<public IPv4 address>.nip.io/video.mp4"
+  fi
+  exec python3 "$ROOT/handover/slow_http.py" "$1" "$port" "${3:-100000}"
 }
 
 cmd_prod_stage0() {
@@ -277,7 +342,9 @@ cmd_prod_stage0() {
   fi
 }
 
+# <image> <command that builds it>: one run at a time with the bots of the environment file
 lock() {
+  local image=${1:-$HH_IMAGE} build=${2:-build} i
   mkdir -p "$HH_DATA" "$CONSOLE" || die "can't create $HH_DATA"
   if ! mkdir "$HH_DATA/.lock" 2> /dev/null; then
     local pid
@@ -291,9 +358,25 @@ lock() {
   echo $$ > "$HH_DATA/.lock/pid"
   trap 'rm -rf "$HH_DATA/.lock"' EXIT
   need docker
-  docker image inspect "$HH_IMAGE" > /dev/null 2>&1 || die "no image $HH_IMAGE: run '$0 build'"
-  if [ -n "$(docker ps -q --filter "ancestor=$HH_IMAGE")" ]; then
-    die "a container of $HH_IMAGE is still running (docker ps); never run two tests at once"
+  docker image inspect "$image" > /dev/null 2>&1 || die "no image $image: run '$0 $build'"
+  for i in "$HH_IMAGE" "$HH_SERVER_IMAGE"; do
+    if [ -n "$(docker ps -q --filter "ancestor=$i" 2> /dev/null)" ]; then
+      die "a container of $i is still running (docker ps); never run two tests at once"
+    fi
+  done
+  if [ -n "$(docker ps -q --filter "name=hh-server-" 2> /dev/null)" ]; then
+    die "a container of a server test is still running (docker ps); never run two tests at once"
+  fi
+}
+
+# an in-flight request that finished before the cut doesn't test the in-flight path; a resize has no cut, and a cold
+# restart waits for active requests; <name> <console file> <hint>
+inflight_warning() {
+  local total cut
+  total=$(grep -c 'in-flight v[0-9]* (' "$2")
+  cut=$(grep 'in-flight v[0-9]* (' "$2" | grep -c 'after the cut')
+  if [ "$total" -gt 0 ] && [ "$cut" -lt "$total" ] && ! grep -Eq '^mode: (resize|server-cold)' "$2"; then
+    info "$1: WARNING: only $cut of $total in-flight requests completed after the cut; $3"
   fi
 }
 
@@ -322,13 +405,7 @@ run_step() {
     3) info "$name: ABORTED for safety: stop all tests, run '$0 collect' and send the archive" ;;
     *) info "$name: ERROR rc=$rc" ;;
   esac
-  # an in-flight request that finished before the cut doesn't test the in-flight path
-  local total cut
-  total=$(grep -c 'in-flight v[0-9]* (' "$out")
-  cut=$(grep 'in-flight v[0-9]* (' "$out" | grep -c 'after the cut')
-  if [ "$total" -gt 0 ] && [ "$cut" -lt "$total" ]; then
-    info "$name: WARNING: only $cut of $total in-flight requests completed after the cut; use a bigger --upload-mb or a slower URL"
-  fi
+  inflight_warning "$name" "$out" "use a bigger --upload-mb or a slower URL"
   rm -f "$HH_DATA"/upload-*.bin
   return "$rc"
 }
@@ -361,6 +438,19 @@ cmd_offline() {
     grep -q 'ALL OK (patched TDLib)' "$out" || [ $rc != 0 ] || rc=1
     printf '%s\t%s\t%s\t-\t%s\n' "$(date '+%F %T')" wire-test "$rc" "wire-test" >> "$STATUS"
     [ $rc = 0 ] && info "wire-test: PASS" || info "wire-test: FAIL rc=$rc"
+  fi
+  if [ $rc = 0 ]; then
+    rm -rf "$HH_DATA/offline/sk"
+    local out
+    out="$CONSOLE/successor-key-test-$(date +%Y%m%d-%H%M%S).out"
+    info "successor-key-test (console: $out)"
+    docker run --rm --init --user "$(id -u):$(id -g)" -v "$HH_DATA/offline:/data" --entrypoint successor-key-test \
+      "$HH_IMAGE" /data/sk /usr/local/share/handover/telegram_api.tl /usr/local/share/handover/mtproto_api.tl 2>&1 |
+      tee "$out"
+    rc=${PIPESTATUS[0]}
+    grep -q 'ALL OK (patched TDLib)' "$out" || [ $rc != 0 ] || rc=1
+    printf '%s\t%s\t%s\t-\t%s\n' "$(date '+%F %T')" successor-key-test "$rc" "successor-key-test" >> "$STATUS"
+    [ $rc = 0 ] && info "successor-key-test: PASS" || info "successor-key-test: FAIL rc=$rc"
   fi
   return $rc
 }
@@ -410,11 +500,120 @@ cmd_handover_reserve() {
   # shellcheck disable=SC2086
   live handover-reserve handover --count=10 --interval=60 --drain-timeout=600 --inflight=upload --upload-mb=100 --inflight-lead=3 $args
 }
+cmd_handover_reserve_control() {
+  local args
+  args=$(reserve_args) || exit 2
+  # shellcheck disable=SC2086
+  live handover-reserve-control handover --count=5 --interval=60 --drain-timeout=600 --inflight=upload --upload-mb=100 --inflight-lead=3 --successor-key=off $args
+}
 cmd_resize() {
   local args
   args=$(reserve_args 3) || exit 2
   # shellcheck disable=SC2086
   live resize resize --count=2 --interval=60 --drain-timeout=600 --upload-mb=100 --inflight-lead=3 $args
+}
+
+# --- the server-level acceptance test (handover/server_test.py, README.md "Server-level acceptance test")
+
+cmd_server_build() {
+  need docker
+  local jobs=${1:-2}
+  if [ ! -f "$ROOT/td/CMakeLists.txt" ]; then
+    info "checking out the submodule td"
+    git -C "$ROOT" submodule update --init td || die "git submodule update --init td failed"
+  fi
+  # the image carries the commit it was built from (label source_commit, shown in each summary); an uncommitted change
+  # or an untracked file, such as a patch in td-patches/, would make the result unattributable
+  local commit dirty
+  commit=$(git -C "$ROOT" rev-parse HEAD 2> /dev/null) || die "$ROOT isn't a git checkout"
+  dirty=$(git -C "$ROOT" status --porcelain --ignore-submodules=dirty 2> /dev/null)
+  [ -z "$dirty" ] || die "the checkout has uncommitted changes or untracked files (git status); commit or remove them"
+  info "building the test image $HH_SERVER_IMAGE of the server from commit $commit with $jobs jobs (15-60 min); test only, never deploy it"
+  docker build -f "$ROOT/handover/server-test.Dockerfile" --build-arg BUILD_JOBS="$jobs" \
+    --build-arg SOURCE_COMMIT="$commit" -t "$HH_SERVER_IMAGE" "$ROOT"
+}
+
+cmd_server_offline() {
+  need python3
+  mkdir -p "$HH_DATA" "$CONSOLE" || die "can't create $HH_DATA"
+  local out rc
+  out="$CONSOLE/server-offline-$(date +%Y%m%d-%H%M%S).out"
+  info "server-offline: server_test.py selftest and dry runs (console: $out)"
+  rm -rf "$HH_DATA/server-dry"
+  {
+    python3 "$ROOT/handover/server_test.py" selftest &&
+      python3 "$ROOT/handover/server_test.py" dry --out "$HH_DATA/server-dry"
+  } 2>&1 | tee "$out"
+  rc=${PIPESTATUS[0]}
+  printf '%s\t%s\t%s\t-\t%s\n' "$(date '+%F %T')" server-offline "$rc" "selftest, dry" >> "$STATUS"
+  [ "$rc" = 0 ] && info "server-offline: PASS" || info "server-offline: FAIL rc=$rc"
+  return "$rc"
+}
+
+# runs server_test.py and records the result; <name> <arguments of server_test.py run...>
+server_step() {
+  local name=$1
+  shift
+  local out start rc
+  out="$CONSOLE/$name-$(date +%Y%m%d-%H%M%S).out"
+  start=$(date +%s)
+  info "$name: server_test.py run $* ${HH_SERVER_TEST_ARGS:-} (console: $out)"
+  # shellcheck disable=SC2086
+  python3 "$ROOT/handover/server_test.py" run --env-file "$HH_ENV" --out "$HH_DATA" --image "$HH_SERVER_IMAGE" \
+    --name "$name" "$@" ${HH_SERVER_TEST_ARGS:-} 2>&1 | tee "$out"
+  rc=${PIPESTATUS[0]}
+  printf '%s\t%s\t%s\t%ss\t%s\n' "$(date '+%F %T')" "$name" "$rc" "$(($(date +%s) - start))" "$*" >> "$STATUS"
+  case $rc in
+    0) info "$name: PASS" ;;
+    1) info "$name: FAIL: a criterion failed, see the summary above" ;;
+    3) info "$name: ABORTED for safety: stop all tests, run '$0 collect' and send the archive" ;;
+    *) info "$name: ERROR rc=$rc" ;;
+  esac
+  inflight_warning "$name" "$out" "use a slower URL (HARNESS_INFLIGHT_URL, see slow-http)"
+  return "$rc"
+}
+
+server_live() {
+  cmd_check
+  need python3
+  lock "$HH_SERVER_IMAGE" server-build
+  server_step "$@"
+}
+
+fake_count() {
+  local n=${HH_FAKE_SESSION_COUNT:-4}
+  printf '%s' "$n" | grep -Eq '^[0-9]+$' && [ "$n" -ge 2 ] && [ "$n" -le 100 ] ||
+    die "HH_FAKE_SESSION_COUNT must be a number from 2 to 100"
+  info "WARNING: the server acts as if the bot had $n main sessions; test bots only, their keys may be invalidated" >&2
+  printf '%s' "$n"
+}
+cmd_server_handover() {
+  local n
+  n=$(fake_count) || exit 2
+  # plan 11.7 A1: at least 50 handovers
+  server_live server-handover --expect=hot --count=50 --fake-session-count="$n"
+}
+cmd_server_control() {
+  local n
+  n=$(fake_count) || exit 2
+  server_live server-control --expect=control --count=5 --fake-session-count="$n" \
+    --test-hooks=successor_key_timeout_seconds=0
+}
+# a cold restart waits until the active requests are finished (up to the drain timeout of 30 s), so an in-flight request
+# would only delay the cut and could make the restart fail; A5 doesn't need one
+cmd_server_cold() { server_live server-cold --expect=cold --count=3 --fake-session-count=0 --inflight=none; }
+
+cmd_server_all() {
+  cmd_check || exit 2
+  local step
+  for step in server-offline server-handover server-control server-cold; do
+    bash "$0" "$step" || {
+      local rc=$?
+      info "server-all: stopped at $step (rc=$rc); see '$0 status'"
+      exit $rc
+    }
+  done
+  info "server-all: every step passed; run '$0 collect'"
 }
 
 cmd_all() {
@@ -471,11 +670,16 @@ cmd_collect() {
     [ -f "$f" ] && cp "$f" "$dst/"
   done
   [ -d "$CONSOLE" ] && cp -R "$CONSOLE" "$dst/console"
+  # the server tests: events, the server's log (redacted by server_test.py and again below) and the summary
+  for f in "$HH_DATA"/server-*; do
+    [ -d "$f" ] && cp -R "$f" "$dst/"
+  done
   {
     echo "collected: $(date '+%F %T %z')"
     echo "host: $(uname -srm)"
     docker version --format 'docker: client {{.Client.Version}}, server {{.Server.Version}}' 2> /dev/null
     docker image inspect "$HH_IMAGE" --format 'image: {{.Id}} {{.Created}}' 2> /dev/null
+    docker image inspect "$HH_SERVER_IMAGE" --format 'server test image: {{.Id}} {{.Created}}' 2> /dev/null
     echo "commit: $(git -C "$ROOT" rev-parse HEAD 2> /dev/null)"
   } > "$dst/sysinfo.txt"
   # secrets must never leave this machine: redact them in the copies, if any appear
@@ -534,7 +738,14 @@ case $command in
   handover-400) cmd_handover_400 ;;
   overlap-reserve) cmd_overlap_reserve ;;
   handover-reserve) cmd_handover_reserve ;;
+  handover-reserve-control) cmd_handover_reserve_control ;;
   resize) cmd_resize ;;
+  server-build) cmd_server_build "$@" ;;
+  server-offline) cmd_server_offline ;;
+  server-handover) cmd_server_handover ;;
+  server-control) cmd_server_control ;;
+  server-cold) cmd_server_cold ;;
+  server-all) cmd_server_all ;;
   all) cmd_all ;;
   status) cmd_status ;;
   analyze) cmd_analyze "$@" ;;
