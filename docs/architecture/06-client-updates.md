@@ -218,8 +218,9 @@ Hot handovers (fork, `--tdlib-restart-hot-handover`, `telegram-bot-api/Handover.
   polls in `add_update_poll` can be received by both instances; `HandoverDedup` (one per bot, shared by its instances)
   skips an update delivered by the other instance. An instance remembers only an update, which it adds to the update
   queue at that moment (`need_deduplicate_update` checks its own `allowed_update_types_`), so an update, which the old
-  instance filters out with stale `allowed_updates` or never finishes, is delivered by the new one. Keys contain only fields, which don't depend on the instance: `m<chat_id>:<message_id>:<edit_date>:<content
-  type>` and `p<poll_id>:<is_closed>:<total_voter_count>:<voter counts>`.
+  instance filters out with stale `allowed_updates` or never finishes, is delivered by the new one. Keys contain only
+  fields, which don't depend on the instance: `m<chat_id>:<message_id>:<edit_date>:<content type>` and
+  `p<poll_id>:<is_closed>:<total_voter_count>:<voter counts>`.
 
 `process_new_message_queue(chat_id, state)` (~L19781) - per-chat FIFO, one outstanding request per chat
 (`has_active_request_`); a call with state 0 while a request is active returns, so later messages wait behind:
