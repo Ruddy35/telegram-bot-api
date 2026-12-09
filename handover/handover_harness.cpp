@@ -9,12 +9,12 @@
 //   subscribe  E4: overlap; then A sends queries in invokeWithoutUpdates and reconnects; then A is offline for a while
 //   handover   E2/E3: repeated hot handovers exactly as the design cuts them, with posts, bursts, load, manual
 //              messages and buttons, and an in-flight request that must complete in the old instance after the cut
-//   resize     one instance shrinks its main sessions at runtime and grows back (td-patch 0004), with requests in
+//   resize     one instance shrinks its main sessions at runtime and grows back (td-patch 0003), with requests in
 //              flight
 //
 // --sessions=reserve1 runs every instance with max(Neff - 1, 1) main sessions and a successor with one until its
 // predecessor closed, instead of one main session each (cap1); --fake-session-count=N makes Neff = N on a bot whose
-// server allows fewer (td-patch 0006, test bots only, with --ignore-session-limit=1).
+// server allows fewer (test-only patch 0006, test bots only, with --ignore-session-limit=1).
 //   analyze    analyse an events file again
 //   selftest   offline: the analysis on synthetic events and the database copy (no network, no token)
 //   dryrun     offline: real TDLib instances on a fake database behind a local fake DC, 3 handovers (no token)
@@ -523,9 +523,9 @@ string classify_td_log(const string &text) {
 // ------------------------------------------------------------------------------------------------ main sessions
 // The main session policy of an instance (--sessions):
 //   cap1      every instance runs one main session (xsingle_main_session of td-patch 0003)
-//   reserve1  every instance runs max(Neff - 1, 1) main sessions (xreserved_main_session_count = 1 of td-patch 0004),
+//   reserve1  every instance runs max(Neff - 1, 1) main sessions (xreserved_main_session_count = 1 of td-patch 0003),
 //             a successor starts with one (xsingle_main_session) and grows when its predecessor has closed
-// Neff is the server's session_count, or --fake-session-count (xtest_session_count of td-patch 0006).
+// Neff is the server's session_count, or --fake-session-count (xtest_session_count of the test-only patch 0006).
 size_t expected_main_sessions(const string &sessions, bool successor, int64 neff) {
   if (sessions != "reserve1" || successor) {
     return 1;
@@ -562,7 +562,7 @@ string check_session_args(const string &mode, const string &sessions, const stri
 }
 
 // the main sessions of an instance on its main DC, from TDLib's log: a SessionProxy logs "Generate new session_id ...
-// for main DC<d>" for every new Session, and SessionMultiProxy (td-patch 0004) logs "Close idle session <i>" when it
+// for main DC<d>" for every new Session, and SessionMultiProxy (td-patch 0003) logs "Close idle session <i>" when it
 // closes a session after its queries finished; a session is named by its SessionProxy: "" if it was created as the
 // only one, "#<i>" otherwise
 struct MainSessions {
@@ -1063,7 +1063,7 @@ class Harness {
     if (main_sessions != expected) {
       abort_run(PSTRING() << "the instance runs " << main_sessions << " main session(s), but its policy "
                           << inst.sessions << " with Neff = " << neff_ << " expects " << expected
-                          << ": a td-patch (0003, 0004 or 0006) is missing or not applied");
+                          << ": td-patch 0003 or the test-only patch 0006 is missing");
     }
     if (!bypass_session_count && fake_session_count_ > 0 && fake_session_count_ <= n) {
       abort_run(PSTRING() << "REFUSED: --fake-session-count=" << fake_session_count_
@@ -1339,7 +1339,7 @@ class Harness {
     draining_ = nullptr;
   }
 
-  // reserve1: the successor grows to max(Neff - 1, 1) main sessions (td-patch 0004 keeps its session and its queries
+  // reserve1: the successor grows to max(Neff - 1, 1) main sessions (td-patch 0003 keeps its session and its queries
   // in flight) and then lets its watchdog drop the predecessor's temporary keys, in this order: the new sessions
   // reuse the saved keys of the predecessor's closed sessions, which the watchdog keeps once they are registered
   void on_predecessor_closed(Instance &b) {
@@ -1359,7 +1359,7 @@ class Harness {
   }
 
   // resize: sets xreserved_main_session_count at runtime and waits until the instance runs the expected number of main
-  // sessions; sessions after the first ones close only when their queries in flight finished (td-patch 0004)
+  // sessions; sessions after the first ones close only when their queries in flight finished (td-patch 0003)
   bool resize_step(Instance &inst, int64 k, int64 reserve, size_t expected, double timeout,
                    const std::function<void()> &after_option = nullptr) {
     auto before = inst.main.slots.size();
@@ -1975,7 +1975,7 @@ size_t check_inflight(Report &report, const vector<E> &inflight_start, const vec
   return inflight_bad;
 }
 
-// main sessions of each instance over time (td-patch 0004 logs, see MainSessions); for each predecessor and its
+// main sessions of each instance over time (td-patch 0003 logs, see MainSessions); for each predecessor and its
 // successor: the most main sessions at once, the successor's start with 1 session and, for reserve1, its growth to
 // max(Neff - 1, 1) after the predecessor closed
 void analyze_main_sessions(Report &report, const vector<E> &events, const std::map<string, InstInfo> &insts,
@@ -3036,7 +3036,7 @@ int Harness::run_handover() {
   finish(0);
 }
 
-// one instance with Neff >= 3 changes its number of main sessions at runtime (td-patch 0004) with requests in flight:
+// one instance with Neff >= 3 changes its number of main sessions at runtime (td-patch 0003) with requests in flight:
 // it shrinks from Neff - 1 to 1 main session and waits for the drain, then grows back to Neff - 1, --count times
 int Harness::run_resize() {
   drain_timeout_ = cfg.num("drain-timeout", 300);
@@ -3223,9 +3223,9 @@ int Harness::run_dryrun() {
   expect(successor_wrapped == 0, "the last successor never wrapped a query");
 
   // 4. a reserve1 handover with a fake session count: the database has no session_count (the server allows one main
-  // session) and xtest_session_count = 4 (td-patch 0006) makes the instances act on 4. Every main session has a saved
-  // temporary key and the fake DC answers like a server, so that the sessions work; a session without a saved key (the
-  // successor's single one) can't get a key offline, which doesn't matter for the counts
+  // session) and xtest_session_count = 4 (test-only patch 0006) makes the instances act on 4. Every main session has a
+  // saved temporary key and the fake DC answers like a server, so that the sessions work; a session without a saved key
+  // (the successor's single one) can't get a key offline, which doesn't matter for the counts
   sessions_ = "reserve1";
   fake_session_count_ = 4;
   drain_timeout_ = 10;

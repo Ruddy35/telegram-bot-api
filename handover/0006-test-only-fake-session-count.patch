@@ -1,21 +1,78 @@
-Test-only patch of TDLib sources: an instance acts as if the server allowed xtest_session_count main sessions.
-It is applied after 0004-elastic-main-sessions.patch, only in the image of the hot handover harness
-(handover/Dockerfile), never in the server.
+Test-only patch of TDLib sources: an instance acts as if the server allowed more main sessions than it does. It is
+applied after td-patches/0004-successor-temp-key.patch, only in the image of the hot handover harness
+(handover/Dockerfile) and in test images of the server, never in a production server.
 
 The server's tmp_sessions (the option session_count) decides the number of main sessions, whether Perfect Forward
 Secrecy is used and the numbers of file sessions. A test bot whose server value is 1 can't test the hot handover with
-reserved main sessions (0004), because max(1 - 1, 1) = 1. With the option xtest_session_count (an integer > 0) these
-three use its value instead of session_count, and a change of it at runtime is applied like a change of
-session_count. Everything else that depends on how the server treats the bot keeps reading session_count.
+reserved main sessions (td-patch 0003), because max(1 - 1, 1) = 1. Two ways to pretend more:
+
+- The option xtest_session_count (an integer > 0), set by the harness on each instance: these three use its value
+  instead of session_count, and a change of it at runtime is applied like a change of session_count. Everything else
+  that depends on how the server treats the bot keeps reading session_count, so the harness still sees the server's
+  value.
+- The environment variable TDLIB_TEST_SESSION_COUNT=n (an integer > 1), for a test image of the server, which sets no
+  test options: ConfigManager treats the server's tmp_sessions as max(tmp_sessions, n), so the option session_count
+  itself is n, and everything that reads it, including the server's check of session_count and the bot-specific
+  branches of UpdatesManager, sees n. The warning "TDLIB_TEST_SESSION_COUNT=<n>: acting as if the server allowed <n>
+  main sessions" is logged once per process at the first config. The persisted session_count is used until then.
 
 Opening more main sessions than the server allows may make the server invalidate the bot's key
 (AUTH_KEY_DUPLICATED), so the harness uses the option only with --ignore-session-limit=1, on test bots.
 
+The patch changes lines of td-patch 0003, so after it is applied CMake no longer detects 0003 as applied: configure
+a tree with this patch only once (the Docker image does), or pass -DTELEGRAM_BOT_API_APPLY_TD_PATCHES=OFF to CMake
+when it runs again.
+
+diff --git a/td/telegram/ConfigManager.cpp b/td/telegram/ConfigManager.cpp
+index e4de97a..ac25c16 100644
+--- a/td/telegram/ConfigManager.cpp
++++ b/td/telegram/ConfigManager.cpp
+@@ -72,6 +72,7 @@
+ #include "td/utils/tl_parsers.h"
+ #include "td/utils/UInt.h"
+ 
++#include <cstdlib>
+ #include <functional>
+ #include <memory>
+ #include <utility>
+@@ -1170,6 +1171,20 @@ void ConfigManager::save_config_expire(Timestamp timestamp) {
+   G()->td_db()->get_binlog_pmc()->set("config_expire", to_string(static_cast<int>(Clocks::system() + timestamp.in())));
+ }
+ 
++// test only (handover/0006-test-only-fake-session-count.patch): TDLIB_TEST_SESSION_COUNT=n makes the instance act as
++// if the server allowed n main sessions
++static int32 get_test_session_count() {
++  static const int32 test_session_count = [] {
++    auto value = std::getenv("TDLIB_TEST_SESSION_COUNT");
++    auto n = value == nullptr ? 0 : to_integer<int32>(Slice(value));
++    if (n > 1) {
++      LOG(WARNING) << "TDLIB_TEST_SESSION_COUNT=" << n << ": acting as if the server allowed " << n << " main sessions";
++    }
++    return n;
++  }();
++  return test_session_count;
++}
++
+ void ConfigManager::process_config(tl_object_ptr<telegram_api::config> config) {
+   bool is_from_main_dc = G()->net_query_dispatcher().get_main_dc_id().get_value() == config->this_dc_;
+ 
+@@ -1216,8 +1231,9 @@ void ConfigManager::process_config(tl_object_ptr<telegram_api::config> config) {
+   }
+   if (is_from_main_dc) {
+     options.set_option_integer("webfile_dc_id", config->webfile_dc_id_);
+-    if (config->tmp_sessions_ > 1) {
+-      options.set_option_integer("session_count", config->tmp_sessions_);
++    auto tmp_sessions = max(config->tmp_sessions_, get_test_session_count());
++    if (tmp_sessions > 1) {
++      options.set_option_integer("session_count", tmp_sessions);
+     } else {
+       options.set_option_empty("session_count");
+     }
 diff --git a/td/telegram/OptionManager.cpp b/td/telegram/OptionManager.cpp
-index 88299b4..17910c7 100644
+index 8aef48e..34e210d 100644
 --- a/td/telegram/OptionManager.cpp
 +++ b/td/telegram/OptionManager.cpp
-@@ -756,7 +756,7 @@ void OptionManager::on_option_updated(Slice name) {
+@@ -762,7 +762,7 @@ void OptionManager::on_option_updated(Slice name) {
        if (name == "xinvoke_without_updates") {
          td_->updates_manager_->set_retired(get_option_boolean(name));
        }

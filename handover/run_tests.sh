@@ -63,7 +63,7 @@ Preparation:
                       port 80 by default: Telegram downloads URLs with a host name, for example <ip>.nip.io, on 80)
   prod-stage0 <container>  on the production host: read session_count from the logs of the server (read-only)
 Tests, in this order (each prints PASS or FAIL and appends to $STATUS):
-  offline             selftest, dry run and wire test; no tokens, no network
+  offline             selftest, dry run, wire test and successor-key test; no tokens, no network
   stage0              the bot under test: session_count, PFS, channel posts (gate G0), 2 min
   overlap             E1: two instances for 10 min
   subscribe           E4: per-connection or per-session subscription, about 5 min, manual buttons b1-b3
@@ -74,7 +74,7 @@ Tests, in this order (each prints PASS or FAIL and appends to $STATUS):
   soak [seconds] [upload every seconds]  E1 soak: two instances at once with uploads; default 7200 s with
                       uploads every 120 s (the short run); 'soak 86400 600' is the full 24-h run
   all                 check, offline and every test above except soak, stopping at the first failure
-Reserve-1 tests (td-patch 0004): every instance runs N-1 main sessions, a successor 1 until its predecessor closed.
+Reserve-1 tests (td-patch 0003): every instance runs N-1 main sessions, a successor 1 until its predecessor closed.
 They act on N = HH_FAKE_SESSION_COUNT (default 4) main sessions whatever the server allows, so the bot may open more
 main sessions than its server allows; test bots only, their keys may be invalidated. Not part of 'all':
   overlap-reserve     A with N-1 sessions and B with 1 for 10 min, then B grows to N-1 after A closed
@@ -397,6 +397,19 @@ cmd_offline() {
     grep -q 'ALL OK (patched TDLib)' "$out" || [ $rc != 0 ] || rc=1
     printf '%s\t%s\t%s\t-\t%s\n' "$(date '+%F %T')" wire-test "$rc" "wire-test" >> "$STATUS"
     [ $rc = 0 ] && info "wire-test: PASS" || info "wire-test: FAIL rc=$rc"
+  fi
+  if [ $rc = 0 ]; then
+    rm -rf "$HH_DATA/offline/sk"
+    local out
+    out="$CONSOLE/successor-key-test-$(date +%Y%m%d-%H%M%S).out"
+    info "successor-key-test (console: $out)"
+    docker run --rm --init --user "$(id -u):$(id -g)" -v "$HH_DATA/offline:/data" --entrypoint successor-key-test \
+      "$HH_IMAGE" /data/sk /usr/local/share/handover/telegram_api.tl /usr/local/share/handover/mtproto_api.tl 2>&1 |
+      tee "$out"
+    rc=${PIPESTATUS[0]}
+    grep -q 'ALL OK (patched TDLib)' "$out" || [ $rc != 0 ] || rc=1
+    printf '%s\t%s\t%s\t-\t%s\n' "$(date '+%F %T')" successor-key-test "$rc" "successor-key-test" >> "$STATUS"
+    [ $rc = 0 ] && info "successor-key-test: PASS" || info "successor-key-test: FAIL rc=$rc"
   fi
   return $rc
 }
