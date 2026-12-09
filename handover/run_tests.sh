@@ -78,7 +78,10 @@ Reserve-1 tests (td-patch 0003): every instance runs N-1 main sessions, a succes
 They act on N = HH_FAKE_SESSION_COUNT (default 4) main sessions whatever the server allows, so the bot may open more
 main sessions than its server allows; test bots only, their keys may be invalidated. Not part of 'all':
   overlap-reserve     A with N-1 sessions and B with 1 for 10 min, then B grows to N-1 after A closed
-  handover-reserve    10 hot handovers as handover-upload, with N-1 sessions per instance; B grows after A closed
+  handover-reserve    10 hot handovers as handover-upload, with N-1 sessions per instance; B grows after A closed;
+                      A prepares B's temporary key before each cut (td-patch 0004)
+  handover-reserve-control  5 handovers as handover-reserve without the successor key (--successor-key=off): the
+                      control run, whose pauses are reported for comparison
   resize              one instance shrinks from N-1 main sessions to 1 and grows back, twice, with requests in flight
                       (sendVideo by URL if HARNESS_INFLIGHT_URL is set, else a 100 MB upload)
 Results:
@@ -459,6 +462,12 @@ cmd_handover_reserve() {
   # shellcheck disable=SC2086
   live handover-reserve handover --count=10 --interval=60 --drain-timeout=600 --inflight=upload --upload-mb=100 --inflight-lead=3 $args
 }
+cmd_handover_reserve_control() {
+  local args
+  args=$(reserve_args) || exit 2
+  # shellcheck disable=SC2086
+  live handover-reserve-control handover --count=5 --interval=60 --drain-timeout=600 --inflight=upload --upload-mb=100 --inflight-lead=3 --successor-key=off $args
+}
 cmd_resize() {
   local args
   args=$(reserve_args 3) || exit 2
@@ -583,6 +592,7 @@ case $command in
   handover-400) cmd_handover_400 ;;
   overlap-reserve) cmd_overlap_reserve ;;
   handover-reserve) cmd_handover_reserve ;;
+  handover-reserve-control) cmd_handover_reserve_control ;;
   resize) cmd_resize ;;
   all) cmd_all ;;
   status) cmd_status ;;

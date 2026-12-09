@@ -24,8 +24,9 @@ td_set_up_compiler()
 find_package(OpenSSL REQUIRED)
 set(HANDOVER_TD_LIBRARIES tdclient tdcore tdmtproto tddb tdnet tdactor tdutils)
 
+# the dry run generates the RSA key of its key-creating fake DC with OpenSSL
 add_executable(handover-harness handover_harness.cpp fake_dc.h)
-target_link_libraries(handover-harness PRIVATE ${HANDOVER_TD_LIBRARIES})
+target_link_libraries(handover-harness PRIVATE ${HANDOVER_TD_LIBRARIES} OpenSSL::Crypto)
 
 # Offline wire test of td-patch 0003: real TDLib against a fake DC, without network access.
 add_executable(wire-test wire_test.cpp fake_dc.h)

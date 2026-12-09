@@ -8,8 +8,8 @@
 // called for every query, pings are answered and queries acknowledged like a real server does (set_auto_service), and
 // the life of each connection is recorded.
 //
-// For the successor key of td-patch 0004 (successor_key_test.cpp): with set_rsa_key() the fake DC runs the server
-// side of the MTProto key exchange with a test RSA key, which TDLib trusts only with the test-only patch
+// For the successor key of td-patch 0004 (successor_key_test.cpp and the dry run): with set_rsa_key() the fake DC runs
+// the server side of the MTProto key exchange with a test RSA key, which TDLib trusts only with the test-only patch
 // handover/0007-test-only-trust-test-rsa-key.patch and the environment variable XTEST_RSA_PUBLIC_KEY; it creates
 // temporary (and permanent) keys, records them (created_keys()) and adds them to the keys it decrypts with.
 #pragma once
