@@ -9072,8 +9072,9 @@ void Client::on_restart_database_saved(td::uint64 restart_generation, object_ptr
   td::string binlog_name = is_test_dc_ ? "td_test.binlog" : "td.binlog";
   td::string to_dir = database_dir_ == dir_ ? PSTRING() << dir_ << '1' << TD_DIR_SLASH : dir_;
   char slot = to_dir == dir_ ? '0' : '1';
+  // the scheduler of webhook certificates has no long tasks, so the copy starts at once
   td::Scheduler::instance()->run_on_scheduler(
-      SharedData::get_file_gc_scheduler_id(),
+      SharedData::get_webhook_certificate_scheduler_id(),
       [actor_id = actor_id(this), restart_generation, from = database_dir_ + binlog_name, to = to_dir + binlog_name,
        to_dir, pointer = dir_ + "db", slot, deadline = restart_deadline_](td::Unit) {
         send_closure(actor_id, &Client::on_restart_database_copied, restart_generation,

@@ -168,7 +168,8 @@ instance can use it during a handover. A bot without `tmp_sessions` has 1 main s
    stops saving its update state, writes its database and copies `td.binlog` to the other slot of the bot. Writing the
    slot to the pointer file commits the handover. The cut must finish in 2 seconds; otherwise the handover is
    cancelled as a usual restart: the old instance saves its update state and receives updates again, and the bot works
-   as before.
+   as before. The copy runs on a thread without long tasks; once started, it isn't interrupted, so the deadline is
+   checked when it starts and before the pointer is written.
 4. **Switch.** A new instance opens the copy, restores the webhook and gets the delayed requests in their original order.
    It starts with one main session and receives all updates after the cut.
 5. **Drain.** The old instance finishes its active requests and the updates, which it received before the cut, but

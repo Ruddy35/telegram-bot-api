@@ -169,6 +169,10 @@ static td::Result<td::int64> copy_database(td::CSlice from_binlog, td::CSlice to
 
 td::Result<td::int64> copy_database_and_switch(td::CSlice from_binlog, td::CSlice to_dir, td::CSlice to_binlog,
                                                td::CSlice pointer_path, char slot, double deadline) {
+  if (td::Time::now() >= deadline) {
+    // the task waited too long to be started
+    return td::Status::Error("the cut wasn't finished in time");
+  }
   auto r_size = copy_database(from_binlog, to_dir, to_binlog);
   if (r_size.is_error()) {
     return td::Status::Error(r_size.error().code(), PSLICE()

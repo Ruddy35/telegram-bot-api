@@ -379,8 +379,9 @@ continue_restart (hot): cut deadline = now + 2 s
 Draining (hot): -> GoingOffline at once; Offline (hot): quiet 0.1 s after the answer and the last TDLib update ->
 Retiring: setOption(xkeep_temp_auth_keys=true), setOption(xinvoke_without_updates=true); its answer is the cut:
           is_update_buffering_ (updates go to pending_updates_); setDatabaseEncryptionKey("") (binlog barrier);
-          copy_database_and_switch on the file GC scheduler (is_copying_ defers cancel_restart); a changed database
-          is copied once more after a new barrier
+          copy_database_and_switch on scheduler 10 of webhook certificates, which has no long tasks
+          (is_copying_ defers cancel_restart; the deadline is checked when the task starts and before the pointer is
+          written); a changed database is copied once more after a new barrier
 commit:   is_retired_, state Closing, dedup start, log "Hand over bot ...", process_pending_updates() through the gate,
           webhook_id_.reset() (WebhookActor::hangup keeps the webhook), setNetworkType(Other), P2.ok
 retired:  check_retired_close every 50 ms from timeout_expired: can_close_for_restart() or 3600 s -> TDLib close;
@@ -432,7 +433,8 @@ Message passing:
   `timeout_expired` disambiguates.
 * Heavy memory is freed off-thread: `~Client`, `updateDeleteMessages`, `clear_tqueue` and negative-offset
   `getUpdates` use `Scheduler::destroy_on_scheduler(SharedData::get_file_gc_scheduler_id() /*2*/, ...)`; `rmrf` of the
-  bot directories runs via `run_on_scheduler` on scheduler 2, webhook certificate copy/unlink on scheduler 10.
+  bot directories runs via `run_on_scheduler` on scheduler 2, webhook certificate copy/unlink and the database copy of
+  hot handovers on scheduler 10.
 
 Lifetime facts:
 * Two `Client`s never share a database directory: during a restart the new `Client` is created only in
