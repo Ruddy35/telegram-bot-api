@@ -58,7 +58,8 @@ ALLOWED_UPDATES = ['message', 'callback_query', 'my_chat_member', 'chat_member',
 MIB = 1024 * 1024
 
 # log lines of the server and of the TDLib patches (RESTARTS.md, "Log messages"; telegram-bot-api/Client.cpp and
-# ClientManager.cpp; td-patches/0003; handover/0006); the first group of every line with a bot is the bot's label
+# ClientManager.cpp of the server branch at 29e2b8f; td-patches/0003; handover/0006); the first group of every line with
+# a bot is the bot's label
 NUM = r'([-+0-9.eE]+|inf|nan)'
 LOG_PATTERNS = [
     ('L0', re.compile(r'Start graceful restart of TDLib instance of bot (\S+) with uptime ' + NUM +
@@ -84,12 +85,17 @@ LOG_PATTERNS = [
     ('sc', re.compile(r'\[session_count:(\d+)\]')),
     ('test_count', re.compile(r'TDLIB_TEST_SESSION_COUNT=(\d+): acting as if the server allowed (\d+) main sessions')),
     ('option_error', re.compile(r'Failed to set an option of hot handovers')),
-    # lines that a run never causes: the bot was closed during the drain, or its slot pointer is broken
+    # lines that a run never causes: the new instance was closed after it was authorized, so the server closed the old
+    # one instead of L5 (ClientManager.cpp:1061); the slot pointer of the bot is broken (Client.cpp:9301); the new
+    # instance failed to start and was created again (ClientManager.cpp:1053); a restart is stuck (ClientManager.cpp:316)
     ('old_closed', re.compile(r'Close the old TDLib instance of bot (\S+), because the new one was closed')),
     ('slot_error', re.compile(r'Failed to read the database slot of bot (\S+): (.+)$')),
+    ('recreated', re.compile(r'Create the new TDLib instance of bot (\S+) again')),
+    ('restart_stuck', re.compile(r'Restart of TDLib instance of bot (\S+) lasts for ' + NUM + r' seconds in state (\S+)')),
 ]
-BOT_KINDS = ('L0', 'L7', 'L1', 'L2', 'L3', 'L4', 'cold', 'L5', 'L6', 'requested', 'failed', 'old_closed', 'slot_error')
-UNEXPECTED_KINDS = ('old_closed', 'slot_error', 'option_error')
+BOT_KINDS = ('L0', 'L7', 'L1', 'L2', 'L3', 'L4', 'cold', 'L5', 'L6', 'requested', 'failed', 'old_closed', 'slot_error',
+             'recreated', 'restart_stuck')
+UNEXPECTED_KINDS = ('old_closed', 'slot_error', 'recreated', 'restart_stuck', 'option_error')
 HOT_KINDS = ('L1', 'L2', 'L3', 'L4', 'L5', 'L6')
 # plan section 11.6, criterion 7; the run is aborted at the first line with one of ABORT
 FORBIDDEN = ['AUTH_KEY_', 'Logging out', 'Destroy auth key', 'Invalidate main key', 'Truncate', 'CRC',
@@ -979,10 +985,14 @@ class ServerTest:
         self.submit(self.probe, 'first-msgC', k)
         self.submit(self.probe, 'fileop', k)
         if switch['kind'] == 'L4':
-            closed = self.state.wait(lambda: self.state.find(mark, ('L5',), self.labels), a.drain_timeout_seconds)
+            # the server closes the old instance without L5 if the new one was closed after it was authorized
+            closed = self.state.wait(lambda: self.state.find(mark, ('L5', 'old_closed'), self.labels),
+                                     a.drain_timeout_seconds)
             if closed is None:
                 raise RunFailed("handover %d: the retired instance wasn't closed in %d s" %
                                 (k, a.drain_timeout_seconds))
+            if closed['kind'] == 'old_closed':
+                raise RunFailed('handover %d: the new instance was closed, and the server closed the old one' % k)
             self.state.wait(lambda: self.state.find(mark, ('L6',), self.labels), 10)
         say('handover %d: done (%s)', k, switch['kind'])
 
@@ -1096,10 +1106,11 @@ class ServerTest:
         sys.stdout.write('\n' + REDACT(text))
         sys.stdout.write('summary: %s\n' % os.path.join(self.out_dir, 'summary.txt'))
         sys.stdout.flush()
-        if rc is not None and rc != EXIT_ABORT:
-            return rc
-        if report.aborted:
+        # an AUTH_KEY_ or Logging out line means: stop all tests, whatever else happened
+        if report.aborted or self.state.abort_reason:
             return EXIT_ABORT
+        if rc is not None:
+            return rc
         return EXIT_PASS if report.passed() else EXIT_FAIL
 
 
@@ -1188,6 +1199,11 @@ def analyze(events, log_lines, unconfirmed_ok=False):
     # ------------------------------------------------ the server's log
     recs = [r for r in (parse_log_line(line) for line in log_lines) if r is not None]
     forbidden = [r for r in recs if is_forbidden(r['raw'])]
+    # also a line logged after the last check of the run, for example during the final snapshot or docker stop
+    abort_lines = [r for r in recs if is_abort(r['raw'])]
+    if abort_lines and not rep.aborted:
+        rep.aborted = True
+        rep.add('ABORTED: the server logged: ' + abort_lines[0]['raw'][:300])
 
     def is_mine(r):
         if r['kind'] in BOT_KINDS:
@@ -1203,7 +1219,7 @@ def analyze(events, log_lines, unconfirmed_ok=False):
         seg = mine[i + 1:j]
         h = {'k': n + 1, 'L0': mine[i], 'seg': seg}
         for kind in ('L7', 'L1', 'L2', 'pause', 'L3', 'L4', 'cold', 'L5', 'L6', 'cancel', 'failed', 'sc_change',
-                     'option_error'):
+                     'option_error') + UNEXPECTED_KINDS:
             h[kind] = [r for r in seg if r['kind'] == kind]
         first = lambda kind, h=h: h[kind][0] if h[kind] else None  # noqa: E731
         h['first'] = first
@@ -1290,6 +1306,11 @@ def analyze(events, log_lines, unconfirmed_ok=False):
             line += ' L6 %.3f s after L5,' % (f('L6')['t'] - f('L5')['t'] if f('L5') else float('nan'))
         for r in h['cancel'] + h['failed']:
             line += ' CANCELLED: %s,' % r['m'][-1]
+        for kind, what in (('old_closed', 'THE NEW INSTANCE WAS CLOSED, the old one closed by the server'),
+                           ('recreated', 'THE NEW INSTANCE WAS CREATED AGAIN'), ('restart_stuck', 'RESTART STUCK'),
+                           ('slot_error', 'BROKEN DATABASE SLOT')):
+            if h[kind]:
+                line += ' %s,' % what
         # the mode's lines
         if expect == 'hot':
             excused = l2 and all(in_windows(r['t'], outages) for r in l2)
@@ -1527,8 +1548,8 @@ def analyze(events, log_lines, unconfirmed_ok=False):
     unexpected = [r for r in mine if r['kind'] in UNEXPECTED_KINDS]
     for r in unexpected[:5]:
         rep.add('  UNEXPECTED: ' + r['text'][:300])
-    rep.criterion('no line about a closed bot, a broken database slot or a failed option of hot handovers (%d)' %
-                  len(unexpected), not unexpected)
+    rep.criterion('no line about a closed new instance, a broken database slot, a recreated new instance, a stuck '
+                  'restart or a failed option of hot handovers (%d)' % len(unexpected), not unexpected)
     rep.criterion('metrics: the restarts of the bot increased by %d (+%g), failed restarts %g' %
                   (count, restarts_delta, failed_total), bool(snaps) and restarts_delta == count and failed_total == 0)
     rep.criterion('every post exactly once (lost %d, duplicates %d)' % (len(lost), len(dups)), not lost and not dups)
@@ -2126,15 +2147,27 @@ def synth(expect='hot', count=3, fault=None, fake=4):
                 line(t_switch + 1, 'SessionMultiProxy.cpp:100', 'SessionMultiProxy:2:main',
                      'Change session_count from 3 to 1', bot)
             t5 = t_switch + 20
-            line(t5, 'Client.cpp:9137', token_actor, 'Close retired TDLib instance of bot %s after 20 seconds%s: 0 '
-                 'updates dropped, 2 forwarded, 1 duplicates skipped' %
-                 (bot, ', because of the lifetime limit' if 'lifetime' in fault else ''), bot)
-            line(t5 + 0.002, 'Client.cpp:9156', token_actor, 'Previous TDLib instance of bot %s was closed' % bot, bot)
-            line(t5 + 0.003, 'SessionMultiProxy.cpp:100', 'SessionMultiProxy:2:main',
-                 'Change session_count from 1 to %d' % (fake - 1), bot)
-        if 'old_closed' in fault and k == 2:
-            line(t_cut + 5, 'ClientManager.cpp:1071', 'ClientManager', 'Close the old TDLib instance of bot %s, '
-                 'because the new one was closed' % bot)
+            if 'recreated' in fault and k == 2:
+                line(t_switch + 0.5, 'ClientManager.cpp:1053', 'ClientManager', 'Create the new TDLib instance of bot '
+                     '%s again' % bot)
+            if 'old_closed' in fault and k == 2:
+                # the new instance was closed after it was authorized: the server closes the old one without L5
+                line(t_cut + 5, 'ClientManager.cpp:1061', 'ClientManager', 'Close the old TDLib instance of bot %s, '
+                     'because the new one was closed' % bot)
+            else:
+                line(t5, 'Client.cpp:9136', token_actor, 'Close retired TDLib instance of bot %s after 20 seconds%s: '
+                     '0 updates dropped, 2 forwarded, 1 duplicates skipped' %
+                     (bot, ', because of the lifetime limit' if 'lifetime' in fault else ''), bot)
+                line(t5 + 0.002, 'Client.cpp:9155', token_actor, 'Previous TDLib instance of bot %s was closed' % bot,
+                     bot)
+                line(t5 + 0.003, 'SessionMultiProxy.cpp:100', 'SessionMultiProxy:2:main',
+                     'Change session_count from 1 to %d' % (fake - 1), bot)
+        if 'slot_error' in fault and k == 2:
+            line(t_switch + 0.2, 'Client.cpp:9301', token_actor, 'Failed to read the database slot of bot %s: wrong '
+                 'content' % bot, bot)
+        if 'restart_stuck' in fault and k == 2:
+            line(t_cut + 0.3, 'ClientManager.cpp:316', 'ClientManager', 'Restart of TDLib instance of bot %s lasts for '
+                 '150.2 seconds in state closing' % bot)
         if 'cancel' in fault and k == 2:
             line(t_cut + 0.5, 'Client.cpp:8979', token_actor, "Cancel graceful restart of TDLib instance: the cut "
                  "wasn't finished in time", bot)
@@ -2327,7 +2360,12 @@ def selftest():
         ('hot', 'lifetime', 'every retired instance closed'),
         ('hot', 'early_sc', "one 'Change session_count"),
         ('hot', 'cancel', 'no cancelled or failed restart'),
-        ('hot', 'old_closed', 'no line about a closed bot'),
+        ('hot', 'old_closed', 'no line about a closed new instance'),
+        ('hot', 'old_closed', 'every retired instance closed'),
+        ('hot', 'recreated', 'no line about a closed new instance'),
+        ('hot', 'slot_error', 'no line about a closed new instance'),
+        ('hot', 'restart_stuck', 'no line about a closed new instance'),
+        ('cold', 'restart_stuck', 'no line about a closed new instance'),
         ('hot', 'blocked_outside', 'no request failed'),
         ('hot', 'failed_request', 'no request failed'),
         ('hot', 'slow_requests', 'request pause <= 1.0 s'),
@@ -2348,6 +2386,24 @@ def selftest():
         expect(crit(rep, prefix) is False and not rep.passed(), '%s/%s fails "%s"' % (mode, fault, prefix))
     rep = analyze(*synth('hot', fault={'auth'}))
     expect(rep.aborted and 'RESULT: ABORTED' in rep.to_string(), 'an AUTH_KEY_ line aborts the run')
+    ev, log = synth('hot')
+    rep = analyze(ev, log + ['[ 1][t 4][%.9f][AuthManager.cpp:1445][#7000000001][!AuthManager]\tLost authorization '
+                             'because of AUTH_KEY_UNREGISTERED' % (ev[-1]['t'] + 1)])
+    expect(rep.aborted and 'RESULT: ABORTED' in rep.to_string(), 'an AUTH_KEY_ line logged after the run aborts it')
+    real_new = [
+        '[ 2][t 3][1796769930.1][ClientManager.cpp:1061][!ClientManager]\tClose the old TDLib instance of bot '
+        '1087968824_test, because the new one was closed',
+        '[ 1][t 3][1796769930.2][Client.cpp:9301][#1087968824][!Client/<redacted>]\tFailed to read the database slot '
+        'of bot 1087968824: wrong content',
+        '[ 2][t 3][1796769930.3][ClientManager.cpp:1053][!ClientManager]\tCreate the new TDLib instance of bot '
+        '1087968824 again',
+        '[ 1][t 3][1796769930.4][ClientManager.cpp:316][!ClientManager]\tRestart of TDLib instance of bot 1087968824 '
+        'lasts for 150.000012 seconds in state closing',
+    ]
+    parsed = [parse_log_line(line) for line in real_new]
+    expect([(r['kind'], r['bot']) for r in parsed] ==
+           [('old_closed', '1087968824_test'), ('slot_error', '1087968824'), ('recreated', '1087968824'),
+            ('restart_stuck', '1087968824')], 'the unexpected lines of the server are parsed with the bot')
     ev, log = synth('hot')
     expect(crit(analyze(ev, log[:-3]), 'every requested restart started') is True, 'the last handover is partial')
     rep = analyze(*synth('control', fault={'slow_requests'}))

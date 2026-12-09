@@ -449,8 +449,8 @@ use). `server-all` runs the four steps in order and stops at the first failure.
 | `server-cold` | A5 guard (3) | no `TDLIB_TEST_SESSION_COUNT` | L7 `session_count is 0` and the cold line `Closed TDLib instance of bot <id> for restart in` at every restart, no L1-L6 |
 
 The control run uses the server's only switch for the key step, the test hook `successor_key_timeout_seconds=0` of
-`TELEGRAM_BOT_API_TEST_HOOKS` (`telegram-bot-api/Handover.cpp:33,50`, VERIFICATION.md): the server skips the key step
-and logs L2 with the reason `disabled` (`telegram-bot-api/Client.cpp:8715`). `docker/entrypoint.sh` doesn't turn
+`TELEGRAM_BOT_API_TEST_HOOKS` (`telegram-bot-api/Handover.cpp:27-39`, VERIFICATION.md): the server skips the key step
+and logs L2 with the reason `disabled` (`telegram-bot-api/Client.cpp:8725-8727` of the server branch at 29e2b8f). `docker/entrypoint.sh` doesn't turn
 `TELEGRAM_BOT_API_*` or `TDLIB_*` variables into options, so both reach the server and TDLib as environment variables.
 Runs A3 (webhook), A4 (kill -9), A6 (the production image without the flag) and A7 (many bots) of the plan aren't
 automated yet.
@@ -472,7 +472,8 @@ automated yet.
    that looks like a bot token; the TDLib log prefix of the server's `Client` lines contains the token: the actor is
    named `Client/<token>`, `telegram-bot-api/ClientManager.cpp:199`, and its name is logged as `[!...]`,
    `TD:tdutils/td/utils/logging.cpp:120-123`) before it is written to `server.log`, and aborts the run at the first line
-   with `AUTH_KEY_` or `Logging out` (exit code 3).
+   with `AUTH_KEY_` or `Logging out` (exit code 3; also for such a line logged after the last restart, during the
+   final snapshot of the metrics or `docker stop`).
 3. It waits for `getMe` and, with the fake count, for the `TDLIB_TEST_SESSION_COUNT` warning, then collects a baseline
    of 60 s (`--settle-seconds`): T long-polls `getUpdates`, probes once a second (`getMe`, `getChat` of C and of U,
    `sendChatAction` to U once a second) and sends a message to C every 10 s; P posts `#<n> <run tag>` to C every 5 s
@@ -495,7 +496,8 @@ automated yet.
 
 ### Log lines and pass criteria
 
-The texts are those of RESTARTS.md, "Log messages" (`telegram-bot-api/Client.cpp`, `ClientManager.cpp`), matched for
+The texts are those of RESTARTS.md, "Log messages" (`telegram-bot-api/Client.cpp`, `ClientManager.cpp` of the server
+branch at 29e2b8f; the L2 reasons are `timeout`, `disabled` or the error of TDLib's answer to the trigger), matched for
 the label of T (`<id>`, or `<id>_test` on the test DC):
 
 | Id | Line |
@@ -511,11 +513,13 @@ the label of T (`<id>`, or `<id>_test` on the test DC):
 | cold | `Closed TDLib instance of bot <id> for restart in <s> seconds; have <n> delayed queries` |
 | sessions | `Change session_count from <a> to <b>` (td-patch 0003, `[!SessionMultiProxy:<dc>:main]`), `[session_count:<n>]` |
 | cancel | `Cancel graceful restart of TDLib instance: <reason>`, `Failed to restart TDLib instance of bot <id>: <reason>` |
+| unexpected | `Close the old TDLib instance of bot <id>, because the new one was closed` (the new instance was closed after it was authorized, so the server closes the old one, which then logs no L5; `ClientManager.cpp:1061`), `Failed to read the database slot of bot <id>: <error>` (`Client.cpp:9301`), `Create the new TDLib instance of bot <id> again` (the new instance failed to start; `ClientManager.cpp:1053`), `Restart of TDLib instance of bot <id> lasts for <s> seconds in state <state>` (`ClientManager.cpp:316`), `Failed to set an option of hot handovers: <error>` (`Client.cpp:9027`) |
 
 The criteria (plan 11.6), each for every restart unless stated:
 
 * every restart request was accepted and started (L0); the bot's `tgbotapi_bot_tdlib_restarts_total` grew by the
-  number of restarts and `tgbotapi_tdlib_failed_restarts_total` is 0; no cancelled or failed restart;
+  number of restarts and `tgbotapi_tdlib_failed_restarts_total` is 0; no cancelled or failed restart; no unexpected
+  line (above); after `Close the old TDLib instance ...` the run stops at once instead of waiting for L5;
 * `server-handover`: L1 with a key time of at most 5 s (an L2 is a failure unless it falls into a network outage of
   the test machine, which the summary lists: P got no HTTP answer); `server-control`: L2 `disabled` and no L1;
 * `server-handover` and `server-control`: L3 with `cut in` < 0.5 s, then L4; L5 without the lifetime limit, then L6;
