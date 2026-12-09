@@ -4,7 +4,8 @@
 //
 
 // Test-only tool: marks a TDLib database as one of an authorized bot, so the TDLib instance becomes ready without
-// network access; optionally sets the option session_count, as if the server allowed that many main sessions. Must
+// network access; optionally sets the option session_count, as if the server allowed that many main sessions. With
+// --print-options instead of the bot identifier, it only prints the names of the options saved in the database. Must
 // never be used with real bot databases.
 
 #include "td/mtproto/AuthKey.h"
@@ -17,13 +18,16 @@
 #include "td/utils/common.h"
 #include "td/utils/logging.h"
 #include "td/utils/misc.h"
+#include "td/utils/Slice.h"
 #include "td/utils/tl_helpers.h"
 
+#include <cstdio>
 #include <memory>
 
 int main(int argc, char **argv) {
   if (argc != 3 && argc != 4) {
-    LOG(PLAIN) << "Usage: " << argv[0] << " <path to td.binlog> <bot user identifier> [<session_count>]";
+    LOG(PLAIN) << "Usage: " << argv[0] << " <path to td.binlog> <bot user identifier> [<session_count>]\n"
+               << "       " << argv[0] << " <path to td.binlog> --print-options";
     return 1;
   }
 
@@ -48,6 +52,13 @@ int main(int argc, char **argv) {
       .ensure();
   pmc.external_init_finish(binlog);
   config_pmc.external_init_finish(binlog);
+  if (td::Slice(argv[2]) == "--print-options") {
+    for (auto &option : config_pmc.get_all()) {
+      std::printf("%s\n", option.first.c_str());
+    }
+    binlog->close().ensure();
+    return 0;
+  }
   if (argc == 4) {
     // an integer option is stored with the prefix 'I'
     config_pmc.set("session_count", td::string("I") + argv[3]);

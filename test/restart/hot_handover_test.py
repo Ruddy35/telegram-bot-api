@@ -55,6 +55,13 @@ def line_time(line):
     return float(line.split('][')[2])
 
 
+def saved_options(binlog):
+    """Returns the names of the options saved in the database of a stopped server."""
+    result = subprocess.run([os.path.join(restart_test.BUILD_DIR, 'restart-test-fake-auth'), binlog, '--print-options'],
+                            check=True, capture_output=True, text=True)
+    return set(result.stdout.split())
+
+
 class HotServer(restart_test.TestServer):
     """A server with --tdlib-restart-hot-handover and test bots, which may open 4 main sessions."""
 
@@ -266,7 +273,9 @@ def scenario_hot_polling_pending():
         assert received == list(range(first, first + 50)), received
         assert server.failed_restart_count() == 0
         # the new instance starts with one main session and uses 3 of 4 after the old one is closed (td-patch 0003)
-        assert server.count('Change session_count from 1 to 3') >= 2, server.lines('session_count')
+        changes = [line_time(line) for line in server.lines('Change session_count from 1 to 3')]
+        closed = [line_time(line) for line in server.lines(L6)]
+        assert len(changes) == len(closed) == 2 and all(c > l for c, l in zip(changes, closed)), (changes, closed)
         time.sleep(0.5)
         server.check_request_metrics()
 
@@ -337,9 +346,11 @@ def scenario_hot_webhook():
 
 def scenario_hot_cut_failures():
     """A failed copy, a failed switch of the database and an expired cut deadline cancel the handover: the old
-    instance works on as before, and after the obstacle is removed the next handover succeeds."""
+    instance works on as before, its database keeps no option of the handover, and after the obstacle is removed the
+    next handover succeeds."""
     for name, reason in [('copy', 'failed to copy the database'), ('switch', 'failed to switch the database')]:
-        with HotServer('hot_cut_failures_' + name, update_count=20) as server:
+        server = HotServer('hot_cut_failures_' + name, update_count=20)
+        with server:
             result, _ = server.api('getUpdates', limit=5)  # the updates aren't confirmed
             first = result['result'][0]['update_id']
             obstacle = os.path.join(server.bot_dir(), '1' if name == 'copy' else 'db')
@@ -354,18 +365,26 @@ def scenario_hot_cut_failures():
             assert server.restart_count() == 0 and server.count(L4) == 0
             assert server.api('getMe')[0]['ok']
             received = get_updates_once(server, first, 10)
-            if name == 'copy':
-                os.remove(obstacle)
-            else:
-                os.rmdir(obstacle)
-            server.request_restart()
-            server.wait_handovers(1)
-            server.wait_retired_closed(1)
-            assert server.pointer() == '1'
-            received += get_updates_once(server, first + len(received), 20 - len(received))
-            assert received == list(range(first, first + 20)), received
-            assert server.api('getMe')[0]['ok']
             server.check_request_metrics()
+        # the old instance saves its update state and drops unused keys again
+        options = saved_options(os.path.join(server.bot_dir(), 'td.binlog'))
+        hot_options = {'xinvoke_without_updates', 'xkeep_temp_auth_keys', 'xprepare_successor_key'}
+        assert not options & hot_options, options & hot_options
+        if name == 'copy':
+            os.remove(obstacle)
+        else:
+            os.rmdir(obstacle)
+        line_count = len(server.log_lines())
+        restarted = testlib.Server(server.binary, server.work, server.args, env=server.env)
+        with restarted:
+            assert restarted.api('getMe')[0]['ok']
+            assert int(restarted.stats('?restart=%d' % BOT_ID)['tdlib_restart_requested']) == 1
+            wait_for(lambda: sum(L6 in line for line in server.log_lines()[line_count:]) >= 1, 60, 'the handover')
+            assert server.pointer() == '1'
+            received += get_updates_once(restarted, first + len(received), 20 - len(received))
+            assert received == list(range(first, first + 20)), received
+        errors = [line for line in server.log_lines()[line_count:] if line.startswith(('[ 0]', '[ 1]'))]
+        assert not errors and restarted.proc.returncode == 0, errors[:5]
 
     with HotServer('hot_cut_failures_deadline', hooks=KEY_TIMEOUT_HOOK + ',cut_timeout_seconds=0.05') as server:
         assert server.api('getMe')[0]['ok']
@@ -439,6 +458,10 @@ def scenario_hot_without_flag_after_handover():
         server.wait_handovers(1)
         server.wait_retired_closed(1)
     assert server.pointer() == '1'
+    # the new instance reset the option of the retirement copied from the old one and used all main sessions
+    options = saved_options(os.path.join(server.bot_dir(), '1', 'td.binlog'))
+    reset_options = {'xinvoke_without_updates', 'xsingle_main_session'}
+    assert not options & reset_options, options & reset_options
     move_other_slot(server, True)
     line_count = len(server.log_lines())
     cold = testlib.Server(server.binary, server.work, ['--tdlib-restart-cooldown-seconds=1'])
@@ -571,12 +594,14 @@ def scenario_hot_metrics_stats_shutdown():
 
 def scenario_hot_malloc_trim():
     """Free memory is returned to the OS after the old instance is closed, not at the switch."""
-    with HotServer('hot_malloc_trim', ['--malloc-trim'], hooks=KEY_TIMEOUT_HOOK + ',retired_lifetime_seconds=4') as server:
+    # the lifetime is longer than the delay of malloc_trim, so a call scheduled at the switch would be seen
+    hooks = KEY_TIMEOUT_HOOK + ',retired_lifetime_seconds=12'
+    with HotServer('hot_malloc_trim', ['--malloc-trim'], hooks=hooks) as server:
         assert server.api('getMe')[0]['ok']
         start_hanging_request(server)
         server.request_restart()
         server.wait_handovers(1)
-        wait_for(lambda: server.count('Released free memory') >= 1, 30, 'malloc_trim')
+        wait_for(lambda: server.count('Released free memory') >= 1, 40, 'malloc_trim')
         time.sleep(1)
         assert server.count('Released free memory') == 1
         released = line_time(server.lines('Released free memory')[0])
