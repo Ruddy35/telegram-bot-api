@@ -771,6 +771,14 @@ struct PendingSend {
   bool held = false;
 };
 
+// a request to a chat, which waits until the instance loaded the chats with getChat (see Harness::load_chats)
+struct DeferredRequest {
+  string kind;
+  td_api::object_ptr<td_api::Function> f;
+  double t_enqueue;
+  bool held;
+};
+
 struct Instance {
   string name;
   int client = 0;
@@ -794,6 +802,9 @@ struct Instance {
   string sessions = "cap1";  // the main session policy at its start
   MainSessions main;
   td::unique_ptr<fake_dc::FakeDc> dry_dc;  // dryrun only
+  bool chats_ready = false;                // getChat of the owner's chat and of the channel answered
+  int chats_pending = 0;
+  vector<DeferredRequest> deferred;  // requests to chats sent before that
 };
 
 // dryrun: answers the start queries of TDLib like a server and holds every bots.setBotCommands, identified by its
@@ -952,12 +963,20 @@ class Harness {
     return *instances_.back();
   }
 
+  // the harness closes an instance itself; the event tells the analysis that its closing is no lost authorization
+  void send_close(Instance &inst, const char *reason) {
+    inst.closing = true;
+    Ev("inst_close").str("inst", inst.name).str("reason", reason).emit();
+    td_.send(inst.client, td_api::make_object<td_api::close>());
+  }
+
   void close_instance(Instance &inst, double timeout = 30) {
     if (inst.closed) {
       return;
     }
-    inst.closing = true;
-    td_.send(inst.client, td_api::make_object<td_api::close>());
+    if (!inst.closing) {
+      send_close(inst, "harness");
+    }
     pump_until([&] { return inst.closed; }, timeout);
   }
 
@@ -986,9 +1005,8 @@ class Harness {
     Ev("abort").str("reason", reason).emit();
     aborting_ = true;
     for (auto &inst : instances_) {
-      if (!inst->closed) {
-        inst->closing = true;
-        td_.send(inst->client, td_api::make_object<td_api::close>());
+      if (!inst->closed && !inst->closing) {
+        send_close(*inst, "abort");
       }
     }
     pump_until(
@@ -1104,6 +1122,7 @@ class Harness {
           inst.ready = true;
           inst.t_ready = now();
           say("%s: authorized %.3f s after creation", inst.name.c_str(), inst.t_ready - inst.t_create);
+          load_chats(inst);
         } else if (id == td_api::authorizationStateLoggingOut::ID || id == td_api::authorizationStateClosing::ID ||
                    id == td_api::authorizationStateClosed::ID) {
           if (id == td_api::authorizationStateClosed::ID) {
@@ -1383,7 +1402,58 @@ class Harness {
     send_request(*active_, kind, make(), now(), false);
   }
 
+  // like the Bot API server, which calls getChat for a chat it doesn't know (Client::check_chat in
+  // telegram-bot-api/Client.cpp), every instance loads the owner's private chat and the channel once it is authorized,
+  // and its requests to chats wait for that: a new instance (every successor) doesn't know these chats, and
+  // sendChatAction or sendMessage would fail with "Chat not found"
+  void load_chats(Instance &inst) {
+    vector<int64> chats;
+    if (cfg.user_id != 0) {
+      chats.push_back(cfg.user_id);
+    }
+    if (cfg.chat_id != 0) {
+      chats.push_back(cfg.chat_id);
+    }
+    inst.chats_pending = static_cast<int>(chats.size());
+    if (chats.empty()) {
+      return chats_loaded(inst);
+    }
+    for (auto chat : chats) {
+      auto t_start = now();
+      td_.send(inst.client, td_api::make_object<td_api::getChat>(chat), [this, &inst, chat, t_start](Object r) {
+        auto error = error_text(r);
+        Ev("get_chat")
+            .str("inst", inst.name)
+            .num("chat", chat)
+            .num("ok", error.empty())
+            .str("err", error)
+            .dbl("lat", now() - t_start)
+            .emit();
+        if (!error.empty()) {
+          say("%s: getChat(%" PRId64 ") failed: %s", inst.name.c_str(), chat, error.c_str());
+        }
+        check_error_text(error);
+        if (--inst.chats_pending == 0) {
+          chats_loaded(inst);
+        }
+      });
+    }
+  }
+
+  void chats_loaded(Instance &inst) {
+    inst.chats_ready = true;
+    auto deferred = std::move(inst.deferred);
+    inst.deferred.clear();
+    for (auto &d : deferred) {
+      send_request(inst, d.kind, std::move(d.f), d.t_enqueue, d.held);
+    }
+  }
+
   void send_request(Instance &inst, const string &kind, Function f, double t_enqueue, bool held) {
+    if (!inst.chats_ready && (f->get_id() == td_api::sendChatAction::ID || f->get_id() == td_api::sendMessage::ID)) {
+      inst.deferred.push_back({kind, std::move(f), t_enqueue, held});
+      return;
+    }
     bool is_send = f->get_id() == td_api::sendMessage::ID;
     inst.pending_requests++;
     td_.send(inst.client, std::move(f), [this, &inst, kind, t_enqueue, held, is_send](Object r) {
@@ -1449,8 +1519,7 @@ class Harness {
       bool idle = a.pending_sends.empty() && a.pending_requests == 0 && t >= a.t_retired + min_drain_;
       if (idle || t >= a.drain_deadline) {
         say("%s: closing the retired instance (%s)", a.name.c_str(), idle ? "idle" : "drain timeout");
-        a.closing = true;
-        td_.send(a.client, td_api::make_object<td_api::close>());
+        send_close(a, idle ? "drained" : "drain timeout");
       }
     }
     for (auto it = timers_.begin(); it != timers_.end() && it->first <= t;) {
@@ -1636,14 +1705,27 @@ class Harness {
     for (double offset : {-0.2, 0.05, 0.15, 0.4}) {
       poster_.schedule(t_trigger + offset);
     }
-    // dense probes from -1 s to +2 s: getMe is answered by TDLib itself (routing and holding), testNetwork needs the
-    // connection of the instance (help.getConfig) and is sent at most 4 times per second
+    // dense probes from -1 s to +2 s, every 50 ms: getMe is answered by TDLib itself (routing and holding); every 5th
+    // probe needs the main session of the instance: getCommands (bots.getBotCommands), at most 4 per second. The fake
+    // DC of the dry run answers only testNetwork, and its fake database has no user for getMe, so the dry run sends
+    // testNetwork and testSquareInt (bots may not call help.getNearestDc of testNetwork: 400 BOT_METHOD_INVALID)
+    bool dry = cfg.mode == "dryrun";
     for (int i = -20; i <= 40; i++) {
-      at(t_trigger + i * 0.05, [this, i] {
+      at(t_trigger + i * 0.05, [this, i, dry] {
         if (i % 5 == 0) {
-          route("probe-net", string(), [] { return td_api::make_object<td_api::testNetwork>(); });
+          route("probe-net", string(), [dry]() -> Function {
+            if (dry) {
+              return td_api::make_object<td_api::testNetwork>();
+            }
+            return td_api::make_object<td_api::getCommands>(nullptr, string());
+          });
         } else {
-          route("probe", string(), [] { return td_api::make_object<td_api::getMe>(); });
+          route("probe", string(), [dry]() -> Function {
+            if (dry) {
+              return td_api::make_object<td_api::testSquareInt>(3);
+            }
+            return td_api::make_object<td_api::getMe>();
+          });
         }
       });
     }
@@ -2013,7 +2095,7 @@ void analyze_main_sessions(Report &report, const vector<E> &events, const std::m
 
 // what the Bot API would deliver: the gate of the retired instance and the dedup set of channel updates
 struct Delivery {
-  string key;  // "post:<n>", "dm:<k>", "cb:<qid>", "msg:<chat>:<mid>", "edit:<chat>:<mid>:<edit>"
+  string key;  // "post:<mid>", "dm:<k>", "cb:<qid>", "msg:<chat>:<mid>", "edit:<chat>:<mid>:<edit>"
   string inst;
   double t;
   bool delivered;  // false: dropped by the gate or skipped by the dedup set
@@ -2032,7 +2114,7 @@ vector<Delivery> apply_gate(const vector<E> &updates, const std::map<string, Ins
     }
     string key;
     if (u.kind == "post") {
-      key = "post:" + td::to_string(u.n);
+      key = "post:" + td::to_string(u.mid);  // the number #n repeats in every run, the message identifier doesn't
     } else if (u.kind == "dm") {
       key = "dm:" + td::to_string(u.k);
     } else if (u.kind == "cb") {
@@ -2067,6 +2149,40 @@ vector<Delivery> apply_gate(const vector<E> &updates, const std::map<string, Ins
   return result;
 }
 
+// a prompted block of the bot by the owner: from the NOW prompt until 5 s after the owner's last chat member update
+// (block, unblock) of a private chat within 600 s, or 120 s if none arrived; requests to the owner fail with
+// USER_IS_BLOCKED meanwhile, which isn't a failure of the handover
+struct BlockWindow {
+  double from;
+  double to;
+};
+
+vector<BlockWindow> get_block_windows(const vector<E> &prompts, const vector<E> &updates) {
+  vector<BlockWindow> windows;
+  for (auto &p : prompts) {
+    double last_member = 0;
+    for (auto &u : updates) {
+      if (u.kind == "member" && u.chat > 0 && u.t >= p.t && u.t <= p.t + 600) {
+        last_member = std::max(last_member, u.t);
+      }
+    }
+    windows.push_back({p.t - 1.0, last_member > 0 ? last_member + 5.0 : p.t + 120.0});
+  }
+  return windows;
+}
+
+bool is_prompted_block(const E &r, const vector<BlockWindow> &windows) {
+  if (r.ok != 0 || r.err.find("USER_IS_BLOCKED") == string::npos) {
+    return false;
+  }
+  for (auto &w : windows) {
+    if (r.te >= w.from && r.te <= w.to) {
+      return true;
+    }
+  }
+  return false;
+}
+
 Report analyze(const vector<string> &lines) {
   Report report;
   vector<E> events;
@@ -2082,11 +2198,17 @@ Report analyze(const vector<string> &lines) {
   double t_end = events.empty() ? 0 : events.back().t;
   std::map<string, InstInfo> insts;
   vector<E> updates, switches, starts, cancels, reqs, inflight_done, inflight_start, closes, guards, phases, prompts;
-  std::map<int64, E> posts_sent;
-  vector<E> td_logs, p_obs, option_results, resize_steps, resize_settled, main_session_events;
+  std::map<int64, E> posts_sent;  // the poster's posts of this run by message identifier
+  size_t posts_failed = 0;        // sendMessage of the poster failed or its answer was lost
+  vector<E> td_logs, p_obs, option_results, resize_steps, resize_settled, main_session_events, get_chats;
+  std::set<string> closed_by_harness;
   for (auto &e : events) {
     if (e.ev == "run") {
       mode = e.mode;
+    } else if (e.ev == "get_chat") {
+      get_chats.push_back(e);
+    } else if (e.ev == "inst_close") {
+      closed_by_harness.insert(e.inst);
     } else if (e.ev == "abort") {
       report.aborted = true;
       report.add("ABORT: " + e.reason);
@@ -2113,7 +2235,11 @@ Report analyze(const vector<string> &lines) {
     } else if (e.ev == "handover_cancel") {
       cancels.push_back(e);
     } else if (e.ev == "p_send") {
-      posts_sent[e.n] = e;
+      if (e.code == 200 && e.mid > 0) {
+        posts_sent[e.mid] = e;
+      } else {
+        posts_failed++;
+      }
     } else if (e.ev == "req") {
       reqs.push_back(e);
     } else if (e.ev == "inflight_start") {
@@ -2169,10 +2295,13 @@ Report analyze(const vector<string> &lines) {
                            << g.main_sessions << ", with temporary keys = " << g.temp_main_sessions
                            << ", [session_count:N] warnings = " << g.session_count_warnings);
     }
-    size_t posts = 0;
+    std::set<int64> received;
     for (auto &u : updates) {
-      posts += u.kind == "post";
+      if (u.kind == "post" && posts_sent.count(u.mid)) {
+        received.insert(u.mid);
+      }
     }
+    auto posts = received.size();
     report.add(PSTRING() << "posts sent by the poster: " << posts_sent.size() << ", received: " << posts);
     report.criterion("no AUTH_KEY_*, logout or session error", log_fail + log_abort == 0);
     bool ignored = n < 2 && cfg.num("ignore-session-limit", 0) > 0;
@@ -2198,9 +2327,13 @@ Report analyze(const vector<string> &lines) {
         it.second.predecessor = first;
       }
     }
+    // an instance that logs out, or closes without the harness closing it (reserve1 closes A before B grows), lost its
+    // authorization; the final closes of an events file of an earlier version had no inst_close events
     bool lost_auth = false;
     for (auto &e : events) {
-      lost_auth |= e.ev == "auth_state" && (e.state == "loggingOut" || e.state == "closing") && e.t < t_end - 30;
+      lost_auth |=
+          e.ev == "auth_state" &&
+          (e.state == "loggingOut" || (e.state == "closing" && !closed_by_harness.count(e.inst) && e.t < t_end - 30));
     }
     std::map<string, std::pair<double, double>> phase_ranges;
     for (size_t i = 0; i < phases.size(); i++) {
@@ -2222,13 +2355,13 @@ Report analyze(const vector<string> &lines) {
       size_t sent = 0;
       for (auto &it : posts_sent) {
         auto &p = it.second;
-        if (p.ts < range.first || p.ts >= range.second || p.code != 200) {
+        if (p.ts < range.first || p.ts >= range.second) {
           continue;
         }
         sent++;
         vector<std::pair<string, double>> receipts;
         for (auto &u : updates) {
-          if (u.kind == "post" && u.n == it.first) {
+          if (u.kind == "post" && u.mid == it.first) {
             receipts.emplace_back(u.inst, u.t);
           }
         }
@@ -2296,6 +2429,9 @@ Report analyze(const vector<string> &lines) {
       lat_by[r.inst].push_back(r.lat);
       req_errors += r.ok == 0;
     }
+    for (auto &g : get_chats) {
+      req_errors += g.ok == 0;
+    }
     for (auto &l : lat_by) {
       report.add(PSTRING() << "requests of " << l.first << ": " << l.second.size() << ", latency p50 "
                            << percentile(l.second, 0.5) << " s, p99 " << percentile(l.second, 0.99) << " s");
@@ -2318,13 +2454,15 @@ Report analyze(const vector<string> &lines) {
       gated += d.reason == "gate";
       deduped += d.reason == "dedup";
     }
-    // posts
+    // posts: only the poster's posts of this run count, by message identifier; a post of an earlier run with the same
+    // number #n, or a post whose sendMessage answer was lost, is ignored
     size_t lost = 0;
     size_t dups = 0;
-    size_t sent_ok = 0;
+    size_t sent_ok = posts_sent.size();
     size_t inversions = 0;
     vector<double> baseline_lat;
     vector<double> window_lat;
+    vector<double> poster_lat;
     vector<double> trigger_times;
     for (auto &s : starts) {
       trigger_times.push_back(s.t);
@@ -2337,13 +2475,15 @@ Report analyze(const vector<string> &lines) {
       }
       return false;
     };
+    std::set<int64> foreign_posts;
+    for (auto &u : updates) {
+      if (u.kind == "post" && !posts_sent.count(u.mid)) {
+        foreign_posts.insert(u.mid);
+      }
+    }
     vector<std::pair<double, int64>> delivery_order;
     for (auto &it : posts_sent) {
       auto &p = it.second;
-      if (p.code != 200) {
-        continue;
-      }
-      sent_ok++;
       auto key = "post:" + td::to_string(it.first);
       size_t delivered = 0;
       double first = 0;
@@ -2359,7 +2499,8 @@ Report analyze(const vector<string> &lines) {
         if (p.ts < t_end - 30) {
           lost++;
           if (lost <= 10) {
-            report.add(PSTRING() << "  LOST post #" << it.first << " sent at +" << (p.ts - t_begin) << " s");
+            report.add(PSTRING() << "  LOST post #" << p.n << " (message " << it.first << ") sent at +"
+                                 << (p.ts - t_begin) << " s");
           }
         }
         continue;
@@ -2367,16 +2508,22 @@ Report analyze(const vector<string> &lines) {
       if (delivered > 1) {
         dups++;
         if (dups <= 10) {
-          report.add(PSTRING() << "  DUPLICATE post #" << it.first << " delivered " << delivered << " times");
+          report.add(PSTRING() << "  DUPLICATE post #" << p.n << " (message " << it.first << ") delivered " << delivered
+                               << " times");
         }
       }
       delivery_order.emplace_back(first, it.first);
-      auto lat = first - p.ts;
-      (near_trigger(p.ts, 1.0, 5.0) ? window_lat : baseline_lat).push_back(lat);
+      // the update pause counts from the poster's sendMessage answer: the cloud Bot API answered the poster after 3-4 s
+      // at times, when the post had reached the bot long before (docs/hot-handover/evidence/live-2026-12-07)
+      double sent_at = p.lat >= 0 ? p.ts + p.lat : p.ts;
+      if (p.lat >= 0) {
+        poster_lat.push_back(p.lat);
+      }
+      (near_trigger(p.ts, 1.0, 5.0) ? window_lat : baseline_lat).push_back(first - sent_at);
     }
     std::sort(delivery_order.begin(), delivery_order.end());
     for (size_t i = 1; i < delivery_order.size(); i++) {
-      inversions += delivery_order[i].second < delivery_order[i - 1].second;
+      inversions += delivery_order[i].second < delivery_order[i - 1].second;  // channel message ids grow
     }
     // manual messages and buttons
     std::map<string, size_t> manual;
@@ -2416,13 +2563,19 @@ Report analyze(const vector<string> &lines) {
         unconfirmed += PSTRING() << " b" << k;
       }
     }
-    // requests
+    // requests; USER_IS_BLOCKED while the owner keeps the bot blocked after a prompt is counted apart
+    auto block_windows = get_block_windows(prompts, updates);
     size_t req_errors = 0;
+    size_t blocked = 0;
     vector<double> req_baseline;
     vector<double> req_window;
     for (auto &r : reqs) {
       if (mode == "dryrun" && r.kind == "inflight-probe") {
         continue;  // never answered by the fake DC; aborted when the retired instance is closed at the deadline
+      }
+      if (is_prompted_block(r, block_windows)) {
+        blocked++;
+        continue;
       }
       req_errors += r.ok == 0;
       if (r.ok != 0 && r.kind != "held") {  // dryrun: held by the fake DC on purpose
@@ -2430,6 +2583,17 @@ Report analyze(const vector<string> &lines) {
       }
       if (r.ok == 0 && req_errors <= 5) {
         report.add("  request " + r.kind + " in " + r.inst + " failed: " + r.err);
+      }
+    }
+    vector<double> get_chat_lat;  // the first requests of successors to the owner's chat and the channel
+    for (auto &g : get_chats) {
+      if (g.ok == 0) {
+        req_errors++;
+        if (req_errors <= 5) {
+          report.add(PSTRING() << "  getChat(" << g.chat << ") in " << g.inst << " failed: " << g.err);
+        }
+      } else if (insts.count(g.inst) && !insts[g.inst].predecessor.empty()) {
+        get_chat_lat.push_back(g.lat);
       }
     }
     // in-flight requests
@@ -2453,13 +2617,26 @@ Report analyze(const vector<string> &lines) {
     }
     report.add(PSTRING() << "posts: sent " << sent_ok << ", lost " << lost << ", duplicates " << dups
                          << ", order inversions " << inversions << "; dropped by the gate " << gated
-                         << ", skipped by the dedup set " << deduped);
-    report.add(PSTRING() << "post latency: baseline p50 " << percentile(baseline_lat, 0.5) << " p99 "
-                         << percentile(baseline_lat, 0.99) << " s; around handovers p50 " << percentile(window_lat, 0.5)
-                         << " max " << percentile(window_lat, 1.0) << " s");
+                         << ", skipped by the dedup set " << deduped << "; ignored: " << foreign_posts.size()
+                         << " received posts not sent by the poster in this run, " << posts_failed
+                         << " sends of the poster without an answer");
+    report.add(PSTRING() << "post latency after the poster's answer: baseline p50 " << percentile(baseline_lat, 0.5)
+                         << " p99 " << percentile(baseline_lat, 0.99) << " s; around handovers p50 "
+                         << percentile(window_lat, 0.5) << " max " << percentile(window_lat, 1.0)
+                         << " s; the poster's sendMessage took p50 " << percentile(poster_lat, 0.5) << " max "
+                         << percentile(poster_lat, 1.0) << " s");
     report.add(PSTRING() << "request latency: baseline p50 " << percentile(req_baseline, 0.5) << " p99 "
                          << percentile(req_baseline, 0.99) << " s; around handovers max " << percentile(req_window, 1.0)
                          << " s");
+    if (blocked > 0) {
+      report.add(PSTRING() << "requests refused with USER_IS_BLOCKED while the owner kept the bot blocked after a "
+                           << "prompt: " << blocked << " (not failures)");
+    }
+    if (!get_chat_lat.empty()) {
+      report.add(PSTRING() << "getChat of the owner's chat and the channel in successors: " << get_chat_lat.size()
+                           << ", latency p50 " << percentile(get_chat_lat, 0.5) << " max "
+                           << percentile(get_chat_lat, 1.0) << " s");
+    }
     if (!unconfirmed.empty()) {
       report.add("manual actions not received; if they weren't made, rerun analyze with --unconfirmed-ok:" +
                  unconfirmed);
@@ -2473,7 +2650,7 @@ Report analyze(const vector<string> &lines) {
       size_t posts_near = 0;
       size_t reqs_near = 0;
       for (auto &it : posts_sent) {
-        posts_near += it.second.code == 200 && it.second.ts >= st.t_retired - 1.0 && it.second.ts <= st.t_retired + 5.0;
+        posts_near += it.second.ts >= st.t_retired - 1.0 && it.second.ts <= st.t_retired + 5.0;
       }
       for (auto &rq : reqs) {
         reqs_near += rq.ok != 0 && rq.te >= st.t_retired - 1.0 && rq.te <= st.t_retired + 2.0;
@@ -2542,6 +2719,9 @@ Report analyze(const vector<string> &lines) {
       if (r.ok == 0 && req_errors <= 5) {
         report.add("  request " + r.kind + " in " + r.inst + " failed: " + r.err);
       }
+    }
+    for (auto &g : get_chats) {
+      req_errors += g.ok == 0;
     }
     auto inflight_bad = check_inflight(report, inflight_start, inflight_done, p_obs);
     size_t bad_count = 0;
@@ -3237,13 +3417,25 @@ int run_selftest() {
                     .line());
     l.push_back(ev(13, "retired_closed").str("inst", "T1").dbl("after", 3).num("timeout", 0).line());
     for (int n = 1; n <= 6; n++) {
-      l.push_back(ev(n * 5 - 4.5, "p_send").num("n", n).num("code", 200).dbl("ts", 1000 + n * 5 - 4.6).line());
+      l.push_back(ev(n * 5 - 4.5, "p_send")
+                      .num("n", n)
+                      .num("mid", 100 + n)
+                      .num("code", 200)
+                      .dbl("ts", 1000 + n * 5 - 4.6)
+                      .line());
     }
     l.push_back(ev(100, "end").line());
     return l;
   };
-  auto post = [&](double t, const char *inst, int n, const char *box = "channel") {
-    return ev(t, "upd").str("inst", inst).str("kind", "post").str("box", box).num("n", n).line();
+  // a received post #n; the poster's posts of the run have the message identifiers 100 + n
+  auto post = [&](double t, const char *inst, int n, const char *box = "channel", int64 mid = 0) {
+    return ev(t, "upd")
+        .str("inst", inst)
+        .str("kind", "post")
+        .str("box", box)
+        .num("n", n)
+        .num("mid", mid != 0 ? mid : 100 + n)
+        .line();
   };
   auto criterion = [](const Report &r, const char *prefix) {
     for (auto &c : r.criteria) {
@@ -3375,7 +3567,8 @@ int run_selftest() {
                       .dbl("lat", 0.01).num("ok", 1).line());
     }
     for (int n = 7; n <= 9; n++) {
-      l.push_back(ev(10, "p_send").num("n", n).num("code", 200).dbl("ts", 1010 + (n - 7) * 0.2).line());
+      l.push_back(
+          ev(10, "p_send").num("n", n).num("mid", 100 + n).num("code", 200).dbl("ts", 1010 + (n - 7) * 0.2).line());
       l.push_back(post(10.2 + (n - 7) * 0.2, "T2", n));
     }
     expect(criterion(analyze(l), "every handover has at least"), "with 3 posts and 12 requests around it, it passes");
@@ -3404,6 +3597,95 @@ int run_selftest() {
     expect(criterion(analyze(l), "G0"), "stage 0 with session_count = 0 passes G0 only with --ignore-session-limit=1");
     cfg.args.erase("ignore-session-limit");
     expect(!criterion(analyze(l), "G0"), "stage 0 with session_count = 0 is NO-GO without the option");
+  }
+  std::printf("selftest: fixes after the live runs of 2026-12-07\n");
+  {
+    auto l = base();
+    for (int n = 1; n <= 6; n++) {
+      l.push_back(post(n * 5 - 4.4, n * 5 - 4.4 < 10 ? "T1" : "T2", n));
+    }
+    l.push_back(post(10.5, "T2", 2, "channel", 50));  // #2 of an earlier run: another message identifier
+    auto r = analyze(l);
+    expect(criterion(r, "every post exactly once") && criterion(r, "posts in order"),
+           "a post of an earlier run with the same number is ignored (posts are counted by message identifier)");
+  }
+  {
+    // the poster's answer took 3 s, but the bot received the post 0.2 s after that answer: the pause counts from it
+    auto l = base();
+    for (int n = 1; n <= 6; n++) {
+      if (n != 3) {
+        l.push_back(post(n * 5 - 4.5, n * 5 - 4.4 < 10 ? "T1" : "T2", n));
+      }
+    }
+    l.push_back(
+        ev(13.5, "p_send").num("n", 3).num("mid", 103).num("code", 200).dbl("ts", 1010.3).dbl("lat", 3.0).line());
+    l.push_back(post(13.5, "T2", 3));
+    expect(criterion(analyze(l), "update pause"), "the update pause counts from the poster's sendMessage answer");
+    l.push_back(post(15.0, "T2", 7, "channel", 107));
+    l.push_back(
+        ev(11.0, "p_send").num("n", 7).num("mid", 107).num("code", 200).dbl("ts", 1010.5).dbl("lat", 0.2).line());
+    expect(!criterion(analyze(l), "update pause"), "a post received 4.3 s after the poster's answer fails it");
+  }
+  {
+    // the owner blocks the bot after the prompt: requests to the owner fail until the unblock
+    auto l = base();
+    l.push_back(ev(10.4, "prompt").num("k", 5).line());
+    l.push_back(ev(12.0, "upd")
+                    .str("inst", "T2")
+                    .str("kind", "member")
+                    .str("box", "qts")
+                    .num("chat", 7)
+                    .num("edit", 1012)
+                    .str("text", "banned")
+                    .line());
+    l.push_back(ev(14.0, "upd")
+                    .str("inst", "T2")
+                    .str("kind", "member")
+                    .str("box", "qts")
+                    .num("chat", 7)
+                    .num("edit", 1014)
+                    .str("text", "member")
+                    .line());
+    auto blocked = [&](double te) {
+      return ev(te - 999.6, "req")
+          .str("inst", "T2")
+          .str("kind", "action")
+          .dbl("te", te)
+          .dbl("lat", 0.3)
+          .num("ok", 0)
+          .str("err", "400 USER_IS_BLOCKED")
+          .line();
+    };
+    l.push_back(blocked(1011.9));
+    l.push_back(blocked(1013.2));
+    auto r = analyze(l);
+    expect(criterion(r, "no request failed"), "USER_IS_BLOCKED during a prompted block isn't a failure");
+    bool counted = false;
+    for (auto &line : r.lines) {
+      counted |= line.find("USER_IS_BLOCKED while the owner kept the bot blocked after a prompt: 2") != string::npos;
+    }
+    expect(counted, "it is counted apart");
+    l.push_back(blocked(1050));
+    expect(!criterion(analyze(l), "no request failed"), "USER_IS_BLOCKED long after the unblock is a failure");
+  }
+  {
+    // reserve1 overlap: the harness closes A itself before B grows
+    auto overlap = [&](bool closed_by_harness) {
+      vector<string> l{ev(0, "run").str("mode", "overlap").line(),
+                       ev(0, "inst_create").str("inst", "A").str("mode", "reserve1").line(),
+                       ev(2, "inst_create").str("inst", "B").num("successor", 1).str("mode", "reserve1").line()};
+      if (closed_by_harness) {
+        l.push_back(ev(49.9, "inst_close").str("inst", "A").str("reason", "harness").line());
+      }
+      l.push_back(ev(50, "auth_state").str("inst", "A").str("state", "closing").line());
+      l.push_back(ev(50.1, "auth_state").str("inst", "A").str("state", "closed").line());
+      l.push_back(ev(120, "end").line());
+      return analyze(l);
+    };
+    expect(criterion(overlap(true), "both instances stayed authorized"),
+           "an instance that the harness closed itself didn't lose its authorization");
+    expect(!criterion(overlap(false), "both instances stayed authorized"),
+           "an instance that closed by itself lost its authorization");
   }
   std::printf("selftest: main session policies\n");
   {

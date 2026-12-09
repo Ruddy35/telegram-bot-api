@@ -59,7 +59,8 @@ Preparation:
                       for programs that obtain them (for example, a token from @BotFather); the value isn't shown
   cloud-logout-t      log the bot under test out of the cloud Bot API once (it can't use the cloud for 10 minutes)
   build [jobs]        build the image $HH_IMAGE (default 2 compilation jobs, up to 3 GB of memory each)
-  slow-http <video> [port] [bytes/s]  serve a video slowly for the in-flight URL test (run on a public host)
+  slow-http <video> [port] [bytes/s]  serve a video slowly for the in-flight URL test (run on a public host;
+                      port 80 by default: Telegram downloads URLs with a host name, for example <ip>.nip.io, on 80)
   prod-stage0 <container>  on the production host: read session_count from the logs of the server (read-only)
 Tests, in this order (each prints PASS or FAIL and appends to $STATUS):
   offline             selftest, dry run and wire test; no tokens, no network
@@ -108,7 +109,8 @@ HARNESS_USER_ID=
 # identifiers of all production bots (the number before ':' in their tokens), comma-separated;
 # the runner refuses to run if T or P is one of them
 HARNESS_PRODUCTION_BOT_IDS=
-# optional: the slow URL of a video for the in-flight sendVideo by URL test, see slow-http
+# optional: the slow URL of a video for the in-flight sendVideo by URL test, see slow-http; a host name on port 80,
+# for example http://<public IPv4 address>.nip.io/video.mp4 (Telegram doesn't download URLs with an IP address)
 HARNESS_INFLIGHT_URL=
 EOF
   )
@@ -158,8 +160,37 @@ cmd_check() {
   [ $bad = 0 ] || die "fix $HH_ENV"
   local url
   url=$(env_get HARNESS_INFLIGHT_URL) || url=
-  [ -n "$url" ] && url=set || url="not set (handover-url is skipped)"
+  if [ -n "$url" ]; then
+    url_warning "$url"
+    url=set
+  else
+    url="not set (handover-url is skipped)"
+  fi
   echo "OK: bot under test $tid, poster $pid, in-flight URL $url"
+}
+
+# Telegram didn't download a URL with an IP address and gave up after about 15 s; a host name on port 80 worked
+# (http://<ip>.nip.io/..., docs/hot-handover/evidence/live-2026-12-07)
+url_warning() {
+  local hostport host port
+  hostport=${1#*://}
+  hostport=${hostport%%/*}
+  hostport=${hostport%%\?*}
+  port=80
+  case $hostport in
+    \[*) # an IPv6 address
+      host=${hostport%%]*}]
+      [ "$host" = "$hostport" ] || port=${hostport#*]:} ;;
+    *)
+      host=${hostport%%:*}
+      [ "$host" = "$hostport" ] || port=${hostport#*:} ;;
+  esac
+  if printf '%s' "$host" | grep -Eq '^[0-9.]+$|^\['; then
+    echo "WARNING: HARNESS_INFLIGHT_URL uses an IP address; Telegram doesn't download it: use a host name, for example <ip>.nip.io"
+  fi
+  case $1 in
+    http://*) [ "$port" = 80 ] || echo "WARNING: HARNESS_INFLIGHT_URL uses port $port; only port 80 was seen to work" ;;
+  esac
 }
 
 # curl to the cloud Bot API; the token goes through curl's configuration on stdin, never on a command line
@@ -257,8 +288,13 @@ cmd_build() {
 cmd_slow_http() {
   [ $# -ge 1 ] || die "usage: $0 slow-http <video.mp4> [port] [bytes per second]"
   need python3
-  echo "serving $1 on port ${2:-8099}; set HARNESS_INFLIGHT_URL=http://<public address>:${2:-8099}/video.mp4"
-  exec python3 "$ROOT/handover/slow_http.py" "$1" "${2:-8099}" "${3:-100000}"
+  local port=${2:-80}
+  if [ "$port" = 80 ]; then
+    echo "serving $1 on port 80 (needs root or a forwarded port); set HARNESS_INFLIGHT_URL=http://<public IPv4 address>.nip.io/video.mp4"
+  else
+    echo "serving $1 on port $port: forward port 80 of the public host to it and set HARNESS_INFLIGHT_URL=http://<public IPv4 address>.nip.io/video.mp4"
+  fi
+  exec python3 "$ROOT/handover/slow_http.py" "$1" "$port" "${3:-100000}"
 }
 
 cmd_prod_stage0() {
@@ -322,11 +358,11 @@ run_step() {
     3) info "$name: ABORTED for safety: stop all tests, run '$0 collect' and send the archive" ;;
     *) info "$name: ERROR rc=$rc" ;;
   esac
-  # an in-flight request that finished before the cut doesn't test the in-flight path
+  # an in-flight request that finished before the cut doesn't test the in-flight path; a resize has no cut
   local total cut
   total=$(grep -c 'in-flight v[0-9]* (' "$out")
   cut=$(grep 'in-flight v[0-9]* (' "$out" | grep -c 'after the cut')
-  if [ "$total" -gt 0 ] && [ "$cut" -lt "$total" ]; then
+  if [ "$total" -gt 0 ] && [ "$cut" -lt "$total" ] && ! grep -q '^mode: resize' "$out"; then
     info "$name: WARNING: only $cut of $total in-flight requests completed after the cut; use a bigger --upload-mb or a slower URL"
   fi
   rm -f "$HH_DATA"/upload-*.bin
