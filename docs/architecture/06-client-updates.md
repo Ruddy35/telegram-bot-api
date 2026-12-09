@@ -214,9 +214,11 @@ Hot handovers (fork, `--tdlib-restart-hot-handover`, `telegram-bot-api/Handover.
   message box (`updateNewMessage`, `updateMessageEdited` of private chats and basic groups) and all updates with QTS
   (`get_retired_update_action`, unit-tested by `handover-test` against the cases of `on_update`), because the new
   instance receives them from the cut; a `static_assert` on `UpdateType::Size` reminds to classify a new update.
-* Dedup: messages of supergroups and channels in `add_new_message` and polls in `add_update_poll` can be received by
-  both instances; `HandoverDedup` (one per bot, shared by its instances) skips an update delivered by the other
-  instance. Keys contain only fields, which don't depend on the instance: `m<chat_id>:<message_id>:<edit_date>:<content
+* Dedup: messages of supergroups and channels in `process_new_message_queue` (right before `add_message_update`) and
+  polls in `add_update_poll` can be received by both instances; `HandoverDedup` (one per bot, shared by its instances)
+  skips an update delivered by the other instance. An instance remembers only an update, which it adds to the update
+  queue at that moment (`need_deduplicate_update` checks its own `allowed_update_types_`), so an update, which the old
+  instance filters out with stale `allowed_updates` or never finishes, is delivered by the new one. Keys contain only fields, which don't depend on the instance: `m<chat_id>:<message_id>:<edit_date>:<content
   type>` and `p<poll_id>:<is_closed>:<total_voter_count>:<voter counts>`.
 
 `process_new_message_queue(chat_id, state)` (~L19781) - per-chat FIFO, one outstanding request per chat

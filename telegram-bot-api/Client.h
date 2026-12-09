@@ -630,8 +630,6 @@ class Client final : public WebhookActor::Callback {
 
   bool is_dropped_by_retirement(const td_api::Object &update) const;
 
-  bool is_duplicate_update(td::string key);
-
   void check_retired_close();
 
   void on_successor_single_session_cleared(td::uint64 restart_generation, object_ptr<td_api::Object> result);
@@ -1688,6 +1686,8 @@ class Client final : public WebhookActor::Callback {
                        int64 webhook_queue_id);
 
   void add_message_update(UpdateType update_type, const MessageInfo *message_info, int64 webhook_queue_id);
+
+  bool need_deduplicate_update(UpdateType update_type) const;
 
   std::size_t get_pending_update_count() const;
 

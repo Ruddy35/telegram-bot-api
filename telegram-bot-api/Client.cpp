@@ -19311,8 +19311,10 @@ bool Client::is_dropped_by_retirement(const td_api::Object &update) const {
   }
 }
 
-bool Client::is_duplicate_update(td::string key) {
-  return dedup_->is_duplicate(dedup_instance_id_, std::move(key), td::Time::now());
+bool Client::need_deduplicate_update(UpdateType update_type) const {
+  // only an update, which is added to the update queue now, is remembered, so that the other instance delivers the rest
+  return dedup_ != nullptr && dedup_->is_active() &&
+         ((allowed_update_types_ >> static_cast<int32>(update_type)) & 1) != 0;
 }
 
 void Client::add_new_message(object_ptr<td_api::message> &&message, bool is_edited) {
@@ -19324,15 +19326,6 @@ void Client::add_new_message(object_ptr<td_api::message> &&message, bool is_edit
 
   auto chat_id = message->chat_id_;
   CHECK(chat_id != 0);
-  if (dedup_ != nullptr && dedup_->is_active()) {
-    // messages of supergroups and channels can be received by both instances during a hot handover
-    auto chat_info = get_chat(chat_id);
-    if (chat_info != nullptr && chat_info->type == ChatInfo::Type::Supergroup &&
-        is_duplicate_update(
-            get_message_dedup_key(chat_id, message->id_, message->edit_date_, message->content_->get_id()))) {
-      return;
-    }
-  }
   new_message_queues_[chat_id].queue_.emplace(create_message(std::move(message)), is_edited);
   process_new_message_queue(chat_id, 0);
 }
@@ -19379,14 +19372,16 @@ void Client::add_message_update(UpdateType update_type, const MessageInfo *messa
 
 void Client::add_update_poll(object_ptr<td_api::updatePoll> &&update) {
   CHECK(update != nullptr);
-  if (dedup_ != nullptr && dedup_->is_active()) {
+  if (need_deduplicate_update(UpdateType::Poll)) {
     // poll updates can be received by both instances during a hot handover
     const auto &poll = update->poll_;
     td::vector<int32> voter_counts;
     for (const auto &option : poll->options_) {
       voter_counts.push_back(option->voter_count_);
     }
-    if (is_duplicate_update(get_poll_dedup_key(poll->id_, poll->is_closed_, poll->total_voter_count_, voter_counts))) {
+    if (dedup_->is_duplicate(dedup_instance_id_,
+                             get_poll_dedup_key(poll->id_, poll->is_closed_, poll->total_voter_count_, voter_counts),
+                             td::Time::now())) {
       return;
     }
   }
@@ -20316,6 +20311,13 @@ void Client::process_new_message_queue(int64 chat_id, int state) {
       update_type = is_edited ? UpdateType::EditedChannelPost : UpdateType::ChannelPost;
     } else {
       update_type = is_edited ? UpdateType::EditedMessage : UpdateType::Message;
+    }
+    if (chat->type == ChatInfo::Type::Supergroup && need_deduplicate_update(update_type) &&
+        dedup_->is_duplicate(dedup_instance_id_,
+                             get_message_dedup_key(chat_id, message_info->id, message_info->edit_date,
+                                                   message_info->content->get_id()),
+                             td::Time::now())) {
+      continue;  // messages of supergroups and channels can be received by both instances during a hot handover
     }
 
     add_message_update(update_type, message_info, chat_id);

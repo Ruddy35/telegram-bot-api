@@ -375,7 +375,7 @@ The make-before-break contingency of v1 is removed.
 2. **A cancel after S.** Post-S updates are buffered and replayed normally, so nothing is lost. A crash before A's next acknowledgement would refetch them (rare, est.).
 3. **differenceTooLong or updatePtsChanged in B's catch-up (F17).** The same updates would be skipped by today's cold restart too, because after A closes they are reachable only through B's getDifference. The hot design does not increase this exposure, and the gap is shorter. It is detected: log and alert strings, harness fail patterns, open question 4.
 4. **Webhook bots.** The pause waits until the bot's handler answers in-flight deliveries (code `Client.cpp:8663-8669`, `WebhookActor.cpp:355-397`). The sub-second guarantee is stated for polling bots only (Stage 6).
-5. **Stale allowed_updates in A** for forwarded updates if the bot changes allowed_updates through B during the drain (est., negligible).
+5. **Stale allowed_updates in A** for forwarded updates if the bot changes allowed_updates through B during the drain (est., negligible). Deduplication isn't affected: an instance remembers an update only when it adds it to the update queue, so an update, which A filters out with its stale mask (or never finishes), is delivered by B.
 6. **A 401 in either instance destroys the shared key** (F16). Same as today; the overlap adds no new 401 source.
 
 ---
