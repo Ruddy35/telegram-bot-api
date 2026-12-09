@@ -110,7 +110,7 @@ docker run --rm --entrypoint successor-key-test handover-harness /data/sk /usr/l
 DC) ends with `baseline: 31 passed, 0 failed; patch: 16 passed, 0 failed` and `ALL OK (patched TDLib)`; the
 successor-key test of td-patch 0004 (real TDLib against a fake DC that runs the server side of the MTProto key
 exchange with a test RSA key, generated at every run, which TDLib trusts only with the test-only patch 0007 and the
-environment variable `XTEST_RSA_PUBLIC_KEY`) ends with `baseline: 22 passed, 0 failed; patch: 30 passed, 0 failed`
+environment variable `XTEST_RSA_PUBLIC_KEY`) ends with `baseline: 24 passed, 0 failed; patch: 31 passed, 0 failed`
 and `ALL OK (patched TDLib)`; `selftest: ALL OK (0 failed)`; the dry run prints `dryrun: PASS ...` lines,
 `dryrun: 0 failed checks` and `RESULT: PASS`, with lines like
 
@@ -129,9 +129,11 @@ dryrun: PASS  a preparation whose bind isn't answered is cancelled after 1.00438
 dryrun: PASS  T11 loaded no key and created and bound its own (fallback)
 ```
 
-In 3 dry runs on 2026-12-09 (GCC 13.3, Release, 4 cores) the successor connected 0.049 s after the cut with the
-prepared key and 0.113-0.146 s with its own key, and A prepared the key in 0.088-0.104 s (the `successor key <k>:`
-lines of the dry run's summary); these are local CPU times, not the network times of a live run.
+In 3 dry runs on 2026-12-09 (GCC 13.3, Release, 4 cores, the merge of the server branch at 29e2b8f with this
+directory) the successor connected 0.049-0.050 s after the cut with the prepared key and 0.119-0.151 s with its own
+key, and A prepared the key in 0.084-0.116 s (the `successor key <k>:` lines of the dry run's summary); these are
+local CPU times, not the network times of a live run. Its main sessions are named `#0`-`#2` (the fake count 4 of
+0006), so the successor's own key in the fallback comes from session `#0` and is counted.
 
 The dry run sets `XTEST_RSA_PUBLIC_KEY` itself, with a key it generates; the live modes refuse to run while the
 variable is set, so that a live run uses only Telegram's keys.
