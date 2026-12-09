@@ -583,12 +583,14 @@ The exit codes are those of the harness.
 
 ### Offline checks of the test
 
-`server_test.py selftest` checks the analysis on synthetic runs (every criterion fails on its fault), the parser on
-the real log formats of the server's tests, the redaction and the command line of `docker run` (no variable on it).
+`server_test.py selftest` checks the analysis on synthetic runs (every criterion fails on its fault, among them two
+posts inverted inside one `getUpdates` answer and probes delayed by the cut beyond its window), the parser on the
+real log formats of the server's tests and on the exact texts of its unexpected lines, the redaction, the checks of
+the environment file and of `--server-env`, and the command line of `docker run` (no variable on it).
 `server_test.py dry` runs whole runs against a mock in the same process, which imitates the server's Bot API with
 its restart states, the statistics port with restarts and metrics, the log lines L0-L7, the cloud Bot API of P and
-U's actions after a prompt: a hot, a control and a cold run must pass, a duplicated and a lost post must fail the
-run and an `AUTH_KEY_` line must abort it. `server_test.py mock` runs the mock alone, for a docker stand-in in offline
+U's actions after a prompt: a hot, a control and a cold run (without an in-flight request, as `server-cold`) must
+pass, a duplicated and a lost post must fail the run and an `AUTH_KEY_` line must abort it. `server_test.py mock` runs the mock alone, for a docker stand-in in offline
 tests of the runner (`HH_CLOUD_API_URL=http://127.0.0.1:<port>` then points P to it; no other address is accepted).
 
 Assumptions: the container and the host share the clock (on Docker Desktop the VM's clock follows the host's, but it
