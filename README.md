@@ -103,8 +103,8 @@ If the new server doesn't support database slots, for example the original serve
   the bot has seen. The server can close and reopen the instance of a bot on the fly, which releases its memory, without
   failing requests, losing or duplicating updates or affecting other bots. See [RESTARTS.md](RESTARTS.md).
 * **Hot handovers.** With `--tdlib-restart-hot-handover` a restart hands the bot over to a new TDLib instance, while
-  the old one finishes its active requests, so requests and updates pause for less than a second; only for bots, for
-  which Telegram allows at least 2 main sessions. See [RESTARTS.md](RESTARTS.md#hot-handover).
+  the old one answers requests until the new one is connected and finishes its active requests, so requests and
+  updates pause for less than a second; only for bots, for which Telegram allows at least 2 main sessions. See [RESTARTS.md](RESTARTS.md#hot-handover).
 * **Metrics.** `GET http://<stat address>:<stat port>/metrics` returns metrics of every bot and of the server in the
   Prometheus text format: requests, updates, webhook deliveries, files, CPU time, memory, disk usage, objects in memory
   of TDLib instances and restarts. See [METRICS.md](METRICS.md).
