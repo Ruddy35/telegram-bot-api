@@ -311,10 +311,10 @@ def scenario_hot_routing():
 
 def scenario_hot_delayed_uploads():
     """Without --local, the instance, which gets a burst of multipart uploads of files of the same size above 100000
-    bytes, delays all but about 6 of them by 0.2 seconds each (Client::on_cmd). Such uploads, which the old instance
-    got after the switch, keep it open after the routing of requests to the new instance until they are handled: each
-    of them is answered by the old instance with the error of the request and doesn't fail, because the old instance
-    was closed."""
+    bytes, delays all but about the first 6 of them, each by 0.2 seconds more than the previous one (Client::on_cmd).
+    Such uploads, which the old instance got after the switch, keep it open after the routing of requests to the new
+    instance until they are handled: each of them is answered by the old instance with the error of the request and
+    doesn't fail, because the old instance was closed."""
     count = 20
     body, headers = restart_test.multipart('document', b'u' * 150000, chat_id=123456789)
     hooks = KEY_TIMEOUT_HOOK + ',successor_connect_timeout_seconds=2'
