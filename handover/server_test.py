@@ -1557,14 +1557,19 @@ def analyze(events, log_lines, unconfirmed_ok=False):
         # pauses and evidence around the cut
         t_cut = h['t_cut']
         if t_cut is not None:
-            # every probe whose interval overlaps [t_cut - 1, t_cut + 2]: a request delayed by the cut is answered by
-            # the new instance only when it is ready, which can be after t_cut + 2
-            window = [e['lat'] for e in probes_ok if e['ts'] <= t_cut + 2.0 and e['te'] >= t_cut - 1.0]
-            # and every probe active in the 2 s after the routing line: the first requests of the new instance
+            # the request pause: every probe whose interval overlaps [t_cut - 1, max(t_cut, t_route) + 2], one window
+            # from before the cut, through the requests that the old instance answers until the routing line, to the
+            # first requests of the new instance in the 2 s after it; a request delayed by the cut is answered only when
+            # an instance is ready, which can be after the window
             t_route = h['t_route']
+            end = max(t_cut, t_route if t_route is not None else t_cut) + 2.0
+            pause_window = [e['lat'] for e in probes_ok if e['ts'] <= end and e['te'] >= t_cut - 1.0]
+            # the evidence around the cut: the probes that overlap [t_cut - 1, t_cut + 2]
+            window = [e['lat'] for e in probes_ok if e['ts'] <= t_cut + 2.0 and e['te'] >= t_cut - 1.0]
+            # the probes active in the 2 s after the routing line, reported apart
             route_window = [e['lat'] for e in probes_ok if t_route is not None and e['ts'] <= t_route + 2.0 and
                             e['te'] >= t_route]
-            req_pause = max(window + route_window) - base_req_median if window else float('nan')
+            req_pause = max(pause_window) - base_req_median if window else float('nan')
             win_posts = [d for d, ta in post_delay.values() if h['t_l0'] - 1.0 <= ta <= t_cut + 5.0]
             upd_pause = max(win_posts) - base_post_median if win_posts else float('nan')
             # a cold restart closes the instance only after its active requests, so its cut can come long after the
@@ -1619,7 +1624,15 @@ def analyze(events, log_lines, unconfirmed_ok=False):
             continue
         t_first = h['t_route'] if h['t_route'] is not None else h['t_switch']
         for kind in ('getChatC', 'getChatU', 'first-msgC'):
-            after = sorted((e for e in reqs if e['kind'] == kind and e['ts'] >= t_first), key=lambda e: e['ts'])
+            if kind == 'first-msgC':
+                # T sends it a few ms after it reads the routing line, and the container's clock may be ahead of the
+                # host's by more (the live run of 2026-12-10: -0.056 s), so it is the message of this handover by its
+                # number, not the first one after the log time
+                after = sorted((e for e in reqs if e['kind'] == kind and int(e.get('k') or 0) == h['k']),
+                               key=lambda e: e['ts'])
+            else:
+                # the probes are dense: one of each kind every 0.2 s
+                after = sorted((e for e in reqs if e['kind'] == kind and e['ts'] >= t_first), key=lambda e: e['ts'])
             if kind == 'getChatU' and not int(st.get('user') or 0):
                 continue
             if not after or not after[0]['ok']:
@@ -2476,6 +2489,8 @@ def synth(expect='hot', count=3, fault=None, fake=4):
                 route_after, reason = 5.0, 'timeout'
             if 'late_route_pause' in fault:
                 route_after = 2.5
+            if 'gap_pause' in fault:
+                route_after = 3.6
             t_route = None if 'no_route' in fault else t_switch + route_after
 
             def route_line(at):
@@ -2524,6 +2539,8 @@ def synth(expect='hot', count=3, fault=None, fake=4):
                 lat = t_cut + 2.5 - p  # delayed by the cut and answered by the new instance after t_cut + 2
             if 'late_route_pause' in fault and t_route + 0.1 <= p < t_route + 0.15:
                 lat = 1.5  # the first requests of the new instance, after the routing line 2.5 s after the switch
+            if 'gap_pause' in fault and t_cut + 2.2 <= p < t_cut + 2.25:
+                lat = 1.2  # answered by the old instance after t_cut + 2, before a routing line 3.6 s after the switch
             req(('getMe', 'getChatC', 'getMe', 'getChatU')[i % 4], p, lat)
             i += 1
             p += 0.05
@@ -2534,10 +2551,14 @@ def synth(expect='hot', count=3, fault=None, fake=4):
             req('action', tt + 500, err='403 Forbidden: ' + BLOCKED_TEXT, ok=0, code=403)
         if 'failed_request' in fault and k == 1:
             req('getMe', t_cut + 0.2, ok=0, err='500 Internal Server Error', code=500)
-        req('first-msgC', t_first + 0.01, lat=0.3, k=k, text='after %d abc123' % k)
+        # T sends the message a few ms after it reads the routing line; with 'early_msgc' the container's clock is ahead
+        # of the host's, so the message of the last handover starts before the log time of its routing line
+        msgc_at = t_first - 0.01 if 'early_msgc' in fault and k == count else t_first + 0.01
+        if 'no_msgc' not in fault or k != 1:
+            req('first-msgC', msgc_at, lat=0.3, k=k, text='after %d abc123' % k)
         req('fileop', t_first + 0.01, lat=1.6, k=k, ok=0 if 'fileop' in fault else 1,
             err='400 Bad Request' if 'fileop' in fault else '', text='f%d abc123' % k)
-        for _ in range(2 if 'msg_twice' in fault and k == 1 else 1):
+        for _ in range(0 if 'no_msgc' in fault and k == 1 else 2 if 'msg_twice' in fault and k == 1 else 1):
             e('p_obs', t_switch + 1, field='channel_post', mid=8000 + k, text='after %d abc123' % k)
         if 'fileop' not in fault:
             e('p_obs', t_switch + 2, field='channel_post', mid=8100 + k, text='f%d abc123' % k)
@@ -2818,7 +2839,10 @@ def selftest():
         ('control', 'no_route', 'requests went to the new instance after every switch'),
         ('control', 'route_after_l5', 'requests went to the new instance after every switch'),
         ('hot', 'late_route_pause', 'request pause <= 1.0 s'),
+        ('hot', 'gap_pause', 'request pause <= 1.0 s'),
         ('hot', 'route_getchat', 'the first getChat(C), getChat(U) and message to C'),
+        ('hot', 'no_msgc', 'the first getChat(C), getChat(U) and message to C'),
+        ('cold', 'no_msgc', 'the first getChat(C), getChat(U) and message to C'),
     ]
     for mode, fault, prefix in cases:
         rep = analyze(*synth(mode, fault={fault}))
@@ -2834,6 +2858,16 @@ def selftest():
     rep = analyze(*synth('control', fault={'route_timeout'}))
     expect(rep.passed() and '0 of 3 handovers when it was connected, 3 at the timeout' in rep.to_string(),
            'a control run reports a routing timeout and passes:\n' + rep.to_string())
+    # the first message to C is that of its handover, also when the container's clock is ahead of the host's
+    for mode in ('hot', 'control', 'cold'):
+        rep = analyze(*synth(mode, fault={'early_msgc'}))
+        expect(rep.passed(), 'a %s run whose last first message to C starts before the log time of its routing line '
+               'passes:\n%s' % (mode, rep.to_string()))
+    # a probe answered by the old instance between t_cut + 2 and a routing line 3.6 s after the switch is in the
+    # request pause, also in a control run, where it is reported
+    rep = analyze(*synth('control', fault={'gap_pause'}))
+    expect(rep.passed() and re.search(r'request pause 1\.1[0-9]+ s', rep.to_string()) is not None,
+           'a control run reports the pause before its routing line:\n' + rep.to_string())
     ev, log = synth('hot')
     expect(analyze(ev, [line.replace(': connected', ': timeout') for line in log]).get('requests went to the new '
                                                                                          'instance because') is False,

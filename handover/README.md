@@ -597,15 +597,21 @@ The criteria (plan 11.6), each for every restart unless stated:
   2026-12-10 (`sendChatAction`, `retry after 2`) came 26 s after a restart, outside the probes every 50 ms, which never
   included chat actions: 2993 actions in 51 minutes, never less than 0.99 s apart, so it was most likely Telegram's
   flood limit at one chat action per second (an estimate), which the baseline needs (above); it still fails the run;
-* `server-handover`: request pause (the slowest probe that was active at any time from 1 s before to 2 s after the
-  cut, as before the routing, or in the 2 s after the routing line, when the new instance gets its first requests,
-  minus the baseline median: a request delayed by the cut may be answered after that window; the summary shows the part
-  after the routing line apart) and update pause (P's post to T's receipt, counted from P's `sendMessage` answer) of at
-  most 1.0 s; reported, not checked, in `server-control` and `server-cold`; at least 3 posts and 10 probes around every
-  cut (posts from 1 s before the cut, from 1 s before L0 for a cold restart, until 5 s after the cut);
-* the first `getChat` of C and of U and the first message to C after every routing line (after the switch without
-  one, and after a cold restart) succeeded without any `getChat` workaround by the client, and the first file operation
-  of the new instance succeeded (its time is reported: the file session creates its own key once, about 1.6 s);
+* `server-handover`: request pause (the slowest probe that was active at any time from 1 s before the cut to 2 s
+  after the routing line, or to 2 s after the cut without one: a single window, which holds the requests that the old
+  instance answers until the routing line and the first requests of the new instance, minus the baseline median; a
+  request delayed by the cut may be answered after that window; the summary shows the part after the routing line
+  apart) and update pause (P's post to T's receipt, counted from P's `sendMessage` answer) of at most 1.0 s; reported,
+  not checked, in `server-control` and `server-cold`; at least 3 posts and 10 probes around every cut (posts from 1 s
+  before the cut, from 1 s before L0 for a cold restart, until 5 s after the cut; probes from 1 s before to 2 s after
+  the cut);
+* the first `getChat` of C and of U after every routing line (after the switch without one, and after a cold
+  restart) and T's message to C sent right after that line succeeded without any `getChat` workaround by the client,
+  and the first file operation of the new instance succeeded (its time is reported: the file session creates its own
+  key once, about 1.6 s); the message and the file operation are those of their restart, by its number, not the first
+  ones after the log time of the line: T sends them a few ms after it reads the line, and the container's clock may be
+  ahead of the host's by more (the live `server-handover` of 2026-12-10, whose T sent the message right after L4: p50
+  0.002 s from the log time of L4 to the message, and 3 of 50 messages started before it, by up to 0.056 s);
 * no line with `AUTH_KEY_`, `Logging out`, `Destroy auth key`, `Invalidate main key`, `Truncate`, `CRC`,
   `from on updates_differenceTooLong`, `from updatePtsChanged`, `PTS changes from`, `PTS decreases from`,
   `Lost promise` or `Failed to initialize`;
@@ -627,7 +633,9 @@ The exit codes are those of the harness.
 
 `server_test.py selftest` checks the analysis on synthetic runs (every criterion fails on its fault, among them two
 posts inverted inside one `getUpdates` answer, probes delayed by the cut beyond its window, a slow first request after
-the routing line, a routing line with `timeout`, missing or after L5, and a routing line in a cold run), the parser on
+the routing line, a slow request that the old instance answers between 2 s after the cut and a routing line 3.6 s
+after the switch, a missing first message to C, a routing line with `timeout`, missing or after L5, and a routing line
+in a cold run; a first message to C that starts before the log time of its routing line passes), the parser on
 the real log formats of the server's tests, on the exact texts of its unexpected lines and on every line in the colors
 of TDLib (a colored run is analysed as a plain one), the start (sync posts aren't posts of the run, a post skipped by
 the first `getUpdates` is foreign), the chat actions (one at a time, one per second, a `429` delays the next one by
