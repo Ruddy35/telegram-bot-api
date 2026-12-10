@@ -8822,12 +8822,13 @@ bool Client::can_finish_restart_pause() const {
 }
 
 bool Client::can_close_for_restart() const {
-  // additionally, there must be no requests to TDLib and no partially handled updates
+  // additionally, there must be no requests to TDLib, no delayed queries with files and no partially handled updates
   return can_finish_restart_pause() && cmd_queue_.empty() && handlers_.empty() && pending_updates_.empty() &&
          pending_send_message_queries_.empty() && yet_unsent_messages_.empty() && yet_unsent_stories_.empty() &&
          file_download_listeners_.empty() && pending_bot_resolve_queries_.empty() && new_message_queues_.empty() &&
          new_business_message_queues_.empty() && new_guest_query_queues_.empty() &&
-         new_callback_query_queues_.empty() && new_business_callback_query_queues_.empty();
+         new_callback_query_queues_.empty() && new_business_callback_query_queues_.empty() &&
+         delayed_upload_query_count_ == 0;
 }
 
 void Client::check_restart() {
@@ -9168,6 +9169,12 @@ void Client::wait_connected(td::Promise<td::Unit> promise) {
     return promise.set_value(td::Unit());
   }
   connected_promise_ = std::move(promise);
+}
+
+void Client::on_connected() {
+  // the new instance of a hot handover gets the requests of the bot from now on
+  was_connected_ = true;
+  connected_promise_.set_value(td::Unit());
 }
 
 void Client::on_requests_routed_to_successor() {
@@ -10725,8 +10732,9 @@ void Client::on_update(object_ptr<td_api::Object> result) {
       if (update->state_->get_id() == td_api::connectionStateReady::ID) {
         update_last_synchronization_error_date();
         disconnection_time_ = 0;
-        was_connected_ = true;
-        connected_promise_.set_value(td::Unit());
+        if (!was_connected_) {
+          on_connected();
+        }
       } else if (disconnection_time_ == 0) {
         disconnection_time_ = td::Time::now();
       }
@@ -14574,6 +14582,10 @@ void Client::on_story_send_failed(int64 chat_id, int64 story_id, object_ptr<td_a
 
 void Client::on_cmd(PromisedQueryPtr query, bool force) {
   LOG(DEBUG) << "Process query " << *query;
+  if (force) {
+    CHECK(delayed_upload_query_count_ > 0);
+    delayed_upload_query_count_--;
+  }
   if (!td_client_.empty() && was_authorized_) {
     if (query->method() == "close") {
       auto retry_after = static_cast<int>(10 * 60 - (td::Time::now() - first_start_time_));
@@ -14625,6 +14637,7 @@ void Client::on_cmd(PromisedQueryPtr query, bool force) {
           .release();
 
       if (last_send_message_time > now) {
+        delayed_upload_query_count_++;
         td::create_actor<td::SleepActor>(
             "DoSendMessageSleepActor", last_send_message_time - now,
             td::PromiseCreator::lambda(
@@ -19251,6 +19264,12 @@ void Client::add_update_impl(UpdateType update_type, const td::VirtuallyJsonable
                << ", allowed update mask is " << allowed_update_types_;
     metrics_->on_update(static_cast<int32>(update_type), BotMetrics::UpdateResult::Filtered);
     return;
+  }
+
+  if (!was_connected_) {
+    // the new instance of a hot handover delivers the update before it reports connectionStateReady; requests, which
+    // the bot sends in reaction to it, must be answered by this instance, whose state includes the update
+    on_connected();
   }
 
   send_closure(stat_actor_, &BotStatActor::add_event<ServerBotStat::Update>, ServerBotStat::Update{}, td::Time::now());

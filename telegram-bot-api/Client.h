@@ -97,7 +97,8 @@ class Client final : public WebhookActor::Callback {
   // the previous Client of the bot was stopped after a hot handover
   void on_predecessor_closed();
 
-  // the promise is resolved when the TDLib instance is connected to Telegram for the first time
+  // the promise is resolved when the TDLib instance is connected to Telegram for the first time or adds its first
+  // update to the update queue, whichever happens first
   void wait_connected(td::Promise<td::Unit> promise);
 
   // the retired Client gets no new requests anymore, so it can be closed; see ClientManager::finish_restart
@@ -634,6 +635,8 @@ class Client final : public WebhookActor::Callback {
   void process_pending_updates();
 
   bool is_dropped_by_retirement(const td_api::Object &update) const;
+
+  void on_connected();
 
   void check_retired_close();
 
@@ -1778,7 +1781,7 @@ class Client final : public WebhookActor::Callback {
   td::int32 dedup_instance_id_ = 0;
   td::ActorId<Client> successor_;
   bool is_request_target_ = false;  // the retired Client still gets new requests of the bot
-  bool was_connected_ = false;      // the TDLib instance was connected to Telegram
+  bool was_connected_ = false;      // the TDLib instance was connected to Telegram or added an update
   td::Promise<td::Unit> connected_promise_;
 
   td::int64 tdlib_update_count_ = 0;
@@ -1905,6 +1908,7 @@ class Client final : public WebhookActor::Callback {
   td::WaitFreeHashMap<int64, td::string> sticker_set_names_;
 
   td::WaitFreeHashMap<int64, double> last_send_message_time_;
+  td::int32 delayed_upload_query_count_ = 0;  // queries with files, which wait in DoSendMessageSleepActor
 
   struct BotUserIds {
     int64 cur_temp_bot_user_id_ = 1;
