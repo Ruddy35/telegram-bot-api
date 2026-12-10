@@ -104,6 +104,10 @@ FORBIDDEN = ['AUTH_KEY_', 'Logging out', 'Destroy auth key', 'Invalidate main ke
              'Lost promise', 'Failed to initialize']
 ABORT = ['AUTH_KEY_', 'Logging out']
 LOG_PREFIX = re.compile(r'^\[\s*(\d+)\]\[t\s*(\d+)\]\[(\d+\.\d+)\]\[([^\]]*)\]((?:\[[#!&][^\]]*\])*)\t(.*)$')
+# TDLib writes the lines of the levels FATAL and ERROR (red), WARNING (yellow) and INFO (cyan) to stderr between color
+# codes (TD:tdutils/td/utils/logging.cpp:207-227), so every line of docker logs at verbosity 2 has them
+ANSI_COLOR = re.compile(r'\x1b\[[0-9;]*m')
+LOG_COLORS = {0: '\x1b[1;31m', 1: '\x1b[1;31m', 2: '\x1b[1;33m', 3: '\x1b[1;36m'}
 BLOCKED_TEXT = 'bot was blocked by the user'  # USER_IS_BLOCKED (telegram-bot-api/Client.cpp)
 PROBE_KINDS = ('getMe', 'getChatC', 'getChatU', 'action', 'msgC')
 
@@ -363,9 +367,14 @@ def metric_key(name, labels):
 
 
 # ------------------------------------------------------------------------------------------------ log lines
+def strip_colors(line):
+    return ANSI_COLOR.sub('', line)
+
+
 def parse_log_line(line):
-    """Parses a line of the server's log (the TDLib log format); kind is the id of the line, or None."""
-    line = line.rstrip('\r\n')
+    """Parses a line of the server's log (the TDLib log format, with or without its color codes); kind is the id of the
+    line, or None."""
+    line = strip_colors(line.rstrip('\r\n'))
     if not line:
         return None
     rec = {'raw': line, 't': None, 'file': '', 'tag': '', 'actor': '', 'text': line, 'kind': None, 'm': (),
@@ -669,15 +678,16 @@ class ServerTest:
     def read_logs(self):
         with open(self.log_path, 'a', encoding='utf-8') as log:
             for line in self.backend.log_lines():
+                # server.log keeps the color codes of docker logs; the parser strips them
                 line = REDACT(line)
                 log.write(line + '\n')
                 log.flush()
-                self.last_lines.append(line)
+                self.last_lines.append(strip_colors(line))
                 rec = parse_log_line(line)
                 if rec is None:
                     continue
                 if is_abort(line) and not self.state.abort_reason:
-                    self.state.abort_reason = 'the server logged: ' + line[:300]
+                    self.state.abort_reason = 'the server logged: ' + rec['raw'][:300]
                     say('ABORT: %s', self.state.abort_reason)
                 if rec['kind'] is not None:
                     self.state.add(rec)
@@ -1259,6 +1269,9 @@ def analyze(events, log_lines, unconfirmed_ok=False):
             return r['tag'] in labels or r['tag'] == ''
         return r['kind'] == 'test_count'
     mine = [r for r in recs if r['kind'] is not None and is_mine(r)]
+    # a line without the TDLib prefix has no time; the windows around the cuts need it
+    untimed = [r for r in mine if r['t'] is None]
+    mine = [r for r in mine if r['t'] is not None]
     l0_idx = [i for i, r in enumerate(mine) if r['kind'] == 'L0']
     hs = []
     for n, i in enumerate(l0_idx):
@@ -1693,6 +1706,11 @@ def analyze(events, log_lines, unconfirmed_ok=False):
                   not file_bad and hs)
     rep.criterion('no forbidden log line: AUTH_KEY_, Logging out, Destroy auth key, ... (%d)' % len(forbidden),
                   not forbidden)
+    if untimed:
+        for r in untimed[:3]:
+            rep.add('  WITHOUT A TIME: ' + r['raw'][:300])
+        rep.criterion('every log line of the server about the bot has the TDLib prefix with a time (%d without)' %
+                      len(untimed), False)
     rep.criterion('the run completed (%s)' % ('; '.join(e['what'] for e in by['run_error'] + by['setup_error'])
                                               or 'no error'), not by['run_error'] and not by['setup_error'])
     return rep
@@ -1773,7 +1791,9 @@ class MockServer:
             prefix += '[#%s]' % tag
         if actor:
             prefix += '[!%s]' % actor
-        self.log_sink(prefix + '\t' + text)
+        # between the color codes of its level, as TDLib writes to stderr
+        color = LOG_COLORS.get(level, '')
+        self.log_sink(color + prefix + '\t' + text + ('\x1b[0m' if color else ''))
 
     def log_client(self, line, text):
         self.log('Client.cpp', line, 'Client/%s' % self.token, text, tag=self.bot_id)
@@ -2437,6 +2457,16 @@ def selftest():
            not is_abort('Truncate binlog'), 'abort patterns')
     expect(is_forbidden('Lost promise') and is_forbidden('CRC mismatch') and not is_forbidden('Hand over bot'),
            'forbidden patterns')
+    # the color codes of TDLib around every line of docker logs (the live runs of 2026-12-10: 5694 of 5694 lines)
+    fields = ('kind', 't', 'bot', 'm', 'tag', 'actor', 'text', 'raw')
+    for line in real:
+        plain = parse_log_line(line)
+        for color in LOG_COLORS.values():
+            colored = parse_log_line(color + line + '\x1b[0m')
+            expect(all(colored[f] == plain[f] for f in fields), 'a colored line is parsed as the plain one: %r' % line)
+    expect(parse_log_line('\x1b[1;33m[ 2][t 1][1796857572.906829357][telegram-bot-api.cpp:628]\tBot API 10.3 server '
+                          'started\x1b[0m')['t'] == 1796857572.906829357, 'a colored line of the live log has its time')
+    expect(strip_colors('\x1b[1;31m[ 1]\x1b[0m\x1b[0;1;33mx\x1b[m') == '[ 1]x', 'every color code is stripped')
     # redaction and the docker command line
     rng = random.Random(5)
     token = fake_token(rng)
@@ -2549,6 +2579,24 @@ def selftest():
         expect(crit(rep, prefix) is False and not rep.passed(), '%s/%s fails "%s"' % (mode, fault, prefix))
     rep = analyze(*synth('hot', fault={'auth'}))
     expect(rep.aborted and 'RESULT: ABORTED' in rep.to_string(), 'an AUTH_KEY_ line aborts the run')
+    for mode in ('hot', 'control', 'cold'):
+        ev, log = synth(mode)
+        colored = [LOG_COLORS[1 if '[ 1]' in line[:4] else 2] + line + '\x1b[0m' for line in log]
+        rep = analyze(ev, colored)
+        expect(rep.passed() and rep.to_string() == analyze(ev, log).to_string(),
+               'a %s run whose log lines have the color codes of TDLib is analysed as without them:\n%s' %
+               (mode, rep.to_string()))
+    ev, log = synth('hot', fault={'auth'})
+    rep = analyze(ev, [LOG_COLORS[1] + line + '\x1b[0m' for line in log])
+    expect(rep.aborted, 'a colored AUTH_KEY_ line aborts the run')
+    ev, log = synth('hot')
+    try:
+        rep = analyze(ev, log + ['Start graceful restart of TDLib instance of bot 7000000001 with uptime 1 because of '
+                                 'request'])
+        expect(crit(rep, 'every log line of the server about the bot has the TDLib prefix') is False,
+               'a line of the bot without the TDLib prefix fails the run')
+    except Exception as e:  # noqa: BLE001 - the analysis must not crash
+        expect(False, 'a line of the bot without the TDLib prefix crashes the analysis: %r' % e)
     ev, log = synth('hot')
     rep = analyze(ev, log + ['[ 1][t 4][%.9f][AuthManager.cpp:1445][#7000000001][!AuthManager]\tLost authorization '
                              'because of AUTH_KEY_UNREGISTERED' % (ev[-1]['t'] + 1)])
