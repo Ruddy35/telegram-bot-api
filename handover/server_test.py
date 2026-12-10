@@ -505,7 +505,7 @@ class DockerBackend:
         """Two TDLib instances of the bot under test must never run at once: refuse while a container of a server test,
         of this image or of the harness image runs (the same checks as the lock of handover/run_tests.sh, which a direct
         run doesn't take; under the runner they pass, because this run's container isn't started yet)."""
-        harness_image = os.environ.get('HH_IMAGE') or 'handover-harness'
+        harness_image = os.environ.get('HH_IMAGE') or 'handover-harness:latest'
         for what in ('name=hh-server-', 'ancestor=' + self.image, 'ancestor=' + harness_image):
             try:
                 p = subprocess.run([self.docker, 'ps', '-q', '--filter', what], stdout=subprocess.PIPE,

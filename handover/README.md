@@ -75,9 +75,11 @@ which is analysed at the end.
 
    ```
    git clone --recursive -b <branch with handover/> <fork> telegram-bot-api && cd telegram-bot-api
-   docker build -f handover/Dockerfile -t handover-harness .
+   docker build -f handover/Dockerfile -t handover-harness:latest .
    ```
 
+   The image name has an explicit tag, as `HH_IMAGE` of `run_tests.sh` (default `handover-harness:latest`): Docker
+   Desktop doesn't find the untagged name `handover-harness` in `docker image inspect` (live run of 2026-12-10).
    The build copies the test-only `handover/0006-test-only-fake-session-count.patch` and
    `handover/0007-test-only-trust-test-rsa-key.patch` to `td-patches/` inside the image only, applies
    `td-patches/0001`-`0004` of the repository and then `0006` and `0007` through the CMake of the repository and builds
@@ -94,16 +96,16 @@ which is analysed at the end.
 
    ```
    mkdir -p /srv/handover-data
-   alias hh='docker run --rm -it --user "$(id -u):$(id -g)" --env-file harness.env -v /srv/handover-data:/data handover-harness'
+   alias hh='docker run --rm -it --user "$(id -u):$(id -g)" --env-file harness.env -v /srv/handover-data:/data handover-harness:latest'
    ```
 
 ## Offline checks (no tokens, no network)
 
 ```
-docker run --rm handover-harness selftest
-docker run --rm --user "$(id -u):$(id -g)" -v /tmp/hh-dry:/data handover-harness dryrun
-docker run --rm --entrypoint wire-test handover-harness /data/wire /usr/local/share/handover/telegram_api.tl /usr/local/share/handover/mtproto_api.tl
-docker run --rm --entrypoint successor-key-test handover-harness /data/sk /usr/local/share/handover/telegram_api.tl /usr/local/share/handover/mtproto_api.tl
+docker run --rm handover-harness:latest selftest
+docker run --rm --user "$(id -u):$(id -g)" -v /tmp/hh-dry:/data handover-harness:latest dryrun
+docker run --rm --entrypoint wire-test handover-harness:latest /data/wire /usr/local/share/handover/telegram_api.tl /usr/local/share/handover/mtproto_api.tl
+docker run --rm --entrypoint successor-key-test handover-harness:latest /data/sk /usr/local/share/handover/telegram_api.tl /usr/local/share/handover/mtproto_api.tl
 ```
 
 `handover/run_tests.sh offline` runs all four. Expected: the wire test of td-patch 0003 (real TDLib against a fake

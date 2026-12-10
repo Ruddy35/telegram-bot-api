@@ -2,7 +2,7 @@
 # test of td-patch 0003 and the successor-key test of td-patch 0004). Run from the root of a telegram-bot-api checkout
 # whose submodule td is checked out (git submodule update --init):
 #
-#   docker build -f handover/Dockerfile -t handover-harness .
+#   docker build -f handover/Dockerfile -t handover-harness:latest .
 #
 # See handover/README.md for the experiments.
 #
