@@ -156,12 +156,15 @@ def http_request(port, token, method, params, http_timeout=60):
 
 class Server:
     """A server process with offline test bots; use as a context manager to stop the server in any case. The statistics
-    port is accessible with stat_token, which is passed to the server in the environment."""
+    port is accessible with stat_token, which is passed to the server in the environment. The server runs with --local,
+    unless local is False."""
 
-    def __init__(self, binary, work, args=(), env=None, api_port=None, stat_port=None, stat_token=STAT_TOKEN):
+    def __init__(self, binary, work, args=(), env=None, api_port=None, stat_port=None, stat_token=STAT_TOKEN,
+                 local=True):
         self.binary = binary
         self.work = work
         self.args = list(args)
+        self.local = local
         self.env = env
         self.api_port = api_port or free_port()
         self.stat_port = stat_port or free_port()
@@ -173,8 +176,9 @@ class Server:
         env['TELEGRAM_HTTP_STAT_TOKEN'] = self.stat_token
         env.update(self.env or {})
         self.proc = subprocess.Popen(
-            [self.binary, '--api-id=1', '--api-hash=test', '--local', '-p', str(self.api_port), '-s', str(self.stat_port),
-             '-d', self.work, '-l', os.path.join(self.work, 'log.txt'), '-v', '2'] + self.args,
+            [self.binary, '--api-id=1', '--api-hash=test'] + (['--local'] if self.local else []) +
+            ['-p', str(self.api_port), '-s', str(self.stat_port), '-d', self.work, '-l',
+             os.path.join(self.work, 'log.txt'), '-v', '2'] + self.args,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
         deadline = time.time() + 30
         while True:

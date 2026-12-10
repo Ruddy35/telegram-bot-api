@@ -18,6 +18,8 @@ Usage:
   cmake --build <build dir> --target telegram-bot-api restart-test-fake-auth restart-test-fake-updates
   python3 test/restart/hot_handover_test.py <build dir> [scenario]...
 """
+import http.client
+import json
 import os
 import re
 import shutil
@@ -25,6 +27,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
 
@@ -304,6 +307,54 @@ def scenario_hot_routing():
             assert server.failed_restart_count() == 0
     finally:
         hook.close()
+
+
+def scenario_hot_delayed_uploads():
+    """Without --local, the instance, which gets a burst of multipart uploads of files of the same size above 100000
+    bytes, delays all but about 6 of them by 0.2 seconds each (Client::on_cmd). Such uploads, which the old instance
+    got after the switch, keep it open after the routing of requests to the new instance until they are handled: each
+    of them is answered by the old instance with the error of the request and doesn't fail, because the old instance
+    was closed."""
+    count = 20
+    body, headers = restart_test.multipart('document', b'u' * 150000, chat_id=123456789)
+    hooks = KEY_TIMEOUT_HOOK + ',successor_connect_timeout_seconds=2'
+    with HotServer('hot_delayed_uploads', hooks=hooks, local=False) as server:
+        assert server.api('getMe')[0]['ok']
+        server.request_restart()
+        server.wait_handovers(1)
+        sent = [None] * count
+        answers = [None] * count
+
+        def send(index):
+            # the file isn't a photo, so every instance fails the request after its delay without network
+            connection = http.client.HTTPConnection('127.0.0.1', server.api_port, timeout=60)
+            try:
+                connection.request('POST', '/bot%s/sendPhoto' % TOKEN, body, headers)
+                sent[index] = time.time()
+                answers[index] = (json.loads(connection.getresponse().read()), time.time())
+            finally:
+                connection.close()
+
+        threads = [threading.Thread(target=send, args=(index,)) for index in range(count)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(30)
+        server.wait_retired_closed(1)
+        route = server.lines(ROUTE)[0]
+        closed = server.lines(L5)[0]
+        delays = sorted(answer_time - sent_time for sent_time, (_, answer_time) in zip(sent, answers))
+        log('%d uploads sent %.2f-%.2f seconds before the routing were answered in %.2f-%.2f seconds; the old instance '
+            'was closed %.2f seconds after the routing' %
+            (count, line_time(route) - max(sent), line_time(route) - min(sent), delays[0], delays[-1],
+             line_time(closed) - line_time(route)))
+        assert max(sent) < line_time(route) - 0.2, 'the uploads were sent after the routing'
+        for result, _ in answers:
+            assert not result['ok'] and result['error_code'] == 400, result
+            assert 'there is no photo in the request' in result['description'].lower(), result
+        last_answer_time = max(answer_time for _, answer_time in answers)
+        assert last_answer_time > line_time(route) + 0.2, 'no upload was delayed beyond the routing'
+        assert line_time(closed) > last_answer_time - 0.1 and 'lifetime' not in closed, closed
 
 
 def scenario_hot_polling_pending():
@@ -722,10 +773,10 @@ def scenario_hot_test_dc():
         assert os.path.isfile(os.path.join(test_dir, '1', 'td_test.binlog'))
 
 
-SCENARIOS = ['hot_key_timeout', 'hot_key_cancel', 'hot_inflight', 'hot_routing', 'hot_polling_pending', 'hot_long_poll',
-             'hot_webhook', 'hot_cut_failures', 'hot_kill', 'hot_without_flag_after_handover', 'hot_bad_pointer',
-             'hot_restart_all', 'hot_successor_failure', 'hot_close_during_drain', 'hot_metrics_stats_shutdown',
-             'hot_malloc_trim', 'hot_guard', 'hot_test_dc']
+SCENARIOS = ['hot_key_timeout', 'hot_key_cancel', 'hot_inflight', 'hot_routing', 'hot_delayed_uploads',
+             'hot_polling_pending', 'hot_long_poll', 'hot_webhook', 'hot_cut_failures', 'hot_kill',
+             'hot_without_flag_after_handover', 'hot_bad_pointer', 'hot_restart_all', 'hot_successor_failure',
+             'hot_close_during_drain', 'hot_metrics_stats_shutdown', 'hot_malloc_trim', 'hot_guard', 'hot_test_dc']
 
 
 def main():
