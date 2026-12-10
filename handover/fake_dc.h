@@ -12,6 +12,13 @@
 // the server side of the MTProto key exchange with a test RSA key, which TDLib trusts only with the test-only patch
 // handover/0007-test-only-trust-test-rsa-key.patch and the environment variable XTEST_RSA_PUBLIC_KEY; it creates
 // temporary (and permanent) keys, records them (created_keys()) and adds them to the keys it decrypts with.
+//
+// Server salts are checked like a server does for the keys whose salt the fake DC knows: the keys it created, with the
+// salt of their key exchange (https://core.telegram.org/mtproto/auth_key: "server_salt := substr(new_nonce, 0, 8) XOR
+// substr(server_nonce, 0, 8)"), and keys given a salt with set_salt(). A message with another salt is ignored and
+// answered with bad_server_salt (https://core.telegram.org/mtproto/service_messages_about_messages), which TDLib
+// answers by sending the message again with the new salt; the rejected messages are recorded (bad_salts()). The keys of
+// the fake database accept any salt: the fake DC never gave TDLib a salt for them.
 #pragma once
 
 #include "td/telegram/net/Proxy.h"
@@ -225,6 +232,17 @@ struct CreatedKey {
   uint64 id = 0;
   bool is_temp = false;
   int32 expires_in = 0;
+  uint64 salt = 0;  // the server salt of the key exchange, the only salt the fake DC accepts for the key
+};
+
+// an encrypted message that the fake DC ignored and answered with bad_server_salt
+struct BadSalt {
+  double time = 0;
+  int connection = 0;
+  uint64 key_id = 0;
+  uint64 session_id = 0;
+  uint64 msg_id = 0;
+  uint64 salt = 0;  // the salt of the message
 };
 
 inline string tl_bool_true() {
@@ -355,6 +373,15 @@ class FakeDc {
     std::lock_guard<std::mutex> guard(keys_mutex_);
     keys_[id] = {kind, key};
   }
+  // from now on only this salt is accepted for the key
+  void set_salt(uint64 key_id, uint64 salt) {
+    std::lock_guard<std::mutex> guard(keys_mutex_);
+    salts_[key_id] = salt;
+  }
+  vector<BadSalt> bad_salts() {
+    std::lock_guard<std::mutex> guard(keys_mutex_);
+    return bad_salts_;
+  }
   vector<ConnectionLife> connection_lives() {
     std::lock_guard<std::mutex> guard(connections_mutex_);
     vector<ConnectionLife> result;
@@ -393,6 +420,8 @@ class FakeDc {
   td::BigNum rsa_d_;
   int64 rsa_fingerprint_ = 0;
   vector<CreatedKey> created_keys_;
+  std::map<uint64, uint64> salts_;  // key id -> the only accepted salt; keys without an entry accept any salt
+  vector<BadSalt> bad_salts_;
 
   // the state of a key exchange on a connection
   struct Exchange {
@@ -634,11 +663,23 @@ class FakeDc {
     }
     auto connection_state = get_connection(connection);
     base.session_id = td::as<uint64>(plain.data() + 8);
+    uint64 salt = td::as<uint64>(plain.data());
+    uint64 msg_id = td::as<uint64>(plain.data() + 16);
+    bool is_bad_salt = false;
+    {
+      std::lock_guard<std::mutex> guard(keys_mutex_);
+      auto it = salts_.find(base.key_id);
+      if (it != salts_.end() && it->second != salt) {
+        is_bad_salt = true;
+        bad_salts_.push_back({now(), connection, base.key_id, base.session_id, msg_id, salt});
+        salt = it->second;
+      }
+    }
     if (connection_state != nullptr) {
       std::lock_guard<std::mutex> guard(connection_state->write_mutex);
       connection_state->key_id = base.key_id;
       connection_state->key = found_key.second;
-      connection_state->salt = td::as<uint64>(plain.data());
+      connection_state->salt = salt;
       connection_state->session_id = base.session_id;
       connection_state->has_session = true;
     }
@@ -646,7 +687,13 @@ class FakeDc {
       std::lock_guard<std::mutex> guard(connections_mutex_);
       lives_[connection].session_id = base.session_id;
     }
-    process_body(td::Slice(plain).substr(32, length), base, td::as<uint64>(plain.data() + 16));
+    if (is_bad_salt) {
+      // bad_server_salt bad_msg_id:long bad_msg_seqno:int error_code:int new_server_salt:long; the message is ignored
+      send_message(connection,
+                   Tl().i32(0xedab447b).i64(msg_id).i32(td::as<uint32>(plain.data() + 24)).i32(48).i64(salt).s, true);
+      return;
+    }
+    process_body(td::Slice(plain).substr(32, length), base, msg_id);
   }
 
   bool send_plain(int id, const string &body) {
@@ -804,7 +851,9 @@ class FakeDc {
         created.id = static_cast<uint64>(key.first);
         created.is_temp = ex.is_temp;
         created.expires_in = ex.expires_in;
+        created.salt = td::as<uint64>(ex.new_nonce.raw) ^ td::as<uint64>(ex.server_nonce.raw);
         created_keys_.push_back(created);
+        salts_[created.id] = created.salt;
       }
       send_plain(id, Tl().i32(0x3bcbf734)
                          .raw(raw_bytes(ex.nonce.raw, 16))

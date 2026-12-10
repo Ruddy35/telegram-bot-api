@@ -12,7 +12,8 @@
 #             server-control give the server's TDLib (TDLIB_TEST_SESSION_COUNT of the test image)
 #   HH_ENV    the environment file with tokens (default ~/handover-harness.env, mode 600)
 #   HH_DATA   the data directory of the harness (default ~/handover-data)
-#   HH_IMAGE  the image name (default handover-harness)
+#   HH_IMAGE  the image name with its tag (default handover-harness:latest; Docker Desktop doesn't find an untagged
+#             name in docker image inspect)
 #   HH_SERVER_IMAGE  the test image of the server for the server-* steps (default telegram-bot-api:hh-test)
 #   HH_SERVER_TEST_ARGS  more arguments of handover/server_test.py run for the server-* steps, after the step's own,
 #             for example '--http-port=28081 --stat-port=28082'; later arguments override earlier ones
@@ -24,7 +25,7 @@ set -u
 
 HH_ENV=${HH_ENV:-$HOME/handover-harness.env}
 HH_DATA=${HH_DATA:-$HOME/handover-data}
-HH_IMAGE=${HH_IMAGE:-handover-harness}
+HH_IMAGE=${HH_IMAGE:-handover-harness:latest}
 HH_SERVER_IMAGE=${HH_SERVER_IMAGE:-telegram-bot-api:hh-test}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CONSOLE=$HH_DATA/console

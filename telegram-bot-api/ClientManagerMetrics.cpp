@@ -317,12 +317,20 @@ void ClientManager::add_bot_metrics(MetricsWriter &writer, const ClientInfo &cli
   writer.add("tgbotapi_bot_pending_updates", bot_label, static_cast<td::int64>(bot_info.pending_update_count_));
 
   auto cache_stats = client->get_cache_stats();
-  writer.add("tgbotapi_bot_active_file_downloads", bot_label,
-             static_cast<td::int64>(cache_stats.active_download_count));
-  writer.add("tgbotapi_bot_pending_update_chats", bot_label,
-             static_cast<td::int64>(cache_stats.pending_update_chat_count));
-  writer.add("tgbotapi_bot_pending_sent_messages", bot_label,
-             static_cast<td::int64>(cache_stats.pending_send_message_count));
+  auto active_download_count = cache_stats.active_download_count;
+  auto pending_update_chat_count = cache_stats.pending_update_chat_count;
+  auto pending_send_message_count = cache_stats.pending_send_message_count;
+  if (!client_info.old_client_.empty()) {
+    // the old instance of a hot handover answers requests too; its cached objects aren't added, because objects cached
+    // by both instances would be counted twice
+    auto old_cache_stats = client_info.old_client_.get_actor_unsafe()->get_cache_stats();
+    active_download_count += old_cache_stats.active_download_count;
+    pending_update_chat_count += old_cache_stats.pending_update_chat_count;
+    pending_send_message_count += old_cache_stats.pending_send_message_count;
+  }
+  writer.add("tgbotapi_bot_active_file_downloads", bot_label, static_cast<td::int64>(active_download_count));
+  writer.add("tgbotapi_bot_pending_update_chats", bot_label, static_cast<td::int64>(pending_update_chat_count));
+  writer.add("tgbotapi_bot_pending_sent_messages", bot_label, static_cast<td::int64>(pending_send_message_count));
   std::pair<const char *, std::size_t> cached_objects[] = {
       {"message", cache_stats.message_count},
       {"user", cache_stats.user_count},

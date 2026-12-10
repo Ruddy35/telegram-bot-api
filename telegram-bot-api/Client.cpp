@@ -8822,12 +8822,13 @@ bool Client::can_finish_restart_pause() const {
 }
 
 bool Client::can_close_for_restart() const {
-  // additionally, there must be no requests to TDLib and no partially handled updates
+  // additionally, there must be no requests to TDLib, no delayed queries with files and no partially handled updates
   return can_finish_restart_pause() && cmd_queue_.empty() && handlers_.empty() && pending_updates_.empty() &&
          pending_send_message_queries_.empty() && yet_unsent_messages_.empty() && yet_unsent_stories_.empty() &&
          file_download_listeners_.empty() && pending_bot_resolve_queries_.empty() && new_message_queues_.empty() &&
          new_business_message_queues_.empty() && new_guest_query_queues_.empty() &&
-         new_callback_query_queues_.empty() && new_business_callback_query_queues_.empty();
+         new_callback_query_queues_.empty() && new_business_callback_query_queues_.empty() &&
+         delayed_upload_query_count_ == 0;
 }
 
 void Client::check_restart() {
@@ -9100,6 +9101,7 @@ void Client::on_restart_database_copied(td::uint64 restart_generation, td::Resul
   // finishes its active requests
   auto now = td::Time::now();
   is_retired_ = true;
+  is_request_target_ = true;  // until the new instance is connected
   restart_state_ = RestartState::Closing;
   retired_time_ = now;
   is_update_buffering_ = false;
@@ -9129,7 +9131,8 @@ void Client::process_pending_updates() {
 void Client::check_retired_close() {
   auto now = td::Time::now();
   bool is_idle = can_close_for_restart();
-  if (!is_idle && now < retired_time_ + get_test_hook("retired_lifetime_seconds", RETIRED_INSTANCE_MAX_LIFETIME)) {
+  if (is_request_target_ ||
+      (!is_idle && now < retired_time_ + get_test_hook("retired_lifetime_seconds", RETIRED_INSTANCE_MAX_LIFETIME))) {
     return set_timeout_in(RESTART_CHECK_INTERVAL);
   }
   // active requests, which weren't finished in time, fail
@@ -9159,6 +9162,23 @@ void Client::on_predecessor_closed() {
   // use all main sessions; the temporary keys taken over from the previous instance are kept until they are used
   do_send_request(make_object<td_api::setOption>("xsingle_main_session", make_object<td_api::optionValueEmpty>()),
                   td::make_unique<TdOnRestartStepCallback>(this, 0, &Client::on_successor_single_session_cleared));
+}
+
+void Client::wait_connected(td::Promise<td::Unit> promise) {
+  if (was_connected_) {
+    return promise.set_value(td::Unit());
+  }
+  connected_promise_ = std::move(promise);
+}
+
+void Client::on_connected() {
+  // the new instance of a hot handover gets the requests of the bot from now on
+  was_connected_ = true;
+  connected_promise_.set_value(td::Unit());
+}
+
+void Client::on_requests_routed_to_successor() {
+  is_request_target_ = false;
 }
 
 void Client::on_successor_single_session_cleared(td::uint64 /*restart_generation*/,
@@ -10712,6 +10732,9 @@ void Client::on_update(object_ptr<td_api::Object> result) {
       if (update->state_->get_id() == td_api::connectionStateReady::ID) {
         update_last_synchronization_error_date();
         disconnection_time_ = 0;
+        if (!was_connected_) {
+          on_connected();
+        }
       } else if (disconnection_time_ == 0) {
         disconnection_time_ = td::Time::now();
       }
@@ -14559,6 +14582,10 @@ void Client::on_story_send_failed(int64 chat_id, int64 story_id, object_ptr<td_a
 
 void Client::on_cmd(PromisedQueryPtr query, bool force) {
   LOG(DEBUG) << "Process query " << *query;
+  if (force) {
+    CHECK(delayed_upload_query_count_ > 0);
+    delayed_upload_query_count_--;
+  }
   if (!td_client_.empty() && was_authorized_) {
     if (query->method() == "close") {
       auto retry_after = static_cast<int>(10 * 60 - (td::Time::now() - first_start_time_));
@@ -14610,6 +14637,7 @@ void Client::on_cmd(PromisedQueryPtr query, bool force) {
           .release();
 
       if (last_send_message_time > now) {
+        delayed_upload_query_count_++;
         td::create_actor<td::SleepActor>(
             "DoSendMessageSleepActor", last_send_message_time - now,
             td::PromiseCreator::lambda(
@@ -19230,6 +19258,13 @@ void Client::add_update_impl(UpdateType update_type, const td::VirtuallyJsonable
                              int64 webhook_queue_id) {
   update_last_synchronization_error_date();
   last_update_creation_time_ = td::Time::now();
+
+  if (!was_connected_) {
+    // the new instance of a hot handover adds the updates of its first getDifference before it reports
+    // connectionStateReady; requests, which the bot sends in reaction to them, must be answered by this instance, whose
+    // state includes them
+    on_connected();
+  }
 
   if (((allowed_update_types_ >> static_cast<int32>(update_type)) & 1) == 0) {
     LOG(DEBUG) << "Skip disallowed update of the type " << static_cast<int32>(update_type)

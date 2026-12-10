@@ -83,13 +83,16 @@ class ClientManager final : public td::Actor {
     td::int64 tqueue_id_ = 0;
     td::ActorOwn<Client> client_;
 
-    // hot handover: the old instance finishes its active requests, while client_ is the new instance; the lowest bit of
-    // the link token of a Client tells them apart
+    // hot handover: the old instance answers requests until the new one is connected and finishes its active requests,
+    // while client_ is the new instance; the lowest bit of the link token of a Client tells them apart
     td::ActorOwn<Client> old_client_;
     td::uint64 client_bit_ = 0;             // the bit of client_
     bool is_client_authorized_ = false;     // client_ was authorized
     bool is_successor_recreated_ = false;   // the new instance failed to start and was created again
     std::shared_ptr<HandoverDedup> dedup_;  // nullptr without --tdlib-restart-hot-handover
+    // requests are sent to old_client_ after the switch until client_ is connected or the timeout expires
+    bool is_old_client_request_target_ = false;
+    double switch_time_ = 0.0;
 
     td::string bot_token_;
     bool is_test_dc_ = false;
@@ -231,6 +234,10 @@ class ClientManager final : public td::Actor {
   void cancel_restart(td::uint64 id, const td::Status &error);
 
   void finish_restart(td::uint64 id);
+
+  static td::ActorId<Client> get_query_client(const ClientInfo &client_info, td::Slice method);
+
+  void route_requests_to_new_client(td::uint64 id, td::int32 restart_count, bool is_connected);
 
   void send_webhook_restore_query(ClientInfo *client_info);
 

@@ -69,6 +69,11 @@ RetiredUpdateAction get_retired_update_action(td::int32 td_api_update_id) {
   }
 }
 
+bool is_successor_method(td::Slice method) {
+  return method == "getupdates" || method == "setwebhook" || method == "deletewebhook" || method == "getwebhookinfo" ||
+         method == "close" || method == "logout";
+}
+
 td::string get_message_dedup_key(td::int64 chat_id, td::int64 message_id, td::int32 edit_date, td::int32 content_id) {
   return PSTRING() << 'm' << chat_id << ':' << message_id << ':' << edit_date << ':' << content_id;
 }
@@ -89,6 +94,7 @@ td::int32 HandoverDedup::add_instance() {
 
 void HandoverDedup::start() {
   is_overlap_ = true;
+  skipped_count_ = 0;
 }
 
 bool HandoverDedup::is_duplicate(td::int32 instance_id, td::string key, double now) {

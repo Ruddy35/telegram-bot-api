@@ -12,7 +12,7 @@ test/run_all.sh <build dir>   # all tests below except the long experiments and 
 |---|---|---|---|
 | A graceful restart doesn't fail requests, lose or duplicate updates, or change the webhook | Integration scenarios with a real server | `test/restart/restart_test.py` | All outcomes below pass |
 | An instance, which sent millions of TDLib requests, can still be restarted, and a webhook keeps opening connections: a slot of `td::Container`, which isn't reused after an overflow of its generation, isn't counted | A test of `td::Container` with the real generation step; servers, whose slots overflow after 255 releases or whose request slot was reused 16777215 times | `container-test`; `test/verify/container_overflow.py` with the modified servers described below | Pass; with the original `Container.h` the test fails, every restart after an overflow is cancelled, and a webhook stops after 255 of 300 updates |
-| A hot handover doesn't fail requests, lose or duplicate updates, or change the webhook, and pauses requests for about 0.1 seconds offline; with `--tdlib-restart-hot-handover` a bot with 1 main session is restarted as without it | Integration scenarios with bots, which may open 4 main sessions; the scenarios of graceful restarts with the option; unit tests of the classification table of the update gate, the deduplication class and the copy; the gate, deduplication and wakeup inside `Client` don't run offline | `test/restart/hot_handover_test.py`, `test/restart/restart_test.py --server-arg=--tdlib-restart-hot-handover`, `handover-test` | All outcomes in [Hot handovers](#hot-handovers) pass |
+| A hot handover doesn't fail requests, lose or duplicate updates, or change the webhook, and pauses requests for about 0.1 seconds offline; after the switch requests go to the old instance until the new one is connected, except the requests of the update delivery, `close` and `logOut`; with `--tdlib-restart-hot-handover` a bot with 1 main session is restarted as without it | Integration scenarios with bots, which may open 4 main sessions; the scenarios of graceful restarts with the option; unit tests of the classification table of the update gate, the deduplication class, the methods, which go to the new instance at once, and the copy; the gate, deduplication and wakeup inside `Client` and the connection of the new instance don't run offline | `test/restart/hot_handover_test.py`, `test/restart/restart_test.py --server-arg=--tdlib-restart-hot-handover`, `handover-test` | All outcomes in [Hot handovers](#hot-handovers) pass |
 | The build requires td-patches 0003 and 0004 and can be configured again | CMake on fresh copies of the repository with unpatched TDLib | `test/handover/guard_check.sh`, run manually, because it needs an unpatched TDLib directory | Pass |
 | Every answered request of a bot is counted exactly once, and the metrics page is valid | Scenarios compare the counted requests with the requests answered to the test; every page read by the tests is validated | `test/restart/restart_test.py` | Pass |
 | The total heap size is counted exactly | Comparison with statistics of glibc and jemalloc | `heap-sampler-test exact stress drift limits` | Equal to the byte |
@@ -60,7 +60,7 @@ delayed requests and a restart lasting longer than the drain timeout plus 120 se
 `restart_test.py <build dir> --server-arg=--tdlib-restart-hot-handover` runs the same scenarios with the option of hot
 handovers. The test bots have no `session_count`, so every restart must be decided to be cold and behave as without
 the option: each server checks that every started restart logged `without hot handover: session_count is 0` and that
-no line of a hot handover appeared (24 servers in the run of 2026-12-08, all scenarios passed).
+no line of a hot handover appeared (24 servers in the run of 2026-12-10, all scenarios passed).
 
 ## Hot handovers
 
@@ -69,46 +69,57 @@ for every scenario. `restart-test-fake-auth <td.binlog> <bot id> 4` also writes 
 database, as if Telegram allowed the bot 4 main sessions, so restarts are hot handovers, and every instance uses 3 main
 sessions. Without network access the old instance can't prepare the temporary key of the new one (td-patch 0004): every
 scenario checks the handover without the key, after the timeout of the key step, which is shortened by a test hook
-except in `hot_key_timeout`. The values below are from the run of 2026-12-08.
+except in `hot_key_timeout`. The new instance never connects offline, so after the switch requests go to the old
+instance until the timeout of 5 seconds, which a test hook shortens to 1 second in most scenarios; every server checks
+that requests were routed to the new instance at most once per switch, by the timeout, and that no old instance was
+closed by itself before. The values below are from the run of 2026-12-10.
 
 | Scenario | Outcome |
 |---|---|
-| `hot_key_timeout` | With the production timeout the key step lasts 10.00 seconds with the state `preparing`; 102 `getMe` requests during it take at most 0.002 seconds, and a long polling request with a timeout of 3 seconds is answered after 3.00 seconds, not earlier; then the handover moves the database to the slot 1 and the old instance is closed; requests are counted exactly, no restart failed |
+| `hot_key_timeout` | With the production timeouts the key step lasts 10.00 seconds with the state `preparing`; 101 `getMe` requests during it take at most 0.005 seconds, and a long polling request with a timeout of 3 seconds is answered after 3.00 seconds, not earlier; then the handover moves the database to the slot 1, requests are routed to the new instance 5.00 seconds after the switch, and only then the old instance is closed; requests are counted exactly, no restart failed |
 | `hot_key_cancel` | `close` during the key step cancels the restart, and the bot works again; `setWebhook` during it doesn't cancel it, and the new instance delivers all updates to the new webhook once with its secret token; the server is stopped during the key step in 0.03 seconds |
-| `hot_inflight` | A request, which can't finish without network, stays in the old instance, while 18818 requests in 4 threads get no error and take at most 0.11 seconds over the handover; the old instance is closed by its lifetime limit (shortened to 4 seconds), and the request fails with `500 request aborted`; a second restart requested meanwhile starts only after that and moves the database back to the slot 0 |
+| `hot_inflight` | A request, which can't finish without network, stays in the old instance, while 17367 requests in 4 threads get no error and take at most 0.12 seconds over the handover; the old instance is closed by its lifetime limit (shortened to 4 seconds), and the request fails with `500 request aborted`; a second restart requested meanwhile starts only after that and moves the database back to the slot 0 |
+| `hot_routing` | After the switch a request, which can't finish without network, and `getMe` go to the old instance, while `setWebhook`, `getWebhookInfo`, `getUpdates` and `deleteWebhook` go to the new one: the statistics show the webhook of the new instance, and `getUpdates` gets `409` while it is set; requests are routed to the new instance 5.00 seconds after the switch by the timeout of 5 seconds, then the old instance, whose lifetime of 1 second has expired, is closed: the request it got fails with `500 request aborted`, while the same request sent after the routing stays active in the new instance; with all requests sent to the old instance, or none, the scenario fails |
+| `hot_delayed_uploads` | The server runs without `--local`, so that the upload throttle delays all but the first 6 of a burst of multipart uploads of files of the same size above 100000 bytes, each by 0.2 seconds more than the previous one; 20 such `sendPhoto` uploads, sent to the old instance after the switch and 1.99 seconds before the routing (timeout 2 seconds), are all answered by it with `400 There is no photo in the request` in 0.00-2.79 seconds, the last after the routing, and the old instance is closed 0.83 seconds after the routing, after the last of them; without the count of delayed uploads in `can_close_for_restart`, it is closed 0.02 seconds after the routing, and the delayed uploads fail with `429 retry after 5` |
 | `hot_polling_pending` | Updates, which weren't confirmed before 2 handovers, and `getUpdates` requests delayed by them are served by the new instances: every one of 50 updates is received exactly once and in order; after each handover the new instance logs `Change session_count from 1 to 3` after `Previous TDLib instance of bot ... was closed` |
 | `hot_long_poll` | An active long polling request is answered after the 2-second key step, in 2.90 seconds, and the next one is served by the new instance |
-| `hot_webhook` | 3 handovers while 300 updates are delivered to a webhook with 10 connections, which calls an API method before answering, under a load of requests: every update is delivered exactly once, none of 30332 requests fails and the slowest takes 0.12 seconds, the webhook parameters and the secret token are kept |
+| `hot_webhook` | 3 handovers while 300 updates are delivered to a webhook with 10 connections, which calls an API method before answering, under a load of requests: every update is delivered exactly once, none of 21621 requests fails and the slowest takes 0.13 seconds, the webhook parameters and the secret token are kept |
 | `hot_cut_failures` | A file instead of the slot 1, a directory instead of the pointer and a cut deadline of 0.05 seconds cancel the handover with `failed to copy the database`, `failed to switch the database` and `the cut wasn't finished in time`; the old instance serves the pending updates; the database of the old instance, read after the server is stopped, keeps none of the options `xinvoke_without_updates`, `xkeep_temp_auth_keys` and `xprepare_successor_key`; after the obstacle is removed the next handover by a restarted server succeeds, and every update is received exactly once and in order |
 | `hot_kill` | The server is killed during the key step, right after the commit, while the old instance finishes a request, and after it was closed: a restarted server works from the slot of the pointer (the other slot is moved away, so a server, which opened it, couldn't authorize the bot), the remaining 7 of 10 pending updates are received once, the next handover works, and nothing is logged as an error or `Logging out` |
 | `hot_without_flag_after_handover` | After a handover to the slot 1 the database of the new instance keeps neither `xinvoke_without_updates` nor `xsingle_main_session`; a server without the option works from the slot 1 (the slot 0 is moved away), delivers the pending updates, and a cold restart keeps the slot |
 | `hot_bad_pointer` | A pointer file with the content `2` isn't taken for the slot 0: the request gets `429` and the error `Failed to read the database slot` is logged; after the file is fixed the bot works |
 | `hot_restart_all` | `?restart=all` with an active request in each of 2 bots: the second bot is handed over while the old instance of the first one still finishes its request; each bot is restarted once |
-| `hot_successor_failure` | A new instance, which fails to start (test hook), is created once more and restores the webhook without any request; if it fails twice, the bot works again on the next request after the old instance is closed |
-| `hot_close_during_drain` | `close` after the switch closes the new instance and then at once the old one, which was finishing a request (lifetime limit 60 seconds): the request fails with `500 request aborted` right after the close, and the bot works again on the next request |
+| `hot_successor_failure` | A new instance, which fails to start (test hook), is created once more and restores the webhook without any request; if it fails twice, the old instance answers requests until the timeout of the routing (3 seconds), then it is closed, and the bot works again on the next request |
+| `hot_close_during_drain` | `close` after the switch, while requests go to the old instance (routing timeout 30 seconds), closes the new instance and then at once the old one, which was finishing a request (lifetime limit 60 seconds): the request fails with `500 request aborted` right after the close, no routing line is logged, and the bot works again on the next request |
 | `hot_metrics_stats_shutdown` | While the old instance finishes a request, every metrics page is valid, the bot is listed once with the uptime of the new instance, and the server stops in 0.03 seconds |
 | `hot_malloc_trim` | `--malloc-trim` returns free memory once, 10 seconds after the old instance was closed by its lifetime limit of 12 seconds, so not 10 seconds after the switch |
 | `hot_guard` | Bots with `session_count` 1 and without it are restarted cold with `session_count is 1` and `session_count is 0` |
 | `hot_test_dc` | A bot of the test DC is handed over with `td_test.binlog`; its log lines have the label `<id>_test` |
 
-The 5 cuts of `hot_inflight` and `hot_webhook` took 0.105-0.106 seconds, of which 0.1 seconds is the quiet period after
-network is disabled, and the slowest request over them took 0.12 seconds (the database of a test bot has about 12 KB).
-A prepared temporary key, the pause with it, and the update gate, deduplication and wakeup inside `Client` need
-Telegram servers: offline the old instance receives no TDLib update after the switch, so every `Close retired` line
-reads `0 updates dropped, 0 forwarded, 0 duplicates skipped`, and the updates checked by the scenarios above are queued
-in the update queue, which both instances share, before the handover. They are covered by the server-level live test
-of the harness ([docs/hot-handover](docs/hot-handover/README.md)). The copy retry, the deferred cancel, the cut
-deadline in the state Retiring, the reset after a failed `restart()` and the pause of the memory limit while an old
-instance is alive are covered only by review.
+The 5 cuts of `hot_inflight` and `hot_webhook` took 0.105-0.117 seconds, of which 0.1 seconds is the quiet period after
+network is disabled, and the slowest request over them took 0.13 seconds (the database of a test bot has about 12 KB). A
+prepared temporary key, the pause with it, and the update gate, deduplication and wakeup inside `Client` need Telegram
+servers: offline the old instance receives no TDLib update after the switch, so every `Close retired` line reads
+`0 updates dropped, 0 forwarded, 0 duplicates skipped`, and the updates checked by the scenarios above are queued in the
+update queue, which both instances share, before the handover. They are covered by the server-level live test of the
+harness ([docs/hot-handover](docs/hot-handover/README.md)), and so is the routing of requests to the new instance, when
+it is connected or receives its first update for the bot (`connected` in the routing line). The copy retry, the
+deferred cancel, the cut deadline in the state Retiring, the reset after a failed `restart()`, the pause of the memory
+limit while an old instance is alive, the routing of requests delayed by the cut, which take the same path as new
+requests, and the sums over both instances of the gauges `tgbotapi_bot_active_file_downloads`,
+`tgbotapi_bot_pending_update_chats` and `tgbotapi_bot_pending_sent_messages`, which are 0 offline, are covered only by
+review.
 
 `handover-test telegram-bot-api/Client.cpp` checks the parts of `telegram-bot-api/Handover.cpp`: every TDLib update in
 the cases of `Client::on_update` (read from the source, so a new case fails the test until it is classified) has the
 action of the design (section 6.2 of the design), and updates, which aren't handled, are passed; deduplication skips an
-update delivered by the other instance once, remembers nothing before the old instance is retired or after the
-overlap except the entries of the old instance, which expire in a day; keys differ by edit date, content type and voter
-counts; test hooks are parsed; the copy writes the database and then the pointer, an expired deadline leaves the
-pointer unchanged, a directory instead of the pointer and a file instead of the slot fail with their messages, and a
-database, which is written during the copy, is detected.
+update delivered by the other instance once, remembers nothing before the old instance is retired or after the overlap
+except the entries of the old instance, which expire in a day; keys differ by edit date, content type and voter counts;
+the number of skipped updates is counted per handover; `getUpdates`, `setWebhook`, `deleteWebhook`, `getWebhookInfo`,
+`close` and `logOut` go to the new instance at once, and other methods, for example `getMe` and `sendMessage`, don't;
+test hooks are parsed; the copy writes the database and then the pointer, an expired deadline leaves the pointer
+unchanged, a directory instead of the pointer and a file instead of the slot fail with their messages, and a database,
+which is written during the copy, is detected.
 
 Test hooks are read only from the environment variable `TELEGRAM_BOT_API_TEST_HOOKS`, a comma-separated list; without
 it the server works as in production:
@@ -118,6 +129,7 @@ it the server works as in production:
 | `successor_key_timeout_seconds=<s>` | Timeout of the key step; 0 skips the step | 10 |
 | `cut_timeout_seconds=<s>` | Deadline of the cut | 2 |
 | `retired_lifetime_seconds=<s>` | Lifetime of the old instance after the switch | 3600 |
+| `successor_connect_timeout_seconds=<s>` | Maximum time after the switch, during which requests go to the old instance until the new one is connected; 0 sends all requests to the new instance at once | 5 |
 | `fail_successor_init=<n>` | The first n new instances of handovers close themselves at start, as if they failed to start | 0 |
 
 `test/handover/guard_check.sh <unpatched TDLib directory> <work directory>` configures fresh copies of the repository:

@@ -385,6 +385,7 @@ Only in memory, per `Client`; nothing in this area is persisted by the server:
 | `yet_unsent_stories_` (`{poster_chat_id, temp story_id}` -> `{query}`) | parked `postStory` queries | per story; **not** drained by `on_closed` (a leftover query is answered by `PromiseDeleter` with 429 `retry_after` 5, reason `dropped`, when the map is destroyed with the `Client`) |
 | `bot_user_ids_`, `pending_bot_resolve_queries_`, `awaiting_bot_resolve_queries_`, `temp_to_real_bot_user_id_` | login_url username resolution | resolved entries stay cached for the `Client` lifetime |
 | `last_send_message_time_` (`WaitFreeHashMap<file size, time>`) | upload throttle buckets (section 3) | `delete_last_send_message_time` via `SleepActor` |
+| `delayed_upload_query_count_` (fork) | number of queries, which the upload throttle holds in a `DoSendMessageSleepActor`; `can_close_for_restart` waits for 0 | when the delayed query is re-dispatched to `on_cmd` with `force = true` |
 | `file_download_listeners_`, `download_started_file_ids_`, fork `cached_download_file_ids_` | getFile waiters | `on_file_download` |
 
 TDLib runs with `use_message_database_ = false` (`Client::USE_MESSAGE_DATABASE`), so messages pending at shutdown are
@@ -493,9 +494,10 @@ reasons; no method, parser or check changed behavior:
    fork-specific behavior. Offline tests can only cover validation and dispatch: start a server with the harness of
    test/restart/restart_test.py (`testlib.prepare_work_dir` + `testlib.Server`) and assert on 400 texts and on
    `tgbotapi_bot_requests_total{method="<lowercasename>"}` (labels `bot`, `method`, `code`, `reason`, probe); note that
-   `testlib.Server` always starts the server with `--local`, so server-wide flood control and the upload throttle are
-   not exercised, and that any request needing a TDLib network round trip (most `check_chat`/`getMessage` cache misses)
-   just hangs offline. Anything that needs Telegram must be checked against the real API. If the method adds metrics,
+   `testlib.Server` starts the server with `--local` unless `local=False` is passed, so server-wide flood control and
+   the upload throttle are exercised only by such a server (the upload throttle by `hot_delayed_uploads` of
+   test/restart/hot_handover_test.py), and that any request needing a TDLib network round trip (most
+   `check_chat`/`getMessage` cache misses) just hangs offline. Anything that needs Telegram must be checked against the real API. If the method adds metrics,
    `test/test_docs.py` (run by `test/run_all.sh`) requires them in METRICS.md. Build only with your own build
    directory.
 

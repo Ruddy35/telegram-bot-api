@@ -77,8 +77,9 @@ class Client final : public WebhookActor::Callback {
   // If a promise fails, then the restart was cancelled, and the Client continues to work as usual, unless it is being
   // closed or logged out.
   // In a hot handover the second phase doesn't wait for active requests: the promise is resolved when the database was
-  // copied for the new instance, and the Client is retired: it finishes its active requests and closes the TDLib
-  // instance, while the caller must create the new Client for the bot at once.
+  // copied for the new instance, and the Client is retired: it answers new requests until
+  // on_requests_routed_to_successor is called, finishes its active requests and closes the TDLib instance, while the
+  // caller must create the new Client for the bot at once.
   void prepare_restart(td::Promise<td::Unit> promise);
 
   void restart(double drain_timeout, td::Promise<td::Unit> promise);
@@ -95,6 +96,13 @@ class Client final : public WebhookActor::Callback {
 
   // the previous Client of the bot was stopped after a hot handover
   void on_predecessor_closed();
+
+  // the promise is resolved when the TDLib instance is connected to Telegram for the first time or receives its first
+  // update for the bot, which may be filtered out by allowed_updates, whichever happens first
+  void wait_connected(td::Promise<td::Unit> promise);
+
+  // the retired Client gets no new requests anymore, so it can be closed; see ClientManager::finish_restart
+  void on_requests_routed_to_successor();
 
   // wakes up the long polling request or the webhook after an update was added to the update queue
   void wakeup_updates();
@@ -627,6 +635,8 @@ class Client final : public WebhookActor::Callback {
   void process_pending_updates();
 
   bool is_dropped_by_retirement(const td_api::Object &update) const;
+
+  void on_connected();
 
   void check_retired_close();
 
@@ -1770,6 +1780,9 @@ class Client final : public WebhookActor::Callback {
   std::shared_ptr<HandoverDedup> dedup_;  // nullptr without --tdlib-restart-hot-handover
   td::int32 dedup_instance_id_ = 0;
   td::ActorId<Client> successor_;
+  bool is_request_target_ = false;  // the retired Client still gets new requests of the bot
+  bool was_connected_ = false;      // the TDLib instance was connected to Telegram or received an update for the bot
+  td::Promise<td::Unit> connected_promise_;
 
   td::int64 tdlib_update_count_ = 0;
 
@@ -1895,6 +1908,7 @@ class Client final : public WebhookActor::Callback {
   td::WaitFreeHashMap<int64, td::string> sticker_set_names_;
 
   td::WaitFreeHashMap<int64, double> last_send_message_time_;
+  td::int32 delayed_upload_query_count_ = 0;  // queries with files, which wait in DoSendMessageSleepActor
 
   struct BotUserIds {
     int64 cur_temp_bot_user_id_ = 1;

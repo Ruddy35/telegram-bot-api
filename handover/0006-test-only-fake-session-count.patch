@@ -71,10 +71,10 @@ index e4de97a..ac25c16 100644
        options.set_option_empty("session_count");
      }
 diff --git a/td/telegram/OptionManager.cpp b/td/telegram/OptionManager.cpp
-index 8aef48e..34e210d 100644
+index d2ba308..325bc20 100644
 --- a/td/telegram/OptionManager.cpp
 +++ b/td/telegram/OptionManager.cpp
-@@ -762,7 +762,7 @@ void OptionManager::on_option_updated(Slice name) {
+@@ -763,7 +763,7 @@ void OptionManager::on_option_updated(Slice name) {
        if (name == "xinvoke_without_updates") {
          td_->updates_manager_->set_retired(get_option_boolean(name));
        }

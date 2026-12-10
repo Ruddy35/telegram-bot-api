@@ -8,7 +8,7 @@ and the patches are applied to it when the build is configured.
 | `0001-memory-object-counts.patch` | Adds the method `getMemoryObjectCounts`, which returns the numbers of files, chats, messages, users, media and other objects in memory of an instance, and allows bots to use `getStorageStatisticsFast`. Needed for the metrics `tgbotapi_bot_tdlib_objects`, `tgbotapi_bot_storage_bytes` and `tgbotapi_bot_storage_files` |
 | `0002-container-retired-slots.patch` | Fixes `td::Container`: a slot, which isn't reused anymore because its 32-bit generation overflowed after 16777215 releases, was counted by `size()` and `empty()` and listed by `ids()` and `for_each` forever. Needed for graceful restarts, which wait for `Client::handlers_.empty()`, and for webhook connections, which are opened while `WebhookActor::connections_.size()` is below the needed number |
 | `0003-hot-handover-sessions.patch` | Options for hot handovers ([RESTARTS.md](../RESTARTS.md#hot-handover)): `xsingle_main_session` (one main session per DC), `xreserved_main_session_count` (main sessions left to the other instance of the bot), `xkeep_temp_auth_keys` (no `auth.dropTempAuthKeys` while the other instance uses its keys) and `xinvoke_without_updates` (the retired instance: its connections aren't subscribed to updates, its update state isn't saved anymore and the QTS acknowledged to the server is capped at the saved one). Main sessions are numbered and save their temporary keys as for `session_count`, also while an instance uses fewer of them. Also changes the number of main sessions of a running instance gracefully, see below |
-| `0004-successor-temp-key.patch` | Options `xprepare_successor_key` and `xsuccessor_key_ready`: before a hot handover the old instance creates, binds and saves the temporary key of the only main session of the new instance in a separate short-lived session, so that the new instance connects without creating one; the new instance saves it under the name of its main session `#0` for its later starts, and while it has `xsingle_main_session` its main sessions don't load the keys saved under their names, which the old instance uses |
+| `0004-successor-temp-key.patch` | Options `xprepare_successor_key` and `xsuccessor_key_ready`: before a hot handover the old instance creates, binds and saves the temporary key of the only main session of the new instance in a separate short-lived session, so that the new instance connects without creating one; the key is saved with its server salts, so that the first message of the new instance has a valid salt and needs no `bad_server_salt` round trip; the new instance saves the key under the name of its main session `#0` for its later starts, and while it has `xsingle_main_session` its main sessions don't load the keys saved under their names, which the old instance uses |
 
 The patch `0001` only reads sizes of containers and maintains a counter of loaded messages. Except for allowing
 `getStorageStatisticsFast` for bots, it doesn't change behavior of TDLib. The patch `0002` changes only
@@ -66,6 +66,23 @@ would open more main sessions than the Telegram server allows, which makes it in
 one of these patches makes the configuration fail. If changes in `td/` are reverted after
 the configuration, run CMake again; otherwise the build fails because of the missing `getMemoryObjectCounts`, or, for
 the patch `0002`, the build succeeds, but `container-test` fails; `test/run_all.sh` runs it.
+
+## After a patch changed
+
+A changed patch doesn't apply to a `td/` that has its former version applied: the reverse check of the new version,
+which makes CMake skip an applied patch, fails, and so does the forward apply, so the configuration fails with
+"Failed to apply ... to TDLib sources". This happens, for example, after a pull in a checkout that was configured before
+the patch `0004` started to save the server salts with the key: its `td/` has the former `0004`. Revert all patches and
+run CMake again, which applies every patch to the original sources:
+
+```
+git -C td checkout .
+```
+
+`git -C td checkout .` reverts them all, because no patch adds a file. Docker builds copy `td/` of the checkout as it
+is (`COPY . .` in `Dockerfile`, `handover/Dockerfile` and `handover/server-test.Dockerfile`), so revert the patches in
+that checkout before `docker build`, also before `handover/run_tests.sh build` or `server-build`; the check of
+`server-build` for a clean checkout ignores the changes that the patches make inside `td/`.
 
 ## Updating TDLib
 

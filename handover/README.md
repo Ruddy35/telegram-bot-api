@@ -75,9 +75,11 @@ which is analysed at the end.
 
    ```
    git clone --recursive -b <branch with handover/> <fork> telegram-bot-api && cd telegram-bot-api
-   docker build -f handover/Dockerfile -t handover-harness .
+   docker build -f handover/Dockerfile -t handover-harness:latest .
    ```
 
+   The image name has an explicit tag, as `HH_IMAGE` of `run_tests.sh` (default `handover-harness:latest`): Docker
+   Desktop doesn't find the untagged name `handover-harness` in `docker image inspect` (live run of 2026-12-10).
    The build copies the test-only `handover/0006-test-only-fake-session-count.patch` and
    `handover/0007-test-only-trust-test-rsa-key.patch` to `td-patches/` inside the image only, applies
    `td-patches/0001`-`0004` of the repository and then `0006` and `0007` through the CMake of the repository and builds
@@ -94,25 +96,26 @@ which is analysed at the end.
 
    ```
    mkdir -p /srv/handover-data
-   alias hh='docker run --rm -it --user "$(id -u):$(id -g)" --env-file harness.env -v /srv/handover-data:/data handover-harness'
+   alias hh='docker run --rm -it --user "$(id -u):$(id -g)" --env-file harness.env -v /srv/handover-data:/data handover-harness:latest'
    ```
 
 ## Offline checks (no tokens, no network)
 
 ```
-docker run --rm handover-harness selftest
-docker run --rm --user "$(id -u):$(id -g)" -v /tmp/hh-dry:/data handover-harness dryrun
-docker run --rm --entrypoint wire-test handover-harness /data/wire /usr/local/share/handover/telegram_api.tl /usr/local/share/handover/mtproto_api.tl
-docker run --rm --entrypoint successor-key-test handover-harness /data/sk /usr/local/share/handover/telegram_api.tl /usr/local/share/handover/mtproto_api.tl
+docker run --rm handover-harness:latest selftest
+docker run --rm --user "$(id -u):$(id -g)" -v /tmp/hh-dry:/data handover-harness:latest dryrun
+docker run --rm --entrypoint wire-test handover-harness:latest /data/wire /usr/local/share/handover/telegram_api.tl /usr/local/share/handover/mtproto_api.tl
+docker run --rm --entrypoint successor-key-test handover-harness:latest /data/sk /usr/local/share/handover/telegram_api.tl /usr/local/share/handover/mtproto_api.tl
 ```
 
 `handover/run_tests.sh offline` runs all four. Expected: the wire test of td-patch 0003 (real TDLib against a fake
 DC) ends with `baseline: 31 passed, 0 failed; patch: 16 passed, 0 failed` and `ALL OK (patched TDLib)`; the
 successor-key test of td-patch 0004 (real TDLib against a fake DC that runs the server side of the MTProto key
 exchange with a test RSA key, generated at every run, which TDLib trusts only with the test-only patch 0007 and the
-environment variable `XTEST_RSA_PUBLIC_KEY`) ends with `baseline: 24 passed, 0 failed; patch: 31 passed, 0 failed`
-and `ALL OK (patched TDLib)`; `selftest: ALL OK (0 failed)`; the dry run prints `dryrun: PASS ...` lines,
-`dryrun: 0 failed checks` and `RESULT: PASS`, with lines like
+environment variable `XTEST_RSA_PUBLIC_KEY`; for the keys it creates the fake DC accepts only the server salt of the
+key exchange and answers another salt with `bad_server_salt`, as a server does) ends with
+`baseline: 25 passed, 0 failed; patch: 38 passed, 0 failed` and `ALL OK (patched TDLib)`; `selftest: ALL OK (0 failed)`;
+the dry run prints `dryrun: PASS ...` lines, `dryrun: 0 failed checks` and `RESULT: PASS`, with lines like
 
 ```
 handover 1: T1 -> T2, cut 0.106 s (network off 0.000, quiet 0.101, retirement 0.000, barrier 0.002, copy 0.001, 14608 bytes)
@@ -380,10 +383,11 @@ before it pauses the bot:
 3. The harness waits for that true for up to `--successor-key-timeout` seconds (10), then cuts. On a timeout or a
    setOption error it resets `xprepare_successor_key` (TDLib erases the key, and A's watchdog drops it) and cuts anyway:
    B creates its own key, as before (the fallback). A cut that is cancelled after a ready key resets it too.
-4. The copy of the database carries the key; B, which starts with `xsingle_main_session`, loads it for its only main
-   session `#0` (`Loaded successor tmp_auth_key <id>` in the TDLib log), erases it from the slot of the prepared key,
-   saves it under the name of `#0` for later starts and connects without a key exchange and without a bind. Its
-   sessions don't load the keys saved under their own names while `xsingle_main_session` is set, because A uses them.
+4. The copy of the database carries the key and its server salts; B, which starts with `xsingle_main_session`, loads
+   them for its only main session `#0` (`Loaded successor tmp_auth_key <id>: OK, server salts: <n>` in the TDLib
+   log), erases them from the binlog, saves the key under the name of `#0` for later starts and connects without a key
+   exchange, without a bind and without a `bad_server_salt` round trip. Its sessions don't load the keys saved under
+   their own names while `xsingle_main_session` is set, because A uses them.
 
 The probes run from 1 s before the key step until 2 s after the cut, so the key step is measured too. The summary
 shows for every handover the key time, the key that A saved and B loaded, the keys that B's only main session created
@@ -405,7 +409,10 @@ every successor creates its own key, and the summary reports the pauses for comp
 
 Live checks that only a real server can answer: the server accepts a key bound by a session that closed and then
 used by a new session of another process; it doesn't count the closed preparing session (an `AUTH_KEY_*` line still
-aborts the run); B's first message may need one `bad_server_salt` round trip, because the key is saved without salts.
+aborts the run); it accepts the saved salt of the key in B's new session, as TDLib assumes when it gives the salts of
+a key to every new session with the key (TDLib bc9c263: `Session.cpp:253-259`, `SessionProxy.cpp:247`), so that B
+connects about one round trip earlier than with td-patch 0004 before the salts were saved (`handover-reserve` of
+2026-12-10: B connected 0.64-1.13 s after the cut, p50 0.76 s, at a round trip of about 0.21-0.24 s).
 
 ## Server-level acceptance test
 
@@ -463,8 +470,8 @@ use). `server-all` runs the four steps in order and stops at the first failure.
 | Step | Run of plan 11.7 | Server environment | Expected |
 |---|---|---|---|
 | `server-handover` | A1 polling soak (50 handovers; 200 for Stage 4 with `HH_SERVER_TEST_ARGS=--count=200`); plan 11.3 asks for the manual actions at every cut: `HH_SERVER_TEST_ARGS=--manual-every=1` (the default prompts at every 5th) | `TDLIB_TEST_SESSION_COUNT=4` (`HH_FAKE_SESSION_COUNT`) | every criterion below; a hot run of fewer than 50 handovers says so in the summary |
-| `server-control` | A2 control without the key step (5) | also `TELEGRAM_BOT_API_TEST_HOOKS=successor_key_timeout_seconds=0` | L2 `disabled` at every handover; the pauses (about 2-2.8 s) are reported, not checked |
-| `server-cold` | A5 guard (3), without an in-flight request (`--inflight=none`): a cold restart waits for active requests, up to the drain timeout of 30 s (`Client.cpp:8816-8821`, `ClientParameters.h:130` of the server branch), so it would only move the cut | no `TDLIB_TEST_SESSION_COUNT` | L7 `session_count is 0` and the cold line `Closed TDLib instance of bot <id> for restart in` at every restart, no L1-L6 |
+| `server-control` | A2 control without the key step (5) | also `TELEGRAM_BOT_API_TEST_HOOKS=successor_key_timeout_seconds=0` | L2 `disabled` at every handover and the routing line after every switch; the pauses are reported, not checked (2-2.8 s before the server sent requests to the old instance until the new one is connected) |
+| `server-cold` | A5 guard (3), without an in-flight request (`--inflight=none`): a cold restart waits for active requests, up to the drain timeout of 30 s (`Client.cpp:8816-8821`, `ClientParameters.h:130` of the server branch), so it would only move the cut | no `TDLIB_TEST_SESSION_COUNT` | L7 `session_count is 0` and the cold line `Closed TDLib instance of bot <id> for restart in` at every restart, no L1-L6 and no routing line |
 
 The control run uses the server's only switch for the key step, the test hook `successor_key_timeout_seconds=0` of
 `TELEGRAM_BOT_API_TEST_HOOKS` (`telegram-bot-api/Handover.cpp:27-39`, VERIFICATION.md): the server skips the key step
@@ -491,22 +498,43 @@ automated yet.
    named `Client/<token>`, `telegram-bot-api/ClientManager.cpp:199`, and its name is logged as `[!...]`,
    `TD:tdutils/td/utils/logging.cpp:120-123`) before it is written to `server.log`, and aborts the run at the first line
    with `AUTH_KEY_` or `Logging out` (exit code 3; also for such a line logged after the last restart, during the
-   final snapshot of the metrics or `docker stop`).
-3. It waits for `getMe` and, with the fake count, for the `TDLIB_TEST_SESSION_COUNT` warning, then collects a baseline
-   of 60 s (`--settle-seconds`): T long-polls `getUpdates`, probes once a second (`getMe`, `getChat` of C and of U,
-   `sendChatAction` to U once a second) and sends a message to C every 10 s; P posts `#<n> <run tag>` to C every 5 s
-   through `api.telegram.org` and observes T's posts in C with its own `getUpdates`.
+   final snapshot of the metrics or `docker stop`). TDLib writes every line of the levels ERROR, WARNING and INFO
+   to stderr between color codes (`\x1b[1;33m` ... `\x1b[0m` for WARNING, `TD:tdutils/td/utils/logging.cpp:207-227`),
+   so all lines of `docker logs` have them: `server.log` keeps them (`less -R` shows the colors), and the parser strips
+   `\x1b\[[0-9;]*m` before it reads a line. A line about the bot without the TDLib prefix and its time fails the run.
+3. It waits for `getMe` and, with the fake count, for the `TDLIB_TEST_SESSION_COUNT` warning. Then it synchronizes the
+   start: the first `getUpdates` of T (`offset=-1`, which confirms the updates of earlier runs) and of P must have
+   returned, and P posts `sync <i> <run tag>` to C every 2 s until T receives one (`--sync-timeout-seconds`, 120 s,
+   else a setup error). After a new login TDLib gets the update state of the bot only when its main session is
+   connected, with PFS after its temporary key is bound, and never delivers what was posted before: in both
+   `server-control` runs of 2026-12-10 post #1, answered 1.66 s after `getMe`, while the main sessions of T bound their
+   temporary keys 1.57-1.84 s after it, never arrived, and the first `getUpdates` had skipped nothing (the acceptance
+   results of 2026-12-10, `events.jsonl` and `server.log`, not in the repository). Sync posts are neither posts of the
+   run nor foreign; a post of the run that the first `getUpdates` skipped anyway is counted as foreign, not as lost.
+   Then it
+   collects a baseline of 60 s (`--settle-seconds`): T long-polls `getUpdates`, probes once a second (`getMe`, `getChat`
+   of C and of U) and sends a message to C every 10 s; a thread of its own sends `sendChatAction` to U (to C without U)
+   one at a time, at most once a second from start to start, also around restarts, and after a `429` waits for its
+   `retry after`; P posts `#<n> <run tag>` to C every 5 s through `api.telegram.org` and observes T's posts in C with
+   its own `getUpdates`. The baseline median of the request latency comes from this mix: per 4 s 2 `getMe` and 2
+   `getChat`, which the server answers itself, and 4 chat actions and 0.4 messages over the network, so it lies among
+   the network requests (`server-handover` of 2026-12-10: medians 0.003 s for `getMe`, 0.004 s for `getChat`, 0.238 s
+   for chat actions, 0.276 s for messages; baseline median 0.213 s); fewer chat actions would move it to the requests
+   that the server answers itself and raise every request pause by about 0.2 s, so their rate stays.
 4. For each restart k: at every 5th one T sends U the button message `handover k: when the harness says NOW, send mk,
    press bk, then block and unblock the bot` 8 s before; the in-flight request starts 3 s before (`sendVideo` by
    `HARNESS_INFLIGHT_URL` with a unique query, else `sendDocument` of a generated 45 MiB file: the server runs without
    `--local`, which allows uploads of up to 50 MB, https://core.telegram.org/bots/api#senddocument "Bots can currently
-   send files of any type of up to 50 MB in size"); the probes run every 50 ms from 3 s before the request until 3 s
-   after the switch; P posts 0.5 s before the request and 0, 0.5 and 1.5 s after the server's decision line (L1, L2 or
-   L7). The request is `GET /?restart=<T id>` on the statistics port with `Authorization: Bearer`; 0.3 s later the
-   console prints `NOW: send mk to the bot, press bk, then block and unblock the bot`, the harness's text, so the same
-   manual or automated (hh-user) actions work. Right after the switch (L4, or the cold line) T sends a message and a 256
-   KB document to C: the first requests of the new instance. The next restart is requested only after L5 (and L6) of the
-   previous one, the old instance being closed, and at least 60 s (`--interval-seconds`) after it.
+   send files of any type of up to 50 MB in size"); the probes `getMe` and `getChat` run every 50 ms from 3 s before
+   the request until 3 s after the switch and 2 s after the routing line (the chat actions stay at one per second); P
+   posts 0.5 s before the request and 0, 0.5 and 1.5 s after the server's decision line (L1, L2 or L7). The request is
+   `GET /?restart=<T id>` on the statistics port with `Authorization: Bearer`; 0.3 s later the console prints
+   `NOW: send mk to the bot, press bk, then block and unblock the bot`, the harness's text, so the same manual or
+   automated (hh-user) actions work. After the switch (L4) the server sends the bot's requests to the old instance until
+   the new one is connected; right after the routing line (or the cold line; after 10 s without a routing line) T sends
+   a message and a 256 KB document to C: the first requests of the new instance. The next restart is requested only
+   after L5 (and L6) of the previous one, the old instance being closed, and at least 60 s (`--interval-seconds`) after
+   it.
 5. It polls `/metrics` (every 5 s, every 0.5 s around restarts) and the state on the statistics page (every 0.25 s
    around restarts); pages of the statistics port contain the tokens of bots, so only the parsed values are kept.
 6. After a tail of 30 s it stops the container (`docker stop -t 60`), removes it, analyses the run, checks every file
@@ -515,8 +543,9 @@ automated yet.
 ### Log lines and pass criteria
 
 The texts are those of RESTARTS.md, "Log messages" (`telegram-bot-api/Client.cpp`, `ClientManager.cpp` of the server
-branch at 29e2b8f; the L2 reasons are `timeout`, `disabled` or the error of TDLib's answer to the trigger), matched for
-the label of T (`<id>`, or `<id>_test` on the test DC):
+branch at 29e2b8f; the L2 reasons are `timeout`, `disabled` or the error of TDLib's answer to the trigger; the routing
+line of the branch `stage3-v2-server` at f461a74, `telegram-bot-api/ClientManager.cpp:584`), matched for the label of T
+(`<id>`, or `<id>_test` on the test DC):
 
 | Id | Line |
 |---|---|
@@ -526,6 +555,7 @@ the label of T (`<id>`, or `<id>_test` on the test DC):
 | L2 | `Failed to prepare temporary key for the next TDLib instance of bot <id> in <s> seconds: <timeout\|disabled\|error>` |
 | L3 | `Hand over bot <id> to a new TDLib instance: cut in <c> seconds, copied <b> bytes of the database` |
 | L4 | `Handed over bot <id> to a new TDLib instance for restart in <s> seconds; have <n> delayed queries` |
+| route | `Route requests of bot <id> to the new TDLib instance <s> seconds after the switch: <connected\|timeout>`: from the switch the server sends the held and new requests of the bot to the old instance, except `getUpdates`, `setWebhook`, `deleteWebhook`, `getWebhookInfo`, `close` and `logOut`, until the new one is connected or 5 s have passed (`RESTART_SUCCESSOR_CONNECT_TIMEOUT`); the old instance isn't closed before |
 | L5 | `Close retired TDLib instance of bot <id> after <s> seconds[, because of the lifetime limit]: <d> updates dropped, <f> forwarded, <k> duplicates skipped` |
 | L6 | `Previous TDLib instance of bot <id> was closed` |
 | cold | `Closed TDLib instance of bot <id> for restart in <s> seconds; have <n> delayed queries` |
@@ -540,6 +570,12 @@ The criteria (plan 11.6), each for every restart unless stated:
   line (above); after `Close the old TDLib instance ...` the run stops at once instead of waiting for L5;
 * `server-handover`: L1 with a key time of at most 5 s (an L2 is a failure unless it falls into a network outage of
   the test machine, which the summary lists: P got no HTTP answer); `server-control`: L2 `disabled` and no L1;
+* `server-handover`: one routing line after L4 and before L5 with `connected` and at most 5 s
+  (`--max-route-seconds`): a `timeout` means that the new instance wasn't connected in 5 s; `server-control`: one
+  routing line after L4 and before L5, its reason and time reported; `server-cold`: no routing line. The summary shows
+  per handover when requests moved to the new instance, why, and how many probes were answered between the switch and
+  the routing line, which the server sent to the old instance (a client can't see which instance answered), and over
+  all handovers how many moved because the new instance was connected and the median and the largest time;
 * `server-handover` and `server-control`: L3 with `cut in` < 0.5 s, then L4; L5 without the lifetime limit, then L6;
   after L6 exactly one `Change session_count from 1 to 3` (N - 1 with `HH_FAKE_SESSION_COUNT=N`) per DC and none
   between L4 and L6; the `TDLIB_TEST_SESSION_COUNT` warning; `server-cold`: L7 `session_count is <n>` with n < 2 and
@@ -557,15 +593,25 @@ The criteria (plan 11.6), each for every restart unless stated:
 * every message and document that T sent to C (`load <n>`, `after <n>`, `f<k>`) and that was answered OK has exactly
   one copy in C seen by P (requests answered in the last 10 s aren't checked);
 * no failed request, except `Forbidden: bot was blocked by the user` (USER_IS_BLOCKED) while U keeps T blocked after a
-  prompt and 429 on chat actions right after a network outage;
-* `server-handover`: request pause (the slowest probe that was active at any time from 1 s before to 2 s after the
-  cut, minus the baseline median: a request delayed by the cut is answered by the new instance only when it is ready,
-  possibly after that window) and update pause (P's post to T's receipt, counted from P's `sendMessage` answer) of at most
-  1.0 s; reported, not checked, in `server-control` and `server-cold`; at least 3 posts and 10 probes around every
-  cut (posts from 1 s before the cut, from 1 s before L0 for a cold restart, until 5 s after the cut);
-* the first `getChat` of C and of U and the first message to C after every switch succeeded without any `getChat`
-  workaround by the client, and the first file operation of the new instance succeeded (its time is reported: the
-  file session creates its own key once, about 1.6 s);
+  prompt and 429 on chat actions right after a network outage. The one 429 of the live `server-handover` of
+  2026-12-10 (`sendChatAction`, `retry after 2`) came 26 s after a restart, outside the probes every 50 ms, which never
+  included chat actions: 2993 actions in 51 minutes, never less than 0.99 s apart, so it was most likely Telegram's
+  flood limit at one chat action per second (an estimate), which the baseline needs (above); it still fails the run;
+* `server-handover`: request pause (the slowest probe that was active at any time from 1 s before the cut to 2 s
+  after the routing line, or to 2 s after the cut without one: a single window, which holds the requests that the old
+  instance answers until the routing line and the first requests of the new instance, minus the baseline median; a
+  request delayed by the cut may be answered after that window; the summary shows the part after the routing line
+  apart) and update pause (P's post to T's receipt, counted from P's `sendMessage` answer) of at most 1.0 s; reported,
+  not checked, in `server-control` and `server-cold`; at least 3 posts and 10 probes around every cut (posts from 1 s
+  before the cut, from 1 s before L0 for a cold restart, until 5 s after the cut; probes from 1 s before to 2 s after
+  the cut);
+* the first `getChat` of C and of U after every routing line (after the switch without one, and after a cold
+  restart) and T's message to C sent right after that line succeeded without any `getChat` workaround by the client,
+  and the first file operation of the new instance succeeded (its time is reported: the file session creates its own
+  key once, about 1.6 s); the message and the file operation are those of their restart, by its number, not the first
+  ones after the log time of the line: T sends them a few ms after it reads the line, and the container's clock may be
+  ahead of the host's by more (the live `server-handover` of 2026-12-10, whose T sent the message right after L4: p50
+  0.002 s from the log time of L4 to the message, and 3 of 50 messages started before it, by up to 0.056 s);
 * no line with `AUTH_KEY_`, `Logging out`, `Destroy auth key`, `Invalidate main key`, `Truncate`, `CRC`,
   `from on updates_differenceTooLong`, `from updatePtsChanged`, `PTS changes from`, `PTS decreases from`,
   `Lost promise` or `Failed to initialize`;
@@ -586,13 +632,23 @@ The exit codes are those of the harness.
 ### Offline checks of the test
 
 `server_test.py selftest` checks the analysis on synthetic runs (every criterion fails on its fault, among them two
-posts inverted inside one `getUpdates` answer and probes delayed by the cut beyond its window), the parser on the
-real log formats of the server's tests and on the exact texts of its unexpected lines, the redaction, the checks of
-the environment file and of `--server-env`, and the command line of `docker run` (no variable on it).
+posts inverted inside one `getUpdates` answer, probes delayed by the cut beyond its window, a slow first request after
+the routing line, a slow request that the old instance answers between 2 s after the cut and a routing line 3.6 s
+after the switch, a missing first message to C, a routing line with `timeout`, missing or after L5, and a routing line
+in a cold run; a first message to C that starts before the log time of its routing line passes), the parser on
+the real log formats of the server's tests, on the exact texts of its unexpected lines and on every line in the colors
+of TDLib (a colored run is analysed as a plain one), the start (sync posts aren't posts of the run, a post skipped by
+the first `getUpdates` is foreign), the chat actions (one at a time, one per second, a `429` delays the next one by
+its `retry after`), the redaction, the checks of the environment file and of `--server-env`, and the command line of
+`docker run` (no variable on it).
 `server_test.py dry` runs whole runs against a mock in the same process, which imitates the server's Bot API with
-its restart states, the statistics port with restarts and metrics, the log lines L0-L7, the cloud Bot API of P and
-U's actions after a prompt: a hot, a control and a cold run (without an in-flight request, as `server-cold`) must
-pass, a duplicated and a lost post must fail the run and an `AUTH_KEY_` line must abort it. `server_test.py mock` runs the mock alone, for a docker stand-in in offline
+its restart states, the routing of requests to the old instance until the new one is connected, the statistics port
+with restarts and metrics, the log lines L0-L7 and the routing line in the colors of TDLib, a new login, after which
+TDLib delivers no post for 1.5 s, a flood limit of one chat action per second, the cloud Bot API of P and U's
+actions after a prompt: a hot, a control and a cold run (without an in-flight request, as `server-cold`) must pass, a
+duplicated and a lost post and a routing timeout must fail the run and an `AUTH_KEY_` line must abort it; every dry
+run also checks that P posted only after the sync, that the sync covered the 1.5 s of the new login and that no two
+chat actions were less than 1 s apart. `server_test.py mock` runs the mock alone, for a docker stand-in in offline
 tests of the runner (`HH_CLOUD_API_URL=http://127.0.0.1:<port>` then points P to it; no other address is accepted).
 
 Assumptions: the container and the host share the clock (on Docker Desktop the VM's clock follows the host's, but it

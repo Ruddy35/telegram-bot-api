@@ -34,7 +34,9 @@ if (TELEGRAM_BOT_API_APPLY_TD_PATCHES)
                       WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/td"
                       RESULT_VARIABLE TD_PATCH_RESULT ERROR_VARIABLE TD_PATCH_ERROR)
       if (NOT TD_PATCH_RESULT EQUAL 0)
-        message(FATAL_ERROR "Failed to apply ${TD_PATCH} to TDLib sources: ${TD_PATCH_ERROR}")
+        message(FATAL_ERROR "Failed to apply ${TD_PATCH} to TDLib sources: ${TD_PATCH_ERROR}If td has an earlier "
+                            "version of a patch applied, revert all patches (git -C td checkout .) and run CMake "
+                            "again; see td-patches/README.md, \"After a patch changed\"")
       endif()
       message(STATUS "Applied ${TD_PATCH} to TDLib sources")
     endif()

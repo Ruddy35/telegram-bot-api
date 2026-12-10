@@ -348,8 +348,10 @@ learns it from `continue_restart` failing with `400 "Restart was cancelled"`.
   deliveries answered), `BotStatActor::get_active_request_count() == 0`.
 * `can_close_for_restart()`: additionally empty `cmd_queue_`, `handlers_`, `pending_updates_`,
   `pending_send_message_queries_`, `yet_unsent_messages_`, `yet_unsent_stories_`, `file_download_listeners_`,
-  `pending_bot_resolve_queries_` and all five `new_*_queues_`. `handlers_.empty()` relies on td-patch 0002 (slot
-  retirement after 2^24-1 releases), see "Request/response path".
+  `pending_bot_resolve_queries_` and all five `new_*_queues_`, and `delayed_upload_query_count_ == 0` (queries with
+  files, which the upload throttle of `on_cmd` holds in a `SleepActor`; otherwise only the active-request count of
+  `BotStatActor` covers them, which `can_finish_restart_pause` skips in a hot handover). `handlers_.empty()` relies on
+  td-patch 0002 (slot retirement after 2^24-1 releases), see "Request/response path".
 * During Pausing the ClientManager still forwards every query except `getUpdates` to the Client (only Draining and
   Closing hold all queries in `restart_queries_`), and `WebhookActor` sends methods returned in webhook responses
   directly to `Client::send`; both are counted by `BotStatActor` and therefore delay the pause.

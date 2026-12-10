@@ -44,7 +44,8 @@ SERVER_ARGS = []  # passed to every server
 # log lines of hot handovers
 COLD_DECISION = 'without hot handover: '
 HOT_LINES = ['Prepared temporary key for the next TDLib instance', 'Failed to prepare temporary key for the next',
-             'to a new TDLib instance', 'Close retired TDLib instance', 'Previous TDLib instance of bot']
+             'to a new TDLib instance', 'Route requests of bot', 'Close retired TDLib instance',
+             'Previous TDLib instance of bot']
 
 
 def log(*args):
@@ -55,14 +56,14 @@ class TestServer(testlib.Server):
     """A server with test bots, which counts answered requests of the first bot and checks its exit code and log."""
 
     def __init__(self, name, args=(), update_count=0, second_bot=False, extra_bots=(), expected_errors=(),
-                 stat_token=testlib.STAT_TOKEN, env=None, session_count=None):
+                 stat_token=testlib.STAT_TOKEN, env=None, session_count=None, local=True):
         self.name = name
         work = os.path.join(WORK_ROOT, name)
         shutil.rmtree(work, ignore_errors=True)
         bots = (testlib.BOTS if second_bot else testlib.BOTS[:1]) + list(extra_bots)
         testlib.prepare_work_dir(BUILD_DIR, work, bots, update_count, session_count)
         super().__init__(os.path.join(BUILD_DIR, 'telegram-bot-api'), work, list(args) + SERVER_ARGS, env=env,
-                         stat_token=stat_token)
+                         stat_token=stat_token, local=local)
         self.expected_errors = expected_errors
         self.calls = collections.Counter()  # answered requests of the first bot by (method, HTTP status code)
         self.lock = threading.Lock()
@@ -624,8 +625,8 @@ def scenario_stat_access():
         check_denied(server, token, 401)
 
 
-def upload(server, method, field, content, http_timeout, **params):
-    """Calls the method with the file uploaded in the field as multipart/form-data."""
+def multipart(field, content, **params):
+    """Returns the body and the headers of a request with the file uploaded in the field as multipart/form-data."""
     boundary = 'test-boundary-1234567890'
     body = b''
     for name, value in params.items():
@@ -633,8 +634,14 @@ def upload(server, method, field, content, http_timeout, **params):
     body += ('--%s\r\nContent-Disposition: form-data; name="%s"; filename="file.bin"\r\n'
              'Content-Type: application/octet-stream\r\n\r\n' % (boundary, field)).encode() + content + b'\r\n'
     body += ('--%s--\r\n' % boundary).encode()
+    return body, {'Content-Type': 'multipart/form-data; boundary=' + boundary}
+
+
+def upload(server, method, field, content, http_timeout, **params):
+    """Calls the method with the file uploaded in the field as multipart/form-data."""
+    body, headers = multipart(field, content, **params)
     request = urllib.request.Request('http://127.0.0.1:%d/bot%s/%s' % (server.api_port, TOKEN, method), data=body,
-                                     headers={'Content-Type': 'multipart/form-data; boundary=' + boundary})
+                                     headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=http_timeout) as r:
             return json.loads(r.read())
