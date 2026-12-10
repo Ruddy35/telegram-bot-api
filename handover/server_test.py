@@ -74,6 +74,10 @@ LOG_PATTERNS = [
                       r' seconds, copied (\d+) bytes of the database')),
     ('L4', re.compile(r'Handed over bot (\S+) to a new TDLib instance for restart in ' + NUM +
                       r' seconds; have (\d+) delayed queries')),
+    # requests went to the old instance after the switch until the new one was connected or the timeout of 5 s
+    # (RESTART_SUCCESSOR_CONNECT_TIMEOUT, telegram-bot-api/ClientManager.cpp:584 of the server branch at f461a74)
+    ('route', re.compile(r'Route requests of bot (\S+) to the new TDLib instance ' + NUM +
+                         r' seconds after the switch: (\S+)$')),
     ('cold', re.compile(r'Closed TDLib instance of bot (\S+) for restart in ' + NUM + r' seconds; have (\d+) delayed')),
     ('L5', re.compile(r'Close retired TDLib instance of bot (\S+) after ' + NUM +
                       r' seconds(, because of the lifetime limit)?: (\d+) updates dropped, (\d+) forwarded, (\d+) '
@@ -94,10 +98,10 @@ LOG_PATTERNS = [
     ('recreated', re.compile(r'Create the new TDLib instance of bot (\S+) again')),
     ('restart_stuck', re.compile(r'Restart of TDLib instance of bot (\S+) lasts for ' + NUM + r' seconds in state (\S+)')),
 ]
-BOT_KINDS = ('L0', 'L7', 'L1', 'L2', 'L3', 'L4', 'cold', 'L5', 'L6', 'requested', 'failed', 'old_closed', 'slot_error',
-             'recreated', 'restart_stuck')
+BOT_KINDS = ('L0', 'L7', 'L1', 'L2', 'L3', 'L4', 'route', 'cold', 'L5', 'L6', 'requested', 'failed', 'old_closed',
+             'slot_error', 'recreated', 'restart_stuck')
 UNEXPECTED_KINDS = ('old_closed', 'slot_error', 'recreated', 'restart_stuck', 'option_error')
-HOT_KINDS = ('L1', 'L2', 'L3', 'L4', 'L5', 'L6')
+HOT_KINDS = ('L1', 'L2', 'L3', 'L4', 'route', 'L5', 'L6')
 # plan section 11.6, criterion 7; the run is aborted at the first line with one of ABORT
 FORBIDDEN = ['AUTH_KEY_', 'Logging out', 'Destroy auth key', 'Invalidate main key', 'Truncate', 'CRC',
              'from on updates_differenceTooLong', 'from updatePtsChanged', 'PTS changes from', 'PTS decreases from',
@@ -1099,6 +1103,15 @@ class ServerTest:
         if switch['kind'] == 'failed':
             say('handover %d: the restart failed: %s', k, switch['m'][1])
             return
+        if switch['kind'] == 'L4':
+            # requests go to the old instance until the new one is connected (the routing line), so the first requests
+            # of the new instance are those after it; the probes stay dense until 2 s after it
+            route = self.state.wait(lambda: self.state.find(mark, ('route', 'L5', 'old_closed'), self.labels),
+                                    a.max_route_seconds + 5)
+            if route is not None and route['kind'] == 'route':
+                self.dense_until = max(self.dense_until, time.time() + 2.0)
+            else:
+                say('handover %d: no routing line in %g s after the switch', k, a.max_route_seconds + 5)
         self.submit(self.probe, 'first-msgC', k)
         self.submit(self.probe, 'fileop', k)
         if switch['kind'] == 'L4':
@@ -1137,7 +1150,8 @@ class ServerTest:
         info = {'expect': a.expect, 'count': a.count, 'fake': a.fake_session_count, 'hooks': a.test_hooks or '',
                 'interval': a.interval_seconds, 'inflight': a.inflight, 'upload_mib': a.upload_mib, 'bot': self.bot_id,
                 'chat': self.chat_id, 'user': self.user_id, 'tag': self.tag, 'max_key': a.max_key_seconds,
-                'max_cut': a.max_cut_seconds, 'name': a.name, 'cloud': 'local' if a.cloud_api_url else 'telegram'}
+                'max_cut': a.max_cut_seconds, 'max_route': a.max_route_seconds, 'name': a.name,
+                'cloud': 'local' if a.cloud_api_url else 'telegram'}
         info.update(self.backend.describe())
         self.events.emit('start', **info)
         say('server test %s: expect %s, %d restarts, fake session count %s, test hooks %s, run tag %s', a.name,
@@ -1307,6 +1321,7 @@ def analyze(events, log_lines, unconfirmed_ok=False):
     tag = st.get('tag', '')
     max_key = float(st.get('max_key', 5.0))
     max_cut = float(st.get('max_cut', 0.5))
+    max_route = float(st.get('max_route', 5.0))
     t_begin = st['t']
     t_end = by['end'][-1]['t'] if by['end'] else max(e['t'] for e in events)
     rep.add('mode: server-%s, %d restarts requested, fake session count %s, test hooks %s, image %s%s' %
@@ -1345,8 +1360,8 @@ def analyze(events, log_lines, unconfirmed_ok=False):
         j = l0_idx[n + 1] if n + 1 < len(l0_idx) else len(mine)
         seg = mine[i + 1:j]
         h = {'k': n + 1, 'L0': mine[i], 'seg': seg}
-        for kind in ('L7', 'L1', 'L2', 'pause', 'L3', 'L4', 'cold', 'L5', 'L6', 'cancel', 'failed', 'sc_change',
-                     'option_error') + UNEXPECTED_KINDS:
+        for kind in ('L7', 'L1', 'L2', 'pause', 'L3', 'L4', 'route', 'cold', 'L5', 'L6', 'cancel', 'failed',
+                     'sc_change', 'option_error') + UNEXPECTED_KINDS:
             h[kind] = [r for r in seg if r['kind'] == kind]
         first = lambda kind, h=h: h[kind][0] if h[kind] else None  # noqa: E731
         h['first'] = first
@@ -1355,6 +1370,8 @@ def analyze(events, log_lines, unconfirmed_ok=False):
         h['t_cut'] = anchor['t'] if anchor else None
         sw = first('L4') or first('cold')
         h['t_switch'] = sw['t'] if sw else None
+        # the new instance gets requests after the routing line, else from the switch
+        h['t_route'] = first('route')['t'] if first('route') and sw else None
         hs.append(h)
     test_counts = [r for r in mine if r['kind'] == 'test_count']
     sc_values = [int(r['m'][0]) for r in mine if r['kind'] == 'sc']
@@ -1390,6 +1407,7 @@ def analyze(events, log_lines, unconfirmed_ok=False):
     exclusion = []
     for h in hs:
         end = h['t_switch'] if h['t_switch'] is not None else h['t_l0'] + 30
+        end = max(end, h['t_route'] or end)
         exclusion.append((h['t_l0'] - 3.0, end + 5.0))
     for e in by['trigger']:
         exclusion.append((e['t'] - 3.0, e['t'] + 3.0))
@@ -1489,6 +1507,22 @@ def analyze(events, log_lines, unconfirmed_ok=False):
             if l5 is None or l5['m'][2] or l6 is None or (l4 is not None and pos[id(l5)] < pos[id(l4)]) or \
                     pos[id(l6)] < pos[id(l5)]:
                 bad['close'].append(k)
+            # requests go to the old instance until the new one is connected, and it isn't closed before
+            route = f('route')
+            if len(h['route']) != 1 or l4 is None or pos[id(route)] < pos[id(l4)] or \
+                    (l5 is not None and pos[id(l5)] < pos[id(route)]):
+                bad['route_line'].append(k)
+            if expect == 'hot' and (k in bad['route_line'] or route['m'][2] != 'connected' or
+                                    float(route['m'][1]) > max_route):
+                bad['route'].append(k)
+            if route is not None:
+                line += ' requests to the new instance %s s after the switch (%s)' % (route['m'][1], route['m'][2])
+                if h['t_switch'] is not None:
+                    before = [e['lat'] for e in probes_ok if h['t_switch'] < e['te'] < route['t']]
+                    line += ', %d probes answered between them (the server sends them to the old instance), slowest ' \
+                            '%s s,' % (len(before), fmt(max(before) if before else None))
+                else:
+                    line += ','
             if l4 is not None and l6 is not None:
                 between = [r for r in h['sc_change'] if pos[id(l4)] < pos[id(r)] < pos[id(l6)]]
                 after = [r for r in h['sc_change'] if pos[id(r)] > pos[id(l6)]]
@@ -1521,7 +1555,11 @@ def analyze(events, log_lines, unconfirmed_ok=False):
             # every probe whose interval overlaps [t_cut - 1, t_cut + 2]: a request delayed by the cut is answered by
             # the new instance only when it is ready, which can be after t_cut + 2
             window = [e['lat'] for e in probes_ok if e['ts'] <= t_cut + 2.0 and e['te'] >= t_cut - 1.0]
-            req_pause = max(window) - base_req_median if window else float('nan')
+            # and every probe active in the 2 s after the routing line: the first requests of the new instance
+            t_route = h['t_route']
+            route_window = [e['lat'] for e in probes_ok if t_route is not None and e['ts'] <= t_route + 2.0 and
+                            e['te'] >= t_route]
+            req_pause = max(window + route_window) - base_req_median if window else float('nan')
             win_posts = [d for d, ta in post_delay.values() if h['t_l0'] - 1.0 <= ta <= t_cut + 5.0]
             upd_pause = max(win_posts) - base_post_median if win_posts else float('nan')
             # a cold restart closes the instance only after its active requests, so its cut can come long after the
@@ -1530,8 +1568,9 @@ def analyze(events, log_lines, unconfirmed_ok=False):
             n_posts = sum(1 for p in posts.values() if lo <= p['ts'] <= t_cut + 5.0)
             req_pauses.append(req_pause)
             upd_pauses.append(upd_pause)
-            line += ' request pause %s s, update pause %s s, %d posts and %d probes around the cut' % (
-                fmt(req_pause), fmt(upd_pause), n_posts, len(window))
+            line += ' request pause %s s%s, update pause %s s, %d posts and %d probes around the cut' % (
+                fmt(req_pause), ' (%s s after the routing line)' % fmt(max(route_window) - base_req_median)
+                if route_window else '', fmt(upd_pause), n_posts, len(window))
             if n_posts < 3 or len(window) < 10:
                 thin.append(k)
         else:
@@ -1573,8 +1612,9 @@ def analyze(events, log_lines, unconfirmed_ok=False):
     for h in hs:
         if h['t_switch'] is None:
             continue
+        t_first = h['t_route'] if h['t_route'] is not None else h['t_switch']
         for kind in ('getChatC', 'getChatU', 'first-msgC'):
-            after = sorted((e for e in reqs if e['kind'] == kind and e['ts'] >= h['t_switch']), key=lambda e: e['ts'])
+            after = sorted((e for e in reqs if e['kind'] == kind and e['ts'] >= t_first), key=lambda e: e['ts'])
             if kind == 'getChatU' and not int(st.get('user') or 0):
                 continue
             if not after or not after[0]['ok']:
@@ -1583,7 +1623,8 @@ def analyze(events, log_lines, unconfirmed_ok=False):
         if not ops or not ops[0]['ok']:
             file_bad.append(h['k'])
         else:
-            rep.add('first file operation after the switch of handover %d: %.3f s' % (h['k'], ops[0]['lat']))
+            rep.add('first file operation after the %s of handover %d: %.3f s' % (
+                'routing line' if h['t_route'] is not None else 'switch', h['k'], ops[0]['lat']))
 
     # ------------------------------------------------ updates
     uids = [e['uid'] for e in by['upd'] if e.get('uid') is not None]
@@ -1697,6 +1738,14 @@ def analyze(events, log_lines, unconfirmed_ok=False):
         rep.add('statistics page tdlib_restart_state seen: ' + ', '.join('%s %d' % kv for kv in sorted(states.items())))
     if sc_values:
         rep.add('main sessions of the bot ([session_count:N]): %s' % ', '.join(str(v) for v in sc_values[-6:]))
+    if expect in ('hot', 'control'):
+        routes = [h['first']('route') for h in hs if h['first']('route')]
+        times = sorted(float(r['m'][1]) for r in routes)
+        rep.add('requests to the new instance: %d of %d handovers when it was connected, %d at the timeout, %d without '
+                'the routing line; after the switch p50 %s s, max %s s' % (
+                    sum(1 for r in routes if r['m'][2] == 'connected'), len(hs),
+                    sum(1 for r in routes if r['m'][2] == 'timeout'), len(hs) - len(routes),
+                    fmt(median(times)), fmt(times[-1] if times else None)))
     for e in by['updates_start']:
         rep.add('start: the first getUpdates of the bot under test returned %d update(s) before the run%s' % (
             int(e.get('skipped') or 0), ', among them a post of this run, which is counted as foreign' if skipped_own
@@ -1733,12 +1782,20 @@ def analyze(events, log_lines, unconfirmed_ok=False):
         rep.criterion("one 'Change session_count from 1 to %s' per DC after every L6, none between L4 and L6 (%d bad: "
                       "%s)" % (fake - 1 if fake > 1 else 'N-1', len(bad['sessions']), bad['sessions'] or 'none'),
                       not bad['sessions'])
+        if expect == 'hot':
+            rep.criterion('requests went to the new instance because it was connected, at most %g s after the switch '
+                          "(one routing line '... connected' after L4 and before L5; %d bad: %s)" %
+                          (max_route, len(bad['route']), bad['route'] or 'none'), not bad['route'])
+        else:
+            rep.criterion('requests went to the new instance after every switch (one routing line after L4 and before '
+                          'L5; %d bad: %s)' % (len(bad['route_line']), bad['route_line'] or 'none'),
+                          not bad['route_line'])
         rep.criterion('the server acts on TDLIB_TEST_SESSION_COUNT=%d (warning lines: %d)' % (fake, len(test_counts)),
                       fake > 1 and bool(test_counts) and int(test_counts[0]['m'][0]) == fake)
     if expect == 'cold':
         rep.criterion("every restart was cold: L7 'session_count is <n>' with n < 2 and 'Closed TDLib instance' "
                       "(%d bad: %s)" % (len(bad['cold']), bad['cold'] or 'none'), not bad['cold'])
-        rep.criterion('no hot handover line L1-L6 (%d restarts with one)' % len(bad['hot_lines']),
+        rep.criterion('no hot handover line L1-L6 or routing line (%d restarts with one)' % len(bad['hot_lines']),
                       not bad['hot_lines'] and not any(r['kind'] in HOT_KINDS for r in mine))
         rep.criterion('the server ignores TDLIB_TEST_SESSION_COUNT (warning lines: %d)' % len(test_counts),
                       not test_counts)
@@ -1786,10 +1843,10 @@ def analyze(events, log_lines, unconfirmed_ok=False):
                 (expect, fmt(req_pause), fmt(upd_pause)))
     rep.criterion('every restart has at least 3 posts and 10 probes around its cut (%d without: %s)' %
                   (len(thin), thin or 'none'), not thin and hs)
-    rep.criterion('the first getChat(C), getChat(U) and message to C after every switch succeeded (bad: %s)' %
-                  (', '.join(first_bad) or 'none'), not first_bad and hs)
-    rep.criterion('the first file operation after every switch succeeded (bad: %s)' % (file_bad or 'none'),
-                  not file_bad and hs)
+    rep.criterion('the first getChat(C), getChat(U) and message to C of the new instance (after the routing line) '
+                  'succeeded after every switch (bad: %s)' % (', '.join(first_bad) or 'none'), not first_bad and hs)
+    rep.criterion('the first file operation of the new instance (after the routing line) succeeded after every switch '
+                  '(bad: %s)' % (file_bad or 'none'), not file_bad and hs)
     rep.criterion('no forbidden log line: AUTH_KEY_, Logging out, Destroy auth key, ... (%d)' % len(forbidden),
                   not forbidden)
     if untimed:
@@ -1803,10 +1860,13 @@ def analyze(events, log_lines, unconfirmed_ok=False):
 
 
 # ------------------------------------------------------------------------------------------------ the mock server
-# updates_live: after the first request (the login) posts are delivered to T only after this time, as TDLib gets its update
-# state only when its main session is connected
-MOCK_TIMINGS = {'key': 0.3, 'cut': 0.1, 'own_key': 0.6, 'cold': 0.5, 'inflight': 3.0, 'update_delay': 0.05,
-                'user': (0.4, 0.8, 1.2, 2.0), 'retired_lifetime': 60.0, 'updates_live': 1.5}
+# updates_live: after the first request (the login) posts are delivered to T only after this time, as TDLib gets its
+# update state only when its main session is connected; connect, own_key: the new instance is connected after the
+# switch with the prepared key, or with its own; route_timeout: requests go to it then anyway (1 s with the fault
+# route_timeout, as with the server's test hook successor_connect_timeout_seconds)
+MOCK_TIMINGS = {'key': 0.3, 'cut': 0.1, 'connect': 0.2, 'own_key': 0.6, 'route_timeout': 5.0, 'cold': 0.5,
+                'inflight': 3.0, 'update_delay': 0.05, 'user': (0.4, 0.8, 1.2, 2.0), 'retired_lifetime': 60.0,
+                'updates_live': 1.5}
 
 
 def parse_body(headers, body):
@@ -1839,6 +1899,8 @@ class MockServer:
         self.log_sink = log_sink
         self.fault = fault
         self.tm = dict(MOCK_TIMINGS)
+        if fault == 'route_timeout':
+            self.tm.update(route_timeout=1.0, connect=1.3, own_key=1.3)
         self.tm.update(timings or {})
         self.action_times = {}
         self.stat_token = env.get('TELEGRAM_HTTP_STAT_TOKEN', '')
@@ -1994,8 +2056,8 @@ class MockServer:
         with self.cond:
             if self.live_at is None or time.time() < self.live_at:
                 return  # a new login: TDLib doesn't deliver what was posted before it got its update state
-            if self.state in ('cut', 'closing', 'own_key'):
-                self.held.append(update)
+            if self.state in ('cut', 'closing', 'connecting'):
+                self.held.append(update)  # the new instance delivers them when it is connected
                 return
             self.push(update)
 
@@ -2018,10 +2080,11 @@ class MockServer:
             self.cond.notify_all()
 
     def gate(self):
+        # requests wait during the cut and a cold restart; after the switch the old instance answers them at once
         with self.cond:
-            if self.state in ('cut', 'closing', 'own_key'):
+            if self.state in ('cut', 'closing'):
                 self.delayed += 1
-                while self.state in ('cut', 'closing', 'own_key') and not self.closed:
+                while self.state in ('cut', 'closing') and not self.closed:
                     self.cond.wait(0.05)
                 self.delayed -= 1
 
@@ -2148,10 +2211,10 @@ class MockServer:
         out.append('tdlib_restart_count\t%d' % self.restarts)
         if self.token:
             out += ['', 'id\t%s' % self.bot_id, 'token\t%s' % self.token, 'username\tmock_bot']
-            if self.state != 'none':
-                out.append('tdlib_restart_state\t%s' % {'preparing': 'preparing', 'pausing': 'pausing',
-                                                        'cut': 'draining', 'own_key': 'closing',
-                                                        'closing': 'closing'}[self.state])
+            shown = {'preparing': 'preparing', 'pausing': 'pausing', 'cut': 'draining',
+                     'closing': 'closing'}.get(self.state)
+            if shown:
+                out.append('tdlib_restart_state\t%s' % shown)
                 out.append('tdlib_restart_delayed_query_count\t%d' % self.delayed)
         return 200, 'text/plain', ('\n'.join(out) + '\n').encode()
 
@@ -2159,7 +2222,8 @@ class MockServer:
         bot = self.bot_id or '0'
         lines = ['tgbotapi_tdlib_restarts_total %d' % self.restarts, 'tgbotapi_tdlib_failed_restarts_total 0',
                  'tgbotapi_bot_tdlib_restarts_total{bot="%s"} %d' % (bot, self.restarts),
-                 'tgbotapi_bot_tdlib_restart_in_progress{bot="%s"} %d' % (bot, self.state != 'none'),
+                 'tgbotapi_bot_tdlib_restart_in_progress{bot="%s"} %d' % (bot, self.state not in ('none',
+                                                                                    'connecting')),
                  'tgbotapi_bot_tdlib_restart_delayed_requests{bot="%s"} %d' % (bot, self.delayed),
                  'tgbotapi_bot_instance_uptime_seconds{bot="%s"} %.3f' % (bot, time.time() - self.instance_start)]
         for (method, code), n in sorted(self.requests.items()):
@@ -2236,11 +2300,16 @@ class MockServer:
         with self.cond:
             self.restarts += 1
             self.instance_start = time.time()
-            if self.key_disabled:
-                self.state = 'own_key'
-        if self.key_disabled:
-            time.sleep(self.tm['own_key'])
+            # the old instance answers the held and the new requests, updates wait for the new one
+            self.state = 'connecting'
+            self.cond.notify_all()
+        connect = self.tm['own_key'] if self.key_disabled else self.tm['connect']
+        time.sleep(min(connect, self.tm['route_timeout']))
+        self.log_cm(584, 'Route requests of bot %s to the new TDLib instance %f seconds after the switch: %s' %
+                    (bot, time.time() - t_retired, 'connected' if connect <= self.tm['route_timeout'] else 'timeout'))
+        time.sleep(max(0.0, connect - self.tm['route_timeout']))
         self.release()
+        # the old instance is closed only after the routing line
         with self.cond:
             while old & self.active and time.time() < t_retired + self.tm['retired_lifetime'] and not self.closed:
                 self.cond.wait(0.05)
@@ -2367,7 +2436,11 @@ def synth(expect='hot', count=3, fault=None, fake=4):
             if 'hot_line' in fault:
                 line(t_cut + 0.1, 'Client.cpp:9156', token_actor, 'Previous TDLib instance of bot %s was closed' % bot,
                      bot)
+            if 'route_line' in fault:
+                line(t_cut + 0.2, 'ClientManager.cpp:584', 'ClientManager', 'Route requests of bot %s to the new TDLib '
+                     'instance 0.2 seconds after the switch: connected' % bot)
             t_switch = t_cut
+            t_route = None
         else:
             if expect == 'control' or 'l2' in fault:
                 line(t0 + 0.001, 'Client.cpp:8745', token_actor, 'Failed to prepare temporary key for the next TDLib '
@@ -2391,6 +2464,20 @@ def synth(expect='hot', count=3, fault=None, fake=4):
                 line(t_switch + 1, 'SessionMultiProxy.cpp:100', 'SessionMultiProxy:2:main',
                      'Change session_count from 3 to 1', bot)
             t5 = t_switch + 20
+            # requests go to the old instance until the new one is connected: 0.4 s with the prepared key, 1.9 s with
+            # its own
+            route_after, reason = (0.4 if expect == 'hot' else 1.9), 'connected'
+            if 'route_timeout' in fault:
+                route_after, reason = 5.0, 'timeout'
+            if 'late_route_pause' in fault:
+                route_after = 2.5
+            t_route = None if 'no_route' in fault else t_switch + route_after
+
+            def route_line(at):
+                line(at, 'ClientManager.cpp:584', 'ClientManager', 'Route requests of bot %s to the new TDLib instance '
+                     '%g seconds after the switch: %s' % (bot, route_after, reason))
+            if t_route is not None and 'route_after_l5' not in fault:
+                route_line(t_route)
             if 'recreated' in fault and k == 2:
                 line(t_switch + 0.5, 'ClientManager.cpp:1053', 'ClientManager', 'Create the new TDLib instance of bot '
                      '%s again' % bot)
@@ -2406,6 +2493,10 @@ def synth(expect='hot', count=3, fault=None, fake=4):
                      bot)
                 line(t5 + 0.003, 'SessionMultiProxy.cpp:100', 'SessionMultiProxy:2:main',
                      'Change session_count from 1 to %d' % (fake - 1), bot)
+            if 'route_after_l5' in fault:
+                # the old instance was closed while it still got requests
+                t_route = t5 + 0.004
+                route_line(t_route)
         if 'slot_error' in fault and k == 2:
             line(t_switch + 0.2, 'Client.cpp:9301', token_actor, 'Failed to read the database slot of bot %s: wrong '
                  'content' % bot, bot)
@@ -2415,25 +2506,31 @@ def synth(expect='hot', count=3, fault=None, fake=4):
         if 'cancel' in fault and k == 2:
             line(t_cut + 0.5, 'Client.cpp:8979', token_actor, "Cancel graceful restart of TDLib instance: the cut "
                  "wasn't finished in time", bot)
-        # probes every 50 ms around the cut, the requests delayed by the cut take up to 0.15 s
+        # probes every 50 ms around the cut and until 3 s after the routing line, the requests delayed by the cut take
+        # up to 0.15 s
+        t_first = t_route if t_route is not None and 'route_after_l5' not in fault else t_switch
         p = tt - 3
         i = 0
-        while p < t_switch + 3:
+        while p < max(t_switch, t_first) + 3:
             lat = 0.15 if t_cut - 0.15 <= p <= t_cut else 0.02
             if 'slow_requests' in fault and t_cut - 0.1 <= p <= t_cut:
                 lat = 1.8
             if 'late_requests' in fault and t_cut - 0.1 <= p <= t_cut:
                 lat = t_cut + 2.5 - p  # delayed by the cut and answered by the new instance after t_cut + 2
+            if 'late_route_pause' in fault and t_route + 0.1 <= p < t_route + 0.15:
+                lat = 1.5  # the first requests of the new instance, after the routing line 2.5 s after the switch
             req(('getMe', 'getChatC', 'getMe', 'getChatU')[i % 4], p, lat)
             i += 1
             p += 0.05
+        if 'route_getchat' in fault and k == 1:
+            req('getChatC', t_first, ok=0, err='400 Bad Request: chat not found', code=400)
         req('action', t_cut + 0.5, err='403 Forbidden: ' + BLOCKED_TEXT, ok=0, code=403)
         if 'blocked_outside' in fault:
             req('action', tt + 500, err='403 Forbidden: ' + BLOCKED_TEXT, ok=0, code=403)
         if 'failed_request' in fault and k == 1:
             req('getMe', t_cut + 0.2, ok=0, err='500 Internal Server Error', code=500)
-        req('first-msgC', t_switch + 0.01, lat=0.3, k=k, text='after %d abc123' % k)
-        req('fileop', t_switch + 0.01, lat=1.6, k=k, ok=0 if 'fileop' in fault else 1,
+        req('first-msgC', t_first + 0.01, lat=0.3, k=k, text='after %d abc123' % k)
+        req('fileop', t_first + 0.01, lat=1.6, k=k, ok=0 if 'fileop' in fault else 1,
             err='400 Bad Request' if 'fileop' in fault else '', text='f%d abc123' % k)
         for _ in range(2 if 'msg_twice' in fault and k == 1 else 1):
             e('p_obs', t_switch + 1, field='channel_post', mid=8000 + k, text='after %d abc123' % k)
@@ -2703,14 +2800,37 @@ def selftest():
         ('hot', 'dup_uid', 'every update_id once'),
         ('hot', 'missing_button', 'every prompted manual action was received'),
         ('hot', 'metrics', 'metrics: the restarts of the bot'),
-        ('hot', 'fileop', 'the first file operation'),
+        ('hot', 'fileop', 'the first file operation of the new instance'),
         ('hot', 'auth', 'no forbidden log line'),
         ('hot', 'run_error', 'the run completed'),
         ('cold', 'hot_line', 'no hot handover line'),
+        ('cold', 'route_line', 'no hot handover line'),
+        ('hot', 'route_timeout', 'requests went to the new instance because it was connected'),
+        ('hot', 'no_route', 'requests went to the new instance because it was connected'),
+        ('hot', 'route_after_l5', 'requests went to the new instance because it was connected'),
+        ('control', 'no_route', 'requests went to the new instance after every switch'),
+        ('control', 'route_after_l5', 'requests went to the new instance after every switch'),
+        ('hot', 'late_route_pause', 'request pause <= 1.0 s'),
+        ('hot', 'route_getchat', 'the first getChat(C), getChat(U) and message to C'),
     ]
     for mode, fault, prefix in cases:
         rep = analyze(*synth(mode, fault={fault}))
         expect(crit(rep, prefix) is False and not rep.passed(), '%s/%s fails "%s"' % (mode, fault, prefix))
+    # the routing line: requests answered after the switch and before it went to the old instance
+    text = analyze(*synth('hot')).to_string()
+    expect(re.search(r'requests to the new instance 0\.4 s after the switch \(connected\), [1-9]\d* probes answered '
+                     r'between them', text) is not None and
+           'requests to the new instance: 3 of 3 handovers when it was connected, 0 at the timeout, 0 without the '
+           'routing line; after the switch p50 0.400 s' in text and
+           'first file operation after the routing line of handover 1' in text,
+           'the routing is reported per handover:\n' + text)
+    rep = analyze(*synth('control', fault={'route_timeout'}))
+    expect(rep.passed() and '0 of 3 handovers when it was connected, 3 at the timeout' in rep.to_string(),
+           'a control run reports a routing timeout and passes:\n' + rep.to_string())
+    ev, log = synth('hot')
+    expect(analyze(ev, [line.replace(': connected', ': timeout') for line in log]).get('requests went to the new '
+                                                                                         'instance because') is False,
+           'a routing timeout fails a hot run')
     # the start: sync posts and a post of the run that T's first getUpdates(offset=-1) skipped are foreign
     text = analyze(*synth('hot')).to_string()
     expect('ignored 0 posts not sent by the poster' in text and '(1 received in all, not counted as posts)' in text and
@@ -2787,6 +2907,8 @@ DRY_SCENARIOS = [
     ('cold', 'cold', 0, '', '', 2, EXIT_PASS, None),
     ('duplicate', 'hot', 4, '', 'duplicate', 2, EXIT_FAIL, 'every post exactly once'),
     ('lost', 'hot', 4, '', 'lost', 2, EXIT_FAIL, 'every post exactly once'),
+    ('route-timeout', 'hot', 4, '', 'route_timeout', 2, EXIT_FAIL, 'requests went to the new instance because it was '
+     'connected'),
     ('abort', 'hot', 4, '', 'auth', 3, EXIT_ABORT, 'no forbidden log line'),
 ]
 DRY_ARGS = ['--interval-seconds', '8', '--settle-seconds', '8', '--tail-seconds', '12',
@@ -2925,6 +3047,9 @@ def parse_args(argv):
     run.add_argument('--metrics-interval-seconds', type=float, default=5)
     run.add_argument('--max-key-seconds', type=float, default=5.0)
     run.add_argument('--max-cut-seconds', type=float, default=0.5)
+    run.add_argument('--max-route-seconds', type=float, default=5.0,
+                     help='hot: requests must go to the new instance this soon after the switch, because it is '
+                          'connected')
     run.add_argument('--cloud-api-url', default=os.environ.get('HH_CLOUD_API_URL', ''),
                      help='offline tests only: http://127.0.0.1:<port> instead of https://api.telegram.org')
     an = sub.add_parser('analyze', help='analyse a run directory again')
