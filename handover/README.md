@@ -110,9 +110,10 @@ docker run --rm --entrypoint successor-key-test handover-harness /data/sk /usr/l
 DC) ends with `baseline: 31 passed, 0 failed; patch: 16 passed, 0 failed` and `ALL OK (patched TDLib)`; the
 successor-key test of td-patch 0004 (real TDLib against a fake DC that runs the server side of the MTProto key
 exchange with a test RSA key, generated at every run, which TDLib trusts only with the test-only patch 0007 and the
-environment variable `XTEST_RSA_PUBLIC_KEY`) ends with `baseline: 24 passed, 0 failed; patch: 31 passed, 0 failed`
-and `ALL OK (patched TDLib)`; `selftest: ALL OK (0 failed)`; the dry run prints `dryrun: PASS ...` lines,
-`dryrun: 0 failed checks` and `RESULT: PASS`, with lines like
+environment variable `XTEST_RSA_PUBLIC_KEY`; for the keys it creates the fake DC accepts only the server salt of the
+key exchange and answers another salt with `bad_server_salt`, as a server does) ends with
+`baseline: 25 passed, 0 failed; patch: 38 passed, 0 failed` and `ALL OK (patched TDLib)`; `selftest: ALL OK (0 failed)`;
+the dry run prints `dryrun: PASS ...` lines, `dryrun: 0 failed checks` and `RESULT: PASS`, with lines like
 
 ```
 handover 1: T1 -> T2, cut 0.106 s (network off 0.000, quiet 0.101, retirement 0.000, barrier 0.002, copy 0.001, 14608 bytes)
@@ -380,10 +381,11 @@ before it pauses the bot:
 3. The harness waits for that true for up to `--successor-key-timeout` seconds (10), then cuts. On a timeout or a
    setOption error it resets `xprepare_successor_key` (TDLib erases the key, and A's watchdog drops it) and cuts anyway:
    B creates its own key, as before (the fallback). A cut that is cancelled after a ready key resets it too.
-4. The copy of the database carries the key; B, which starts with `xsingle_main_session`, loads it for its only main
-   session `#0` (`Loaded successor tmp_auth_key <id>` in the TDLib log), erases it from the slot of the prepared key,
-   saves it under the name of `#0` for later starts and connects without a key exchange and without a bind. Its
-   sessions don't load the keys saved under their own names while `xsingle_main_session` is set, because A uses them.
+4. The copy of the database carries the key and its server salts; B, which starts with `xsingle_main_session`, loads
+   them for its only main session `#0` (`Loaded successor tmp_auth_key <id>: OK, server salts: <n>` in the TDLib
+   log), erases them from the binlog, saves the key under the name of `#0` for later starts and connects without a key
+   exchange, without a bind and without a `bad_server_salt` round trip. Its sessions don't load the keys saved under
+   their own names while `xsingle_main_session` is set, because A uses them.
 
 The probes run from 1 s before the key step until 2 s after the cut, so the key step is measured too. The summary
 shows for every handover the key time, the key that A saved and B loaded, the keys that B's only main session created
@@ -405,7 +407,10 @@ every successor creates its own key, and the summary reports the pauses for comp
 
 Live checks that only a real server can answer: the server accepts a key bound by a session that closed and then
 used by a new session of another process; it doesn't count the closed preparing session (an `AUTH_KEY_*` line still
-aborts the run); B's first message may need one `bad_server_salt` round trip, because the key is saved without salts.
+aborts the run); it accepts the saved salt of the key in B's new session, as TDLib assumes when it gives the salts of
+a key to every new session with the key (TDLib bc9c263: `Session.cpp:253-259`, `SessionProxy.cpp:247`), so that B
+connects about one round trip earlier than with td-patch 0004 before the salts were saved (`handover-reserve` of
+2026-12-10: B connected 0.64-1.13 s after the cut, p50 0.76 s, at a round trip of about 0.21-0.24 s).
 
 ## Server-level acceptance test
 
