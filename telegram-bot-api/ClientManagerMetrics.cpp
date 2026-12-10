@@ -321,7 +321,8 @@ void ClientManager::add_bot_metrics(MetricsWriter &writer, const ClientInfo &cli
   auto pending_update_chat_count = cache_stats.pending_update_chat_count;
   auto pending_send_message_count = cache_stats.pending_send_message_count;
   if (!client_info.old_client_.empty()) {
-    // the old instance of a hot handover answers requests too; both instances cache the same objects
+    // the old instance of a hot handover answers requests too; its cached objects aren't added, because objects cached
+    // by both instances would be counted twice
     auto old_cache_stats = client_info.old_client_.get_actor_unsafe()->get_cache_stats();
     active_download_count += old_cache_stats.active_download_count;
     pending_update_chat_count += old_cache_stats.pending_update_chat_count;
