@@ -3,8 +3,9 @@
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 //
 // Unit tests of the parts of hot handovers in telegram-bot-api/Handover.cpp: the action of the old instance for each
-// TDLib update after the switch, the deduplication of updates delivered by both instances, the parsing of test hooks,
-// and the copy of the database with the switch of the slot pointer.
+// TDLib update after the switch, the deduplication of updates delivered by both instances, the methods, which are sent
+// to the new instance right after the switch, the parsing of test hooks, and the copy of the database with the switch of
+// the slot pointer.
 //
 // Usage: handover-test <path to telegram-bot-api/Client.cpp>
 // The source of Client::on_update is read to check that every TDLib update handled by it is classified here.
@@ -176,6 +177,16 @@ void test_dedup() {
   CHECK_TEST(dedup.size() == 0 && !dedup.is_active(), "inactive after the tail");
   auto key_c = get_message_dedup_key(-1001234567890, 8 << 20, 1700000003, td_api::messageText::ID);
   CHECK_TEST(!dedup.is_duplicate(b, key_c, 6.0) && dedup.size() == 0, "nothing is remembered after the overlap");
+  CHECK_TEST(dedup.get_skipped_count() == 3, "%d skipped", static_cast<int>(dedup.get_skipped_count()));
+
+  // the next handover counts only its own skipped updates
+  auto e = dedup.add_instance();
+  dedup.start();
+  CHECK_TEST(dedup.get_skipped_count() == 0, "%d skipped after the next start",
+             static_cast<int>(dedup.get_skipped_count()));
+  CHECK_TEST(!dedup.is_duplicate(b, key_c, 7.0) && dedup.is_duplicate(e, key_c, 7.0), "the next overlap");
+  CHECK_TEST(dedup.get_skipped_count() == 1, "%d skipped in the next overlap",
+             static_cast<int>(dedup.get_skipped_count()));
 
   // entries expire in a day; expired entries are erased once in GC_PERIOD
   HandoverDedup ttl;
@@ -203,17 +214,32 @@ void test_dedup() {
   CHECK_TEST(poll != get_poll_dedup_key(123, false, 3, {1, 2, 0}), "option count");
 }
 
+void test_successor_methods() {
+  // the methods, which read or change the update delivery of the bot or close it, go to the new instance at once
+  for (auto method : {"getupdates", "setwebhook", "deletewebhook", "getwebhookinfo", "close", "logout"}) {
+    CHECK_TEST(telegram_bot_api::is_successor_method(td::Slice(method)), "%s", method);
+  }
+  // all other methods go to the old instance until the new one is connected
+  for (auto method : {"getme", "sendmessage", "sendvideo", "getfile", "getchat", "answercallbackquery",
+                      "sendcustomrequest", "getupdate", "logOut", "getUpdates", ""}) {
+    CHECK_TEST(!telegram_bot_api::is_successor_method(td::Slice(method)), "%s", method);
+  }
+}
+
 void test_hooks() {
   // the production values, which RESTARTS.md documents
-  static_assert(
-      telegram_bot_api::RESTART_SUCCESSOR_KEY_TIMEOUT == 10.0 && telegram_bot_api::RESTART_HOT_QUIET_DELAY == 0.1 &&
-          telegram_bot_api::RESTART_HOT_CUT_TIMEOUT == 2.0 && telegram_bot_api::RETIRED_INSTANCE_MAX_LIFETIME == 3600.0,
-      "production values");
+  static_assert(telegram_bot_api::RESTART_SUCCESSOR_KEY_TIMEOUT == 10.0 &&
+                    telegram_bot_api::RESTART_HOT_QUIET_DELAY == 0.1 &&
+                    telegram_bot_api::RESTART_HOT_CUT_TIMEOUT == 2.0 &&
+                    telegram_bot_api::RETIRED_INSTANCE_MAX_LIFETIME == 3600.0 &&
+                    telegram_bot_api::RESTART_SUCCESSOR_CONNECT_TIMEOUT == 5.0,
+                "production values");
   // the variable is read at the first call
   setenv("TELEGRAM_BOT_API_TEST_HOOKS", "successor_key_timeout_seconds=0, cut_timeout_seconds=0.05", 1);
   CHECK_TEST(telegram_bot_api::get_test_hook("successor_key_timeout_seconds", 10) == 0 &&
                  telegram_bot_api::get_test_hook("cut_timeout_seconds", 2) == 0.05 &&
-                 telegram_bot_api::get_test_hook("retired_lifetime_seconds", 3600) == 3600,
+                 telegram_bot_api::get_test_hook("retired_lifetime_seconds", 3600) == 3600 &&
+                 telegram_bot_api::get_test_hook("successor_connect_timeout_seconds", 5) == 5,
              "values of hooks and the default value");
 }
 
@@ -309,6 +335,7 @@ int main(int argc, char **argv) {
   std::setvbuf(stdout, nullptr, _IOLBF, 0);
   test_retired_update_actions(argv[1]);
   test_dedup();
+  test_successor_methods();
   test_hooks();
 
   auto r_work = td::mkdtemp(td::get_temporary_dir(), "handover-test");

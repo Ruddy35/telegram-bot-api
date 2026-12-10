@@ -22,6 +22,8 @@ constexpr double RESTART_HOT_QUIET_DELAY = 0.1;
 constexpr double RESTART_HOT_CUT_TIMEOUT = 2.0;
 // maximum time, during which the old instance finishes its active requests after the switch
 constexpr double RETIRED_INSTANCE_MAX_LIFETIME = 3600.0;
+// maximum time after the switch, during which requests are sent to the old instance until the new one is connected
+constexpr double RESTART_SUCCESSOR_CONNECT_TIMEOUT = 5.0;
 
 // test only: the value of <name> in the environment variable TELEGRAM_BOT_API_TEST_HOOKS, a comma-separated list of
 // <name>=<value>, or default_value, which is the production value; see VERIFICATION.md for the names
@@ -33,6 +35,11 @@ double get_test_hook(td::Slice name, double default_value);
 enum class RetiredUpdateAction : td::int32 { Handle, Drop, DropIfNotSupergroup };
 
 RetiredUpdateAction get_retired_update_action(td::int32 td_api_update_id);
+
+// returns true if a request of the method is sent to the new instance right after the switch, because it reads or
+// changes the update delivery of the bot or closes the bot; other requests are sent to the old instance until the new
+// one is connected; the method is in lower case
+bool is_successor_method(td::Slice method);
 
 // keys of updates, which both instances can deliver during a hot handover; they don't depend on identifiers of
 // files and other objects of an instance
@@ -48,7 +55,7 @@ class HandoverDedup {
   // returns a new identifier for an instance
   td::int32 add_instance();
 
-  // the old instance was retired: both instances may deliver the same updates
+  // the old instance was retired: both instances may deliver the same updates; skipped updates are counted from now
   void start();
 
   bool is_active() const {
@@ -61,6 +68,7 @@ class HandoverDedup {
   // the old instance was closed; the updates it delivered are still skipped once by the new instance
   void on_old_instance_closed(td::int32 old_instance_id);
 
+  // returns the number of updates skipped since the last start
   td::int64 get_skipped_count() const {
     return skipped_count_;
   }

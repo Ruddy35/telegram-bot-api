@@ -182,7 +182,8 @@ void ClientManager::send(PromisedQueryPtr query) {
     client_info->restart_queries_.push(std::move(query));
     return;
   }
-  send_closure(client_info->client_, &Client::send, std::move(query));  // will send 429 if the client is already closed
+  auto client_id = get_query_client(*client_info, query->method());
+  send_closure(client_id, &Client::send, std::move(query));  // will send 429 if the client is already closed
 }
 
 void ClientManager::create_client_actor(td::uint64 id) {
@@ -203,6 +204,13 @@ void ClientManager::create_client_actor(td::uint64 id) {
   client_info->is_client_authorized_ = false;
   if (is_successor) {
     send_closure(client_info->old_client_, &Client::set_successor, client_info->client_.get());
+    send_closure(client_info->client_, &Client::wait_connected,
+                 td::PromiseCreator::lambda([actor_id = actor_id(this), id,
+                                             restart_count = client_info->restart_count_](td::Result<td::Unit> result) {
+                   if (result.is_ok()) {
+                     send_closure(actor_id, &ClientManager::route_requests_to_new_client, id, restart_count, true);
+                   }
+                 }));
   }
 }
 
@@ -525,6 +533,24 @@ void ClientManager::finish_restart(td::uint64 id) {
     restarting_client_id_ = 0;
   }
 
+  if (is_hot) {
+    // the old instance answers requests at once, while the new one connects to Telegram
+    client_info->is_old_client_request_target_ = true;
+    client_info->switch_time_ = now;
+    auto timeout = get_test_hook("successor_connect_timeout_seconds", RESTART_SUCCESSOR_CONNECT_TIMEOUT);
+    if (timeout <= 0.0) {
+      route_requests_to_new_client(id, client_info->restart_count_, false);
+    } else {
+      td::create_actor<td::SleepActor>(
+          "SuccessorConnectSleepActor", timeout,
+          td::PromiseCreator::lambda(
+              [actor_id = actor_id(this), id, restart_count = client_info->restart_count_](td::Result<td::Unit>) {
+                send_closure(actor_id, &ClientManager::route_requests_to_new_client, id, restart_count, false);
+              }))
+          .release();
+    }
+  }
+
   create_client_actor(id);
 
   // the webhook must be restored before any other query is processed
@@ -537,6 +563,28 @@ void ClientManager::finish_restart(td::uint64 id) {
     // instance is closed
     malloc_trim_time_ = now + MALLOC_TRIM_DELAY;
   }
+}
+
+// after the switch of a hot handover requests are sent to the old instance until the new one is connected, except the
+// requests of the update delivery and close and logOut
+td::ActorId<Client> ClientManager::get_query_client(const ClientInfo &client_info, td::Slice method) {
+  if (client_info.is_old_client_request_target_ && !is_successor_method(method)) {
+    return client_info.old_client_.get();
+  }
+  return client_info.client_.get();
+}
+
+void ClientManager::route_requests_to_new_client(td::uint64 id, td::int32 restart_count, bool is_connected) {
+  auto *client_info = clients_.get(id);
+  if (client_info == nullptr || client_info->restart_count_ != restart_count ||
+      !client_info->is_old_client_request_target_) {
+    return;
+  }
+  client_info->is_old_client_request_target_ = false;
+  LOG(WARNING) << "Route requests of bot " << get_bot_label(*client_info) << " to the new TDLib instance "
+               << (td::Time::now() - client_info->switch_time_)
+               << " seconds after the switch: " << (is_connected ? "connected" : "timeout");
+  send_closure(client_info->old_client_, &Client::on_requests_routed_to_successor);
 }
 
 void ClientManager::send_webhook_restore_query(ClientInfo *client_info) {
@@ -552,7 +600,8 @@ void ClientManager::send_restart_queries(ClientInfo *client_info) {
   std::queue<PromisedQueryPtr> queries;
   std::swap(queries, client_info->restart_queries_);
   while (!queries.empty()) {
-    send_closure(client_info->client_, &Client::send_delayed, std::move(queries.front()));
+    auto client_id = get_query_client(*client_info, queries.front()->method());
+    send_closure(client_id, &Client::send_delayed, std::move(queries.front()));
     queries.pop();
   }
 }
@@ -1028,6 +1077,7 @@ void ClientManager::hangup_shared() {
     // the old instance of a hot handover was closed
     CHECK(!info->old_client_.empty());
     info->old_client_.release();
+    info->is_old_client_request_target_ = false;
     retired_instance_count_--;
     if (!info->client_.empty()) {
       if (!close_flag_) {
@@ -1060,6 +1110,7 @@ void ClientManager::hangup_shared() {
         // the bot was closed or logged out, so its old instance must not stay connected; its requests fail
         LOG(WARNING) << "Close the old TDLib instance of bot " << get_bot_label(*info)
                      << ", because the new one was closed";
+        info->is_old_client_request_target_ = false;
         send_closure(info->old_client_, &Client::close);
       }
       // the bot is removed when the old instance is closed too

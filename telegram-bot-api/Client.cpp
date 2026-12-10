@@ -9100,6 +9100,7 @@ void Client::on_restart_database_copied(td::uint64 restart_generation, td::Resul
   // finishes its active requests
   auto now = td::Time::now();
   is_retired_ = true;
+  is_request_target_ = true;  // until the new instance is connected
   restart_state_ = RestartState::Closing;
   retired_time_ = now;
   is_update_buffering_ = false;
@@ -9129,7 +9130,8 @@ void Client::process_pending_updates() {
 void Client::check_retired_close() {
   auto now = td::Time::now();
   bool is_idle = can_close_for_restart();
-  if (!is_idle && now < retired_time_ + get_test_hook("retired_lifetime_seconds", RETIRED_INSTANCE_MAX_LIFETIME)) {
+  if (is_request_target_ ||
+      (!is_idle && now < retired_time_ + get_test_hook("retired_lifetime_seconds", RETIRED_INSTANCE_MAX_LIFETIME))) {
     return set_timeout_in(RESTART_CHECK_INTERVAL);
   }
   // active requests, which weren't finished in time, fail
@@ -9159,6 +9161,17 @@ void Client::on_predecessor_closed() {
   // use all main sessions; the temporary keys taken over from the previous instance are kept until they are used
   do_send_request(make_object<td_api::setOption>("xsingle_main_session", make_object<td_api::optionValueEmpty>()),
                   td::make_unique<TdOnRestartStepCallback>(this, 0, &Client::on_successor_single_session_cleared));
+}
+
+void Client::wait_connected(td::Promise<td::Unit> promise) {
+  if (was_connected_) {
+    return promise.set_value(td::Unit());
+  }
+  connected_promise_ = std::move(promise);
+}
+
+void Client::on_requests_routed_to_successor() {
+  is_request_target_ = false;
 }
 
 void Client::on_successor_single_session_cleared(td::uint64 /*restart_generation*/,
@@ -10712,6 +10725,8 @@ void Client::on_update(object_ptr<td_api::Object> result) {
       if (update->state_->get_id() == td_api::connectionStateReady::ID) {
         update_last_synchronization_error_date();
         disconnection_time_ = 0;
+        was_connected_ = true;
+        connected_promise_.set_value(td::Unit());
       } else if (disconnection_time_ == 0) {
         disconnection_time_ = td::Time::now();
       }
