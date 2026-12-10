@@ -645,6 +645,11 @@ class ServerTest:
         self.last_trigger = 0.0
         self.inflight_threads = []
         self.cloud = args.cloud_api_url or CLOUD_API
+        # the start: the first getUpdates of T and of P have returned; T received a sync post of P
+        self.updates_started = threading.Event()
+        self.observer_started = threading.Event()
+        self.sync_received = threading.Event()
+        self.sync_re = re.compile(r'^sync \d+ %s$' % self.tag)
 
     # ---------------------------------------------------------------- setup
     def server_env(self):
@@ -778,11 +783,21 @@ class ServerTest:
             self.stop.wait(max(0.005, min(0.05, next_probe - time.time())))
 
     def updates_loop(self):
+        # the first call confirms the updates of earlier runs: the server drops all but the last one and returns it
+        # (offset -1, telegram-bot-api/Client.cpp do_get_updates); P posts only after it has returned, and a post of the
+        # run that it skipped anyway is counted as foreign by the analysis
         offset = 0
         r = self.t_api.call('getUpdates', {'offset': -1, 'timeout': 0}, timeout=30)
+        fields = {'ok': int(r.ok), 'code': r.code, 'skipped': 0}
         if r.ok and r.result:
-            offset = r.result[-1]['update_id'] + 1
-            self.events.emit('stale_updates', last=offset - 1)
+            u = r.result[-1]
+            offset = u['update_id'] + 1
+            fields.update(skipped=len(r.result), last=offset - 1)
+            m = u.get('channel_post') or u.get('edited_channel_post')
+            if m:
+                fields.update(chat=m['chat']['id'], mid=m['message_id'], text=(m.get('text') or '')[:64])
+        self.events.emit('updates_start', **fields)
+        self.updates_started.set()
         while not self.stop.is_set():
             r = self.t_api.call('getUpdates', {'offset': offset, 'timeout': self.args.poll_timeout_seconds,
                                                'allowed_updates': json.dumps(ALLOWED_UPDATES)},
@@ -803,6 +818,8 @@ class ServerTest:
             m = u.get('channel_post') or u.get('edited_channel_post')
             fields.update(kind='post' if 'channel_post' in u else 'edit', chat=m['chat']['id'], mid=m['message_id'],
                           text=(m.get('text') or m.get('caption') or '')[:64])
+            if m['chat']['id'] == self.chat_id and self.sync_re.match(m.get('text') or ''):
+                self.sync_received.set()
         elif 'message' in u:
             m = u['message']
             text = m.get('text') or ''
@@ -845,6 +862,37 @@ class ServerTest:
                 threading.Thread(target=self.guard, args=(self.post, self.post_n), daemon=True).start()
             self.stop.wait(0.02)
 
+    def synchronize(self):
+        """Returns when T receives the posts of P: the first getUpdates of T and of P have returned, and T received a
+        sync post of P, which is sent every 2 s. After a new login TDLib of T gets its update state only when its main
+        session is connected, with PFS after its temporary key was bound, and doesn't deliver what was posted before:
+        in both server-control runs of 2026-12-10 post #1, answered 1.6 s after getMe and before the temporary keys of
+        T were bound, never arrived, and no update was skipped by the first getUpdates."""
+        a = self.args
+        t0 = time.time()
+        deadline = t0 + a.sync_timeout_seconds
+        for started in (self.updates_started, self.observer_started):
+            while not started.wait(0.2):
+                self.check()
+                if time.time() > deadline:
+                    raise SetupError('the first getUpdates of the bot under test or of the poster took more than %d s'
+                                     % a.sync_timeout_seconds)
+        n = 0
+        while not self.sync_received.is_set():
+            self.check()
+            if time.time() > deadline:
+                raise SetupError("the bot under test received none of %d sync posts of the poster in %d s: are both "
+                                 "administrators of the channel, and is the bot under test logged out of the cloud Bot "
+                                 "API?" % (n, a.sync_timeout_seconds))
+            n += 1
+            r = self.p_api.call('sendMessage', {'chat_id': self.chat_id, 'text': 'sync %d %s' % (n, self.tag),
+                                                'disable_notification': 'true'}, timeout=15)
+            mid = r.result.get('message_id', 0) if r.ok and isinstance(r.result, dict) else 0
+            self.events.emit('sync_send', n=n, mid=mid, ts=round(r.ts, 6), lat=round(r.lat, 6), code=r.code, err=r.err)
+            self.sync_received.wait(2.0)
+        self.events.emit('synced', n=n, after=round(time.time() - t0, 3))
+        say('the bot under test receives the posts of the poster (%d sync posts, %.1f s)', n, time.time() - t0)
+
     def post_at(self, t):
         with self.post_lock:
             self.post_times.append(t)
@@ -860,7 +908,11 @@ class ServerTest:
 
     def observer_loop(self):
         offset = 0
-        r = self.p_api.call('getUpdates', {'offset': -1, 'timeout': 0}, timeout=30)
+        try:
+            r = self.p_api.call('getUpdates', {'offset': -1, 'timeout': 0}, timeout=30)
+        finally:
+            # T sends to C only after this, so that it skips none of T's messages
+            self.observer_started.set()
         if r.code == 409:
             self.events.emit('p_obs_disabled', code=409)
             say('observer: the poster bot has a webhook or another getUpdates consumer; copies in C are not checked')
@@ -1093,8 +1145,10 @@ class ServerTest:
                     raise SetupError('no TDLIB_TEST_SESSION_COUNT warning in the log: is %s the test image?' %
                                      a.image)
                 say('the server acts as if %s main sessions were allowed', seen['m'][0])
-            for target in (self.updates_loop, self.observer_loop, self.poster_loop, self.load_loop,
-                           self.metrics_loop):
+            for target in (self.updates_loop, self.observer_loop, self.metrics_loop):
+                self.thread(target)
+            self.synchronize()
+            for target in (self.poster_loop, self.load_loop):
                 self.thread(target)
             say('baseline for %d s', a.settle_seconds)
             self.sleep_until(time.time() + a.settle_seconds)
@@ -1336,6 +1390,15 @@ def analyze(events, log_lines, unconfirmed_ok=False):
     deliveries = collections.defaultdict(list)
     foreign = 0
     chat = int(st.get('chat') or 0)
+    # a post of the run skipped by T's first getUpdates(offset=-1) is foreign: it is before T's start
+    skipped_own = 0
+    for e in by['updates_start']:
+        if e.get('mid') and int(e.get('chat') or 0) == chat and int(e['mid']) in posts:
+            del posts[int(e['mid'])]
+            skipped_own += 1
+            foreign += 1
+    sync_re = re.compile(r'^sync \d+ %s$' % re.escape(tag))
+    sync_received = 0
     # posts whose answer P didn't get have no message identifier; their texts '#<n> <tag>' identify them
     unanswered = {'#%d %s' % (int(e['n']), tag): e for e in by['p_send'] if not e.get('mid')}
     unanswered_deliveries = collections.Counter()
@@ -1348,6 +1411,8 @@ def analyze(events, log_lines, unconfirmed_ok=False):
                 deliveries[int(e['mid'])].append(e)
             elif (e.get('text') or '') in unanswered:
                 unanswered_deliveries[e['text']] += 1
+            elif sync_re.match(e.get('text') or ''):
+                sync_received += 1
             elif not (e.get('text') or '').endswith(' ' + tag) or not (e.get('text') or '').startswith('#'):
                 foreign += 1
     post_delay = {}
@@ -1619,6 +1684,14 @@ def analyze(events, log_lines, unconfirmed_ok=False):
         rep.add('statistics page tdlib_restart_state seen: ' + ', '.join('%s %d' % kv for kv in sorted(states.items())))
     if sc_values:
         rep.add('main sessions of the bot ([session_count:N]): %s' % ', '.join(str(v) for v in sc_values[-6:]))
+    for e in by['updates_start']:
+        rep.add('start: the first getUpdates of the bot under test returned %d update(s) before the run%s' % (
+            int(e.get('skipped') or 0), ', among them a post of this run, which is counted as foreign' if skipped_own
+            else ''))
+    for e in by['synced']:
+        rep.add('start: the poster sent %d sync post(s) until the bot under test received one, %s s after the start '
+                'of its getUpdates (%d received in all, not counted as posts)' % (int(e.get('n') or 0), e.get('after'),
+                                                                                  sync_received))
     rep.add('posts: sent %d, lost %d, duplicates %d, order inversions %d; ignored %d posts not sent by the poster in '
             'this run' % (len(posts), len(lost), len(dups), inversions, foreign))
     rep.add('post latency after the poster\'s answer: baseline median %s s; request latency: baseline median %s s' %
@@ -1717,8 +1790,10 @@ def analyze(events, log_lines, unconfirmed_ok=False):
 
 
 # ------------------------------------------------------------------------------------------------ the mock server
+# updates_live: after the first request (the login) posts are delivered to T only after this time, as TDLib gets its update
+# state only when its main session is connected
 MOCK_TIMINGS = {'key': 0.3, 'cut': 0.1, 'own_key': 0.6, 'cold': 0.5, 'inflight': 3.0, 'update_delay': 0.05,
-                'user': (0.4, 0.8, 1.2, 2.0), 'retired_lifetime': 60.0}
+                'user': (0.4, 0.8, 1.2, 2.0), 'retired_lifetime': 60.0, 'updates_live': 1.5}
 
 
 def parse_body(headers, body):
@@ -1780,6 +1855,7 @@ class MockServer:
         self.delayed = 0
         self.requests = collections.Counter()
         self.instance_start = time.time()
+        self.live_at = None
         self.servers = []
         self.ports = (http_port, stat_port, cloud_port)
         self.closed = False
@@ -1813,7 +1889,7 @@ class MockServer:
             threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.1}, daemon=True).start()
             self.servers.append(server)
         self.http_port, self.stat_port, self.cloud_port = (s.server_address[1] for s in self.servers)
-        self.log('telegram-bot-api.cpp', 520, '', 'Bot API mock started, hot handover %s' % self.hot_flag, level=1)
+        self.log('telegram-bot-api.cpp', 520, '', 'Bot API mock started, hot handover %s' % self.hot_flag)
 
     def shutdown(self):
         with self.cond:
@@ -1885,6 +1961,8 @@ class MockServer:
         return code, ctype, payload
 
     def authorized(self):
+        with self.cond:
+            self.live_at = time.time() + self.tm['updates_live']
         self.log('SessionMultiProxy.cpp', 157, 'SessionMultiProxy:2:main', '[session_count:1]', tag=self.bot_id)
         time.sleep(0.2)
         if self.fake > 1:
@@ -1900,6 +1978,8 @@ class MockServer:
     # ---------------------------------------------------------------- updates
     def deliver(self, update):
         with self.cond:
+            if self.live_at is None or time.time() < self.live_at:
+                return  # a new login: TDLib doesn't deliver what was posted before it got its update state
             if self.state in ('cut', 'closing', 'own_key'):
                 self.held.append(update)
                 return
@@ -2214,6 +2294,12 @@ def synth(expect='hot', count=3, fault=None, fake=4):
     e('start', t, expect=expect, count=count, fake=fake if expect != 'cold' else 0, hooks='', interval=60,
       bot=bot, chat=-1001, user=55, tag='abc123', max_key=5.0, max_cut=0.5, image='test', inflight='upload')
     e('ready', t + 1)
+    # T's first getUpdates returned the last update of an earlier run (or a post of this run with the fault)
+    e('updates_start', t + 1.2, ok=1, code=200, skipped=1, last=99, chat=-1001,
+      mid=1001 if 'skipped_post' in fault else 1000, text='#1 abc123' if 'skipped_post' in fault else '#3 0ld0ld')
+    e('sync_send', t + 2.1, n=1, mid=900, ts=t + 2, lat=0.1, code=200, err='')
+    e('upd', t + 2.2, uid=0, kind='post', chat=-1001, mid=900, text='sync 1 abc123')
+    e('synced', t + 2.25, n=1, after=0.8)
     if expect != 'cold':
         line(t + 2, 'ConfigManager.cpp:1181', 'ConfigManager',
              'TDLIB_TEST_SESSION_COUNT=%d: acting as if the server allowed %d main sessions' % (fake, fake), bot)
@@ -2236,7 +2322,7 @@ def synth(expect='hot', count=3, fault=None, fake=4):
         e('req', ts + lat, kind=kind, k=k, ts=ts, te=ts + lat, lat=lat, code=code if ok else code or 400, ok=ok,
           err=err, **fields)
     for i in range(60):  # the baseline
-        post(t + 10 + i)
+        post(t + 10 + i, copies=0 if i == 0 and 'skipped_post' in fault else 1)
         req(('getMe', 'getChatC', 'getMe', 'getChatU', 'action')[i % 5], t + 12 + i * 0.7)
     tt = t + 100
     for k in range(1, count + 1):
@@ -2577,6 +2663,18 @@ def selftest():
     for mode, fault, prefix in cases:
         rep = analyze(*synth(mode, fault={fault}))
         expect(crit(rep, prefix) is False and not rep.passed(), '%s/%s fails "%s"' % (mode, fault, prefix))
+    # the start: sync posts and a post of the run that T's first getUpdates(offset=-1) skipped are foreign
+    text = analyze(*synth('hot')).to_string()
+    expect('ignored 0 posts not sent by the poster' in text and '(1 received in all, not counted as posts)' in text and
+           'returned 1 update(s) before the run\n' in text, 'a sync post is neither a post of the run nor foreign:\n' +
+           text)
+    rep = analyze(*synth('hot', fault={'skipped_post'}))
+    expect(rep.passed() and 'among them a post of this run, which is counted as foreign' in rep.to_string() and
+           'ignored 1 posts not sent by the poster' in rep.to_string(),
+           'a post of the run skipped by the first getUpdates is foreign, not lost:\n' + rep.to_string())
+    ev, log = synth('hot', fault={'skipped_post'})
+    rep = analyze([x for x in ev if x['ev'] != 'updates_start'], log)
+    expect(crit(rep, 'every post exactly once') is False, 'without the skip, that post is lost')
     rep = analyze(*synth('hot', fault={'auth'}))
     expect(rep.aborted and 'RESULT: ABORTED' in rep.to_string(), 'an AUTH_KEY_ line aborts the run')
     for mode in ('hot', 'control', 'cold'):
@@ -2650,6 +2748,26 @@ DRY_ARGS = ['--interval-seconds', '8', '--settle-seconds', '8', '--tail-seconds'
             '--metrics-interval-seconds', '1', '--inflight-timeout-seconds', '60']
 
 
+def dry_checks(lines):
+    """Checks of a dry run beyond the criteria of its analysis: what the run itself did."""
+    by = collections.defaultdict(list)
+    for e in lines:
+        by[e['ev']].append(e)
+    checks = []
+    started = by['updates_start'][0]['t'] if by['updates_start'] else None
+    synced = by['synced'][0] if by['synced'] else None
+    first_post = min((e['ts'] for e in by['p_send']), default=None)
+    checks.append((started is not None and synced is not None and started < synced['t'] and
+                   (first_post is None or first_post > synced['t']),
+                   'the poster posted #1 only after the first getUpdates of T had returned and T had received a sync '
+                   'post'))
+    # the mock delivers nothing to T in its first 1.5 s, like TDLib after a new login: the first sync post is lost
+    checks.append((synced is not None and int(synced['n']) >= 2,
+                   'the sync covered the start of the mock, in which posts are lost (%s sync posts)' %
+                   (synced['n'] if synced else 'no')))
+    return checks
+
+
 def dry(out, only=None):
     rng = random.Random()
     results = []
@@ -2684,7 +2802,10 @@ def dry(out, only=None):
                                        env['HARNESS_API_HASH'], test.stat_token])
         report = getattr(test, 'report', None)
         why = report is not None and (failing is None or report.get(failing) is False)
-        ok = rc == want and not leaks and why
+        checks = dry_checks(test.events.lines)
+        for passed, what in checks:
+            print('== dry %s: %s  %s' % (name, 'PASS' if passed else 'FAIL', what))
+        ok = rc == want and not leaks and why and all(passed for passed, _ in checks)
         results.append((name, rc, want, ok))
         print('== dry %s: exit code %d (expected %d)%s%s: %s' % (
             name, rc, want, ', SECRETS IN %s' % leaks if leaks else '',
@@ -2740,6 +2861,8 @@ def parse_args(argv):
                      help='seconds from the request to L4 or the cold line')
     run.add_argument('--drain-timeout-seconds', type=int, default=900, help='seconds from the request to L5')
     run.add_argument('--ready-timeout-seconds', type=int, default=120)
+    run.add_argument('--sync-timeout-seconds', type=int, default=120,
+                     help='seconds after getMe, in which the bot under test must receive a sync post of the poster')
     run.add_argument('--post-interval-seconds', type=float, default=5)
     run.add_argument('--load-interval-seconds', type=float, default=1, help='the probe interval outside the restarts')
     run.add_argument('--probe-interval-seconds', type=float, default=0.05,
