@@ -10,8 +10,9 @@ The databases of the test bots are marked as databases of bots, for which the Te
 (restart-test-fake-auth with session_count), so their restarts are hot handovers. Without network access the old
 instance can't prepare the temporary key of the new one, so every handover continues without it after the timeout of
 the key step, which the test hook successor_key_timeout_seconds of TELEGRAM_BOT_API_TEST_HOOKS shortens; a prepared
-key is tested only live. Every scenario also has the checks of restart_test.TestServer: the server exits with the code
-0 and logs no errors.
+key is tested only live. Offline the new instance never connects to Telegram, so after the switch requests go to the
+old instance until the timeout of the test hook successor_connect_timeout_seconds. Every scenario also has the checks of
+restart_test.TestServer: the server exits with the code 0 and logs no errors.
 
 Usage:
   cmake --build <build dir> --target telegram-bot-api restart-test-fake-auth restart-test-fake-updates
@@ -44,15 +45,23 @@ L4 = 'to a new TDLib instance for restart in'
 L5 = 'Close retired TDLib instance of bot'
 L6 = 'Previous TDLib instance of bot'
 L7 = 'without hot handover: '
+ROUTE = 'Route requests of bot'
 COLD = 'Closed TDLib instance of bot'
 RECREATED = 'Create the new TDLib instance of bot'
 CLOSED_OLD = 'Close the old TDLib instance of bot'
 
 KEY_TIMEOUT_HOOK = 'successor_key_timeout_seconds=0.5'
+# the new instance never connects offline, so requests go to the old instance until this timeout after the switch
+HOOKS = KEY_TIMEOUT_HOOK + ',successor_connect_timeout_seconds=1'
 
 
 def line_time(line):
     return float(line.split('][')[2])
+
+
+def route_seconds(line):
+    """Returns the time from the switch to the routing of requests to the new instance."""
+    return float(re.search(r' ([0-9.e-]+) seconds after the switch: (connected|timeout)$', line).group(1))
 
 
 def saved_options(binlog):
@@ -65,7 +74,7 @@ def saved_options(binlog):
 class HotServer(restart_test.TestServer):
     """A server with --tdlib-restart-hot-handover and test bots, which may open 4 main sessions."""
 
-    def __init__(self, name, args=(), update_count=0, hooks=KEY_TIMEOUT_HOOK, session_count=4, hot=True, **kwargs):
+    def __init__(self, name, args=(), update_count=0, hooks=HOOKS, session_count=4, hot=True, **kwargs):
         env = dict(kwargs.pop('env', None) or {})
         if hooks:
             env['TELEGRAM_BOT_API_TEST_HOOKS'] = hooks
@@ -80,6 +89,11 @@ class HotServer(restart_test.TestServer):
         if exc[0] is None:
             # every commit is followed by the switch, unless the server was stopped
             assert self.count(L4) <= self.count(L3), (self.count(L3), self.count(L4))
+            # requests are routed to the new instance once per switch, offline after the timeout, and the old instance
+            # isn't closed by itself before
+            routes = self.lines(ROUTE)
+            assert len(routes) <= self.count(L4) and all(line.endswith(': timeout') for line in routes), routes
+            assert self.count(L5) <= len(routes), (self.lines(L5), routes)
 
     def lines(self, text):
         return [line for line in self.log_lines() if text in line]
@@ -155,6 +169,9 @@ def scenario_hot_key_timeout():
         assert 9.9 < key_time < 11, line
         assert server.count(L1) == 0 and server.count(L7) == 0
         server.wait_retired_closed(1)
+        route = server.lines(ROUTE)[0]
+        log('requests were routed to the new instance %.2f seconds after the switch' % route_seconds(route))
+        assert 4.9 < route_seconds(route) < 6 and line_time(server.lines(L5)[0]) >= line_time(route), route
         assert server.pointer() == '1' and os.path.isfile(os.path.join(server.bot_dir(), '1', 'td.binlog'))
         assert server.api('getMe')[0]['ok']
         values = server.check_request_metrics()
@@ -205,8 +222,9 @@ def scenario_hot_key_cancel():
 
 def scenario_hot_inflight():
     """An active request is finished by the old instance, which is closed by its lifetime limit, while requests are
-    served by the new one; a second handover of the bot starts only after the old instance is closed."""
-    with HotServer('hot_inflight', hooks=KEY_TIMEOUT_HOOK + ',retired_lifetime_seconds=4') as server:
+    served by the old instance until the routing timeout and then by the new one; a second handover of the bot starts
+    only after the old instance is closed."""
+    with HotServer('hot_inflight', hooks=HOOKS + ',retired_lifetime_seconds=4') as server:
         assert server.api('getMe')[0]['ok']
         thread, holder = call_in_thread(server.api, 'sendMessage', http_timeout=300, chat_id=123456789, text='test')
         time.sleep(1)
@@ -236,6 +254,56 @@ def scenario_hot_inflight():
         log('cuts took %s seconds' % ', '.join('%.3f' % t for t in server.cut_times()))
         time.sleep(0.5)
         server.check_request_metrics()
+
+
+def scenario_hot_routing():
+    """After the switch ordinary requests go to the old instance until the new one is connected, offline until the
+    timeout, and then to the new one; the requests of the update delivery go to the new instance at once. A request,
+    which can't finish without network, stays in the instance, which got it, so it fails, when the old instance is
+    closed, only if the old instance got it."""
+    hook = Hook()
+    try:
+        hooks = KEY_TIMEOUT_HOOK + ',successor_connect_timeout_seconds=5,retired_lifetime_seconds=1'
+        with HotServer('hot_routing', hooks=hooks) as server:
+            assert server.api('getMe')[0]['ok']
+            server.request_restart()
+            server.wait_handovers(1)
+            old_thread, old_holder = call_in_thread(server.api, 'sendMessage', http_timeout=300, chat_id=123456789,
+                                                    text='old')
+            assert server.api('getMe')[0]['ok']
+            # the statistics show the webhook of the new instance; the old instance has none
+            assert server.api('setWebhook', url=hook.url)[0]['ok']
+            wait_for(lambda: server.stats().get('webhook') == hook.url, 2, 'the webhook of the new instance')
+            assert server.api('getWebhookInfo')[0]['result']['url'] == hook.url
+            result, _ = server.api('getUpdates', timeout=0)
+            assert not result['ok'] and result['error_code'] == 409, result
+            assert server.api('deleteWebhook')[0]['ok']
+            wait_for(lambda: 'webhook' not in server.stats(), 2, 'no webhook in the new instance')
+            assert server.api('getUpdates', timeout=0)[0]['ok']
+            assert server.api('getMe')[0]['ok']
+            assert server.count(ROUTE) == 0 and server.count(L5) == 0, 'requests were routed to the new instance early'
+            wait_for(lambda: server.count(ROUTE) >= 1, 15, 'requests routed to the new instance')
+            route = server.lines(ROUTE)[0]
+            log(route.split('\t')[-1])
+            assert 4.9 < route_seconds(route) < 6, route
+            new_thread, new_holder = call_in_thread(server.api, 'sendMessage', http_timeout=300, chat_id=123456789,
+                                                    text='new')
+            # the old instance isn't closed before, though its lifetime has expired
+            wait_for(lambda: server.count(L5) >= 1, 15, 'the old instance closed')
+            closed = server.lines(L5)[0]
+            assert 'because of the lifetime limit' in closed and line_time(closed) >= line_time(route), closed
+            old_thread.join(15)
+            assert 'result' in old_holder, 'the request of the old instance is still active'
+            result = old_holder['result'][0]
+            log('the request sent before the routing was finished with', result)
+            assert not result['ok'] and 'error_code' in result, result
+            time.sleep(1)
+            assert new_thread.is_alive() and 'result' not in new_holder, new_holder
+            assert server.api('getMe')[0]['ok']
+            server.wait_retired_closed(1)
+            assert server.failed_restart_count() == 0
+    finally:
+        hook.close()
 
 
 def scenario_hot_polling_pending():
@@ -407,7 +475,8 @@ def scenario_hot_kill():
     """The server is killed in each phase of a handover: after a restart the bot works from the slot of the pointer,
     no pending update is lost, and the next handover works."""
     for phase in ['key_step', 'commit', 'drain', 'closed']:
-        hooks = 'successor_key_timeout_seconds=%s,retired_lifetime_seconds=30' % (5 if phase == 'key_step' else 0.5)
+        hooks = 'successor_key_timeout_seconds=%s,successor_connect_timeout_seconds=1,retired_lifetime_seconds=30' % (
+            5 if phase == 'key_step' else 0.5)
         server = HotServer('hot_kill_' + phase, update_count=10, hooks=hooks)
         with server:
             result, _ = server.api('getUpdates', limit=3)
@@ -487,6 +556,8 @@ def scenario_hot_bad_pointer():
             f.write('2')
         result, _ = server.api('getMe')
         assert not result['ok'] and result['error_code'] == 429, result
+        # the log is written asynchronously, so the line can appear after the answer
+        wait_for(lambda: server.count(error) >= 1, 5, 'the error line')
         assert server.count(error) == 1, server.lines('database slot')
         with open(pointer, 'w') as f:
             f.write('0')
@@ -496,7 +567,7 @@ def scenario_hot_bad_pointer():
 def scenario_hot_restart_all():
     """All bots are handed over on request; the next bot starts while the old instance of the previous one is still
     finishing its active request."""
-    hooks = KEY_TIMEOUT_HOOK + ',retired_lifetime_seconds=8'
+    hooks = HOOKS + ',retired_lifetime_seconds=8'
     with HotServer('hot_restart_all', hooks=hooks, second_bot=True) as server:
         assert server.api('getMe')[0]['ok'] and server.api('getMe', token=TOKEN2)[0]['ok']
         threads = [call_in_thread(server.api, 'sendMessage', token=token, http_timeout=300, chat_id=123456789,
@@ -522,7 +593,7 @@ def scenario_hot_successor_failure():
     the bot is removed after the old instance is closed and works again on the next request."""
     hook = Hook()
     try:
-        with HotServer('hot_successor_failure', hooks=KEY_TIMEOUT_HOOK + ',fail_successor_init=1') as server:
+        with HotServer('hot_successor_failure', hooks=HOOKS + ',fail_successor_init=1') as server:
             assert server.api('setWebhook', url=hook.url)[0]['ok']
             server.request_restart()
             server.wait_handovers(1)
@@ -534,20 +605,27 @@ def scenario_hot_successor_failure():
     finally:
         hook.close()
 
-    with HotServer('hot_successor_failure_twice', hooks=KEY_TIMEOUT_HOOK + ',fail_successor_init=2') as server:
+    hooks = KEY_TIMEOUT_HOOK + ',successor_connect_timeout_seconds=3,fail_successor_init=2'
+    with HotServer('hot_successor_failure_twice', hooks=hooks) as server:
         assert server.api('getMe')[0]['ok']
         server.request_restart()
         server.wait_handovers(1)
         wait_for(lambda: server.count('Close the new TDLib instance because of a test hook') >= 2, 30, 'failures')
+        # the old instance answers requests until the timeout
+        assert server.api('getMe')[0]['ok'] and server.count(ROUTE) == 0
         time.sleep(1)
         assert server.count(RECREATED) == 1
+        wait_for(lambda: server.count(L5) >= 1, 30, 'the old instance closed after the timeout')
+        assert route_seconds(server.lines(ROUTE)[0]) > 2.9, server.lines(ROUTE)
         wait_for(lambda: server.api('getMe')[0]['ok'], 30, 'getMe after the failures')
 
 
 def scenario_hot_close_during_drain():
-    """The method close after the switch closes the new instance and then the old one at once, though the old one is
-    still finishing an active request: the request fails, and the bot works again on the next request."""
-    with HotServer('hot_close_during_drain', hooks=KEY_TIMEOUT_HOOK + ',retired_lifetime_seconds=60') as server:
+    """The method close after the switch, while requests still go to the old instance, goes to the new instance, which
+    is closed, and then the old one is closed at once, though it is still finishing an active request: the request
+    fails, and the bot works again on the next request."""
+    hooks = KEY_TIMEOUT_HOOK + ',successor_connect_timeout_seconds=30,retired_lifetime_seconds=60'
+    with HotServer('hot_close_during_drain', hooks=hooks) as server:
         assert server.api('getMe')[0]['ok']
         thread, holder = call_in_thread(server.api, 'sendMessage', http_timeout=300, chat_id=123456789, text='test')
         time.sleep(1)
@@ -566,12 +644,13 @@ def scenario_hot_close_during_drain():
         wait_for(lambda: server.api('getMe')[0]['ok'], 30, 'getMe after the close')
         assert time.time() - close_time < 15, 'the old instance was closed by its lifetime limit'
         assert server.count(L5) == 0 and server.count(L6) == 0, (server.lines(L5), server.lines(L6))
+        assert server.count(ROUTE) == 0, server.lines(ROUTE)
 
 
 def scenario_hot_metrics_stats_shutdown():
     """While the old instance finishes its active request, the metrics and the statistics list the bot once; the server
     is stopped in time with two instances of the bot."""
-    hooks = KEY_TIMEOUT_HOOK + ',retired_lifetime_seconds=60'
+    hooks = HOOKS + ',retired_lifetime_seconds=60'
     with HotServer('hot_metrics_stats_shutdown', hooks=hooks) as server:
         assert server.api('getMe')[0]['ok']
         start_hanging_request(server)
@@ -595,7 +674,7 @@ def scenario_hot_metrics_stats_shutdown():
 def scenario_hot_malloc_trim():
     """Free memory is returned to the OS after the old instance is closed, not at the switch."""
     # the lifetime is longer than the delay of malloc_trim, so a call scheduled at the switch would be seen
-    hooks = KEY_TIMEOUT_HOOK + ',retired_lifetime_seconds=12'
+    hooks = HOOKS + ',retired_lifetime_seconds=12'
     with HotServer('hot_malloc_trim', ['--malloc-trim'], hooks=hooks) as server:
         assert server.api('getMe')[0]['ok']
         start_hanging_request(server)
@@ -643,10 +722,10 @@ def scenario_hot_test_dc():
         assert os.path.isfile(os.path.join(test_dir, '1', 'td_test.binlog'))
 
 
-SCENARIOS = ['hot_key_timeout', 'hot_key_cancel', 'hot_inflight', 'hot_polling_pending', 'hot_long_poll', 'hot_webhook',
-             'hot_cut_failures', 'hot_kill', 'hot_without_flag_after_handover', 'hot_bad_pointer', 'hot_restart_all',
-             'hot_successor_failure', 'hot_close_during_drain', 'hot_metrics_stats_shutdown', 'hot_malloc_trim',
-             'hot_guard', 'hot_test_dc']
+SCENARIOS = ['hot_key_timeout', 'hot_key_cancel', 'hot_inflight', 'hot_routing', 'hot_polling_pending', 'hot_long_poll',
+             'hot_webhook', 'hot_cut_failures', 'hot_kill', 'hot_without_flag_after_handover', 'hot_bad_pointer',
+             'hot_restart_all', 'hot_successor_failure', 'hot_close_during_drain', 'hot_metrics_stats_shutdown',
+             'hot_malloc_trim', 'hot_guard', 'hot_test_dc']
 
 
 def main():

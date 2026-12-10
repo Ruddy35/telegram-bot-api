@@ -44,7 +44,8 @@ SERVER_ARGS = []  # passed to every server
 # log lines of hot handovers
 COLD_DECISION = 'without hot handover: '
 HOT_LINES = ['Prepared temporary key for the next TDLib instance', 'Failed to prepare temporary key for the next',
-             'to a new TDLib instance', 'Close retired TDLib instance', 'Previous TDLib instance of bot']
+             'to a new TDLib instance', 'Route requests of bot', 'Close retired TDLib instance',
+             'Previous TDLib instance of bot']
 
 
 def log(*args):
