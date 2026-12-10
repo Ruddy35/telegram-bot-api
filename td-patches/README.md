@@ -67,6 +67,23 @@ one of these patches makes the configuration fail. If changes in `td/` are rever
 the configuration, run CMake again; otherwise the build fails because of the missing `getMemoryObjectCounts`, or, for
 the patch `0002`, the build succeeds, but `container-test` fails; `test/run_all.sh` runs it.
 
+## After a patch changed
+
+A changed patch doesn't apply to a `td/` that has its former version applied: the reverse check of the new version,
+which makes CMake skip an applied patch, fails, and so does the forward apply, so the configuration fails with
+"Failed to apply ... to TDLib sources". This happens, for example, after a pull in a checkout that was configured before
+the patch `0004` started to save the server salts with the key: its `td/` has the former `0004`. Revert all patches and
+run CMake again, which applies every patch to the original sources:
+
+```
+git -C td checkout .
+```
+
+`git -C td checkout .` reverts them all, because no patch adds a file. Docker builds copy `td/` of the checkout as it
+is (`COPY . .` in `Dockerfile`, `handover/Dockerfile` and `handover/server-test.Dockerfile`), so revert the patches in
+that checkout before `docker build`, also before `handover/run_tests.sh build` or `server-build`; the check of
+`server-build` for a clean checkout ignores the changes that the patches make inside `td/`.
+
 ## Updating TDLib
 
 1. Revert the patches: `git -C td checkout .`
