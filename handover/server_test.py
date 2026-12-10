@@ -1626,8 +1626,9 @@ def analyze(events, log_lines, unconfirmed_ok=False):
         for kind in ('getChatC', 'getChatU', 'first-msgC'):
             if kind == 'first-msgC':
                 # T sends it a few ms after it reads the routing line, and the container's clock may be ahead of the
-                # host's by more (the live run of 2026-12-10: -0.056 s), so it is the message of this handover by its
-                # number, not the first one after the log time
+                # host's by more (the live server-handover of 2026-12-10: 3 of 50 messages started before the log time
+                # of their L4, by up to 0.056 s), so it is the message of this handover by its number, not the first
+                # one after the log time
                 after = sorted((e for e in reqs if e['kind'] == kind and int(e.get('k') or 0) == h['k']),
                                key=lambda e: e['ts'])
             else:
