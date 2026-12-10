@@ -110,6 +110,10 @@ ANSI_COLOR = re.compile(r'\x1b\[[0-9;]*m')
 LOG_COLORS = {0: '\x1b[1;31m', 1: '\x1b[1;31m', 2: '\x1b[1;33m', 3: '\x1b[1;36m'}
 BLOCKED_TEXT = 'bot was blocked by the user'  # USER_IS_BLOCKED (telegram-bot-api/Client.cpp)
 PROBE_KINDS = ('getMe', 'getChatC', 'getChatU', 'action', 'msgC')
+# sendChatAction to one chat at most once per second, one at a time; the baseline median of the request latency comes
+# from this mix (2 getMe, 1 getChat of C and 1 of U per 4 s answered by the server itself, 4 chat actions and 0.4
+# messages over the network), so it must not change
+ACTION_INTERVAL = 1.0
 
 
 class SetupError(Exception):
@@ -708,7 +712,7 @@ class ServerTest:
 
     def guard(self, target, *args):
         try:
-            target(*args)
+            return target(*args)
         except Exception as e:  # noqa: BLE001 - a failed helper thread is reported, the run goes on
             self.events.emit('run_error', what='thread %s: %s' % (target.__name__, REDACT(repr(e))))
             say('ERROR in %s: %s', target.__name__, repr(e))
@@ -764,7 +768,7 @@ class ServerTest:
         a = self.args
         i = 0
         now = time.time()
-        next_probe = next_action = now
+        next_probe = now
         next_msg = now + 5
         while not self.stop.is_set():
             now = time.time()
@@ -774,13 +778,22 @@ class ServerTest:
                 self.submit(self.probe, kinds[i % len(kinds)])
                 i += 1
                 next_probe = now + (a.probe_interval_seconds if dense else a.load_interval_seconds)
-            if now >= next_action:
-                self.submit(self.probe, 'action')
-                next_action = now + 1.0
             if a.message_interval_seconds > 0 and now >= next_msg:
                 self.submit(self.probe, 'msgC')
                 next_msg = now + a.message_interval_seconds
             self.stop.wait(max(0.005, min(0.05, next_probe - time.time())))
+
+    def action_loop(self):
+        """Chat actions one at a time and at most once per second, start to start: actions held by a restart don't reach
+        Telegram together afterwards; after a 429 the next one waits for its retry_after."""
+        next_t = time.time()
+        while not self.stop.wait(max(0.0, next_t - time.time())):
+            start = time.time()
+            r = self.guard(self.probe, 'action')
+            next_t = start + ACTION_INTERVAL
+            m = re.search(r'retry after (\d+)', r.err) if r is not None and r.code == 429 else None
+            if m:
+                next_t = max(next_t, time.time() + int(m.group(1)))
 
     def updates_loop(self):
         # the first call confirms the updates of earlier runs: the server drops all but the last one and returns it
@@ -1148,7 +1161,7 @@ class ServerTest:
             for target in (self.updates_loop, self.observer_loop, self.metrics_loop):
                 self.thread(target)
             self.synchronize()
-            for target in (self.poster_loop, self.load_loop):
+            for target in (self.poster_loop, self.load_loop, self.action_loop):
                 self.thread(target)
             say('baseline for %d s', a.settle_seconds)
             self.sleep_until(time.time() + a.settle_seconds)
@@ -1827,6 +1840,7 @@ class MockServer:
         self.fault = fault
         self.tm = dict(MOCK_TIMINGS)
         self.tm.update(timings or {})
+        self.action_times = {}
         self.stat_token = env.get('TELEGRAM_HTTP_STAT_TOKEN', '')
         try:
             self.fake = int(env.get('TDLIB_TEST_SESSION_COUNT', '0'))
@@ -2021,6 +2035,14 @@ class MockServer:
 
     # ---------------------------------------------------------------- the local Bot API of T
     def local(self, method, params):
+        flood = False
+        if method == 'sendChatAction':
+            # a flood limit: the test sends at most one chat action per second to a chat (on arrival, before a restart
+            # holds it)
+            with self.cond:
+                now, chat = time.time(), int(params.get('chat_id') or 0)
+                flood = now - self.action_times.get(chat, 0.0) < 0.9
+                self.action_times[chat] = now
         self.gate()
         if method == 'getUpdates':
             return self.get_updates(params, self.updates, False)
@@ -2033,6 +2055,8 @@ class MockServer:
         if method == 'sendChatAction':
             if chat_id > 0 and self.blocked:
                 return self.answer(403, description='Forbidden: ' + BLOCKED_TEXT)
+            if flood:
+                return self.answer(429, description='Too Many Requests: retry after 2')
             return self.answer(200, True)
         if method == 'answerCallbackQuery':
             return self.answer(200, True)
@@ -2580,6 +2604,30 @@ def selftest():
         path = os.path.join(tmp, 'e.env')
         write_env_file(path, senv)
         expect(oct(os.stat(path).st_mode & 0o777) == '0o600', 'the environment file has mode 600')
+        # chat actions: one at a time, at most one per second from start to start, and a 429 delays the next one by
+        # its retry_after (the live run of 2026-12-10 got one 429 at one action per second, outside the restarts)
+        starts = []
+        answers = iter([ApiResult(200, True, True, '', 0, 1.3), ApiResult(429, False, None, '429 Too Many Requests: '
+                                                                         'retry after 2', 0, 0.1)] +
+                       [ApiResult(200, True, True, '', 0, 0.01)] * 20)
+
+        def fake_probe(kind, k=0):
+            starts.append((kind, time.time()))
+            r = next(answers)
+            time.sleep(r.lat)
+            return r
+        test.probe = fake_probe
+        th = threading.Thread(target=test.action_loop, daemon=True)
+        th.start()
+        time.sleep(4.9)
+        test.stop.set()
+        th.join(5)
+        gaps = [round(b[1] - a[1], 2) for a, b in zip(starts, starts[1:])]
+        # 0: 1.3 s long; 1.3: the next one at once, 429 at 1.4; 3.4: after retry_after; 4.4
+        expect(all(kind == 'action' for kind, _ in starts) and len(gaps) == 3 and 1.29 <= gaps[0] <= 1.4 and
+               2.05 <= gaps[1] <= 2.2 and 0.99 <= gaps[2] <= 1.1, 'chat actions one at a time, one per second, after a '
+               '429 its retry_after: gaps %s' % gaps)
+        test.stop.clear()
         test.events.close()
         with open(os.path.join(tmp, 'x.txt'), 'w') as f:
             f.write('leak %s here' % token)
@@ -2765,6 +2813,10 @@ def dry_checks(lines):
     checks.append((synced is not None and int(synced['n']) >= 2,
                    'the sync covered the start of the mock, in which posts are lost (%s sync posts)' %
                    (synced['n'] if synced else 'no')))
+    actions = sorted((e['ts'], e['te']) for e in by['req'] if e['kind'] == 'action')
+    close = sum(1 for a, b in zip(actions, actions[1:]) if b[0] - a[0] < ACTION_INTERVAL - 0.001 or b[0] < a[1] - 0.001)
+    checks.append((actions and not close, 'chat actions one at a time, at most one per second: %d actions, %d too early'
+                   % (len(actions), close)))
     return checks
 
 
