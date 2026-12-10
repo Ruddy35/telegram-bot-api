@@ -8,17 +8,23 @@ With Perfect Forward Secrecy, which the server requires if tmp_sessions > 1, the
 
 - xprepare_successor_key: set by the server on the old instance at the start of a restart, before the bot is paused.
   A separate session of the main DC, which gets no queries, creates a new temporary key (valid for 23-24 hours),
-  binds it to the permanent key and closes. The bot keeps working meanwhile. The key is saved in the binlog, so the
-  copy of the database for the successor carries it, and auth.dropTempAuthKeys of the instance keeps it while the
-  option is set. Every change of the option erases the saved key at once and sets xsuccessor_key_ready to false, so
-  clearing the option cancels the preparation: nothing is saved later, and the instance drops the unused key.
+  binds it to the permanent key and closes. The bot keeps working meanwhile. The key is saved in the binlog with its
+  server salts (tmp_auth_successor and tmp_auth_successor_salts), so the copy of the database for the successor
+  carries them, and auth.dropTempAuthKeys of the instance keeps the key while the option is set. Every change of the
+  option erases the saved key and salts at once and sets xsuccessor_key_ready to false, so clearing the option
+  cancels the preparation: nothing is saved later, and the instance drops the unused key.
 - xsuccessor_key_ready: set by TDLib to true when the key is bound and saved and its session is closed; the client
   receives it as updateOption.
 - While xsingle_main_session is set, main sessions don't load the temporary keys saved under their names, because
   the copy of the database has them from the old instance, which still uses them. The only main session of the main
-  DC takes the prepared key instead of creating one, erases it from the binlog, so that no other session uses it, and
-  saves it under its own name, so that later starts of the instance load it; the session keeps the key when the
-  instance grows (0003).
+  DC takes the prepared key and its server salts instead of creating a key, erases them from the binlog, so that no
+  other session uses them, and saves the key under its own name, so that later starts of the instance load it; the
+  session keeps the key when the instance grows (0003). TDLib keeps the server salts of a temporary key only in
+  memory, so without the saved salts the first message of the successor would carry the salt of the permanent key
+  and the server would answer it with bad_server_salt: one more round trip before the first request. The current
+  salt is valid since the server time as the old instance estimated it, and the successor's estimate can be lower
+  (both come from whole seconds of the server), so the successor takes it as valid since a minute earlier;
+  otherwise it would take it for a future salt and still use another one.
 
 The preparing session is one more main session of the bot for the server while it is open, so the old instance must
 leave one to it: xreserved_main_session_count >= 1 (0003) or xsingle_main_session. Both options are persistent, so
@@ -27,16 +33,17 @@ the server sets them to empty at every start of an instance, before setTdlibPara
 The patch is applied automatically by CMake. See td-patches/README.md.
 
 diff --git a/td/telegram/OptionManager.cpp b/td/telegram/OptionManager.cpp
-index 88299b4..8aef48e 100644
+index 88299b4..d2ba308 100644
 --- a/td/telegram/OptionManager.cpp
 +++ b/td/telegram/OptionManager.cpp
-@@ -596,6 +596,12 @@ bool OptionManager::is_synchronous_option(Slice name) {
+@@ -596,6 +596,13 @@ bool OptionManager::is_synchronous_option(Slice name) {
  }
  
  void OptionManager::on_option_updated(Slice name) {
 +  if (name == "xprepare_successor_key") {
 +    // a preparation of the successor's temporary key starts anew or is cancelled; the saved key is dropped at once
 +    G()->td_db()->get_binlog_pmc()->erase("tmp_auth_successor");
++    G()->td_db()->get_binlog_pmc()->erase("tmp_auth_successor_salts");
 +    set_option_boolean("xsuccessor_key_ready", false);
 +    G()->net_query_dispatcher().update_session_count();
 +  }
@@ -96,7 +103,7 @@ index fa67fbb..5ba30e4 100644
      ActorOwn<SessionProxy> proxy;
      int query_count{0};
 diff --git a/td/telegram/net/SessionProxy.cpp b/td/telegram/net/SessionProxy.cpp
-index 0b9e2b1..1f8703c 100644
+index 0b9e2b1..0ad4b21 100644
 --- a/td/telegram/net/SessionProxy.cpp
 +++ b/td/telegram/net/SessionProxy.cpp
 @@ -95,7 +95,7 @@ class SessionCallback final : public Session::Callback {
@@ -108,7 +115,7 @@ index 0b9e2b1..1f8703c 100644
      : callback_(std::move(callback))
      , auth_data_(std::move(shared_auth_data))
      , is_primary_(is_primary)
-@@ -105,7 +105,21 @@ SessionProxy::SessionProxy(unique_ptr<Callback> callback, std::shared_ptr<AuthDa
+@@ -105,7 +105,23 @@ SessionProxy::SessionProxy(unique_ptr<Callback> callback, std::shared_ptr<AuthDa
      , use_pfs_(use_pfs)
      , persist_tmp_auth_key_(use_pfs && persist_tmp_auth_key)
      , is_cdn_(is_cdn)
@@ -117,8 +124,10 @@ index 0b9e2b1..1f8703c 100644
 +    , is_successor_key_(is_successor_key) {
 +}
 +
-+// the binlog key of the temporary key, which the instance prepared for the main session of its successor
++// the binlog keys of the temporary key, which the instance prepared for the main session of its successor, and of the
++// server salts of the key, so that the first message of the successor has a valid salt
 +static const char SUCCESSOR_TMP_AUTH_KEY[] = "tmp_auth_successor";
++static const char SUCCESSOR_SERVER_SALTS[] = "tmp_auth_successor_salts";
 +
 +ActorOwn<SessionProxy> SessionProxy::create_successor_key_session(Slice name,
 +                                                                  std::shared_ptr<AuthDataShared> auth_data) {
@@ -131,7 +140,7 @@ index 0b9e2b1..1f8703c 100644
  }
  
  void SessionProxy::start_up() {
-@@ -126,8 +140,14 @@ void SessionProxy::start_up() {
+@@ -126,8 +142,14 @@ void SessionProxy::start_up() {
    };
    auth_key_state_ = get_auth_key_state(auth_data_->get_auth_key());
    auth_data_->add_auth_key_listener(make_unique<Listener>(actor_shared(this)));
@@ -147,7 +156,7 @@ index 0b9e2b1..1f8703c 100644
    if (!saved_auth_key.empty()) {
      if (persist_tmp_auth_key_) {
        unserialize(tmp_auth_key_, saved_auth_key).ensure();
-@@ -141,6 +161,24 @@ void SessionProxy::start_up() {
+@@ -141,6 +163,34 @@ void SessionProxy::start_up() {
        G()->td_db()->get_binlog_pmc()->erase(tmp_auth_key_key());
      }
    }
@@ -155,13 +164,23 @@ index 0b9e2b1..1f8703c 100644
 +    // the only main session of a successor instance of the bot takes the key, which its predecessor prepared for it
 +    auto successor_key = G()->td_db()->get_binlog_pmc()->get(SUCCESSOR_TMP_AUTH_KEY);
 +    if (!successor_key.empty()) {
++      auto successor_salts = G()->td_db()->get_binlog_pmc()->get(SUCCESSOR_SERVER_SALTS);
 +      G()->td_db()->get_binlog_pmc()->erase(SUCCESSOR_TMP_AUTH_KEY);
++      G()->td_db()->get_binlog_pmc()->erase(SUCCESSOR_SERVER_SALTS);
 +      unserialize(tmp_auth_key_, successor_key).ensure();
 +      if (tmp_auth_key_.expires_at() < Time::now()) {
 +        tmp_auth_key_ = {};
 +      } else {
++        if (successor_salts.empty() || unserialize(server_salts_, successor_salts).is_error()) {
++          server_salts_.clear();
++        } else if (!server_salts_.empty()) {
++          // the last salt is the current one of the predecessor (AuthData::get_future_salts), valid since the server
++          // time as the predecessor estimated it; the estimate of this instance can be lower, because both are computed
++          // from whole seconds of the server, and a salt that isn't valid yet wouldn't be used
++          server_salts_.back().valid_since -= 60;
++        }
 +        LOG(WARNING) << "Loaded successor tmp_auth_key " << tmp_auth_key_.id() << ": "
-+                     << get_auth_key_state(tmp_auth_key_);
++                     << get_auth_key_state(tmp_auth_key_) << ", server salts: " << server_salts_.size();
 +        if (persist_tmp_auth_key_) {
 +          // the key is loaded under the name of the session by the next starts of the instance
 +          G()->td_db()->get_binlog_pmc()->set(tmp_auth_key_key(), successor_key);
@@ -172,7 +191,7 @@ index 0b9e2b1..1f8703c 100644
    open_session();
  }
  
-@@ -197,7 +235,7 @@ void SessionProxy::close_session(const char *source) {
+@@ -197,7 +247,7 @@ void SessionProxy::close_session(const char *source) {
  }
  
  void SessionProxy::open_session(bool force) {
@@ -181,7 +200,7 @@ index 0b9e2b1..1f8703c 100644
      return;
    }
    // There are several assumption that make this code OK
-@@ -266,6 +304,24 @@ void SessionProxy::update_auth_key_state() {
+@@ -266,6 +316,25 @@ void SessionProxy::update_auth_key_state() {
  
  void SessionProxy::on_tmp_auth_key_updated(mtproto::AuthKey auth_key) {
    LOG(WARNING) << "Have tmp_auth_key " << auth_key.id() << ": " << get_auth_key_state(auth_key);
@@ -193,10 +212,11 @@ index 0b9e2b1..1f8703c 100644
 +    // instance keeps the key until the preparation is cancelled or the instance is closed
 +    successor_key_registration_ = TempAuthKeyWatchdog::register_auth_key_id(auth_key.id());
 +    close_session("successor key is ready");
-+    send_lambda(G()->td(), [key = serialize(auth_key), id = auth_key.id()] {
++    send_lambda(G()->td(), [key = serialize(auth_key), salts = serialize(server_salts_), id = auth_key.id()] {
 +      if (G()->close_flag() || !G()->get_option_boolean("xprepare_successor_key")) {
 +        return;  // the preparation was cancelled
 +      }
++      G()->td_db()->get_binlog_pmc()->set(SUCCESSOR_SERVER_SALTS, salts);
 +      G()->td_db()->get_binlog_pmc()->set(SUCCESSOR_TMP_AUTH_KEY, key);
 +      LOG(WARNING) << "Saved successor tmp_auth_key " << id;
 +      G()->set_option_boolean("xsuccessor_key_ready", true);

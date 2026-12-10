@@ -164,7 +164,8 @@ instance can use it during a handover. A bot without `tmp_sessions` has 1 main s
 1. **Preparing** (statistics state `preparing`). Requests aren't delayed. The old instance asks TDLib to create and bind
    the temporary key of the main session of the new instance in a separate short-lived session, so that the new instance
    doesn't create one when it connects; this takes about 1.6 seconds plus a round trip (estimated from the live tests of
-   [docs/hot-handover/evidence/live-2026-12-07](docs/hot-handover/evidence/live-2026-12-07/README.md)). The handover
+   [docs/hot-handover/evidence/live-2026-12-07](docs/hot-handover/evidence/live-2026-12-07/README.md)). The key is saved
+   with its server salts, so that the first message of the new instance needs no extra round trip for a salt. The handover
    continues after 10 seconds without the key; then the new instance creates its own key and connects about 1.3 seconds
    later (live tests of 2026-12-10: 2.09 instead of 0.76 seconds after the cut, medians), so updates pause longer.
 2. **Pausing.** As in a usual restart, except that active requests aren't waited for.
