@@ -7,7 +7,9 @@
 // acknowledges queries, answers help.getConfig (tmp_sessions = 4), getState, getDifference, getNearestDc,
 // dropTempAuthKeys and auth.bindTempAuthKey at once (binds can be held), and holds every bots.setBotCommands (a request
 // in flight, named by its lang_code, the tag) until the test answers it. All instances of one bot share one fake DC, so
-// a key created for one instance is known when another instance uses it.
+// a key created for one instance is known when another instance uses it. The fake DC accepts only the salt of the key
+// exchange for a key it created and answers other salts with bad_server_salt, so the test counts the round trips that
+// a successor needs for its salt.
 //
 // N = 4 main sessions allowed (the policy "reserve 1": an instance runs 3; a successor starts with 1 and grows to 3
 // after its predecessor closed). The database of the first instance has saved bound temporary keys for #0-#3.
@@ -687,6 +689,27 @@ td::mtproto::AuthKey saved_successor_key(Driver &driver, Instance &instance, con
 string saved_successor_key_raw(const string &dir) {
   return read_pmc(dir, "tmp_auth_successor");
 }
+// the server salts saved with the successor key, read from a copy of the database
+vector<td::mtproto::ServerSalt> saved_successor_salts(const string &dir) {
+  vector<td::mtproto::ServerSalt> salts;
+  auto value = read_pmc(dir, "tmp_auth_successor_salts");
+  if (!value.empty() && td::unserialize(salts, value).is_error()) {
+    salts.clear();
+  }
+  return salts;
+}
+bool has_salt(const vector<td::mtproto::ServerSalt> &salts, uint64 salt) {
+  return std::any_of(salts.begin(), salts.end(),
+                     [salt](const td::mtproto::ServerSalt &s) { return static_cast<uint64>(s.salt) == salt; });
+}
+// messages with the key that the fake DC answered with bad_server_salt since the time
+size_t bad_salts(Server &server, uint64 key_id, double since) {
+  size_t result = 0;
+  for (auto &bad : server.dc->bad_salts()) {
+    result += bad.key_id == key_id && bad.time >= since;
+  }
+  return result;
+}
 
 bool want(const string &only, const char *scenario) {
   return only.empty() || (string(",") + only + ",").find(string(",") + scenario + ",") != string::npos;
@@ -835,6 +858,12 @@ int main(int argc, char **argv) {
     auto saved = saved_successor_key(driver, *a, work_dir + "/a-copy");
     patch(saved.id() == P && P != 0 && saved.auth_flag() && saved.expires_at() > td::Time::now() + 23 * 3600 - 60,
           "the binlog holds the bound key under tmp_auth_successor");
+    auto saved_salts = saved_successor_salts(work_dir + "/a-copy");
+    patch(!created.empty() && has_salt(saved_salts, created[0].salt),
+          "and the salt of its key exchange under tmp_auth_successor_salts (" + td::to_string(saved_salts.size()) +
+              " salts saved)");
+    patch(P != 0 && bad_salts(*server, P, t_prep) == 0,
+          "the preparing session used the salt of its key exchange: no bad_server_salt");
     patch(count_log({"Saved successor tmp_auth_key", hex(P).c_str()}, t_prep) +
                   count_log({"Saved successor tmp_auth_key", td::to_string(P).c_str()}, t_prep) ==
               1,
@@ -860,7 +889,7 @@ int main(int argc, char **argv) {
     auto cut_time = cut(driver, *a, dir_b);
     auto t_cut = now();
     std::printf("  cut took %.3f s\n", cut_time);
-    bool copy_has_key = !saved_successor_key_raw(dir_b).empty();
+    bool copy_has_key = !saved_successor_key_raw(dir_b).empty() && !saved_successor_salts(dir_b).empty();
     sampler.set_phase("A+B");
     auto b = open_instance(driver, *server, dir_b, "B", -1, start_options(true));
     auto o = make_tags("o", 4);
@@ -875,8 +904,8 @@ int main(int argc, char **argv) {
     }
     std::printf(
         "  B: authorized %.3f s after setTdlibParameters; first "
-        "request at the fake DC %.3f s after it\n",
-        b->ready_time - b->start, o_arrived ? first_o - b->start : -1.0);
+        "request at the fake DC %.3f s after it; bad_server_salt answers: %zu\n",
+        b->ready_time - b->start, o_arrived ? first_o - b->start : -1.0, bad_salts(*server, P, t_cut));
     baseline(b->ready && o_arrived, "B is authorized from the copy and its requests reach the server");
     patch(count_unencrypted(*server, t_cut) == 0 && created_since(*server, t_cut).empty(), "B made no key exchange");
     uint64 b_session = tag_sessions(*server, o).empty() ? 0 : *tag_sessions(*server, o).begin();
@@ -894,9 +923,12 @@ int main(int argc, char **argv) {
     patch(init_by_b, "B's first query with the key carries initConnection");
     patch(count_log({"Loaded successor tmp_auth_key"}, t_cut) == 1,
           "TDLib of B logs \"Loaded successor tmp_auth_key\"");
-    patch(copy_has_key && saved_successor_key(driver, *b, work_dir + "/b-copy").empty(),
-          "the copy of the database carried the key, and B consumed it: its "
-          "database no longer holds it");
+    patch(P != 0 && o_arrived && bad_salts(*server, P, t_cut) == 0,
+          "B's messages with the prepared key carry its saved salt: no bad_server_salt round trip");
+    patch(copy_has_key && saved_successor_key(driver, *b, work_dir + "/b-copy").empty() &&
+              saved_successor_salts(work_dir + "/b-copy").empty(),
+          "the copy of the database carried the key and its salts, and B consumed them: its "
+          "database no longer holds them");
     baseline(sampler.max_open("A+B") <= static_cast<size_t>(N),
              "A + B = " + td::to_string(sampler.max_open("A+B")) + " open main sessions at most, <= N");
     baseline(server->drops_since(t_cut).empty(), "no auth.dropTempAuthKeys while A and B both keep their keys");
@@ -976,6 +1008,7 @@ int main(int argc, char **argv) {
     bool r_arrived = wait_arrivals(driver, *server, r);
     patch(r_arrived && tag_keys(*server, r) == std::set<uint64>{P2}, "C's requests use P2");
     patch(count_unencrypted(*server, t_cut2) == 0, "C made no key exchange");
+    patch(P2 != 0 && r_arrived && bad_salts(*server, P2, t_cut2) == 0, "C got no bad_server_salt");
     std::set<uint64> c_sessions = tag_sessions(*server, r);
     bool c_used_b_key = false;
     for (auto &msg : wire(*server, t_cut2)) {
@@ -1036,6 +1069,11 @@ int main(int argc, char **argv) {
           "its main sessions load {P2, #1, #2}: main session #0 loads P2, a valid key, instead of A's dropped key #0");
     baseline(count_unencrypted(*server, t_cold) == 0 && created_since(*server, t_cold).empty(),
              "the cold instance made no key exchange");
+    // TDLib saves no salts with the keys saved under the names of sessions, so a cold start pays a round trip
+    auto cold_bad_salts = bad_salts(*server, P2, t_cold);
+    patch(P2 != 0 && u_arrived && cold_bad_salts >= 1,
+          "control: session #0 loaded P2 without salts, and the fake DC answered it with bad_server_salt (" +
+              td::to_string(cold_bad_salts) + "), as a server does; its requests arrived after the round trip");
     answer_tags(*server, u);
     wait_responses(driver, *c2, u);
     close_instance(driver, *c2);
@@ -1161,6 +1199,43 @@ int main(int argc, char **argv) {
              "D's and E's requests finished once");
     close_instance(driver, *d);
     close_instance(driver, *e);
+    server->dc->stop();
+  }
+
+  // ================================================================== control: a prepared key without its salts
+  if (want(only, "S6")) {
+    auto server = create_server(rsa, fingerprint);
+    string dir_g = work_dir + "/g";
+    string dir_h = work_dir + "/h";
+    std::printf(
+        "S6 control: the copy holds the prepared key without its salts, as with the former td-patch 0004, which "
+        "saved no salts\n");
+    auto g = open_instance(driver, *server, dir_g, "G", N, start_options(false));
+    bool g_up = wait_sessions_with_keys(driver, *server, N - 1);
+    auto t_prep = now();
+    driver.call(g->client, set_option({"xprepare_successor_key", 'b', 1}));
+    auto t_ready = driver.wait_option(g->client, "xsuccessor_key_ready", "true", t_prep, 10);
+    uint64 P5 = created_since(*server, t_prep).empty() ? 0 : created_since(*server, t_prep)[0].id;
+    cut(driver, *g, dir_h);
+    with_pmc(dir_h, [](auto &pmc, auto &config) { pmc.erase("tmp_auth_successor_salts"); });
+    auto t_cut = now();
+    auto h = open_instance(driver, *server, dir_h, "H", -1, start_options(true));
+    auto k = make_tags("k", 4);
+    send_tags(driver, *h, k);
+    bool k_arrived = wait_arrivals(driver, *server, k);
+    auto h_bad_salts = bad_salts(*server, P5, t_cut);
+    std::printf("  H: bad_server_salt answers: %zu\n", h_bad_salts);
+    baseline(g->ready && g_up && h->ready, "G runs 3 main sessions, and H is authorized from the copy");
+    patch(t_ready != 0 && P5 != 0 && k_arrived && h_bad_salts >= 1,
+          "H loaded the key without salts, so its first message carried the salt of the permanent key and got "
+          "bad_server_salt (" +
+              td::to_string(h_bad_salts) + ")");
+    answer_tags(*server, k);
+    wait_responses(driver, *h, k);
+    patch(tag_keys(*server, k) == std::set<uint64>{P5} && exactly_once(driver, *server, *h, k),
+          "after the round trip H's requests used the prepared key and finished once");
+    close_instance(driver, *g);
+    close_instance(driver, *h);
     server->dc->stop();
   }
 
