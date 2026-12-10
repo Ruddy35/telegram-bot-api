@@ -788,13 +788,18 @@ class ServerTest:
             self.stop.wait(max(0.005, min(0.05, next_probe - time.time())))
 
     def action_loop(self):
-        """Chat actions one at a time and at most once per second, start to start: actions held by a restart don't reach
-        Telegram together afterwards; after a 429 the next one waits for its retry_after."""
+        """Chat actions one at a time and at most once per second, from the start time of one request to that of the next
+        (the times of the events): actions held by a restart don't reach Telegram together afterwards; after a 429 the
+        next one waits for its retry_after."""
         next_t = time.time()
-        while not self.stop.wait(max(0.0, next_t - time.time())):
-            start = time.time()
+        while not self.stop.is_set():
+            left = next_t - time.time()
+            if left > 0:
+                # the wait can end a little early: check the time again
+                self.stop.wait(left)
+                continue
             r = self.guard(self.probe, 'action')
-            next_t = start + ACTION_INTERVAL
+            next_t = (r.ts if r is not None else time.time()) + ACTION_INTERVAL
             m = re.search(r'retry after (\d+)', r.err) if r is not None and r.code == 429 else None
             if m:
                 next_t = max(next_t, time.time() + int(m.group(1)))
@@ -2709,10 +2714,11 @@ def selftest():
                        [ApiResult(200, True, True, '', 0, 0.01)] * 20)
 
         def fake_probe(kind, k=0):
-            starts.append((kind, time.time()))
+            ts = time.time()
+            starts.append((kind, ts))
             r = next(answers)
             time.sleep(r.lat)
-            return r
+            return r._replace(ts=ts)
         test.probe = fake_probe
         th = threading.Thread(target=test.action_loop, daemon=True)
         th.start()
@@ -2721,8 +2727,9 @@ def selftest():
         th.join(5)
         gaps = [round(b[1] - a[1], 2) for a, b in zip(starts, starts[1:])]
         # 0: 1.3 s long; 1.3: the next one at once, 429 at 1.4; 3.4: after retry_after; 4.4
+        exact = [b[1] - a[1] for a, b in zip(starts, starts[1:])]
         expect(all(kind == 'action' for kind, _ in starts) and len(gaps) == 3 and 1.29 <= gaps[0] <= 1.4 and
-               2.05 <= gaps[1] <= 2.2 and 0.99 <= gaps[2] <= 1.1, 'chat actions one at a time, one per second, after a '
+               2.05 <= gaps[1] <= 2.2 and 1.0 <= exact[2] <= 1.1, 'chat actions one at a time, one per second, after a '
                '429 its retry_after: gaps %s' % gaps)
         test.stop.clear()
         test.events.close()
