@@ -19259,17 +19259,18 @@ void Client::add_update_impl(UpdateType update_type, const td::VirtuallyJsonable
   update_last_synchronization_error_date();
   last_update_creation_time_ = td::Time::now();
 
+  if (!was_connected_) {
+    // the new instance of a hot handover adds the updates of its first getDifference before it reports
+    // connectionStateReady; requests, which the bot sends in reaction to them, must be answered by this instance, whose
+    // state includes them
+    on_connected();
+  }
+
   if (((allowed_update_types_ >> static_cast<int32>(update_type)) & 1) == 0) {
     LOG(DEBUG) << "Skip disallowed update of the type " << static_cast<int32>(update_type)
                << ", allowed update mask is " << allowed_update_types_;
     metrics_->on_update(static_cast<int32>(update_type), BotMetrics::UpdateResult::Filtered);
     return;
-  }
-
-  if (!was_connected_) {
-    // the new instance of a hot handover delivers the update before it reports connectionStateReady; requests, which
-    // the bot sends in reaction to it, must be answered by this instance, whose state includes the update
-    on_connected();
   }
 
   send_closure(stat_actor_, &BotStatActor::add_event<ServerBotStat::Update>, ServerBotStat::Update{}, td::Time::now());
