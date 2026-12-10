@@ -33,7 +33,10 @@ scrape_configs:
 * Metrics of a bot are kept by `ClientManager`, so they aren't reset by graceful restarts of the TDLib instance of the
   bot ([RESTARTS.md](RESTARTS.md)). They are removed together with the bot after `logOut`, `close` or closing of an
   inactive bot; counters start from zero if the bot returns, which `increase()` handles as any counter reset. During
-  a hot handover the old and the new TDLib instance of a bot count into the same metrics of the bot.
+  a hot handover the old and the new TDLib instance of a bot count into the same metrics of the bot; the gauges
+  `tgbotapi_bot_active_file_downloads`, `tgbotapi_bot_pending_update_chats` and `tgbotapi_bot_pending_sent_messages`
+  are the sums over both instances, while `tgbotapi_bot_cached_objects` counts only the objects of the new one, as
+  objects cached by both instances would be counted twice.
 * Metrics are exported only for bots, which were authorized, to avoid series of invalid tokens. If several tokens of
   the same bot are in use, then only metrics of the newest one are exported.
 * The label `bot` is the bot identifier, which is the part of the token before the colon, with the suffix `_test` for
@@ -92,7 +95,7 @@ Values of `reason`:
 |---|---|---|
 | `tgbotapi_bot_file_downloads_total` | `result` | Finished downloads: `completed`, `cached` if the file was already downloaded, `too_big` without `--local`, `error`, `closing` if the TDLib instance was closed. A download is counted once even if many requests wait for it |
 | `tgbotapi_bot_downloaded_bytes_total` | | Total size of completed downloads |
-| `tgbotapi_bot_active_file_downloads` | | Files being downloaded |
+| `tgbotapi_bot_active_file_downloads` | | Files being downloaded; during a hot handover by both TDLib instances |
 
 ### TDLib instance and caches
 
@@ -108,8 +111,8 @@ Values of `reason`:
 | `tgbotapi_bot_storage_bytes` | `type` | Size of `files` and `database` of the bot on the disk; `database` is the current slot of a hot handover; updated once a minute |
 | `tgbotapi_bot_storage_files` | | Number of files of the bot on the disk; updated once a minute |
 | `tgbotapi_bot_cached_objects` | `type` | Objects in the Bot API cache: `message`, `user`, `group`, `supergroup`, `chat`, `community`, `business_connection`, `sticker_set_name` |
-| `tgbotapi_bot_pending_update_chats` | | Chats with partially handled updates |
-| `tgbotapi_bot_pending_sent_messages` | | Requests waiting for messages to be sent |
+| `tgbotapi_bot_pending_update_chats` | | Chats with partially handled updates; during a hot handover in both TDLib instances |
+| `tgbotapi_bot_pending_sent_messages` | | Requests waiting for messages to be sent; during a hot handover in both TDLib instances |
 
 Values of `type` of `tgbotapi_bot_tdlib_objects`:
 

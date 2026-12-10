@@ -80,6 +80,7 @@ closed by itself before. The values below are from the run of 2026-12-10.
 | `hot_key_cancel` | `close` during the key step cancels the restart, and the bot works again; `setWebhook` during it doesn't cancel it, and the new instance delivers all updates to the new webhook once with its secret token; the server is stopped during the key step in 0.03 seconds |
 | `hot_inflight` | A request, which can't finish without network, stays in the old instance, while 17367 requests in 4 threads get no error and take at most 0.12 seconds over the handover; the old instance is closed by its lifetime limit (shortened to 4 seconds), and the request fails with `500 request aborted`; a second restart requested meanwhile starts only after that and moves the database back to the slot 0 |
 | `hot_routing` | After the switch a request, which can't finish without network, and `getMe` go to the old instance, while `setWebhook`, `getWebhookInfo`, `getUpdates` and `deleteWebhook` go to the new one: the statistics show the webhook of the new instance, and `getUpdates` gets `409` while it is set; requests are routed to the new instance 5.00 seconds after the switch by the timeout of 5 seconds, then the old instance, whose lifetime of 1 second has expired, is closed: the request it got fails with `500 request aborted`, while the same request sent after the routing stays active in the new instance; with all requests sent to the old instance, or none, the scenario fails |
+| `hot_delayed_uploads` | The server runs without `--local`, so that the upload throttle delays all but 6 of a burst of multipart uploads of files of the same size above 100000 bytes by 0.2 seconds each; 20 such `sendPhoto` uploads, sent to the old instance after the switch and 1.96 seconds before the routing (timeout 2 seconds), are all answered by it with `400 There is no photo in the request` in 0.00-2.79 seconds, the last after the routing, and the old instance is closed 0.88 seconds after the routing, after the last of them; without the count of delayed uploads in `can_close_for_restart`, it is closed 0.02 seconds after the routing, and the delayed uploads fail with `429 retry after 5` |
 | `hot_polling_pending` | Updates, which weren't confirmed before 2 handovers, and `getUpdates` requests delayed by them are served by the new instances: every one of 50 updates is received exactly once and in order; after each handover the new instance logs `Change session_count from 1 to 3` after `Previous TDLib instance of bot ... was closed` |
 | `hot_long_poll` | An active long polling request is answered after the 2-second key step, in 2.90 seconds, and the next one is served by the new instance |
 | `hot_webhook` | 3 handovers while 300 updates are delivered to a webhook with 10 connections, which calls an API method before answering, under a load of requests: every update is delivered exactly once, none of 21621 requests fails and the slowest takes 0.13 seconds, the webhook parameters and the secret token are kept |
@@ -102,9 +103,12 @@ servers: offline the old instance receives no TDLib update after the switch, so 
 `0 updates dropped, 0 forwarded, 0 duplicates skipped`, and the updates checked by the scenarios above are queued in the
 update queue, which both instances share, before the handover. They are covered by the server-level live test of the
 harness ([docs/hot-handover](docs/hot-handover/README.md)), and so is the routing of requests to the new instance, when
-it is connected (`connected` in the routing line). The copy retry, the deferred cancel, the cut deadline in the state
-Retiring, the reset after a failed `restart()`, the pause of the memory limit while an old instance is alive and the
-routing of requests delayed by the cut, which take the same path as new requests, are covered only by review.
+it is connected or receives its first update for the bot (`connected` in the routing line). The copy retry, the
+deferred cancel, the cut deadline in the state Retiring, the reset after a failed `restart()`, the pause of the memory
+limit while an old instance is alive, the routing of requests delayed by the cut, which take the same path as new
+requests, and the sums over both instances of the gauges `tgbotapi_bot_active_file_downloads`,
+`tgbotapi_bot_pending_update_chats` and `tgbotapi_bot_pending_sent_messages`, which are 0 offline, are covered only by
+review.
 
 `handover-test telegram-bot-api/Client.cpp` checks the parts of `telegram-bot-api/Handover.cpp`: every TDLib update in
 the cases of `Client::on_update` (read from the source, so a new case fails the test until it is classified) has the

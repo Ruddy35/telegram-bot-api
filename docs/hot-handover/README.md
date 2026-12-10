@@ -45,7 +45,7 @@ explains the numbering. Sections 1-11 below are the design v2, from which the im
 | V12 | — | The successor-key hook of `OptionManager::on_option_updated` is at the top of the function instead of inside its `case 'x'` | The reverse check of the merged td-patch 0003, which makes CMake skip an applied patch, failed on a second configuration otherwise (measured during Stage 3) |
 | V13 | An env-gated update-injection hook for the offline tests of the gate, dedup and forwarding | No injection hook; the classification table of the gate and the dedup class are unit-tested by `handover-test`; the gate, dedup and forwarding inside `Client` run only in the server-level live test | Test hooks only where a scenario can't be tested otherwise; the hooks are limited to timeouts, the lifetime and a failing start of the new instance |
 | V14 | Main sessions named and saved by the runtime count (F5) | Named `#i` and saved if the option `session_count` > 1 (td-patch 0003); while `xsingle_main_session` is set, main sessions don't load the keys saved under their names, and the new instance saves the prepared key under `#0` (td-patch 0004) | Otherwise the only main session of a new instance, and of every instance of a bot with `session_count` = 2, wasn't saved, so a cold start after a handover loaded the old instance's dropped key `#0` or created a key (review of Stage 3; offline successor-key test S4b with D1's fake DC: 0003/0004 v1 load the dropped key, v2 load the prepared one) |
-| V15 | Held queries and all new queries go to B at the switch (sections 2.1, 6.5); requests pause until B is connected (section 7) | After the switch requests go to A, which enables its network again, until B reports `connectionStateReady` for the first time or 5 s pass (`RESTART_SUCCESSOR_CONNECT_TIMEOUT`, log line `Route requests of bot <id> to the new TDLib instance <s> seconds after the switch: <connected\|timeout>`); `getUpdates`, `setWebhook`, `deleteWebhook`, `getWebhookInfo`, `close` and `logOut` go to B at once; A isn't closed while it gets requests (code `BA/telegram-bot-api/ClientManager.cpp:570-588`, `BA/telegram-bot-api/Handover.cpp:72-75`, `BA/telegram-bot-api/Client.cpp:9133`) | Live server-level test of 2026-12-10 (50 handovers with the prepared key): request pause p50 1.02 s, 0.77-1.74 s, above 1.0 s in 28 of 50, while the cut took 0.11-0.13 s; at the TDLib level B connected p50 0.76 s after the cut (measured: the acceptance results of 2026-12-10, not in the repository); A answers requests after the switch as it finishes its active ones (50 of 50 in-flight `sendVideo` by URL completed after the cut in the same run) |
+| V15 | Held queries and all new queries go to B at the switch (sections 2.1, 6.5); requests pause until B is connected (section 7) | After the switch requests go to A, which enables its network again, until B reports `connectionStateReady` for the first time or receives its first update for the bot (even one filtered out by `allowed_updates`), whichever is first, or 5 s pass (`RESTART_SUCCESSOR_CONNECT_TIMEOUT`, log line `Route requests of bot <id> to the new TDLib instance <s> seconds after the switch: <connected\|timeout>`, `connected` for both); `getUpdates`, `setWebhook`, `deleteWebhook`, `getWebhookInfo`, `close` and `logOut` go to B at once; A isn't closed while it gets requests or delays uploads of files of the same size in a burst (code `BA/telegram-bot-api/ClientManager.cpp:570-588`, `BA/telegram-bot-api/Handover.cpp:72-75`, `BA/telegram-bot-api/Client.cpp:8831`, `:9134`, `:10736`, `:19266`, `:14640`); residual cases 7 and 8 of section 6.8 | Live server-level test of 2026-12-10 (50 handovers with the prepared key): request pause p50 1.02 s, 0.77-1.74 s, above 1.0 s in 28 of 50, while the cut took 0.11-0.13 s; at the TDLib level B connected p50 0.76 s after the cut (measured: the acceptance results of 2026-12-10, not in the repository); A answers requests after the switch as it finishes its active ones (50 of 50 in-flight `sendVideo` by URL completed after the cut in the same run) |
 
 Not adopted: a client opt-in for bots with `session_count < 2` (a follow-up; the production bot has `session_count = 20`,
 measured `evidence/live-2026-12-07/console/prod-stage0-20261207-214201.out`).
@@ -379,6 +379,32 @@ The make-before-break contingency of v1 is removed.
 4. **Webhook bots.** The pause waits until the bot's handler answers in-flight deliveries (code `Client.cpp:8663-8669`, `WebhookActor.cpp:355-397`). The sub-second guarantee is stated for polling bots only (Stage 6).
 5. **Stale allowed_updates in A** for forwarded updates if the bot changes allowed_updates through B during the drain (est., negligible). Deduplication isn't affected: an instance remembers an update only when it adds it to the update queue, so an update, which A filters out with its stale mask (or never finishes), is delivered by B.
 6. **A 401 in either instance destroys the shared key** (F16). Same as today; the overlap adds no new 401 source.
+7. **A answers from its state at the cut while it gets the requests (V15).** After the commit A's connection is
+   unsubscribed (section 6.7) and its gate drops QTS-class updates (section 6.2), so the caches of A's Client (chat and
+   supergroup membership, administrators, business connections) and of its TDLib change only through its own requests.
+   B delivers the updates of its first getDifference before it reports `connectionStateReady`: TDLib applies the
+   difference before `StateManager::on_synchronized(true)` (code `TD/td/telegram/UpdatesManager.cpp:2366`, in
+   `after_get_difference`), and `StateManager::loop` flushes the higher state 0.05 s later (code
+   `TD/td/telegram/StateManager.h:74`, `TD/td/telegram/StateManager.cpp:155`). So requests are routed to B no later
+   than B receives its first update for the bot, before the update is filtered by `allowed_updates` and added to the
+   update queue (code `BA/telegram-bot-api/Client.cpp:19266`). The routing closure reaches `ClientManager` before the
+   bot can receive that update, because B resolves the routing promise before it adds the update and wakes the long
+   poll or the webhook, and all Clients run on one scheduler with `ClientManager` (F14); so a request, which the bot
+   sends in reaction to an update of B, is answered by B. Residual: a request, which the bot sends before B's first
+   update on knowledge from elsewhere, is answered from A's state. Example: an operator re-adds the bot to a supergroup,
+   which it had left, after the cut and tells the bot through its own channel to post there; A's cache still says
+   `left`, so `sendMessage` fails locally with `403 Forbidden: bot is not a member of the supergroup chat` (code
+   `BA/telegram-bot-api/Client.cpp:9605`), where B could succeed. The window is at most 5 s; B connected 0.6-1.1 s
+   after the cut in the live tests of 2026-12-10 (measured, before routing at the first update).
+8. **Concurrent requests to one chat across the routing switch (V15).** Within one instance TDLib sends the messages of
+   a chat in order: per-dialog chains `ChainId(dialog_id, content type)` (code
+   `TD/td/telegram/MessagesManager.cpp:21443`, `:31419`) enforced with `invokeAfterMsgs`. A and B have independent
+   chains on different connections, and at the routing switch both are online. So of two requests to one chat, which
+   the bot sends without waiting for the answer to the first one, the first can go to A and the second to B, and B's
+   message can reach Telegram first, for example while A resolves the chat or still reconnects. Nothing is lost,
+   duplicated or failed; a bot, which waits for each answer, isn't affected. Not prevented (est. rare: the bot must
+   pipeline requests to one chat at the instant of the switch); deferring the switch while A has queued or pending
+   send-message queries, still bounded by the 5-s timeout, would prevent it.
 
 ---
 

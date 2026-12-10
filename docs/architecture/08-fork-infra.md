@@ -288,9 +288,10 @@ locked) replays the queue and pushes `n` events `"message":{...}` with queue id 
 production DC), expiring in 24 h; their TQueue ids become `update_id`s.
 
 **`TestServer`** (`restart_test.py`, subclass of `testlib.Server`): `TestServer(name, args=(), update_count=0,
-second_bot=False, extra_bots=(), expected_errors=(), stat_token=STAT_TOKEN, env=None)`; fresh work dir
-`WORK_ROOT/<name>` (`rmtree` first, so names must be unique per run), `prepare_work_dir`, then `testlib.Server.start`
-runs `telegram-bot-api --api-id=1 --api-hash=test --local -p .. -s .. -d .. -l log.txt -v 2` with
+second_bot=False, extra_bots=(), expected_errors=(), stat_token=STAT_TOKEN, env=None, session_count=None, local=True)`;
+fresh work dir `WORK_ROOT/<name>` (`rmtree` first, so names must be unique per run), `prepare_work_dir`, then
+`testlib.Server.start` runs `telegram-bot-api --api-id=1 --api-hash=test --local -p .. -s .. -d .. -l log.txt -v 2`
+(without `--local` if `local=False`) with
 `TELEGRAM_HTTP_STAT_TOKEN` (random free ports), waits up to 30 s until the stat port answers; `stop()` sends `SIGTERM`
 and waits 60 s. On clean exit `TestServer.__exit__` asserts exit code 0 and **no `[ 0]`/`[ 1]` log lines** except
 substrings in `expected_errors`; on an exception the server is killed. `api()` counts answered requests of the first

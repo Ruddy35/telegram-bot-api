@@ -177,14 +177,20 @@ instance can use it during a handover. A bot without `tmp_sessions` has 1 main s
 4. **Switch.** A new instance opens the copy, restores the webhook, starts with one main session and receives all
    updates after the cut. The old instance enables its network again, and the delayed requests and new ones go to it in
    their original order, until the new instance is connected to Telegram for the first time (`connectionStateReady` of
-   TDLib), but not longer than 5 seconds; then they go to the new instance. So requests pause for the cut and the
-   reconnection of the old instance, which keeps its sessions and keys, and not until the new instance is connected,
-   which took 0.6-1.1 seconds after the cut with the prepared key in the live tests of 2026-12-10. `getUpdates`,
-   `setWebhook`, `deleteWebhook`, `getWebhookInfo`, `close` and `logOut` go to the new instance at once, because it
-   delivers the updates.
+   TDLib) or receives its first update for the bot, whichever happens first, but not longer than 5 seconds; then they
+   go to the new instance. So requests pause for the cut and the reconnection of the old instance, which keeps its
+   sessions and keys, and not until the new instance is connected, which took 0.6-1.1 seconds after the cut with the
+   prepared key in the live tests of 2026-12-10. `getUpdates`, `setWebhook`, `deleteWebhook`, `getWebhookInfo`, `close`
+   and `logOut` go to the new instance at once, because it delivers the updates. A request, which the bot sends after
+   it got an update of the new instance, goes to the new instance; until then the old instance answers with its state
+   at the cut, so a change after the cut, which the bot learns otherwise than from an update, can be unknown to it. Two
+   requests to the same chat, which the bot sends without waiting for the answer to the first one, can be executed in
+   reverse order, if the first one goes to the old instance and the second one to the new instance; a bot, which waits
+   for each answer, isn't affected.
 5. **Drain.** The old instance finishes its active requests and the updates, which it received before the cut, but
    delivers no update, which the new instance receives too. It is closed when requests go to the new instance and it has
-   no work left, or after 3600 seconds; then its remaining requests fail. After that the new instance uses all its main
+   no work left, or after 3600 seconds; then its remaining requests fail. Its work includes uploads, which it delays by
+   less than 6 seconds, when files of the same size are sent in a burst. After that the new instance uses all its main
    sessions, and free memory is returned to the OS with `--malloc-trim`. Its memory is released only when it is closed,
    so meanwhile `--tdlib-restart-memory-limit-mib` doesn't restart other bots.
 
@@ -240,9 +246,10 @@ Close retired TDLib instance of bot <id> after <seconds> seconds[, because of th
 Previous TDLib instance of bot <id> was closed
 ```
 
-`<id>` has the suffix `_test` for bots of the test DC. `Route requests` says whether the new instance was connected or
-the 5-second timeout expired; it isn't logged if the new instance is closed before, for example by `close`. The numbers
-of `Close retired` count the updates of this handover only. A cancelled handover logs
+`<id>` has the suffix `_test` for bots of the test DC. `Route requests` says whether the new instance was connected,
+which includes that it received its first update for the bot, or the 5-second timeout expired; it isn't logged if the
+new instance is closed before, for example by `close`. The numbers of `Close retired` count the updates of this
+handover only. A cancelled handover logs
 `Cancel graceful restart of TDLib instance: <reason>` with one of the reasons `the cut wasn't finished in time`,
 `failed to retire TDLib instance: ...`, `failed to save the database: ...`, `failed to copy the database: ...` and
 `failed to switch the database: ...`, and then `Failed to restart TDLib instance of bot <id>: <reason>`. If the new
