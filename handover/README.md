@@ -509,8 +509,9 @@ automated yet.
    connected, with PFS after its temporary key is bound, and never delivers what was posted before: in both
    `server-control` runs of 2026-12-10 post #1, answered 1.66 s after `getMe`, while the main sessions of T bound their
    temporary keys 1.57-1.84 s after it, never arrived, and the first `getUpdates` had skipped nothing (the acceptance
-   results of 2026-12-10, `events.jsonl` and `server.log`, not in the repository). Sync posts are neither posts of the run nor
-   foreign; a post of the run that the first `getUpdates` skipped anyway is counted as foreign, not as lost. Then it
+   results of 2026-12-10, `events.jsonl` and `server.log`, not in the repository). Sync posts are neither posts of the
+   run nor foreign; a post of the run that the first `getUpdates` skipped anyway is counted as foreign, not as lost.
+   Then it
    collects a baseline of 60 s (`--settle-seconds`): T long-polls `getUpdates`, probes once a second (`getMe`, `getChat`
    of C and of U) and sends a message to C every 10 s; a thread of its own sends `sendChatAction` to U (to C without U)
    one at a time, at most once a second from start to start, also around restarts, and after a `429` waits for its

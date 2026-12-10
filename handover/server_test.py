@@ -888,8 +888,8 @@ class ServerTest:
         """Returns when T receives the posts of P: the first getUpdates of T and of P have returned, and T received a
         sync post of P, which is sent every 2 s. After a new login TDLib of T gets its update state only when its main
         session is connected, with PFS after its temporary key was bound, and doesn't deliver what was posted before:
-        in both server-control runs of 2026-12-10 post #1, answered 1.6 s after getMe and before the temporary keys of
-        T were bound, never arrived, and no update was skipped by the first getUpdates."""
+        in both server-control runs of 2026-12-10 post #1, answered 1.66 s after getMe, while the main sessions of T
+        bound their temporary keys 1.57-1.84 s after it, never arrived, and the first getUpdates skipped nothing."""
         a = self.args
         t0 = time.time()
         deadline = t0 + a.sync_timeout_seconds
