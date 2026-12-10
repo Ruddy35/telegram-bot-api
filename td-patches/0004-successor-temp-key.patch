@@ -21,7 +21,10 @@ With Perfect Forward Secrecy, which the server requires if tmp_sessions > 1, the
   other session uses them, and saves the key under its own name, so that later starts of the instance load it; the
   session keeps the key when the instance grows (0003). TDLib keeps the server salts of a temporary key only in
   memory, so without the saved salts the first message of the successor would carry the salt of the permanent key
-  and the server would answer it with bad_server_salt: one more round trip before the first request.
+  and the server would answer it with bad_server_salt: one more round trip before the first request. The current
+  salt is valid since the server time as the old instance estimated it, and the successor's estimate can be lower
+  (both come from whole seconds of the server), so the successor takes it as valid since a minute earlier;
+  otherwise it would take it for a future salt and still use another one.
 
 The preparing session is one more main session of the bot for the server while it is open, so the old instance must
 leave one to it: xreserved_main_session_count >= 1 (0003) or xsingle_main_session. Both options are persistent, so
@@ -100,7 +103,7 @@ index fa67fbb..5ba30e4 100644
      ActorOwn<SessionProxy> proxy;
      int query_count{0};
 diff --git a/td/telegram/net/SessionProxy.cpp b/td/telegram/net/SessionProxy.cpp
-index 0b9e2b1..6b355fb 100644
+index 0b9e2b1..0ad4b21 100644
 --- a/td/telegram/net/SessionProxy.cpp
 +++ b/td/telegram/net/SessionProxy.cpp
 @@ -95,7 +95,7 @@ class SessionCallback final : public Session::Callback {
@@ -153,7 +156,7 @@ index 0b9e2b1..6b355fb 100644
    if (!saved_auth_key.empty()) {
      if (persist_tmp_auth_key_) {
        unserialize(tmp_auth_key_, saved_auth_key).ensure();
-@@ -141,6 +163,29 @@ void SessionProxy::start_up() {
+@@ -141,6 +163,34 @@ void SessionProxy::start_up() {
        G()->td_db()->get_binlog_pmc()->erase(tmp_auth_key_key());
      }
    }
@@ -170,6 +173,11 @@ index 0b9e2b1..6b355fb 100644
 +      } else {
 +        if (successor_salts.empty() || unserialize(server_salts_, successor_salts).is_error()) {
 +          server_salts_.clear();
++        } else if (!server_salts_.empty()) {
++          // the last salt is the current one of the predecessor (AuthData::get_future_salts), valid since the server
++          // time as the predecessor estimated it; the estimate of this instance can be lower, because both are computed
++          // from whole seconds of the server, and a salt that isn't valid yet wouldn't be used
++          server_salts_.back().valid_since -= 60;
 +        }
 +        LOG(WARNING) << "Loaded successor tmp_auth_key " << tmp_auth_key_.id() << ": "
 +                     << get_auth_key_state(tmp_auth_key_) << ", server salts: " << server_salts_.size();
@@ -183,7 +191,7 @@ index 0b9e2b1..6b355fb 100644
    open_session();
  }
  
-@@ -197,7 +242,7 @@ void SessionProxy::close_session(const char *source) {
+@@ -197,7 +247,7 @@ void SessionProxy::close_session(const char *source) {
  }
  
  void SessionProxy::open_session(bool force) {
@@ -192,7 +200,7 @@ index 0b9e2b1..6b355fb 100644
      return;
    }
    // There are several assumption that make this code OK
-@@ -266,6 +311,25 @@ void SessionProxy::update_auth_key_state() {
+@@ -266,6 +316,25 @@ void SessionProxy::update_auth_key_state() {
  
  void SessionProxy::on_tmp_auth_key_updated(mtproto::AuthKey auth_key) {
    LOG(WARNING) << "Have tmp_auth_key " << auth_key.id() << ": " << get_auth_key_state(auth_key);
