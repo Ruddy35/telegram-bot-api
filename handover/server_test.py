@@ -1378,7 +1378,7 @@ class ServerTest:
         """Ends this run's authorization of T with logOut through the local server; an error is reported, never a
         failure of the run. TDLib and the server log 'Logging out' (TD:td/telegram/AuthManager.cpp:948,
         telegram-bot-api/Client.cpp:10249), which aborts a run, so the server's lines from the logOut on go to
-        server-logout.log, which isn't checked."""
+        server-logout.log, where only lines that the logOut doesn't cause fail the run (no abort there)."""
         if skip is not None:
             self.events.emit('logout', result='skipped', why=skip)
             say('logOut of the bot under test skipped: %s', skip)
@@ -1401,8 +1401,8 @@ class ServerTest:
             return
         self.events.emit('logout', result='ok' if r.ok else 'failed', code=r.code, err=r.err, lat=round(r.lat, 3))
         if r.ok:
-            say('logOut of the bot under test: OK in %.1f s; the server\'s log from now on is in server-logout.log and '
-                'not checked', r.lat)
+            say('logOut of the bot under test: OK in %.1f s; the server\'s log from now on is in server-logout.log, '
+                'where only lines that the logOut doesn\'t cause fail the run', r.lat)
         else:
             say('logOut of the bot under test FAILED: %s; reported, not a failure of the run: the authorization of this '
                 'run may remain', r.err)
@@ -2000,7 +2000,7 @@ def analyze(events, log_lines, unconfirmed_ok=False, logout_lines=None):
     for e in by['logout']:
         if e.get('result') == 'ok':
             rep.add('end: logOut of the bot under test through the local server: OK in %s s, so this run leaves no '
-                    'authorization of the bot; the server\'s log from then on is in server-logout.log, not checked' %
+                    'authorization of the bot; the server\'s log from then on is in server-logout.log' %
                     e.get('lat'))
         elif e.get('result') == 'failed':
             rep.add('end: logOut of the bot under test FAILED (%s): reported, not a criterion; the authorization of this '

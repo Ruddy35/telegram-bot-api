@@ -502,7 +502,7 @@ automated yet.
    `TD:tdutils/td/utils/logging.cpp:120-123`) before it is written to `server.log`, and aborts the run at the first line
    with `AUTH_KEY_` or `Logging out` (exit code 3; also for such a line logged after the last restart or during the
    final snapshot of the metrics; the lines from the end-of-run logOut on, which logs `Logging out`, go to
-   `server-logout.log` instead and aren't checked). TDLib writes every line of the levels ERROR, WARNING and INFO
+   `server-logout.log` instead, where only lines that the logOut doesn't cause fail a criterion). TDLib writes every line of the levels ERROR, WARNING and INFO
    to stderr between color codes (`\x1b[1;33m` ... `\x1b[0m` for WARNING, `TD:tdutils/td/utils/logging.cpp:207-227`),
    so all lines of `docker logs` have them: `server.log` keeps them (`less -R` shows the colors), and the parser strips
    `\x1b\[[0-9;]*m` before it reads a line. A line about the bot without the TDLib prefix and its time fails the run.
@@ -578,7 +578,10 @@ estimate, not proven); the other is a bug of the control path, in which the new 
   more than 30 min before for 1 s only (`telegram-bot-api/Client.cpp`, `Client::finish_closing`) and then creates a
   new one for the next request. TDLib and the server log `Logging out` at the logOut
   (`TD:td/telegram/AuthManager.cpp:948`, `telegram-bot-api/Client.cpp:10249`), so the server's lines from the logOut
-  on, until `docker stop`, are in `server-logout.log` of the run directory and aren't checked.
+  on, until `docker stop`, are in `server-logout.log` of the run directory. They don't abort the run; the lines
+  that the logOut itself causes (`Logging out`, `Destroy auth key`, `AUTH_KEY_` errors of the closing sessions) are
+  expected, and any other forbidden or unexpected line fails the criterion "no unexpected line during the end-of-run
+  logOut and stop".
 * When results suggest stale authorizations, revoke the token of T once: the pre-run check failed, or private updates
   (`m<k>`, `b<k>`, chat member updates) are missing while the channel posts arrive. Revoke it in @BotFather
   (`/revoke`), which should end the authorizations made with the old token (an estimate, not checked), set the new one
@@ -673,7 +676,7 @@ dropped, forwarded and duplicate updates), the pauses and the evidence, the non-
 `tgbotapi_bot_tdlib_restart_delayed_requests`, how often `tgbotapi_bot_instance_uptime_seconds` was reset, and the
 states of the statistics page. Each run directory `<data>/<run>/` (`<run>` is `server-<step>-<time>`) holds
 `events.jsonl`, `server.log` (redacted), `server-logout.log` (the server's lines from the end-of-run logOut on,
-redacted, not checked) and `summary.txt`; `server_test.py analyze <run directory>` analyses it again.
+redacted, checked for unexpected lines) and `summary.txt`; `server_test.py analyze <run directory>` analyses it again.
 The exit codes are those of the harness.
 
 ### Offline checks of the test
