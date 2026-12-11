@@ -1,5 +1,7 @@
-# Builds the Docker image on every push and publishes it to the GitHub Container Registry for the branch master and
-# for tags v*: ghcr.io/<owner>/<repository>:latest, :<tag> and :sha-<commit>. See the section "Docker" in README.md.
+# Builds the Docker image on every push and publishes it to the GitHub Container Registry: for the branch master as
+# ghcr.io/<owner>/<repository>:master and :sha-<commit>; for version tags v<digit>... as :<tag> and :sha-<commit>, and
+# as :latest unless the tag contains '-' (a pre-release), so that :latest changes only with a version tag. See the
+# section "Docker" in README.md.
 name: Docker image
 
 on:
@@ -26,10 +28,14 @@ jobs:
           tags="$image:sha-${GITHUB_SHA::7}"
           publish=false
           if [ "$GITHUB_REF" = "refs/heads/master" ]; then
-            tags="$tags,$image:latest"
+            tags="$tags,$image:master"
             publish=true
-          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+          elif [[ "$GITHUB_REF" == refs/tags/v[0-9]* ]]; then
             tags="$tags,$image:$GITHUB_REF_NAME"
+            # a pre-release tag, such as v10.4-rc1, doesn't move :latest
+            if [[ "$GITHUB_REF_NAME" != *-* ]]; then
+              tags="$tags,$image:latest"
+            fi
             publish=true
           fi
           echo "tags=$tags" >> "$GITHUB_OUTPUT"
