@@ -1321,6 +1321,8 @@ class ServerTest:
                 self.pool.shutdown(wait=False, cancel_futures=True)
             except TypeError:  # Python 3.8
                 self.pool.shutdown(wait=False)
+            # the end of the run is now: the wait for the last long poll below mustn't move the analysis windows
+            t_end = time.time()
             # the end-of-run logOut follows the last request of T: a request after it would log the bot in again
             skip = self.log_out_skip_reason(rc)
             if skip is None:
@@ -1329,7 +1331,7 @@ class ServerTest:
                 values = self.metrics_snapshot()
                 if values is not None:
                     self.events.emit('metrics', v=values, final=1)
-            self.events.emit('end')
+            self.events.emit('end', t=t_end)
             try:
                 self.log_out(skip)
                 self.backend.stop()
@@ -1386,6 +1388,11 @@ class ServerTest:
             quiet = time.time() + 3.0
             while time.time() < quiet and time.time() - self.last_line_at < 0.5 and not self.follower_done.is_set():
                 time.sleep(0.05)
+            if self.state.abort_reason:
+                skip = 'the run was aborted for safety while it ended, and its authorization is probably lost already'
+                self.events.emit('logout', result='skipped', why=skip)
+                say('logOut of the bot under test skipped: %s', skip)
+                return
             self.logging_out.set()
             r = self.t_api.call('logOut', timeout=60, force=True)
         except KeyboardInterrupt:
@@ -1406,7 +1413,11 @@ class ServerTest:
         if os.path.exists(self.log_path):
             with open(self.log_path, encoding='utf-8', errors='replace') as f:
                 log_lines = f.read().splitlines()
-        report = analyze(self.events.lines, log_lines)
+        logout_lines = None
+        if os.path.exists(self.logout_log_path):
+            with open(self.logout_log_path, encoding='utf-8', errors='replace') as f:
+                logout_lines = f.read().splitlines()
+        report = analyze(self.events.lines, log_lines, logout_lines=logout_lines)
         self.report = report
         leaks = scan_secrets(self.out_dir, [self.t_token, self.p_token, self.api_hash, self.stat_token])
         report.criterion('no token, api_hash or statistics token in the artifacts (%d files with one, redacted now)' %
@@ -1501,7 +1512,12 @@ def private_actions(updates, since):
     return found
 
 
-def analyze(events, log_lines, unconfirmed_ok=False):
+# lines that the end-of-run logOut itself causes (TD:td/telegram/AuthManager.cpp:948, telegram-bot-api/Client.cpp:10249,
+# TD:td/mtproto/PingConnection.cpp:171, the closing sessions' AUTH_KEY_ errors)
+LOGOUT_LINES = ('Logging out', 'Destroy auth key', 'AUTH_KEY_')
+
+
+def analyze(events, log_lines, unconfirmed_ok=False, logout_lines=None):
     rep = Report()
     by = collections.defaultdict(list)
     for e in events:
@@ -2084,6 +2100,18 @@ def analyze(events, log_lines, unconfirmed_ok=False):
                   'succeeded after every switch (bad: %s)' % (', '.join(first_bad) or 'none'), not first_bad and hs)
     rep.criterion('the first file operation of the new instance (after the routing line) succeeded after every switch '
                   '(bad: %s)' % (file_bad or 'none'), not file_bad and hs)
+    if logout_lines is not None:
+        unexpected = []
+        for r in (parse_log_line(line) for line in logout_lines):
+            if r is None:
+                continue
+            other = [s for s in is_forbidden(r['raw']) if s not in LOGOUT_LINES]
+            if other or r['kind'] in UNEXPECTED_KINDS:
+                unexpected.append(r)
+        for r in unexpected[:5]:
+            rep.add('  during the end-of-run logOut and stop: ' + r['raw'][:300])
+        rep.criterion('no unexpected line during the end-of-run logOut and stop (%d; the lines of the logOut itself '
+                      'are expected)' % len(unexpected), not unexpected)
     rep.criterion('no forbidden log line: AUTH_KEY_, Logging out, Destroy auth key, ... (%d)' % len(forbidden),
                   not forbidden)
     if untimed:
@@ -3057,6 +3085,19 @@ def selftest():
     expect(rep.passed(), 'a clean control run passes:\n' + rep.to_string())
     rep = analyze(*synth('cold'))
     expect(rep.passed(), 'a clean cold run passes:\n' + rep.to_string())
+    # the lines of the end-of-run logOut: its own lines are expected, any other forbidden or unexpected line fails
+    prefix = '[ 2][t 1][1796769920.000000000][AuthManager.cpp:948][#1][!Td]\t'
+    own = [prefix + 'Logging out', prefix + 'Destroy auth key', prefix + 'Receive AUTH_KEY_UNREGISTERED']
+    events, log_lines = synth('hot')
+    rep = analyze(events, log_lines, logout_lines=own)
+    expect(crit(rep, 'no unexpected line during the end-of-run logOut') is True and rep.passed(),
+           'the lines of the logOut itself are expected:\n' + rep.to_string())
+    rep = analyze(events, log_lines, logout_lines=own + [prefix + 'Binlog CRC mismatch'])
+    expect(crit(rep, 'no unexpected line during the end-of-run logOut') is False and not rep.passed(),
+           'a forbidden line during the logOut fails:\n' + rep.to_string())
+    rep = analyze(events, log_lines)
+    expect(rep.get('no unexpected line during the end-of-run logOut') is None,
+           'without server-logout.log there is no criterion about it')
     cases = [
         ('hot', 'dup_post', 'every post exactly once'),
         ('hot', 'lost_post', 'every post exactly once'),
@@ -3596,7 +3637,11 @@ def cmd_analyze(args):
         events = [json.loads(line) for line in f if line.strip()]
     with open(os.path.join(args.dir, 'server.log'), encoding='utf-8', errors='replace') as f:
         log_lines = f.read().splitlines()
-    report = analyze(events, log_lines, args.unconfirmed_ok)
+    logout_lines = None
+    if os.path.exists(os.path.join(args.dir, 'server-logout.log')):
+        with open(os.path.join(args.dir, 'server-logout.log'), encoding='utf-8', errors='replace') as f:
+            logout_lines = f.read().splitlines()
+    report = analyze(events, log_lines, args.unconfirmed_ok, logout_lines)
     sys.stdout.write(REDACT(report.to_string()))
     return EXIT_ABORT if report.aborted else EXIT_PASS if report.passed() else EXIT_FAIL
 
