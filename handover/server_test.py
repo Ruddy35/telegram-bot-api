@@ -1144,6 +1144,9 @@ class ServerTest:
         say(NOW_TEXT, 0, 0)
         while True:
             self.check()
+            if self.follower_done.is_set():
+                raise SetupError('the server exited during the pre-run check; the last lines of its log:\n  ' +
+                                 '\n  '.join(self.last_lines))
             with self.events.lock:
                 updates = [e for e in self.events.lines if e['ev'] == 'upd']
             found = private_actions(updates, since)
@@ -1339,7 +1342,8 @@ class ServerTest:
     # ---------------------------------------------------------------- the end-of-run logOut
     def log_out_skip_reason(self, rc):
         """Why the end-of-run logOut of T is skipped, or None. Each run logs T in with a new volume; without logOut its
-        authorizations would pile up, and the Bot API promises a bot's updates to none of several authorizations."""
+        authorizations would pile up, and with several of them the Bot API doesn't guarantee that the bot receives its
+        updates (logOut, https://core.telegram.org/bots/api#logout)."""
         if not self.ready:
             return "the bot under test wasn't logged in (the server didn't answer getMe)"
         if rc == EXIT_ABORT or self.state.abort_reason:
@@ -1974,7 +1978,7 @@ def analyze(events, log_lines, unconfirmed_ok=False):
             continue
         now = min([p['t'] for p in by['prompt'] if int(p.get('k') or 0) == 0] or [e['t']])
         rep.add('start: pre-run check of private updates (k=0, not a handover): %s%s' % (
-            ', '.join('%s %s' % (name, '+%.1f s after NOW' % (pre_found[name] - now) if name in pre_found else
+            ', '.join('%s %s' % (name, '%+.1f s after NOW' % (pre_found[name] - now) if name in pre_found else
                                  'MISSING') for name in PRE_CHECK_ACTIONS),
             '' if e.get('result') == 'passed' else '; the run stopped before the first restart'))
     for e in by['logout']:
