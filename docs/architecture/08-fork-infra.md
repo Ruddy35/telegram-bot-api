@@ -260,8 +260,9 @@ cmake configure
   The three secrets are read by `main` via `getenv`.
 * **CI** (`.github/workflows/docker.yml`): on every push (+ `workflow_dispatch`), `actions/checkout@v4` with
   `submodules: recursive`, Buildx, `docker/login-action@v3` (only when publishing, `GITHUB_TOKEN`),
-  `build-push-action@v6` (no build cache configured); pushes `ghcr.io/<owner/repo lower-cased>:sha-<7>` plus `:latest`
-  for `refs/heads/master` or `:<tag>` for `refs/tags/v*`; other branches build only. Timeout 120 min.
+  `build-push-action@v6` (no build cache configured); pushes `ghcr.io/<owner/repo lower-cased>:sha-<7>` plus `:master`
+  for `refs/heads/master` or `:<tag>` for `refs/tags/v[0-9]*`, plus `:latest` if the tag has no `-`; other branches
+  and tags build only. Timeout 120 min.
   **No tests run in CI.**
 
 #### 8.9 Tests
@@ -571,7 +572,7 @@ mention it in `VERIFICATION.md` if it backs a claim. Run with glibc, audit mode 
 * The entrypoint turns **every** `TELEGRAM_*` env var into an option: a stray variable from an orchestrator makes the
   server exit with usage; options whose real value is `true`/`false` cannot be passed via env.
 * CI builds and publishes images on push but runs no tests: run `test/run_all.sh` locally before merging to `master`
-  (every `master` push becomes `:latest`).
+  (every `master` push becomes `:master`; `:latest` changes only with a version tag such as `v10.3.1`).
 * Patches: applied only at configure; CMake's `git apply` is strict (good); GNU `patch -F3` can misplace hunks (seen on
   `AudiosManager.h`). `ignore = dirty` hides patched files from `git status`, but `git submodule update` still needs the
   revert first. Generated `td_api.h` lives in `td/td/generate/auto` and is rebuilt from the patched `td_api.tl`.

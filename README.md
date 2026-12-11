@@ -243,9 +243,14 @@ volumes:
 ```
 
 * The workflow `.github/workflows/docker.yml` builds the image on every push and publishes it to the GitHub Container
-  Registry for the branch `master` as `ghcr.io/ruddy35/telegram-bot-api:latest` and for tags `v*` with the tag name;
-  every published image is also tagged `sha-<commit>`. Use `image: ghcr.io/ruddy35/telegram-bot-api:latest` instead of
-  `build: .` to run the published image.
+  Registry for the branch `master` as `ghcr.io/ruddy35/telegram-bot-api:master` and for version tags (`v` and a digit,
+  such as `v10.3.1`) with the tag name; every published image is also tagged `sha-<commit>`. A version tag without
+  `-` also becomes `latest`, so `latest` is the most recently built release, not the latest merge; a pre-release
+  tag, such as `v10.4-rc1`, doesn't move it. GitHub runs the workflow of the tagged commit, so only a tag on a commit
+  that contains this rule (added in December 2026) moves `latest`; until the first such tag, `latest` is the last
+  build of `master` made before the rule. Use `image: ghcr.io/ruddy35/telegram-bot-api:<version tag>` instead of
+  `build: .` to run the published image; for an image that never changes, pin its digest (`@sha256:...`), because a
+  re-run of the workflow rebuilds and replaces the tags of the commit.
 * The image sets `TELEGRAM_DIR=/var/lib/telegram-bot-api`, `TELEGRAM_TEMP_DIR=/tmp/telegram-bot-api`,
   `TELEGRAM_HTTP_PORT=8081` and `TELEGRAM_HTTP_STAT_PORT=8082`. Data of bots is kept in the volume.
 * The port 8082 serves statistics and `/metrics` and allows to restart TDLib instances and to change the verbosity

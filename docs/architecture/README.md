@@ -511,7 +511,8 @@ paths complete; network-bound requests hang until the client times out. `testlib
    `-F3`). Regenerate the patch as described in td-patches/README.md, revert, and re-run cmake ("Applied ...").
    `td-patches/0002-container-retired-slots.patch` applies unchanged (`Container.h` is the same in 1.8.71).
 5. Bump `version_` and the CMake `project(VERSION)`. Build all five targets, then run `test/run_all.sh`, `docker
-   build` and `test/test_docker.py --image`. CI runs no tests and pushes `:latest` on every `master` push.
+   build` and `test/test_docker.py --image`. CI runs no tests and pushes `:master` on every `master` push
+   (`:latest` only for version tags such as `v10.3.1`).
 
 ## Fork vs upstream: boundaries and merge hotspots
 
