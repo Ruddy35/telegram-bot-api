@@ -16,7 +16,9 @@ The bot under test T is used only through the server's HTTP API: getUpdates, pro
 and of the owner U, sendChatAction), a message to C every 10 s and one in-flight request per handover (sendVideo by
 HARNESS_INFLIGHT_URL, else sendDocument of a generated file). The poster bot P posts to C through the cloud Bot API and
 observes T's posts in C. Restarts are requested through the statistics port with a token generated for the run, the
-next one only after the old instance of the previous one was closed (its log line).
+next one only after the old instance of the previous one was closed (its log line). Before the first restart a pre-run
+check (k=0) asks the owner U for the manual actions of a prompt, which T must receive (--no-pre-check skips it). At the
+end T is logged out of the local server (logOut), so that runs don't pile up authorizations of T.
 
 Exit codes: 0 pass, 1 a criterion failed, 2 usage or setup error, 3 aborted for safety at the first AUTH_KEY_ or
 Logging out line. The tokens of T and P, api_hash and the statistics token are read from the environment file or
@@ -26,7 +28,9 @@ them. Python 3 standard library only.
 import argparse
 import collections
 import concurrent.futures
+import contextlib
 import http.server
+import io
 import itertools
 import json
 import os
@@ -118,6 +122,12 @@ PROBE_KINDS = ('getMe', 'getChatC', 'getChatU', 'action', 'msgC')
 # from this mix (2 getMe, 1 getChat of C and 1 of U per 4 s answered by the server itself, 4 chat actions and 0.4
 # messages over the network), so it must not change
 ACTION_INTERVAL = 1.0
+# the manual prompt of handover k and of the pre-run check (k=0): T's button message to U and the console line, on which
+# the owner or the owner's automation (hh-user) acts
+PROMPT_TEXT = 'handover %d: when the harness says NOW, send m%d, press b%d, then block and unblock the bot'
+NOW_TEXT = 'NOW: send m%d to the bot, press b%d, then block and unblock the bot'
+PRE_CHECK_ACTIONS = ('m0', 'b0', 'block', 'unblock')
+NOT_SENT = 'not sent: the bot under test is being logged out'
 
 
 class SetupError(Exception):
@@ -312,13 +322,28 @@ def multipart(fields, files):
 
 
 class BotApi:
-    """A Bot API endpoint; the token is only in the path of the requests."""
+    """A Bot API endpoint; the token is only in the path of the requests. Once closed, it sends only a forced request
+    (logOut) and answers the others with NOT_SENT; active counts the requests in progress."""
 
     def __init__(self, base, token):
         self.base = base.rstrip('/')
         self.token = token
+        self.lock = threading.Lock()
+        self.active = 0
+        self.closed = False
 
-    def call(self, method, params=None, timeout=30.0, files=None):
+    def call(self, method, params=None, timeout=30.0, files=None, force=False):
+        with self.lock:
+            if self.closed and not force:
+                return ApiResult(0, False, None, NOT_SENT, time.time(), 0.0)
+            self.active += 1
+        try:
+            return self.send(method, params, timeout, files)
+        finally:
+            with self.lock:
+                self.active -= 1
+
+    def send(self, method, params, timeout, files):
         url = '%s/bot%s/%s' % (self.base, self.token, method)
         params = {k: v for k, v in (params or {}).items() if v is not None}
         if files:
@@ -658,6 +683,12 @@ class ServerTest:
         self.observer_started = threading.Event()
         self.sync_received = threading.Event()
         self.sync_re = re.compile(r'^sync \d+ %s$' % self.tag)
+        # the server answered getMe: T is logged in; from logging_out on the server's lines go to server-logout.log
+        self.ready = False
+        self.logging_out = threading.Event()
+        self.logout_log_path = os.path.join(out_dir, 'server-logout.log')
+        self.logout_log = None
+        self.last_line_at = time.time()
 
     # ---------------------------------------------------------------- setup
     def server_env(self):
@@ -689,10 +720,25 @@ class ServerTest:
             self.follower_done.set()
 
     def read_logs(self):
+        try:
+            self.read_lines()
+        finally:
+            if self.logout_log is not None:
+                self.logout_log.close()
+
+    def read_lines(self):
         with open(self.log_path, 'a', encoding='utf-8') as log:
             for line in self.backend.log_lines():
                 # server.log keeps the color codes of docker logs; the parser strips them
                 line = REDACT(line)
+                self.last_line_at = time.time()
+                if self.logging_out.is_set():
+                    # from the end-of-run logOut on, which logs 'Logging out': kept apart, not checked
+                    if self.logout_log is None:
+                        self.logout_log = open(self.logout_log_path, 'a', encoding='utf-8')
+                    self.logout_log.write(line + '\n')
+                    self.logout_log.flush()
+                    continue
                 log.write(line + '\n')
                 log.flush()
                 self.last_lines.append(strip_colors(line))
@@ -736,6 +782,8 @@ class ServerTest:
     # ---------------------------------------------------------------- requests of T
     def t_call(self, kind, method, params=None, timeout=60.0, files=None, k=0, text=None):
         r = self.t_api.call(method, params, timeout=timeout, files=files)
+        if r.err == NOT_SENT:
+            return r  # not sent after the end of the run: no request
         fields = {'text': text} if text is not None else {}
         self.events.emit('req', kind=kind, k=k, ts=round(r.ts, 6), te=round(r.ts + r.lat, 6), lat=round(r.lat, 6),
                          code=r.code, ok=int(r.ok), err=r.err, **fields)
@@ -824,6 +872,8 @@ class ServerTest:
             r = self.t_api.call('getUpdates', {'offset': offset, 'timeout': self.args.poll_timeout_seconds,
                                                'allowed_updates': json.dumps(ALLOWED_UPDATES)},
                                 timeout=self.args.poll_timeout_seconds + 30)
+            if r.err == NOT_SENT:
+                return
             if not r.ok:
                 self.events.emit('req', kind='getUpdates', k=0, ts=round(r.ts, 6), te=round(r.ts + r.lat, 6),
                                  lat=round(r.lat, 6), code=r.code, ok=0, err=r.err)
@@ -1063,6 +1113,61 @@ class ServerTest:
         t.start()
         self.inflight_threads.append(t)
 
+    # ---------------------------------------------------------------- manual prompts
+    def prompt_params(self, k):
+        markup = json.dumps({'inline_keyboard': [[{'text': 'b%d' % k, 'callback_data': 'b%d' % k}]]})
+        return {'chat_id': self.user_id, 'reply_markup': markup, 'text': PROMPT_TEXT % (k, k, k)}
+
+    def pre_check(self):
+        """The pre-run check of private updates (k=0), after the sync and before the first restart request: the prompt
+        of a handover, T's button message and NOW: --prompt-lead-seconds and --now-delay-seconds later, and T must then
+        receive m0, b0 and the chat member updates of the block and the unblock in --pre-check-timeout-seconds. A bot
+        with several authorizations gets the channel posts in each of them, but the Bot API doesn't promise its updates
+        to a given one: 'You must log out the bot before running it locally, otherwise there is no guarantee that the
+        bot will receive updates' (https://core.telegram.org/bots/api#logout). In both server-control runs on the VPS
+        of 2026-12-11 T received the channel posts, but none of the actions of its only prompt (m5, b5, the block and
+        the unblock 12-14 s later), and every run before them had logged in with a new volume and never logged out."""
+        a = self.args
+        if a.no_pre_check:
+            self.events.emit('pre_check', result='skipped')
+            say('pre-run check of private updates: skipped (--no-pre-check)')
+            return
+        since = time.time()
+        say('pre-run check: the bot under test must receive the private updates of the owner before the first restart')
+        r = self.t_call('prompt-msg', 'sendMessage', self.prompt_params(0), 60.0, None, 0)
+        if not r.ok:
+            raise SetupError("pre-run check: the bot under test couldn't send its button message to the owner (%s): has "
+                             "the owner started the bot, and isn't the bot blocked?" % r.err)
+        self.sleep_until(since + a.prompt_lead_seconds + a.now_delay_seconds)
+        self.events.emit('prompt', k=0)
+        t_now = time.time()
+        say(NOW_TEXT, 0, 0)
+        while True:
+            self.check()
+            if self.follower_done.is_set():
+                raise SetupError('the server exited during the pre-run check; the last lines of its log:\n  ' +
+                                 '\n  '.join(self.last_lines))
+            with self.events.lock:
+                updates = [e for e in self.events.lines if e['ev'] == 'upd']
+            found = private_actions(updates, since)
+            missing = [name for name in PRE_CHECK_ACTIONS if name not in found]
+            if not missing:
+                break
+            if time.time() >= t_now + a.pre_check_timeout_seconds:
+                self.events.emit('pre_check', result='missing', since=round(since, 6), missing=missing)
+                raise SetupError(
+                    "pre-run check: the bot under test didn't receive %s in %g s after the NOW line, although it "
+                    "receives the posts of the channel. If the owner acted on the NOW line, the bot's current "
+                    "authorization doesn't receive private updates, and other authorizations of the bot may exist: each "
+                    "run logs in afresh. Revoke the token of the bot under test in @BotFather, set the new one with "
+                    "'handover/run_tests.sh set-secret HARNESS_BOT_TOKEN' and run the step again" %
+                    (', '.join(missing), a.pre_check_timeout_seconds))
+            time.sleep(0.2)
+        after = max(found.values()) - t_now
+        self.events.emit('pre_check', result='passed', since=round(since, 6), after=round(after, 3))
+        say('pre-run check: passed; the bot under test received m0, b0, the block and the unblock (the last %.1f s after '
+            'NOW)', after)
+
     # ---------------------------------------------------------------- one handover
     def handover(self, k):
         a = self.args
@@ -1073,11 +1178,7 @@ class ServerTest:
         manual = a.manual_every > 0 and k % a.manual_every == 0 and self.user_id != 0
         if manual:
             self.sleep_until(t_trigger - a.prompt_lead_seconds)
-            markup = json.dumps({'inline_keyboard': [[{'text': 'b%d' % k, 'callback_data': 'b%d' % k}]]})
-            self.submit(self.t_call, 'prompt-msg', 'sendMessage', {
-                'chat_id': self.user_id, 'reply_markup': markup,
-                'text': 'handover %d: when the harness says NOW, send m%d, press b%d, then block and unblock the bot'
-                        % (k, k, k)}, 60.0, None, k)
+            self.submit(self.t_call, 'prompt-msg', 'sendMessage', self.prompt_params(k), 60.0, None, k)
         self.sleep_until(t_trigger - a.inflight_lead_seconds)
         if a.inflight != 'none':
             self.start_inflight(k)
@@ -1093,7 +1194,7 @@ class ServerTest:
         if manual:
             self.sleep_until(time.time() + a.now_delay_seconds)
             self.events.emit('prompt', k=k)
-            say('NOW: send m%d to the bot, press b%d, then block and unblock the bot', k, k)
+            say(NOW_TEXT, k, k)
         decision = self.state.wait(lambda: self.state.find(mark, ('L1', 'L2', 'L7', 'pause'), self.labels), 30)
         now = time.time()
         for delay in (0.0, 0.5, 1.5):
@@ -1140,6 +1241,7 @@ class ServerTest:
                 raise SetupError('the server exited; the last lines of its log:\n  ' + '\n  '.join(self.last_lines))
             r = self.t_api.call('getMe', timeout=30)
             if r.ok:
+                self.ready = True
                 self.events.emit('ready', username=(r.result or {}).get('username', ''))
                 return
             if r.code == 401:
@@ -1180,6 +1282,7 @@ class ServerTest:
             for target in (self.updates_loop, self.observer_loop, self.metrics_loop):
                 self.thread(target)
             self.synchronize()
+            self.pre_check()
             for target in (self.poster_loop, self.load_loop, self.action_loop):
                 self.thread(target)
             say('baseline for %d s', a.settle_seconds)
@@ -1214,16 +1317,23 @@ class ServerTest:
                                                    'logs -f stopped)')
             for t in self.inflight_threads:
                 t.join(timeout=5 if rc is not None or failed else a.inflight_timeout_seconds)
-            if getattr(self, 'stat_base', None):
-                values = self.metrics_snapshot()
-                if values is not None:
-                    self.events.emit('metrics', v=values, final=1)
-            self.events.emit('end')
             try:
                 self.pool.shutdown(wait=False, cancel_futures=True)
             except TypeError:  # Python 3.8
                 self.pool.shutdown(wait=False)
+            # the end of the run is now: the wait for the last long poll below mustn't move the analysis windows
+            t_end = time.time()
+            # the end-of-run logOut follows the last request of T: a request after it would log the bot in again
+            skip = self.log_out_skip_reason(rc)
+            if skip is None:
+                skip = self.quiesce()
+            if getattr(self, 'stat_base', None):
+                values = self.metrics_snapshot()
+                if values is not None:
+                    self.events.emit('metrics', v=values, final=1)
+            self.events.emit('end', t=t_end)
             try:
+                self.log_out(skip)
                 self.backend.stop()
             finally:
                 if follower is not None:
@@ -1231,13 +1341,83 @@ class ServerTest:
                 self.backend.cleanup()
         return self.finish(rc)
 
+    # ---------------------------------------------------------------- the end-of-run logOut
+    def log_out_skip_reason(self, rc):
+        """Why the end-of-run logOut of T is skipped, or None. Each run logs T in with a new volume; without logOut its
+        authorizations would pile up, and with several of them the Bot API doesn't guarantee that the bot receives its
+        updates (logOut, https://core.telegram.org/bots/api#logout)."""
+        if not self.ready:
+            return "the bot under test wasn't logged in (the server didn't answer getMe)"
+        if rc == EXIT_ABORT or self.state.abort_reason:
+            return 'the run was aborted for safety, and its authorization is probably lost already'
+        if getattr(self.backend, 'keep_volume', False):
+            return ('--keep-volume keeps the database and the key of the bot under test, so its authorization stays '
+                    'valid: when the volume is no longer needed, call logOut through a server on it or revoke the token '
+                    'in @BotFather')
+        return None
+
+    def quiesce(self):
+        """Sends no new request of T and waits until its active ones have returned; returns why logOut is skipped, or
+        None. A request that reaches the server after logOut logs the bot in again: the server keeps the logged-out
+        client for 1 s only if it was authorized more than 30 min ago (telegram-bot-api/Client.cpp, finish_closing),
+        then creates a new one for the next request."""
+        with self.t_api.lock:
+            self.t_api.closed = True
+        deadline = time.time() + self.args.poll_timeout_seconds + 15
+        try:
+            while self.t_api.active and time.time() < deadline:
+                time.sleep(0.05)
+        except KeyboardInterrupt:
+            return 'interrupted'
+        if self.t_api.active:
+            return ('%d requests of the bot under test were still active, and one that reaches the server after logOut '
+                    'would log the bot in again' % self.t_api.active)
+        return None
+
+    def log_out(self, skip):
+        """Ends this run's authorization of T with logOut through the local server; an error is reported, never a
+        failure of the run. TDLib and the server log 'Logging out' (TD:td/telegram/AuthManager.cpp:948,
+        telegram-bot-api/Client.cpp:10249), which aborts a run, so the server's lines from the logOut on go to
+        server-logout.log, where only lines that the logOut doesn't cause fail the run (no abort there)."""
+        if skip is not None:
+            self.events.emit('logout', result='skipped', why=skip)
+            say('logOut of the bot under test skipped: %s', skip)
+            return
+        try:
+            # the lines logged before the logOut, which docker logs may still be passing on, go to server.log
+            quiet = time.time() + 3.0
+            while time.time() < quiet and time.time() - self.last_line_at < 0.5 and not self.follower_done.is_set():
+                time.sleep(0.05)
+            if self.state.abort_reason:
+                skip = 'the run was aborted for safety while it ended, and its authorization is probably lost already'
+                self.events.emit('logout', result='skipped', why=skip)
+                say('logOut of the bot under test skipped: %s', skip)
+                return
+            self.logging_out.set()
+            r = self.t_api.call('logOut', timeout=60, force=True)
+        except KeyboardInterrupt:
+            self.events.emit('logout', result='failed', code=0, err='interrupted', lat=0)
+            say('logOut of the bot under test FAILED: interrupted')
+            return
+        self.events.emit('logout', result='ok' if r.ok else 'failed', code=r.code, err=r.err, lat=round(r.lat, 3))
+        if r.ok:
+            say('logOut of the bot under test: OK in %.1f s; the server\'s log from now on is in server-logout.log, '
+                'where only lines that the logOut doesn\'t cause fail the run', r.lat)
+        else:
+            say('logOut of the bot under test FAILED: %s; reported, not a failure of the run: the authorization of this '
+                'run may remain', r.err)
+
     def finish(self, rc):
         self.events.close()
         log_lines = []
         if os.path.exists(self.log_path):
             with open(self.log_path, encoding='utf-8', errors='replace') as f:
                 log_lines = f.read().splitlines()
-        report = analyze(self.events.lines, log_lines)
+        logout_lines = None
+        if os.path.exists(self.logout_log_path):
+            with open(self.logout_log_path, encoding='utf-8', errors='replace') as f:
+                logout_lines = f.read().splitlines()
+        report = analyze(self.events.lines, log_lines, logout_lines=logout_lines)
         self.report = report
         leaks = scan_secrets(self.out_dir, [self.t_token, self.p_token, self.api_hash, self.stat_token])
         report.criterion('no token, api_hash or statistics token in the artifacts (%d files with one, redacted now)' %
@@ -1309,7 +1489,35 @@ def in_windows(t, windows):
     return any(w[0] <= t <= w[1] for w in windows)
 
 
-def analyze(events, log_lines, unconfirmed_ok=False):
+def private_actions(updates, since):
+    """The first receive times of the actions of the pre-run check among T's updates from 'since' on: the message m0,
+    the button b0, and the chat member updates of a private chat that block (new status kicked) and unblock (old status
+    kicked) the bot."""
+    found = {}
+    for e in updates:
+        if e['t'] < since:
+            continue
+        kind, text, private = e.get('kind'), (e.get('text') or '').strip(), int(e.get('chat') or 0) > 0
+        if kind == 'dm' and text == 'm0':
+            name = 'm0'
+        elif kind == 'cb' and text == 'b0':
+            name = 'b0'
+        elif kind == 'member' and private and e.get('new') == 'kicked':
+            name = 'block'
+        elif kind == 'member' and private and e.get('old') == 'kicked':
+            name = 'unblock'
+        else:
+            continue
+        found.setdefault(name, e['t'])
+    return found
+
+
+# lines that the end-of-run logOut itself causes (TD:td/telegram/AuthManager.cpp:948, telegram-bot-api/Client.cpp:10249,
+# TD:td/mtproto/PingConnection.cpp:171, the closing sessions' AUTH_KEY_ errors)
+LOGOUT_LINES = ('Logging out', 'Destroy auth key', 'AUTH_KEY_')
+
+
+def analyze(events, log_lines, unconfirmed_ok=False, logout_lines=None):
     rep = Report()
     by = collections.defaultdict(list)
     for e in events:
@@ -1588,12 +1796,19 @@ def analyze(events, log_lines, unconfirmed_ok=False):
         rep.add(line.rstrip(','))
 
     # ------------------------------------------------ requests
-    prompts = by['prompt']
+    # the prompt k=0 is the pre-run check, not a handover: its actions are checked before the first restart request
+    prompts = [p for p in by['prompt'] if int(p.get('k') or 0) > 0]
     member_updates = [e for e in by['upd'] if e['kind'] == 'member' and int(e.get('chat') or 0) > 0]
     block_windows = []
     for p in prompts:
         last = max([u['t'] for u in member_updates if p['t'] <= u['t'] <= p['t'] + 600] or [0])
         block_windows.append((p['t'] - 1.0, last + 5.0 if last else p['t'] + 120.0))
+    pre_found = {}
+    for e in by['pre_check']:
+        if e.get('result') != 'skipped':
+            since = float(e.get('since') or e['t'])
+            pre_found = private_actions(by['upd'], since)
+            block_windows.append((since, pre_found['unblock'] + 5.0 if 'unblock' in pre_found else since + 120.0))
     req_errors = []
     blocked = 0
     excused_429 = 0
@@ -1773,6 +1988,25 @@ def analyze(events, log_lines, unconfirmed_ok=False):
         rep.add('start: the poster sent %d sync post(s) until the bot under test received one, %s s after the start '
                 'of its getUpdates (%d received in all, not counted as posts)' % (int(e.get('n') or 0), e.get('after'),
                                                                                   sync_received))
+    for e in by['pre_check']:
+        if e.get('result') == 'skipped':
+            rep.add('start: pre-run check of private updates (k=0, not a handover): skipped (--no-pre-check)')
+            continue
+        now = min([p['t'] for p in by['prompt'] if int(p.get('k') or 0) == 0] or [e['t']])
+        rep.add('start: pre-run check of private updates (k=0, not a handover): %s%s' % (
+            ', '.join('%s %s' % (name, '%+.1f s after NOW' % (pre_found[name] - now) if name in pre_found else
+                                 'MISSING') for name in PRE_CHECK_ACTIONS),
+            '' if e.get('result') == 'passed' else '; the run stopped before the first restart'))
+    for e in by['logout']:
+        if e.get('result') == 'ok':
+            rep.add('end: logOut of the bot under test through the local server: OK in %s s, so this run leaves no '
+                    'authorization of the bot; the server\'s log from then on is in server-logout.log' %
+                    e.get('lat'))
+        elif e.get('result') == 'failed':
+            rep.add('end: logOut of the bot under test FAILED (%s): reported, not a criterion; the authorization of this '
+                    'run may remain' % e.get('err', ''))
+        else:
+            rep.add('end: logOut of the bot under test skipped: %s' % e.get('why', ''))
     rep.add('posts: sent %d, lost %d, duplicates %d, order inversions %d; ignored %d posts not sent by the poster in '
             'this run' % (len(posts), len(lost), len(dups), inversions, foreign))
     rep.add('post latency after the poster\'s answer: baseline median %s s; request latency: baseline median %s s' %
@@ -1866,6 +2100,18 @@ def analyze(events, log_lines, unconfirmed_ok=False):
                   'succeeded after every switch (bad: %s)' % (', '.join(first_bad) or 'none'), not first_bad and hs)
     rep.criterion('the first file operation of the new instance (after the routing line) succeeded after every switch '
                   '(bad: %s)' % (file_bad or 'none'), not file_bad and hs)
+    if logout_lines is not None:
+        unexpected = []
+        for r in (parse_log_line(line) for line in logout_lines):
+            if r is None:
+                continue
+            other = [s for s in is_forbidden(r['raw']) if s not in LOGOUT_LINES]
+            if other or r['kind'] in UNEXPECTED_KINDS:
+                unexpected.append(r)
+        for r in unexpected[:5]:
+            rep.add('  during the end-of-run logOut and stop: ' + r['raw'][:300])
+        rep.criterion('no unexpected line during the end-of-run logOut and stop (%d; the lines of the logOut itself '
+                      'are expected)' % len(unexpected), not unexpected)
     rep.criterion('no forbidden log line: AUTH_KEY_, Logging out, Destroy auth key, ... (%d)' % len(forbidden),
                   not forbidden)
     if untimed:
@@ -1882,10 +2128,12 @@ def analyze(events, log_lines, unconfirmed_ok=False):
 # updates_live: after the first request (the login) posts are delivered to T only after this time, as TDLib gets its
 # update state only when its main session is connected; connect, own_key: the new instance is connected after the
 # switch with the prepared key, or with its own; route_timeout: requests go to it then anyway (1 s with the fault
-# route_timeout, as with the server's test hook successor_connect_timeout_seconds)
+# route_timeout, as with the server's test hook successor_connect_timeout_seconds); pre_check: U acts on the prompt of
+# the pre-run check this long after T's button message, after its NOW line in the dry runs (--prompt-lead-seconds 2 and
+# --now-delay-seconds 0.3)
 MOCK_TIMINGS = {'key': 0.3, 'cut': 0.1, 'connect': 0.2, 'own_key': 0.6, 'route_timeout': 5.0, 'cold': 0.5,
                 'inflight': 3.0, 'update_delay': 0.05, 'user': (0.4, 0.8, 1.2, 2.0), 'retired_lifetime': 60.0,
-                'updates_live': 1.5}
+                'updates_live': 1.5, 'pre_check': 2.5}
 
 
 def parse_body(headers, body):
@@ -1954,6 +2202,9 @@ class MockServer:
         self.servers = []
         self.ports = (http_port, stat_port, cloud_port)
         self.closed = False
+        # the time of T's logOut, and T's requests after it, each of which would log the real server in again
+        self.logged_out = None
+        self.after_logout = 0
 
     # ---------------------------------------------------------------- log
     def log(self, file, line, actor, text, tag=None, level=2):
@@ -2051,6 +2302,12 @@ class MockServer:
                 threading.Thread(target=self.authorized, daemon=True).start()
             elif token != self.token:
                 return self.answer(401, description='Unauthorized')
+            after_logout = self.logged_out is not None
+            if after_logout:
+                self.after_logout += 1
+        if after_logout:
+            self.log('ClientManager.cpp', 100, 'ClientManager', 'mock: %s after logOut: the server would log the bot '
+                     'in again' % method)
         code, ctype, payload = self.local(method, params)
         self.requests[(method.lower(), code)] += 1
         return code, ctype, payload
@@ -2142,6 +2399,14 @@ class MockServer:
             return self.answer(200, True)
         if method == 'answerCallbackQuery':
             return self.answer(200, True)
+        if method.lower() == 'logout':
+            # the lines of TDLib and of the server
+            self.log('AuthManager.cpp', 948, 'AuthManager', 'Logging out by user request', tag=self.bot_id)
+            self.log_client(10249, 'Logging out')
+            with self.cond:
+                self.logged_out = time.time()
+            self.log_client(10769, 'Closed')
+            return self.answer(200, True)
         if method in ('sendMessage', 'sendDocument', 'sendVideo'):
             text = params.get('text') or params.get('caption') or ''
             if method != 'sendMessage':
@@ -2160,7 +2425,10 @@ class MockServer:
                     return self.answer(403, description='Forbidden: ' + BLOCKED_TEXT)
                 markup = params.get('reply_markup') or ''
                 k = re.search(r'"callback_data": ?"b(\d+)"', markup)
-                if k:
+                if k and int(k.group(1)) == 0:
+                    # the pre-run check: U acts on its NOW line, which no restart precedes
+                    threading.Timer(self.tm['pre_check'], self.user_acts, args=(0,)).start()
+                elif k:
                     with self.cond:
                         self.prompts.append(int(k.group(1)))
                 with self.cond:
@@ -2252,6 +2520,8 @@ class MockServer:
 
     # ---------------------------------------------------------------- a restart
     def user_acts(self, k):
+        if self.fault == 'no_private':
+            return  # the bot's authorization gets the channel posts, but no private update
         user = 0
         bot_user = {'id': int(self.bot_id), 'is_bot': True, 'first_name': 'T'}
         with self.cond:
@@ -2412,6 +2682,25 @@ def synth(expect='hot', count=3, fault=None, fake=4):
     e('sync_send', t + 2.1, n=1, mid=900, ts=t + 2, lat=0.1, code=200, err='')
     e('upd', t + 2.2, uid=0, kind='post', chat=-1001, mid=900, text='sync 1 abc123')
     e('synced', t + 2.25, n=1, after=0.8)
+    # the pre-run check: T's button message, its NOW line 2.3 s later and the owner's actions
+    if 'pre_skipped' in fault:
+        e('pre_check', t + 2.3, result='skipped')
+    else:
+        e('req', t + 2.5, kind='prompt-msg', k=0, ts=t + 2.3, te=t + 2.5, lat=0.2, code=200, ok=1, err='')
+        e('prompt', t + 4.6, k=0)
+        e('upd', t + 5.0, uid=0, kind='dm', chat=55, mid=500, text='m0', k=0)
+        if 'pre_missing' not in fault:
+            e('upd', t + 5.4, uid=0, kind='cb', qid='q0', text='b0', k=0)
+            e('upd', t + 5.8, uid=0, kind='member', chat=55, date=int(t) + 5, old='member', new='kicked')
+            e('upd', t + 6.6, uid=0, kind='member', chat=55, date=int(t) + 6, old='kicked', new='member')
+            e('pre_check', t + 6.7, result='passed', since=t + 2.3, after=2.0)
+            if 'pre_blocked' in fault:
+                e('req', t + 6.1, kind='action', k=0, ts=t + 6.0, te=t + 6.1, lat=0.1, code=403, ok=0,
+                  err='403 Forbidden: ' + BLOCKED_TEXT)
+        else:
+            e('pre_check', t + 94.6, result='missing', since=t + 2.3, missing=['b0', 'block', 'unblock'])
+            e('setup_error', t + 94.6, what="pre-run check: the bot under test didn't receive b0, block, unblock in 90 "
+                                            's after the NOW line')
     if expect != 'cold':
         line(t + 2, 'ConfigManager.cpp:1181', 'ConfigManager',
              'TDLIB_TEST_SESSION_COUNT=%d: acting as if the server allowed %d main sessions' % (fake, fake), bot)
@@ -2796,6 +3085,19 @@ def selftest():
     expect(rep.passed(), 'a clean control run passes:\n' + rep.to_string())
     rep = analyze(*synth('cold'))
     expect(rep.passed(), 'a clean cold run passes:\n' + rep.to_string())
+    # the lines of the end-of-run logOut: its own lines are expected, any other forbidden or unexpected line fails
+    prefix = '[ 2][t 1][1796769920.000000000][AuthManager.cpp:948][#1][!Td]\t'
+    own = [prefix + 'Logging out', prefix + 'Destroy auth key', prefix + 'Receive AUTH_KEY_UNREGISTERED']
+    events, log_lines = synth('hot')
+    rep = analyze(events, log_lines, logout_lines=own)
+    expect(crit(rep, 'no unexpected line during the end-of-run logOut') is True and rep.passed(),
+           'the lines of the logOut itself are expected:\n' + rep.to_string())
+    rep = analyze(events, log_lines, logout_lines=own + [prefix + 'Binlog CRC mismatch'])
+    expect(crit(rep, 'no unexpected line during the end-of-run logOut') is False and not rep.passed(),
+           'a forbidden line during the logOut fails:\n' + rep.to_string())
+    rep = analyze(events, log_lines)
+    expect(rep.get('no unexpected line during the end-of-run logOut') is None,
+           'without server-logout.log there is no criterion about it')
     cases = [
         ('hot', 'dup_post', 'every post exactly once'),
         ('hot', 'lost_post', 'every post exactly once'),
@@ -2936,39 +3238,179 @@ def selftest():
                               'TDLIB_TEST_SESSION_COUNT=4: acting as if the server allowed 4 main sessions' %
                               ev[-1]['t']]).get('the server ignores TDLIB_TEST_SESSION_COUNT') is False,
            'a cold run with the fake count fails')
+    # the pre-run check (k=0) is no handover: its actions are reported apart and counted once with the others
+    text = analyze(*synth('hot')).to_string()
+    expect('start: pre-run check of private updates (k=0, not a handover): m0 +0.4 s after NOW, b0 +0.8 s after NOW, '
+           'block +1.2 s after NOW, unblock +2.0 s after NOW\n' in text and
+           'every prompted manual action was received (missing: none)' in text and
+           'every manual message, button and chat member update exactly once (16 keys, 0 bad)' in text,
+           'the pre-run check is reported apart from the handovers:\n' + text)
+    rep = analyze(*synth('hot', fault={'missing_button'}))
+    expect('every prompted manual action was received (missing: b2)' in rep.to_string(),
+           'the prompt of the pre-run check is no handover prompt:\n' + rep.to_string())
+    # (one handover: the check of the block and the unblock takes any chat member update after the prompt)
+    ev, log = synth('hot', count=1)
+    p1 = [x['t'] for x in ev if x['ev'] == 'prompt' and x['k'] == 1][0]
+    rep = analyze([x for x in ev if not (x['ev'] == 'upd' and x['kind'] == 'member' and p1 <= x['t'] <= p1 + 10)],
+                  log)
+    expect(crit(rep, 'every prompted manual action was received') is False and
+           '(missing: block/unblock 1)' in rep.to_string(),
+           'the block and the unblock of the pre-run check are not those of handover 1:\n' + rep.to_string())
+    rep = analyze(*synth('hot', fault={'pre_blocked'}))
+    expect(rep.passed() and 'USER_IS_BLOCKED while the owner kept the bot blocked after a prompt: 4' in rep.to_string(),
+           'USER_IS_BLOCKED while the owner blocks the bot in the pre-run check is no failure:\n' + rep.to_string())
+    rep = analyze(*synth('hot', fault={'pre_skipped'}))
+    expect(rep.passed() and 'pre-run check of private updates (k=0, not a handover): skipped (--no-pre-check)' in
+           rep.to_string(), 'a skipped pre-run check is reported:\n' + rep.to_string())
+    rep = analyze(*synth('hot', count=0, fault={'pre_missing'}))
+    expect(crit(rep, 'the run completed') is False and 'm0 +0.4 s after NOW, b0 MISSING, block MISSING, unblock '
+           'MISSING; the run stopped before the first restart' in rep.to_string() and
+           'every prompted manual action was received (missing: none)' in rep.to_string(),
+           'a failed pre-run check is reported apart from the prompts of the handovers:\n' + rep.to_string())
+    # the pre-run check of a live run: T's button message and the NOW line of k=0, then the owner's actions, or a setup
+    # error with the advice to revoke the token
+    private = {'m0': {'message': {'message_id': 9, 'chat': {'id': 55, 'type': 'private'}, 'text': 'm0'}},
+               'b0': {'callback_query': {'id': '77', 'data': 'b0'}},
+               'block': {'my_chat_member': {'chat': {'id': 55}, 'date': 1, 'old_chat_member': {'status': 'member'},
+                                            'new_chat_member': {'status': 'kicked'}}},
+               'unblock': {'my_chat_member': {'chat': {'id': 55}, 'date': 2, 'old_chat_member': {'status': 'kicked'},
+                                              'new_chat_member': {'status': 'member'}}}}
+    for acts, timeout in (('m0 b0 block unblock', 5), ('m0', 0.6)):
+        tmp = tempfile.mkdtemp(prefix='hh-selftest-')
+        try:
+            args = parse_args(['run', '--env-file', '/dev/null', '--prompt-lead-seconds', '0.2', '--now-delay-seconds',
+                               '0', '--pre-check-timeout-seconds', str(timeout)])
+            test = ServerTest(args, env, MockBackend(), tmp, stat_token='s' * 24)
+            sent = []
+
+            def fake_call(kind, method, params=None, timeout=60.0, files=None, k=0, text=None, sent=sent):
+                sent.append((kind, method, params, k))
+                return ApiResult(200, True, {'message_id': 1}, '', time.time(), 0.01)
+            test.t_call = fake_call
+
+            def owner(test=test, acts=acts):
+                time.sleep(0.4)
+                for uid, act in enumerate(acts.split()):
+                    test.on_update(dict(private[act], update_id=uid), time.time())
+            threading.Thread(target=owner, daemon=True).start()
+            out = io.StringIO()
+            error = None
+            with contextlib.redirect_stdout(out):
+                try:
+                    test.pre_check()
+                except SetupError as e:
+                    error = str(e)
+            test.pool.shutdown(wait=True)
+            test.events.close()
+            results = [x for x in test.events.lines if x['ev'] == 'pre_check']
+            prompt = sent[0] if sent else None
+            expect(prompt is not None and prompt[0] == 'prompt-msg' and prompt[3] == 0 and
+                   prompt[2]['chat_id'] == 55 and prompt[2]['text'] == 'handover 0: when the harness says NOW, send m0, '
+                   'press b0, then block and unblock the bot' and '"callback_data": "b0"' in prompt[2]['reply_markup'] and
+                   'NOW: send m0 to the bot, press b0, then block and unblock the bot\n' in out.getvalue() and
+                   [x['k'] for x in test.events.lines if x['ev'] == 'prompt'] == [0],
+                   'the pre-run check prompts as a handover with k=0: %r\n%s' % (prompt, out.getvalue()))
+            if timeout == 5:
+                expect(error is None and len(results) == 1 and results[0]['result'] == 'passed',
+                       'the pre-run check passes with m0, b0, the block and the unblock: %s %s' % (error, results))
+            else:
+                expect(error is not None and "didn't receive b0, block, unblock in 0.6 s after the NOW line" in error and
+                       '@BotFather' in error and 'set-secret HARNESS_BOT_TOKEN' in error and len(results) == 1 and
+                       results[0]['missing'] == ['b0', 'block', 'unblock'],
+                       'the pre-run check without b0, the block and the unblock is a setup error: %s %s' %
+                       (error, results))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    # a whole run against the mock, whose authorization of T gets no private update: a setup error, exit code 2
+    tmp = tempfile.mkdtemp(prefix='hh-selftest-')
+    try:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            test, rc, leaks = dry_run('no-private', 'hot', 4, '', 'no_private', 1, tmp,
+                                      ['--prompt-lead-seconds', '0.5', '--pre-check-timeout-seconds', '1',
+                                       '--poll-timeout-seconds', '1'])
+        text = out.getvalue()
+        expect(rc == EXIT_USAGE and not leaks and "SETUP ERROR: pre-run check: the bot under test didn't receive m0, b0, "
+               "block, unblock in 1 s" in text and 'RESULT: FAIL' in text and
+               not any(x['ev'] == 'trigger' for x in test.events.lines),
+               'a run whose bot gets no private update stops before the first restart with exit code 2 (%s):\n%s' %
+               (rc, text))
+        for passed, what in logout_checks(test):
+            expect(passed, 'after a setup error: ' + what)
+        expect('end: logOut of the bot under test through the local server: OK in' in text,
+               'the summary reports the logOut:\n' + text)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    # the end-of-run logOut: skipped without a login, after an abort and with a kept volume; once closed, T's API sends
+    # nothing but the forced logOut, and an unsent request isn't an event
+    tmp = tempfile.mkdtemp(prefix='hh-selftest-')
+    try:
+        args = parse_args(['run', '--env-file', '/dev/null'])
+        test = ServerTest(args, env, MockBackend(), tmp, stat_token='s' * 24)
+        reasons = [test.log_out_skip_reason(None)]
+        test.ready = True
+        reasons += [test.log_out_skip_reason(None), test.log_out_skip_reason(EXIT_ABORT)]
+        test.backend = DockerBackend('docker', 'img', 'hh-x', 18081, 18082, keep_volume=True)
+        reasons.append(test.log_out_skip_reason(None))
+        expect("wasn't logged in" in reasons[0] and reasons[1] is None and 'aborted for safety' in reasons[2] and
+               '--keep-volume' in reasons[3], 'the reasons to skip the logOut: %s' % reasons)
+        test.t_api = BotApi('http://127.0.0.1:9', token)
+        expect(test.quiesce() is None and test.t_api.closed, 'without active requests the logOut follows at once')
+        r = test.t_call('getMe', 'getMe')
+        expect(r.err == NOT_SENT and r.code == 0 and not any(x['ev'] == 'req' for x in test.events.lines),
+               'a request after the end of the run is neither sent nor an event')
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            test.log_out(test.log_out_skip_reason(None))
+        expect([x['result'] for x in test.events.lines if x['ev'] == 'logout'] == ['skipped'] and
+               'logOut of the bot under test skipped: --keep-volume' in out.getvalue(),
+               'a kept volume skips the logOut and says so:\n' + out.getvalue())
+        test.events.close()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
     print('selftest: %s %d checks' % ('ALL OK' if not failures else '%d FAILED of' % len(failures), checks[0]))
     return EXIT_PASS if not failures else EXIT_FAIL
 
 
 # ------------------------------------------------------------------------------------------------ dry runs
 DRY_SCENARIOS = [
-    # name, expect, fake, hooks, fault of the mock, count, expected exit code, the criterion that must fail; the cold
-    # run has no in-flight request, as the runner's server-cold
-    ('hot', 'hot', 4, '', '', 3, EXIT_PASS, None),
-    ('control', 'control', 4, 'successor_key_timeout_seconds=0', '', 2, EXIT_PASS, None),
-    ('cold', 'cold', 0, '', '', 2, EXIT_PASS, None),
-    ('duplicate', 'hot', 4, '', 'duplicate', 2, EXIT_FAIL, 'every post exactly once'),
-    ('lost', 'hot', 4, '', 'lost', 2, EXIT_FAIL, 'every post exactly once'),
+    # name, expect, fake, hooks, fault of the mock, count, expected exit code, the criterion that must fail, more
+    # arguments; the cold run has no in-flight request, as the runner's server-cold; the mock acts on the pre-run check
+    ('hot', 'hot', 4, '', '', 3, EXIT_PASS, None, []),
+    ('control', 'control', 4, 'successor_key_timeout_seconds=0', '', 2, EXIT_PASS, None, []),
+    ('cold', 'cold', 0, '', '', 2, EXIT_PASS, None, []),
+    ('duplicate', 'hot', 4, '', 'duplicate', 2, EXIT_FAIL, 'every post exactly once', ['--no-pre-check']),
+    ('lost', 'hot', 4, '', 'lost', 2, EXIT_FAIL, 'every post exactly once', []),
     ('route-timeout', 'hot', 4, '', 'route_timeout', 2, EXIT_FAIL, 'requests went to the new instance because it was '
-     'connected'),
-    ('abort', 'hot', 4, '', 'auth', 3, EXIT_ABORT, 'no forbidden log line'),
+     'connected', []),
+    ('abort', 'hot', 4, '', 'auth', 3, EXIT_ABORT, 'no forbidden log line', []),
 ]
 DRY_ARGS = ['--interval-seconds', '8', '--settle-seconds', '8', '--tail-seconds', '12',
             '--post-interval-seconds', '1', '--load-interval-seconds', '0.25', '--message-interval-seconds', '3',
             '--manual-every', '2', '--upload-mib', '1', '--inflight-lead-seconds', '1', '--prompt-lead-seconds', '2',
             '--switch-timeout-seconds', '20', '--drain-timeout-seconds', '30', '--poll-timeout-seconds', '2',
-            '--metrics-interval-seconds', '1', '--inflight-timeout-seconds', '60']
+            '--metrics-interval-seconds', '1', '--inflight-timeout-seconds', '60', '--pre-check-timeout-seconds', '20']
 
 
-def dry_checks(lines):
+def dry_checks(lines, pre_check=True):
     """Checks of a dry run beyond the criteria of its analysis: what the run itself did."""
     by = collections.defaultdict(list)
     for e in lines:
         by[e['ev']].append(e)
     checks = []
+    first_trigger = min((e['ts'] for e in by['trigger']), default=None)
+    first_post = min((e['ts'] for e in by['p_send']), default=None)
+    results = by['pre_check']
+    if pre_check:
+        checks.append((len(results) == 1 and results[0]['result'] == 'passed' and first_trigger is not None and
+                       results[0]['t'] < first_trigger and first_post is not None and results[0]['t'] < first_post,
+                       'the pre-run check passed (the mock acted on its prompt) before the first post of the poster and '
+                       'the first restart request'))
+    else:
+        checks.append((len(results) == 1 and results[0]['result'] == 'skipped' and
+                       all(int(p['k']) > 0 for p in by['prompt']), 'the pre-run check was skipped (--no-pre-check)'))
     started = by['updates_start'][0]['t'] if by['updates_start'] else None
     synced = by['synced'][0] if by['synced'] else None
-    first_post = min((e['ts'] for e in by['p_send']), default=None)
     checks.append((started is not None and synced is not None and started < synced['t'] and
                    (first_post is None or first_post > synced['t']),
                    'the poster posted #1 only after the first getUpdates of T had returned and T had received a sync '
@@ -2984,41 +3426,72 @@ def dry_checks(lines):
     return checks
 
 
-def dry(out, only=None):
+def logout_checks(test, aborted=False):
+    """Checks of the end-of-run logOut of a run against the mock in this process."""
+    mock = test.backend.mock
+    logout = [e for e in test.events.lines if e['ev'] == 'logout']
+    end = [e['t'] for e in test.events.lines if e['ev'] == 'end']
+    texts = []
+    for path in (test.log_path, test.logout_log_path):
+        try:
+            with open(path, encoding='utf-8') as f:
+                texts.append(f.read())
+        except OSError:
+            texts.append('')
+    if aborted:
+        return [(len(logout) == 1 and logout[0]['result'] == 'skipped' and mock.logged_out is None,
+                 "an aborted run doesn't log the bot out")]
+    return [(len(logout) == 1 and logout[0]['result'] == 'ok' and len(end) == 1 and end[0] <= logout[0]['t'] and
+             mock.logged_out is not None and mock.after_logout == 0,
+             'the bot under test was logged out after the end of the run, and no request of it followed (%d)' %
+             mock.after_logout),
+            ('Logging out' not in texts[0] and 'Logging out by user request' in texts[1] and not test.state.abort_reason,
+             "the server's lines of the logOut are in server-logout.log, not in server.log, and didn't abort the run")]
+
+
+def dry_run(name, expect, fake, hooks, fault, count, out, extra=()):
+    """One whole run against the mock in this process; returns the test, its exit code and the files with a secret."""
     rng = random.Random()
+    env = {'HARNESS_API_ID': '12345', 'HARNESS_API_HASH': secrets.token_hex(16), 'HARNESS_BOT_TOKEN':
+           fake_token(rng), 'HARNESS_POSTER_TOKEN': fake_token(rng), 'HARNESS_CHAT_ID': '-1001234567890',
+           'HARNESS_USER_ID': '555000111'}
+    argv = ['run', '--env-file', '/dev/null', '--name', 'dry-' + name, '--expect', expect, '--count', str(count),
+            '--fake-session-count', str(fake), '--inflight', 'none' if expect == 'cold' else 'upload'] + DRY_ARGS
+    if hooks:
+        argv += ['--test-hooks', hooks]
+    args = parse_args(argv + list(extra))
+    run_dir = os.path.join(out, 'dry-%s' % name)
+    shutil.rmtree(run_dir, ignore_errors=True)
+    os.makedirs(run_dir)
+    backend = MockBackend(fault=fault)
+    test = ServerTest(args, env, backend, run_dir)
+    # P posts to the mock's cloud API, which is known only after the start
+    original_start = backend.start
+
+    def start(server_env):
+        ports = original_start(server_env)
+        test.cloud = 'http://127.0.0.1:%d' % backend.mock.cloud_port
+        return ports
+    backend.start = start
+    rc = test.run()
+    leaks = scan_secrets(run_dir, [env['HARNESS_BOT_TOKEN'], env['HARNESS_POSTER_TOKEN'], env['HARNESS_API_HASH'],
+                                   test.stat_token])
+    return test, rc, leaks
+
+
+def dry(out, only=None):
     results = []
-    for name, expect, fake, hooks, fault, count, want, failing in DRY_SCENARIOS:
+    for name, expect, fake, hooks, fault, count, want, failing, extra in DRY_SCENARIOS:
         if only and name not in only:
             continue
-        env = {'HARNESS_API_ID': '12345', 'HARNESS_API_HASH': secrets.token_hex(16), 'HARNESS_BOT_TOKEN':
-               fake_token(rng), 'HARNESS_POSTER_TOKEN': fake_token(rng), 'HARNESS_CHAT_ID': '-1001234567890',
-               'HARNESS_USER_ID': '555000111'}
-        argv = ['run', '--env-file', '/dev/null', '--name', 'dry-' + name, '--expect', expect, '--count', str(count),
-                '--fake-session-count', str(fake), '--inflight', 'none' if expect == 'cold' else 'upload'] + DRY_ARGS
-        if hooks:
-            argv += ['--test-hooks', hooks]
-        args = parse_args(argv)
-        run_dir = os.path.join(out, 'dry-%s' % name)
-        shutil.rmtree(run_dir, ignore_errors=True)
-        os.makedirs(run_dir)
-        print('== dry %s: expect %s, fault %s, exit code %d expected' % (name, expect, fault or 'none', want))
+        print('== dry %s: expect %s, fault %s, exit code %d expected%s' % (name, expect, fault or 'none', want,
+                                                                           ', ' + ' '.join(extra) if extra else ''))
         sys.stdout.flush()
-        backend = MockBackend(fault=fault)
-        test = ServerTest(args, env, backend, run_dir)
-        # P posts to the mock's cloud API, which is known only after the start
-        original_start = backend.start
-
-        def start(server_env, original_start=original_start, test=test, backend=backend):
-            ports = original_start(server_env)
-            test.cloud = 'http://127.0.0.1:%d' % backend.mock.cloud_port
-            return ports
-        backend.start = start
-        rc = test.run()
-        leaks = scan_secrets(run_dir, [env['HARNESS_BOT_TOKEN'], env['HARNESS_POSTER_TOKEN'],
-                                       env['HARNESS_API_HASH'], test.stat_token])
+        test, rc, leaks = dry_run(name, expect, fake, hooks, fault, count, out, extra)
         report = getattr(test, 'report', None)
         why = report is not None and (failing is None or report.get(failing) is False)
-        checks = dry_checks(test.events.lines)
+        checks = dry_checks(test.events.lines, pre_check='--no-pre-check' not in extra)
+        checks += logout_checks(test, aborted=want == EXIT_ABORT)
         for passed, what in checks:
             print('== dry %s: %s  %s' % (name, 'PASS' if passed else 'FAIL', what))
         ok = rc == want and not leaks and why and all(passed for passed, _ in checks)
@@ -3070,6 +3543,11 @@ def parse_args(argv):
                      help='seconds between the button message and the restart')
     run.add_argument('--now-delay-seconds', type=float, default=0.3,
                      help='seconds between the restart request and NOW:')
+    run.add_argument('--pre-check-timeout-seconds', type=float, default=90,
+                     help='the pre-run check: seconds after its NOW line, in which the bot under test must receive m0, '
+                          'b0 and the chat member updates of the block and the unblock; else a setup error')
+    run.add_argument('--no-pre-check', action='store_true',
+                     help='skip the pre-run check of private updates (when nobody acts on the NOW lines)')
     run.add_argument('--settle-seconds', type=int, default=60,
                      help='baseline after the start, before the first restart')
     run.add_argument('--tail-seconds', type=int, default=30)
@@ -3159,7 +3637,11 @@ def cmd_analyze(args):
         events = [json.loads(line) for line in f if line.strip()]
     with open(os.path.join(args.dir, 'server.log'), encoding='utf-8', errors='replace') as f:
         log_lines = f.read().splitlines()
-    report = analyze(events, log_lines, args.unconfirmed_ok)
+    logout_lines = None
+    if os.path.exists(os.path.join(args.dir, 'server-logout.log')):
+        with open(os.path.join(args.dir, 'server-logout.log'), encoding='utf-8', errors='replace') as f:
+            logout_lines = f.read().splitlines()
+    report = analyze(events, log_lines, args.unconfirmed_ok, logout_lines)
     sys.stdout.write(REDACT(report.to_string()))
     return EXIT_ABORT if report.aborted else EXIT_PASS if report.passed() else EXIT_FAIL
 
