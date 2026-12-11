@@ -93,7 +93,9 @@ main sessions than its server allows; test bots only, their keys may be invalida
 Server-level acceptance test (handover/server_test.py): the patched Bot API server in a container of the test image
 $HH_SERVER_IMAGE with --tdlib-restart-hot-handover, checked through its HTTP API, its log and its metrics. With
 TDLIB_TEST_SESSION_COUNT the server acts as if the bot had HH_FAKE_SESSION_COUNT (default 4) main sessions; test bots
-only, their keys may be invalidated. Not part of 'all':
+only, their keys may be invalidated. Every run first checks that the bot under test gets private updates (a NOW: line
+for m0, b0, a block and an unblock; HH_SERVER_TEST_ARGS=--no-pre-check skips it) and logs it out of the local server
+at its end. Not part of 'all':
   server-build [jobs] build the test image $HH_SERVER_IMAGE from handover/server-test.Dockerfile
   server-offline      selftest and dry runs of server_test.py against a local mock; no tokens, no network
   server-handover     A1: 50 hot handovers with the successor key, an in-flight request and probes around each,

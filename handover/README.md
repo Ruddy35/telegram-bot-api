@@ -465,7 +465,10 @@ directories and ports of the image and `TDLIB_TEST_SESSION_COUNT`). Run it direc
 `python3 handover/server_test.py run --env-file ~/handover-harness.env --out ~/handover-data --name server-handover
 --expect=hot --count=50`; `python3 handover/server_test.py run --help` lists the options, and `HH_SERVER_TEST_ARGS`
 passes more of them through the runner (for example `--http-port=28081 --stat-port=28082` if 18081 or 18082 is in
-use). `server-all` runs the four steps in order and stops at the first failure.
+use). `server-all` runs the four steps in order and stops at the first failure. Every run, `server-cold` too, starts
+with the pre-run check of private updates, whose `NOW:` line needs the manual actions (or hh-user), and ends with the
+logOut of T ("Pre-run check and logOut" below); `--no-pre-check` skips the check when nobody acts on the `NOW:` lines,
+and `--pre-check-timeout-seconds` (90) sets its wait.
 
 | Step | Run of plan 11.7 | Server environment | Expected |
 |---|---|---|---|
@@ -491,14 +494,15 @@ automated yet.
    a new volume `hh-<run>-data`, which is removed at the end (`--keep-volume` keeps it): TDLib of a bot
    doesn't reload the config at a start while it is valid (up to 1 h, `TD:td/telegram/ConfigManager.cpp:870-878,
    1159-1165`), so only a new database gets `session_count` from `TDLIB_TEST_SESSION_COUNT`, or the server's value
-   without it. T logs in again at every run. The token of T is only in the paths of the requests to the local server,
-   never on a command line.
+   without it. T logs in again at every run, a new authorization of T, and logs out at its end (step 6). The token of
+   T is only in the paths of the requests to the local server, never on a command line.
 2. It follows `docker logs -f`, redacts every line (the tokens of T and P, `api_hash`, the statistics token and anything
    that looks like a bot token; the TDLib log prefix of the server's `Client` lines contains the token: the actor is
    named `Client/<token>`, `telegram-bot-api/ClientManager.cpp:199`, and its name is logged as `[!...]`,
    `TD:tdutils/td/utils/logging.cpp:120-123`) before it is written to `server.log`, and aborts the run at the first line
-   with `AUTH_KEY_` or `Logging out` (exit code 3; also for such a line logged after the last restart, during the
-   final snapshot of the metrics or `docker stop`). TDLib writes every line of the levels ERROR, WARNING and INFO
+   with `AUTH_KEY_` or `Logging out` (exit code 3; also for such a line logged after the last restart or during the
+   final snapshot of the metrics; the lines from the end-of-run logOut on, which logs `Logging out`, go to
+   `server-logout.log` instead and aren't checked). TDLib writes every line of the levels ERROR, WARNING and INFO
    to stderr between color codes (`\x1b[1;33m` ... `\x1b[0m` for WARNING, `TD:tdutils/td/utils/logging.cpp:207-227`),
    so all lines of `docker logs` have them: `server.log` keeps them (`less -R` shows the colors), and the parser strips
    `\x1b\[[0-9;]*m` before it reads a line. A line about the bot without the TDLib prefix and its time fails the run.
@@ -511,7 +515,13 @@ automated yet.
    temporary keys 1.57-1.84 s after it, never arrived, and the first `getUpdates` had skipped nothing (the acceptance
    results of 2026-12-10, `events.jsonl` and `server.log`, not in the repository). Sync posts are neither posts of the
    run nor foreign; a post of the run that the first `getUpdates` skipped anyway is counted as foreign, not as lost.
-   Then it
+   Then the pre-run check of private updates (k=0, not a handover): T sends U the button message `handover 0: when
+   the harness says NOW, send m0, press b0, then block and unblock the bot`, and 8 s later (`--prompt-lead-seconds`,
+   plus 0.3 s) the console prints `NOW: send m0 to the bot, press b0, then block and unblock the bot`: the texts and
+   the button of a handover's prompt (step 4), so the same manual or automated (hh-user) actions work. T must receive
+   `m0`, `b0` and the chat member updates of the block and the unblock within 90 s after that line
+   (`--pre-check-timeout-seconds`), else the run stops with a setup error (exit code 2) before the first restart
+   request ("Pre-run check and logOut" below); `--no-pre-check` skips it. Then it
    collects a baseline of 60 s (`--settle-seconds`): T long-polls `getUpdates`, probes once a second (`getMe`, `getChat`
    of C and of U) and sends a message to C every 10 s; a thread of its own sends `sendChatAction` to U (to C without U)
    one at a time, at most once a second from start to start, also around restarts, and after a `429` waits for its
@@ -537,8 +547,44 @@ automated yet.
    it.
 5. It polls `/metrics` (every 5 s, every 0.5 s around restarts) and the state on the statistics page (every 0.25 s
    around restarts); pages of the statistics port contain the tokens of bots, so only the parsed values are kept.
-6. After a tail of 30 s it stops the container (`docker stop -t 60`), removes it, analyses the run, checks every file
-   of the run directory for the secrets and prints the summary.
+6. After a tail of 30 s it sends no new request of T and waits until the active ones have returned (up to
+   `--poll-timeout-seconds` + 15 s), takes the final snapshot of the metrics, logs T out of the local server with
+   `logOut` (below), stops the container (`docker stop -t 60`), removes it, analyses the run, checks every file of the
+   run directory for the secrets and prints the summary.
+
+### Pre-run check and logOut
+
+Each run logs T in with a new volume, a new authorization of T, and until the end-of-run logOut no run logged it out
+(master at ed9bbbf and before), so the authorizations of T piled up. Each of them gets the channel posts, but the Bot
+API doesn't promise a bot's updates to a given one: "You must log out the bot before running it locally, otherwise
+there is no guarantee that the bot will receive updates" (https://core.telegram.org/bots/api#logout). In both
+`server-control` runs on a VPS on 2026-12-11 T received every channel post, but none of the actions of its only prompt
+(`m5`, `b5`, and the block and the unblock 12-14 s later, when only the new instance existed), while the control runs
+of 2026-12-10 on another machine, with the previous code, received them (the acceptance results of 2026-12-11,
+`console/AGENT-REPORT-VPS-PR17.md`, not in the repository). Stale authorizations are the leading explanation (an
+estimate, not proven); the other is a bug of the control path, in which the new instance creates its own temporary key.
+
+* The pre-run check (step 3 above) finds a T that doesn't get private updates before the first restart. Its summary
+  line is `start: pre-run check of private updates (k=0, not a handover): m0 +<s> s after NOW, b0 ..., block ...,
+  unblock ...` (`MISSING` for an action that didn't arrive; `skipped (--no-pre-check)`). Its actions count in "every
+  manual message, button and chat member update exactly once", not in "every prompted manual action was received",
+  which covers the prompts of the handovers. The setup error says what was missing and what to do (below).
+* The end-of-run logOut (step 6 above) ends the authorization of the run: `end: logOut of the bot under test through
+  the local server: OK in <s> s` in the summary. A failed logOut is reported, never a failure of the run. It is
+  skipped, and the summary says why, when T never logged in, after an abort for safety (the authorization is probably
+  lost already), with `--keep-volume` (the kept database keeps the authorization valid: when the volume is no longer
+  needed, call `logOut` through a server on it or revoke the token) and when a request of T is still active after the
+  wait: a request after `logOut` would log T in again, since the server keeps the logged-out client of a bot authorized
+  more than 30 min before for 1 s only (`telegram-bot-api/Client.cpp`, `Client::finish_closing`) and then creates a
+  new one for the next request. TDLib and the server log `Logging out` at the logOut
+  (`TD:td/telegram/AuthManager.cpp:948`, `telegram-bot-api/Client.cpp:10249`), so the server's lines from the logOut
+  on, until `docker stop`, are in `server-logout.log` of the run directory and aren't checked.
+* When results suggest stale authorizations, revoke the token of T once: the pre-run check failed, or private updates
+  (`m<k>`, `b<k>`, chat member updates) are missing while the channel posts arrive. Revoke it in @BotFather
+  (`/revoke`), which should end the authorizations made with the old token (an estimate, not checked), set the new one
+  with `printf '%s\n' "$TOKEN" | handover/run_tests.sh set-secret HARNESS_BOT_TOKEN` (the value isn't shown) and run
+  the step again. Runs from then on log out at their end, so the authorizations don't pile up again. If the pre-run
+  check still fails with the new token while you act on its `NOW:` line, look for another program that uses T.
 
 ### Log lines and pass criteria
 
@@ -614,7 +660,7 @@ The criteria (plan 11.6), each for every restart unless stated:
   0.002 s from the log time of L4 to the message, and 3 of 50 messages started before it, by up to 0.056 s);
 * no line with `AUTH_KEY_`, `Logging out`, `Destroy auth key`, `Invalidate main key`, `Truncate`, `CRC`,
   `from on updates_differenceTooLong`, `from updatePtsChanged`, `PTS changes from`, `PTS decreases from`,
-  `Lost promise` or `Failed to initialize`;
+  `Lost promise` or `Failed to initialize` until the end-of-run logOut;
 * the clock of the container agrees with the host's within 0.25 s: the server logs `Graceful restart of TDLib
   instance of bot <id> was requested` while it handles a restart request, so its log time must lie between the
   host's times of sending the request and receiving the answer;
@@ -626,7 +672,8 @@ dropped, forwarded and duplicate updates), the pauses and the evidence, the non-
 `tgbotapi_bot_requests_total`, the peaks of `tgbotapi_bot_tdlib_restart_in_progress` and
 `tgbotapi_bot_tdlib_restart_delayed_requests`, how often `tgbotapi_bot_instance_uptime_seconds` was reset, and the
 states of the statistics page. Each run directory `<data>/<run>/` (`<run>` is `server-<step>-<time>`) holds
-`events.jsonl`, `server.log` (redacted) and `summary.txt`; `server_test.py analyze <run directory>` analyses it again.
+`events.jsonl`, `server.log` (redacted), `server-logout.log` (the server's lines from the end-of-run logOut on,
+redacted, not checked) and `summary.txt`; `server_test.py analyze <run directory>` analyses it again.
 The exit codes are those of the harness.
 
 ### Offline checks of the test
@@ -639,17 +686,25 @@ in a cold run; a first message to C that starts before the log time of its routi
 the real log formats of the server's tests, on the exact texts of its unexpected lines and on every line in the colors
 of TDLib (a colored run is analysed as a plain one), the start (sync posts aren't posts of the run, a post skipped by
 the first `getUpdates` is foreign), the chat actions (one at a time, one per second, a `429` delays the next one by
-its `retry after`), the redaction, the checks of the environment file and of `--server-env`, and the command line of
-`docker run` (no variable on it).
+its `retry after`), the pre-run check (the prompt and the `NOW:` line of a handover with k=0; it passes with `m0`,
+`b0`, the block and the unblock and is a setup error with the advice to revoke the token without them, also in a whole
+run against the mock whose T gets no private update: exit code 2, and T is logged out; its actions aren't those of a
+handover), the end-of-run logOut (skipped without a login, after an abort and with `--keep-volume`; once it is due, no
+request of T is sent or counted), the redaction, the checks of the environment file and of `--server-env`, and the
+command line of `docker run` (no variable on it).
 `server_test.py dry` runs whole runs against a mock in the same process, which imitates the server's Bot API with
 its restart states, the routing of requests to the old instance until the new one is connected, the statistics port
 with restarts and metrics, the log lines L0-L7 and the routing line in the colors of TDLib, a new login, after which
 TDLib delivers no post for 1.5 s, a flood limit of one chat action per second, the cloud Bot API of P and U's
-actions after a prompt: a hot, a control and a cold run (without an in-flight request, as `server-cold`) must pass, a
-duplicated and a lost post and a routing timeout must fail the run and an `AUTH_KEY_` line must abort it; every dry
-run also checks that P posted only after the sync, that the sync covered the 1.5 s of the new login and that no two
-chat actions were less than 1 s apart. `server_test.py mock` runs the mock alone, for a docker stand-in in offline
-tests of the runner (`HH_CLOUD_API_URL=http://127.0.0.1:<port>` then points P to it; no other address is accepted).
+actions after a prompt, also after that of the pre-run check, and `logOut` with the lines of TDLib and the server: a
+hot, a control and a cold run (without an in-flight request, as `server-cold`) must pass, a duplicated (with
+`--no-pre-check`) and a lost post and a routing timeout must fail the run and an `AUTH_KEY_` line must abort it; every
+dry run also checks that P posted only after the sync, that the sync covered the 1.5 s of the new login, that no two
+chat actions were less than 1 s apart, that the pre-run check passed before the first post of P and the first restart
+request (or was skipped), and that T was logged out after the end of the run with no request after it and the lines
+of the logOut only in `server-logout.log` (an aborted run isn't logged out). `server_test.py mock` runs the mock alone,
+for a docker stand-in in offline tests of the runner (`HH_CLOUD_API_URL=http://127.0.0.1:<port>` then points P to
+it; no other address is accepted).
 
 Assumptions: the container and the host share the clock (on Docker Desktop the VM's clock follows the host's, but it
 can lag after the host sleeps), since the windows of the probes and posts are placed by the server's log times; the
