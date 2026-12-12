@@ -417,15 +417,16 @@ connects about one round trip earlier than with td-patch 0004 before the salts w
 ## Server-level acceptance test
 
 The harness tests the TDLib patches without the server. `server_test.py` tests the server itself: the patched Bot API
-server of the branch under test runs with `--tdlib-restart-hot-handover` in a container, and the test uses the bot
+server of the branch under test runs with `--tdlib-restart-hot-handover` (`server-cold` without it) in a container, and the test uses the bot
 under test T only through the server's HTTP API, triggers graceful restarts through the statistics port and checks
 every hot handover by the server's log, its metrics and what T receives and answers (Stage 3 plan, section 11). It
 needs Python 3 with its standard library only and runs on the host, next to Docker.
 
 ### The test image
 
-A test bot has no `tmp_sessions` (`session_count` 0 in stage 0), so the server would never hand it over: a hot
-handover needs at least 2 main sessions (RESTARTS.md, "When it applies"). `server-test.Dockerfile` builds the image of
+A test bot has no `tmp_sessions` (`session_count` 0 in stage 0), so the server hands it over without temporary keys and
+skips the key step (RESTARTS.md, "When it applies"; `server-hot-1-session` tests that). To test the key step and the
+temporary keys, `server-test.Dockerfile` builds the image of
 the repository's `Dockerfile` with `0006-test-only-fake-session-count.patch` of this directory copied into
 `td-patches/` inside the image (the repository's `Dockerfile` and `td-patches/` aren't changed). With the environment
 variable `TDLIB_TEST_SESSION_COUNT=n` TDLib then treats the server's `tmp_sessions` as `max(tmp_sessions, n)`: the
@@ -452,8 +453,9 @@ Nothing else may use T or call `getUpdates` of P while a run lasts; the runner's
 ```
 handover/run_tests.sh server-offline    # selftest and dry runs against a local mock: no tokens, no network, 5 min
 handover/run_tests.sh server-handover   # A1: 50 hot handovers with the successor key, about 60 min
+handover/run_tests.sh server-hot-1-session  # A8: 20 hot handovers of T with 1 main session, no key step, 25 min
 handover/run_tests.sh server-control    # A2: 5 handovers without the successor key (the server's test hook)
-handover/run_tests.sh server-cold       # A5: 3 restarts without TDLIB_TEST_SESSION_COUNT: cold restarts, no in-flight
+handover/run_tests.sh server-cold       # A5: 3 restarts of the server without the option: usual restarts
 handover/run_tests.sh collect           # adds the server-* run directories to the archive
 ```
 
@@ -465,7 +467,7 @@ directories and ports of the image and `TDLIB_TEST_SESSION_COUNT`). Run it direc
 `python3 handover/server_test.py run --env-file ~/handover-harness.env --out ~/handover-data --name server-handover
 --expect=hot --count=50`; `python3 handover/server_test.py run --help` lists the options, and `HH_SERVER_TEST_ARGS`
 passes more of them through the runner (for example `--http-port=28081 --stat-port=28082` if 18081 or 18082 is in
-use). `server-all` runs the four steps in order and stops at the first failure. Every run, `server-cold` too, starts
+use). `server-all` runs the five steps in order and stops at the first failure. Every run, `server-cold` too, starts
 with the pre-run check of private updates, whose `NOW:` line needs the manual actions (or hh-user), and ends with the
 logOut of T ("Pre-run check and logOut" below); `--no-pre-check` skips the check when nobody acts on the `NOW:` lines,
 and `--pre-check-timeout-seconds` (90) sets its wait.
@@ -473,8 +475,9 @@ and `--pre-check-timeout-seconds` (90) sets its wait.
 | Step | Run of plan 11.7 | Server environment | Expected |
 |---|---|---|---|
 | `server-handover` | A1 polling soak (50 handovers; 200 for Stage 4 with `HH_SERVER_TEST_ARGS=--count=200`); plan 11.3 asks for the manual actions at every cut: `HH_SERVER_TEST_ARGS=--manual-every=1` (the default prompts at every 5th) | `TDLIB_TEST_SESSION_COUNT=4` (`HH_FAKE_SESSION_COUNT`) | every criterion below; a hot run of fewer than 50 handovers says so in the summary |
+| `server-hot-1-session` | A8 (not in the plan): a bot with 1 main session (20), with the owner's acceptance of 2 main sessions during every handover (RESTARTS.md, "When it applies") | no `TDLIB_TEST_SESSION_COUNT` (`--fake-session-count=0`) | L8 `session_count is 0` (or `1`) at once after L0 and no L1 or L2, no `Change session_count` line after L4, no `TDLIB_TEST_SESSION_COUNT` warning, and every other criterion of `server-handover`, also the request and update pauses of at most 1.0 s; an `AUTH_KEY_` line aborts the run |
 | `server-control` | A2 control without the key step (5) | also `TELEGRAM_BOT_API_TEST_HOOKS=successor_key_timeout_seconds=0` | L2 `disabled` at every handover and the routing line after every switch; the pauses are reported, not checked (2-2.8 s before the server sent requests to the old instance until the new one is connected) |
-| `server-cold` | A5 guard (3), without an in-flight request (`--inflight=none`): a cold restart waits for active requests, up to the drain timeout of 30 s (`Client.cpp:8816-8821`, `ClientParameters.h:130` of the server branch), so it would only move the cut | no `TDLIB_TEST_SESSION_COUNT` | L7 `session_count is 0` and the cold line `Closed TDLib instance of bot <id> for restart in` at every restart, no L1-L6 and no routing line |
+| `server-cold` | A5 usual restarts (3), without an in-flight request (`--inflight=none`): a usual restart waits for active requests, up to the drain timeout of 30 s (`Client.cpp:8816-8821`, `ClientParameters.h:130` of the server branch), so it would only move the cut | without `TELEGRAM_TDLIB_RESTART_HOT_HANDOVER` (with the option every restart is a hot handover) and without `TDLIB_TEST_SESSION_COUNT` | the cold line `Closed TDLib instance of bot <id> for restart in` at every restart, no L7, no L1-L8 and no routing line |
 
 The control run uses the server's only switch for the key step, the test hook `successor_key_timeout_seconds=0` of
 `TELEGRAM_BOT_API_TEST_HOOKS` (`telegram-bot-api/Handover.cpp:27-39`, VERIFICATION.md): the server skips the key step
@@ -537,7 +540,8 @@ automated yet.
    `--local`, which allows uploads of up to 50 MB, https://core.telegram.org/bots/api#senddocument "Bots can currently
    send files of any type of up to 50 MB in size"); the probes `getMe` and `getChat` run every 50 ms from 3 s before
    the request until 3 s after the switch and 2 s after the routing line (the chat actions stay at one per second); P
-   posts 0.5 s before the request and 0, 0.5 and 1.5 s after the server's decision line (L1, L2 or L7). The request is
+   posts 0.5 s before the request and 0, 0.5 and 1.5 s after the server's decision line (L1, L2, L8, or the start of
+   the pause of a usual restart). The request is
    `GET /?restart=<T id>` on the statistics port with `Authorization: Bearer`; 0.3 s later the console prints
    `NOW: send mk to the bot, press bk, then block and unblock the bot`, the harness's text, so the same manual or
    automated (hh-user) actions work. After the switch (L4) the server sends the bot's requests to the old instance until
@@ -632,7 +636,8 @@ line of the branch `stage3-v2-server` at f461a74, `telegram-bot-api/ClientManage
 | Id | Line |
 |---|---|
 | L0 | `Start graceful restart of TDLib instance of bot <id> with uptime <s> because of request` |
-| L7 | `Restart TDLib instance of bot <id> without hot handover: <session_count is <n>\|session_count is unknown\|failed to set options of TDLib>` |
+| L7 | `Restart TDLib instance of bot <id> without hot handover: <reason>`: the decision of a usual restart, which the server logged before every restart with the option became a hot handover; a run fails with it |
+| L8 | `Skip temporary key for the next TDLib instance of bot <id>: session_count is <0\|1\|unknown>`: the bot has 1 main session and no temporary keys, so the server skips the key step |
 | L1 | `Prepared temporary key for the next TDLib instance of bot <id> in <s> seconds` |
 | L2 | `Failed to prepare temporary key for the next TDLib instance of bot <id> in <s> seconds: <timeout\|disabled\|error>` |
 | L3 | `Hand over bot <id> to a new TDLib instance: cut in <c> seconds, copied <b> bytes of the database` |
@@ -651,17 +656,21 @@ The criteria (plan 11.6), each for every restart unless stated:
   number of restarts and `tgbotapi_tdlib_failed_restarts_total` is 0; no cancelled or failed restart; no unexpected
   line (above); after `Close the old TDLib instance ...` the run stops at once instead of waiting for L5;
 * `server-handover`: L1 with a key time of at most 5 s (an L2 is a failure unless it falls into a network outage of
-  the test machine, which the summary lists: P got no HTTP answer); `server-control`: L2 `disabled` and no L1;
-* `server-handover`: one routing line after L4 and before L5 with `connected` and at most 5 s
+  the test machine, which the summary lists: P got no HTTP answer), no L8; `server-control`: L2 `disabled`, no L1 and
+  no L8; `server-hot-1-session` (`--expect=hot` with `--fake-session-count` 0 or 1): one L8 `session_count is 0` or `1`
+  at most 1 s after L0, no L1 and no L2;
+* `server-handover` and `server-hot-1-session`: one routing line after L4 and before L5 with `connected` and at most 5 s
   (`--max-route-seconds`): a `timeout` means that the new instance wasn't connected in 5 s; `server-control`: one
   routing line after L4 and before L5, its reason and time reported; `server-cold`: no routing line. The summary shows
   per handover when requests moved to the new instance, why, and how many probes were answered between the switch and
   the routing line, which the server sent to the old instance (a client can't see which instance answered), and over
   all handovers how many moved because the new instance was connected and the median and the largest time;
-* `server-handover` and `server-control`: L3 with `cut in` < 0.5 s, then L4; L5 without the lifetime limit, then L6;
-  after L6 exactly one `Change session_count from 1 to 3` (N - 1 with `HH_FAKE_SESSION_COUNT=N`) per DC and none
-  between L4 and L6; the `TDLIB_TEST_SESSION_COUNT` warning; `server-cold`: L7 `session_count is <n>` with n < 2 and
-  the cold line, no L1-L6 line and no `TDLIB_TEST_SESSION_COUNT` warning;
+* `server-handover`, `server-hot-1-session` and `server-control`: no L7, L3 with `cut in` < 0.5 s, then L4; L5 without
+  the lifetime limit, then L6; `server-handover` and `server-control`: after L6 exactly one
+  `Change session_count from 1 to 3` (N - 1 with `HH_FAKE_SESSION_COUNT=N`) per DC and none between L4 and L6, and the
+  `TDLIB_TEST_SESSION_COUNT` warning; `server-hot-1-session`: no `Change session_count` line after L4, because every
+  instance keeps its 1 main session, and no `TDLIB_TEST_SESSION_COUNT` warning; `server-cold`: the cold line and no L7,
+  no L1-L8 line and no `TDLIB_TEST_SESSION_COUNT` warning;
 * every post of P exactly once and in order: the message identifiers of the first deliveries, taken in the order of
   their `update_id`, increase (all updates of one `getUpdates` answer have the same receive time); only posts of C
   count (message identifiers are per channel), posts of other runs are ignored, and a post whose `sendMessage` answer
@@ -679,7 +688,7 @@ The criteria (plan 11.6), each for every restart unless stated:
   2026-12-10 (`sendChatAction`, `retry after 2`) came 26 s after a restart, outside the probes every 50 ms, which never
   included chat actions: 2993 actions in 51 minutes, never less than 0.99 s apart, so it was most likely Telegram's
   flood limit at one chat action per second (an estimate), which the baseline needs (above); it still fails the run;
-* `server-handover`: request pause (the slowest probe that was active at any time from 1 s before the cut to 2 s
+* `server-handover` and `server-hot-1-session`: request pause (the slowest probe that was active at any time from 1 s before the cut to 2 s
   after the routing line, or to 2 s after the cut without one: a single window, which holds the requests that the old
   instance answers until the routing line and the first requests of the new instance, minus the baseline median; a
   request delayed by the cut may be answered after that window; the summary shows the part after the routing line
@@ -731,11 +740,14 @@ request of T is sent or counted), the redaction, the checks of the environment f
 command line of `docker run` (no variable on it).
 `server_test.py dry` runs whole runs against a mock in the same process, which imitates the server's Bot API with
 its restart states, the routing of requests to the old instance until the new one is connected, the statistics port
-with restarts and metrics, the log lines L0-L7 and the routing line in the colors of TDLib, a new login, after which
+with restarts and metrics, the log lines L0-L6 and L8 and the routing line in the colors of TDLib (L7 only in the
+synthetic runs of `selftest`, which must fail with it), a new login, after which
 TDLib delivers no post for 1.5 s, a flood limit of one chat action per second, the cloud Bot API of P and U's
 actions after a prompt, also after that of the pre-run check, and `logOut` with the lines of TDLib and the server: a
-hot, a control and a cold run (without an in-flight request, as `server-cold`) must pass, a duplicated (with
-`--no-pre-check`) and a lost post and a routing timeout must fail the run and an `AUTH_KEY_` line must abort it; every
+hot run with the key step, a hot run of a bot with 1 main session (as `server-hot-1-session`), a control and a cold
+run (the mock without the option, without an in-flight request, as `server-cold`) must pass, a duplicated (with
+`--no-pre-check`) and a lost post, also with 1 main session, and a routing timeout must fail the run and an `AUTH_KEY_`
+line must abort it; every
 dry run also checks that P posted only after the sync, that the sync covered the 1.5 s of the new login, that no two
 chat actions were less than 1 s apart, that the pre-run check passed before the first post of P and the first restart
 request (or was skipped), and that T was logged out after the end of the run with no request after it and the lines
