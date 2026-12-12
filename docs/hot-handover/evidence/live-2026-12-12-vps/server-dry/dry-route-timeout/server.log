@@ -1,0 +1,25 @@
+[1;33m[ 2][t 3][1797024979.834568501][telegram-bot-api.cpp:520]	Bot API mock started, hot handover True[0m
+[1;33m[ 2][t 3][1797024979.836246252][SessionMultiProxy.cpp:157][#6653890953][!SessionMultiProxy:2:main]	[session_count:1][0m
+[1;33m[ 2][t 3][1797024980.036391497][ConfigManager.cpp:1181][#6653890953][!ConfigManager]	TDLIB_TEST_SESSION_COUNT=4: acting as if the server allowed 4 main sessions[0m
+[1;33m[ 2][t 3][1797024980.036454678][SessionMultiProxy.cpp:100][#6653890953][!SessionMultiProxy:2:main]	Change session_count from 1 to 3[0m
+[1;33m[ 2][t 3][1797024980.036466360][SessionMultiProxy.cpp:157][#6653890953][!SessionMultiProxy:2:main]	[session_count:3][0m
+[1;33m[ 2][t 3][1797024998.827357531][ClientManager.cpp:298][!ClientManager]	Graceful restart of TDLib instance of bot 6653890953 was requested[0m
+[1;33m[ 2][t 3][1797024998.827543020][ClientManager.cpp:421][!ClientManager]	Start graceful restart of TDLib instance of bot 6653890953 with uptime 18.994016 because of request[0m
+[1;33m[ 2][t 3][1797024999.127746105][Client.cpp:8741][#6653890953][!Client/<redacted>]	Prepared temporary key for the next TDLib instance of bot 6653890953 in 0.300187 seconds[0m
+[1;33m[ 2][t 3][1797024999.127812862][Client.cpp:8764][#6653890953][!Client/<redacted>]	Start graceful restart of TDLib instance after 100 updates received in 19.294288 seconds[0m
+[1;33m[ 2][t 3][1797024999.227962732][Client.cpp:9110][#6653890953][!Client/<redacted>]	Hand over bot 6653890953 to a new TDLib instance: cut in 0.100112 seconds, copied 12412 bytes of the database[0m
+[1;33m[ 2][t 3][1797024999.228011847][ClientManager.cpp:521][!ClientManager]	Handed over bot 6653890953 to a new TDLib instance for restart in 0.400475 seconds; have 2 delayed queries[0m
+[1;33m[ 2][t 3][1797025000.228206873][ClientManager.cpp:584][!ClientManager]	Route requests of bot 6653890953 to the new TDLib instance 1.000160 seconds after the switch: timeout[0m
+[1;33m[ 2][t 3][1797025000.841789246][Client.cpp:9137][#6653890953][!Client/<redacted>]	Close retired TDLib instance of bot 6653890953 after 1.613762 seconds: 0 updates dropped, 0 forwarded, 0 duplicates skipped[0m
+[1;33m[ 2][t 3][1797025000.851894617][Client.cpp:9156][#6653890953][!Client/<redacted>]	Previous TDLib instance of bot 6653890953 was closed[0m
+[1;33m[ 2][t 3][1797025000.851924419][SessionMultiProxy.cpp:100][#6653890953][!SessionMultiProxy:2:main]	Change session_count from 1 to 3[0m
+[1;33m[ 2][t 3][1797025006.827299118][ClientManager.cpp:298][!ClientManager]	Graceful restart of TDLib instance of bot 6653890953 was requested[0m
+[1;33m[ 2][t 3][1797025006.827519417][ClientManager.cpp:421][!ClientManager]	Start graceful restart of TDLib instance of bot 6653890953 with uptime 7.599494 because of request[0m
+[1;33m[ 2][t 3][1797025007.128868818][Client.cpp:8741][#6653890953][!Client/<redacted>]	Prepared temporary key for the next TDLib instance of bot 6653890953 in 0.301337 seconds[0m
+[1;33m[ 2][t 3][1797025007.128914833][Client.cpp:8764][#6653890953][!Client/<redacted>]	Start graceful restart of TDLib instance after 100 updates received in 7.900892 seconds[0m
+[1;33m[ 2][t 3][1797025007.229060173][Client.cpp:9110][#6653890953][!Client/<redacted>]	Hand over bot 6653890953 to a new TDLib instance: cut in 0.100116 seconds, copied 12412 bytes of the database[0m
+[1;33m[ 2][t 3][1797025007.229115963][ClientManager.cpp:521][!ClientManager]	Handed over bot 6653890953 to a new TDLib instance for restart in 0.401598 seconds; have 2 delayed queries[0m
+[1;33m[ 2][t 3][1797025008.229324102][ClientManager.cpp:584][!ClientManager]	Route requests of bot 6653890953 to the new TDLib instance 1.000176 seconds after the switch: timeout[0m
+[1;33m[ 2][t 3][1797025008.838957787][Client.cpp:9137][#6653890953][!Client/<redacted>]	Close retired TDLib instance of bot 6653890953 after 1.609815 seconds: 0 updates dropped, 0 forwarded, 0 duplicates skipped[0m
+[1;33m[ 2][t 3][1797025008.849078178][Client.cpp:9156][#6653890953][!Client/<redacted>]	Previous TDLib instance of bot 6653890953 was closed[0m
+[1;33m[ 2][t 3][1797025008.849109650][SessionMultiProxy.cpp:100][#6653890953][!SessionMultiProxy:2:main]	Change session_count from 1 to 3[0m

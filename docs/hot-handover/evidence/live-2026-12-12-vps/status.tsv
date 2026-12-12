@@ -1,0 +1,8 @@
+2026-12-11 23:22:27	server-offline	0	-	selftest, dry
+2026-12-11 23:27:07	server-control	2	106s	--expect=control --count=5 --fake-session-count=4 --test-hooks=successor_key_timeout_seconds=0
+2026-12-11 23:31:14	server-control	2	106s	--expect=control --count=5 --fake-session-count=4 --test-hooks=successor_key_timeout_seconds=0
+2026-12-11 23:37:31	server-offline	0	-	selftest, dry
+2026-12-11 23:44:14	server-control	0	387s	--expect=control --count=5 --fake-session-count=4 --test-hooks=successor_key_timeout_seconds=0
+2026-12-11 23:52:26	server-control	0	374s	--expect=control --count=5 --fake-session-count=4 --test-hooks=successor_key_timeout_seconds=0
+2026-12-11 23:59:00	server-control	0	368s	--expect=control --count=5 --fake-session-count=4 --test-hooks=successor_key_timeout_seconds=0
+2026-12-11 23:59:18	server-handover	3	5s	--expect=hot --count=50 --fake-session-count=4

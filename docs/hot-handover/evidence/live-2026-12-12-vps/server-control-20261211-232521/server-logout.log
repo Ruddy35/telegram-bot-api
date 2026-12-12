@@ -1,0 +1,23 @@
+[1;33m[ 2][t 1][1797024426.778656721][AuthManager.cpp:948][#1000000001][!AuthManager]	Logging out by user request[0m
+[1;33m[ 2][t 5][1797024426.780099630][Client.cpp:10249][#1000000001][!Client/<redacted>]	Logging out[0m
+[1;33m[ 2][t 2][1797024427.009495735][SessionMultiProxy.cpp:100][#1000000001][!SessionMultiProxy:1:main]	Change session_count from 3 to 1[0m
+[1;33m[ 2][t 2][1797024427.009514808][SessionMultiProxy.cpp:117][#1000000001][!SessionMultiProxy:1:main]	Destroy auth key[0m
+[1;33m[ 2][t 2][1797024427.009875059][SessionProxy.cpp:162][#1000000001][!SessionProxy:1:main#0]	Drop saved tmp_auth_key[0m
+[1;33m[ 2][t 2][1797024427.009958744][Session.cpp:268][#1000000001][!SessionProxy:1:main#0]	Generate new session_id 7541794534060119550 for auth key 4042250041787778349 for main DC1[0m
+[1;33m[ 2][t12][1797024427.043587684][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.441360%[0m
+[1;33m[ 2][t 1][1797024427.104404449][telegram-bot-api.cpp:704]	Stopping engine with uptime 105.061790 seconds by a signal[0m
+[1;33m[ 2][t 5][1797024427.104882478][ClientManager.cpp:957][!ClientManager]	[rss:41396KB][0m
+[1;33m[ 2][t 5][1797024427.104892730][ClientManager.cpp:958][!ClientManager]	[vm:260GB][0m
+[1;33m[ 2][t 5][1797024427.104903936][ClientManager.cpp:959][!ClientManager]	[rss_peak:41396KB][0m
+[1;33m[ 2][t 5][1797024427.104907751][ClientManager.cpp:960][!ClientManager]	[vm_peak:260GB][0m
+[1;33m[ 2][t 5][1797024427.104911327][ClientManager.cpp:962][!ClientManager]	[buffer_mem:68928B][0m
+[1;33m[ 2][t 5][1797024427.104915618][ClientManager.cpp:963][!ClientManager]	[buffer_slice_size:0B][0m
+[1;33m[ 2][t 5][1797024427.104919433][ClientManager.cpp:968][!ClientManager]	[pending queries:0][pending requests:0][0m
+[1;33m[ 2][t 5][1797024427.104924678][NetQueryStats.cpp:25][!ClientManager]	[pending net queries:0][0m
+[1;33m[ 2][t 5][1797024427.105037927][ClientManager.cpp:1016][!ClientManager]	[id:1000000001][update_count:0.009518 0.000000 0.009610 0.009518][request_count:0.095184 0.186929 0.096099 0.095184][0m
+[1;33m[ 2][t 1][1797024427.106221675][Td.cpp:782][#1000000001][!Td]	Close Td in state 1[0m
+[1;33m[ 2][t 5][1797024427.106328248][Client.cpp:10262][#1000000001][!Client/<redacted>]	Closing[0m
+[1;33m[ 2][t 5][1797024427.113333940][Client.cpp:10769][#1000000001][!Client/<redacted>]	Closed[0m
+[1;33m[ 2][t 5][1797024427.115626096][ClientManager.cpp:1141][!ClientManager]	Closing databases[0m
+[1;33m[ 2][t 5][1797024427.117411375][ClientManager.cpp:1154][!ClientManager]	Stop ClientManager[0m
+[1;33m[ 2][t 1][1797024427.117476224][telegram-bot-api.cpp:761]	--------------------FINISH ENGINE--------------------[0m

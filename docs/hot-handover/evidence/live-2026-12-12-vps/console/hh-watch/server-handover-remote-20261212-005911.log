@@ -1,0 +1,40 @@
+00:59:11.031 start on root@203.0.113.20: HH_SERVER_TEST_ARGS='--manual-every=1 --count=10' handover/run_tests.sh server-handover (output /root/hh-run/server-handover-20261212-005911.out)
+00:59:12.731 | == WARNING: the server acts as if the bot had 4 main sessions; test bots only, their keys may be invalidated
+00:59:12.938 | == server-handover: server_test.py run --expect=hot --count=50 --fake-session-count=4 --manual-every=1 --count=10 (console: /root/handover-data/console/server-handover-20261211-235913.out)
+00:59:13.150 | [   0.016] run directory: /root/handover-data/server-handover-20261211-235913
+00:59:17.168 | [   4.001] ABORT: the server logged: [ 2][t 5][1797026357.263365030][Client.cpp:9210][#1000000001][!Client/<redacted>]	Logging out due to error 429: Too Many Requests: retry after 1568
+00:59:18.658 | mode: server-hot, 10 restarts requested, fake session count 4, test hooks none, image telegram-bot-api:hh-test built from commit ed9bbbfeacefb99c4c8f2f16bbaabbf8e2ff90b1
+00:59:18.658 | ABORTED: the server logged: [ 2][t 5][1797026357.263365030][Client.cpp:9210][#1000000001][!Client/<redacted>]	Logging out due to error 429: Too Many Requests: retry after 1568
+00:59:18.658 | requests to the new instance: 0 of 0 handovers when it was connected, 0 at the timeout, 0 without the routing line; after the switch p50 n/a s, max n/a s
+00:59:18.659 |   FAIL  every requested restart started (L0 0, accepted requests 0, requested 10)
+00:59:18.659 |   PASS  every handover prepared the successor key (L1) in <= 5 s (0 bad: none)
+00:59:18.659 |   PASS  every cut took < 0.5 s (L3) and L4 followed (0 bad: none)
+00:59:18.659 |   PASS  every retired instance closed without the lifetime limit (L5), then L6 (0 bad: none)
+00:59:18.659 |   PASS  one 'Change session_count from 1 to 3' per DC after every L6, none between L4 and L6 (0 bad: none)
+00:59:18.659 |   PASS  requests went to the new instance because it was connected, at most 5 s after the switch (one routing line '... connected' after L4 and before L5; 0 bad: none)
+00:59:18.659 |   PASS  the server acts on TDLIB_TEST_SESSION_COUNT=4 (warning lines: 1)
+00:59:18.659 |   PASS  no cancelled or failed restart (0)
+00:59:18.659 |   PASS  no line about a closed new instance, a broken database slot, a recreated new instance, a stuck restart or a failed option of hot handovers (0)
+00:59:18.659 |   FAIL  metrics: the restarts of the bot increased by 10 (+0), failed restarts 0
+00:59:18.659 |   PASS  every post exactly once (lost 0, duplicates 0)
+00:59:18.659 |   PASS  posts in order (inversions 0)
+00:59:18.659 |   PASS  every update_id once and increasing (0 updates, 0 duplicates, 0 inversions)
+00:59:18.659 |   PASS  every manual message, button and chat member update exactly once (0 keys, 0 bad)
+00:59:18.659 |   PASS  every prompted manual action was received (missing: none)
+00:59:18.659 |   FAIL  every in-flight request completed once, after the cut, with one copy in the channel (0 of 10 restarts, 0 bad)
+00:59:18.659 |   PASS  every message and file that T sent to the channel has exactly one copy in it (0 checked, 0 bad)
+00:59:18.659 |   PASS  no request failed (0)
+00:59:18.659 |   FAIL  request pause <= 1.0 s (n/a s above the baseline median)
+00:59:18.660 |   FAIL  update pause <= 1.0 s (n/a s above the baseline median, from the poster's answer)
+00:59:18.660 |   FAIL  every restart has at least 3 posts and 10 probes around its cut (0 without: none)
+00:59:18.660 |   FAIL  the first getChat(C), getChat(U) and message to C of the new instance (after the routing line) succeeded after every switch (bad: none)
+00:59:18.660 |   FAIL  the first file operation of the new instance (after the routing line) succeeded after every switch (bad: none)
+00:59:18.660 |   FAIL  no forbidden log line: AUTH_KEY_, Logging out, Destroy auth key, ... (3)
+00:59:18.660 |   PASS  the run completed (no error)
+00:59:18.660 |   PASS  no token, api_hash or statistics token in the artifacts (0 files with one, redacted now)
+00:59:18.660 | RESULT: ABORTED
+00:59:18.701 | == server-handover: ABORTED for safety: stop all tests, run 'handover/run_tests.sh collect' and send the archive
+01:00:09.991 runner: == WARNING: the server acts as if the bot had 4 main sessions; test bots only, their keys may be invalidated
+01:00:09.992 runner: == server-handover: server_test.py run --expect=hot --count=50 --fake-session-count=4 --manual-every=1 --count=10 (console: /root/handover-data/console/server-handover-20261211-235913.out)
+01:00:09.992 runner: == server-handover: ABORTED for safety: stop all tests, run 'handover/run_tests.sh collect' and send the archive
+01:00:09.992 done: rc=3 duration=59 s, lines 52

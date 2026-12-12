@@ -1,0 +1,57 @@
+mode: server-control, 5 restarts requested, fake session count 4, test hooks successor_key_timeout_seconds=0,successor_connect_timeout_seconds=0, image telegram-bot-api:hh-test built from commit ed9bbbfeacefb99c4c8f2f16bbaabbf8e2ff90b1
+clock of the container against the host: largest offset 0.000 s over 5 restart requests
+handover 1: L2 after 0.001471 s: disabled, cut 0.171351 s, 16548 bytes copied, switched 0.173175 s after L0 with 5 delayed queries, retired instance closed after 8.277623 s (1 dropped, 2 forwarded, 4 duplicates), L6 0.031 s after L5, requests to the new instance 0.000023 s after the switch (timeout), 0 probes answered between them (the server sends them to the old instance), slowest n/a s, sessions 1->3 after L6, request pause 1.811 s (1.811 s after the routing line), update pause 1.126 s, 5 posts and 62 probes around the cut
+handover 2: L2 after 0.001335 s: disabled, cut 0.175261 s, 16548 bytes copied, switched 0.177004 s after L0 with 5 delayed queries, retired instance closed after 8.070640 s (0 dropped, 2 forwarded, 5 duplicates), L6 0.012 s after L5, requests to the new instance 0.000021 s after the switch (timeout), 0 probes answered between them (the server sends them to the old instance), slowest n/a s, sessions 1->3 after L6, request pause 1.668 s (1.668 s after the routing line), update pause 1.004 s, 5 posts and 63 probes around the cut
+handover 3: L2 after 0.001260 s: disabled, cut 0.158341 s, 16548 bytes copied, switched 0.159961 s after L0 with 4 delayed queries, retired instance closed after 8.466645 s (0 dropped, 2 forwarded, 5 duplicates), L6 0.015 s after L5, requests to the new instance 0.000019 s after the switch (timeout), 0 probes answered between them (the server sends them to the old instance), slowest n/a s, sessions 1->3 after L6, request pause 1.815 s (1.815 s after the routing line), update pause 1.178 s, 5 posts and 63 probes around the cut
+handover 4: L2 after 0.001486 s: disabled, cut 0.147049 s, 16548 bytes copied, switched 0.149100 s after L0 with 4 delayed queries, retired instance closed after 7.810031 s (1 dropped, 3 forwarded, 4 duplicates), L6 0.011 s after L5, requests to the new instance 0.000027 s after the switch (timeout), 0 probes answered between them (the server sends them to the old instance), slowest n/a s, sessions 1->3 after L6, request pause 1.521 s (1.521 s after the routing line), update pause 1.071 s, 5 posts and 63 probes around the cut
+handover 5: L2 after 0.001265 s: disabled, cut 0.160466 s, 16548 bytes copied, switched 0.162028 s after L0 with 4 delayed queries, retired instance closed after 7.874919 s (1 dropped, 3 forwarded, 4 duplicates), L6 0.010 s after L5, requests to the new instance 0.000028 s after the switch (timeout), 0 probes answered between them (the server sends them to the old instance), slowest n/a s, sessions 1->3 after L6, request pause 1.568 s (1.568 s after the routing line), update pause 1.136 s, 5 posts and 63 probes around the cut
+requests refused with USER_IS_BLOCKED while the owner kept the bot blocked after a prompt: 24 (not failures)
+first file operation after the routing line of handover 1: 3.584 s
+first file operation after the routing line of handover 2: 3.325 s
+first file operation after the routing line of handover 3: 3.588 s
+first file operation after the routing line of handover 4: 3.466 s
+first file operation after the routing line of handover 5: 3.454 s
+in-flight v1 (sendVideo by URL): sent after 11.47 s, after the cut, channel copies seen by the poster: 1
+in-flight v2 (sendVideo by URL): sent after 11.305 s, after the cut, channel copies seen by the poster: 1
+in-flight v3 (sendVideo by URL): sent after 11.731 s, after the cut, channel copies seen by the poster: 1
+in-flight v4 (sendVideo by URL): sent after 11.071 s, after the cut, channel copies seen by the poster: 1
+in-flight v5 (sendVideo by URL): sent after 11.191 s, after the cut, channel copies seen by the poster: 1
+metrics: restarts +5, failed restarts 0, restart_in_progress max 0, delayed requests max 0, instance uptime reset 5 times; non-200 answers: tgbotapi_bot_requests_total{bot=1000000001,code=403,method=sendchataction,reason=none} 24
+statistics page tdlib_restart_state seen: draining 4, none 5
+main sessions of the bot ([session_count:N]): 3
+requests to the new instance: 0 of 5 handovers when it was connected, 5 at the timeout, 0 without the routing line; after the switch p50 0.000 s, max 0.000 s
+start: the first getUpdates of the bot under test returned 0 update(s) before the run
+start: the poster sent 1 sync post(s) until the bot under test received one, 0.396 s after the start of its getUpdates (1 received in all, not counted as posts)
+start: pre-run check of private updates (k=0, not a handover): m0 +0.7 s after NOW, b0 +2.7 s after NOW, block +3.7 s after NOW, unblock +6.0 s after NOW
+end: logOut of the bot under test through the local server: OK in 0.151 s, so this run leaves no authorization of the bot; the server's log from then on is in server-logout.log
+posts: sent 90, lost 0, duplicates 0, order inversions 0; ignored 0 posts not sent by the poster in this run
+post latency after the poster's answer: baseline median 0.008 s; request latency: baseline median 0.146 s
+control run: request pause 1.815 s and update pause 1.178 s above the baseline medians, reported, not checked
+criteria:
+  PASS  every requested restart started (L0 5, accepted requests 5, requested 5)
+  PASS  every handover ran without the successor key: L2 'disabled' (0 bad: none)
+  PASS  every cut took < 0.5 s (L3) and L4 followed (0 bad: none)
+  PASS  every retired instance closed without the lifetime limit (L5), then L6 (0 bad: none)
+  PASS  one 'Change session_count from 1 to 3' per DC after every L6, none between L4 and L6 (0 bad: none)
+  PASS  requests went to the new instance after every switch (one routing line after L4 and before L5; 0 bad: none)
+  PASS  the server acts on TDLIB_TEST_SESSION_COUNT=4 (warning lines: 1)
+  PASS  no cancelled or failed restart (0)
+  PASS  no line about a closed new instance, a broken database slot, a recreated new instance, a stuck restart or a failed option of hot handovers (0)
+  PASS  metrics: the restarts of the bot increased by 5 (+5), failed restarts 0
+  PASS  every post exactly once (lost 0, duplicates 0)
+  PASS  posts in order (inversions 0)
+  PASS  every update_id once and increasing (115 updates, 0 duplicates, 0 inversions)
+  PASS  every manual message, button and chat member update exactly once (24 keys, 0 bad)
+  PASS  every prompted manual action was received (missing: none)
+  PASS  every in-flight request completed once, after the cut, with one copy in the channel (5 of 5 restarts, 0 bad)
+  PASS  every message and file that T sent to the channel has exactly one copy in it (44 checked, 0 bad)
+  PASS  no request failed (0)
+  PASS  the clock of the container agrees with the host within 0.25 s, since the windows around the cuts are placed by the server's log times (largest offset 0.000 s, 5 of 5 requests matched)
+  PASS  every restart has at least 3 posts and 10 probes around its cut (0 without: none)
+  PASS  the first getChat(C), getChat(U) and message to C of the new instance (after the routing line) succeeded after every switch (bad: none)
+  PASS  the first file operation of the new instance (after the routing line) succeeded after every switch (bad: none)
+  PASS  no unexpected line during the end-of-run logOut and stop (0; the lines of the logOut itself are expected)
+  PASS  no forbidden log line: AUTH_KEY_, Logging out, Destroy auth key, ... (0)
+  PASS  the run completed (no error)
+  PASS  no token, api_hash or statistics token in the artifacts (0 files with one, redacted now)
+RESULT: PASS

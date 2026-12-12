@@ -1,0 +1,647 @@
+[1;33m[ 2][t 1][1796951038.722536325][telegram-bot-api.cpp:628]	Bot API 10.3 server started[0m
+[1;33m[ 2][t 5][1796951038.724249124][ClientManager.cpp:839][!ClientManager]	Loaded 0 TQueue events in 0.001002 seconds[0m
+[1;33m[ 2][t 5][1796951038.724883556][ClientManager.cpp:957][!ClientManager]	[rss:15576KB][0m
+[1;33m[ 2][t 5][1796951038.725029468][ClientManager.cpp:958][!ClientManager]	[vm:260GB][0m
+[1;33m[ 2][t 5][1796951038.725168704][ClientManager.cpp:959][!ClientManager]	[rss_peak:15576KB][0m
+[1;33m[ 2][t 5][1796951038.725307464][ClientManager.cpp:960][!ClientManager]	[vm_peak:260GB][0m
+[1;33m[ 2][t 5][1796951038.725427627][ClientManager.cpp:962][!ClientManager]	[buffer_mem:1088B][0m
+[1;33m[ 2][t 5][1796951038.725530624][ClientManager.cpp:963][!ClientManager]	[buffer_slice_size:0B][0m
+[1;33m[ 2][t 5][1796951038.725669145][ClientManager.cpp:968][!ClientManager]	[pending queries:0][pending requests:0][0m
+[1;33m[ 2][t12][1796951038.725810527][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: UNKNOWN[0m
+[1;33m[ 2][t 5][1796951038.725873231][NetQueryStats.cpp:25][!ClientManager]	[pending net queries:0][0m
+[1;33m[ 2][t 1][1796951038.754921436][AuthDataShared.cpp:118][#1000000001][!Td]	DcId{1} [auth_key_id:0][state:Empty][created_at:0][last_used:0][0m
+[1;33m[ 2][t 2][1796951038.755906105][Session.cpp:268][#1000000001][!SessionProxy:1:main]	Generate new session_id 11460516310039147291 for auth key 0 for main DC1[0m
+[1;33m[ 2][t12][1796951039.721789360][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 8.053691%[0m
+[1;33m[ 2][t 2][1796951040.713784456][AuthDataShared.cpp:118][#1000000001][!Session:1:main]	DcId{1} [auth_key_id:16992910874665116269][state:NoAuth][created_at:1796951039][last_used:0][0m
+[1;33m[ 2][t 2][1796951040.713911771][Session.cpp:1426][#1000000001][!Session:1:main]	Update auth key in session_id 11460516310039147291 to 16992910874665116269[0m
+[1;33m[ 2][t12][1796951040.721394777][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 5.025126%[0m
+[1;33m[ 2][t 1][1796951040.860937118][ConfigManager.cpp:1181][#1000000001][!ConfigManager]	TDLIB_TEST_SESSION_COUNT=4: acting as if the server allowed 4 main sessions[0m
+[1;33m[ 2][t 2][1796951040.861033916][SessionMultiProxy.cpp:100][#1000000001][!SessionMultiProxy:1:main]	Change session_count from 1 to 3[0m
+[1;33m[ 2][t 2][1796951040.861148595][SessionMultiProxy.cpp:157][#1000000001][!SessionMultiProxy:1:main]	[session_count:3][0m
+[1;33m[ 2][t 2][1796951040.861217737][Session.cpp:268][#1000000001][!SessionProxy:1:main#0]	Generate new session_id 4781826334618371150 for temp auth key 0 for main DC1[0m
+[1;33m[ 2][t 2][1796951040.861242532][Session.cpp:268][#1000000001][!SessionProxy:1:main#1]	Generate new session_id 9407610667769972761 for temp auth key 0 for main DC1[0m
+[1;33m[ 2][t 2][1796951040.861280441][Session.cpp:268][#1000000001][!SessionProxy:1:main#2]	Generate new session_id 8991296097742080644 for temp auth key 0 for main DC1[0m
+[1;33m[ 2][t12][1796951041.721586227][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 7.700893%[0m
+[1;33m[ 2][t 2][1796951041.939231872][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:main#1]	Have tmp_auth_key 6414261983109315528: NoAuth[0m
+[1;33m[ 2][t 2][1796951041.939333677][Session.cpp:1426][#1000000001][!Session:1:main#1]	Update auth key in session_id 9407610667769972761 to 6414261983109315528[0m
+[1;33m[ 2][t 2][1796951041.940429449][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:main#2]	Have tmp_auth_key 2686109501227525298: NoAuth[0m
+[1;33m[ 2][t 2][1796951041.940447807][Session.cpp:1426][#1000000001][!Session:1:main#2]	Update auth key in session_id 8991296097742080644 to 2686109501227525298[0m
+[1;33m[ 2][t 2][1796951041.965339660][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:main#0]	Have tmp_auth_key 8575401906617711112: NoAuth[0m
+[1;33m[ 2][t 2][1796951041.965384244][Session.cpp:1426][#1000000001][!Session:1:main#0]	Update auth key in session_id 4781826334618371150 to 8575401906617711112[0m
+[1;33m[ 2][t 1][1796951042.065855741][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 6414261983109315528, 8575401906617711112}[0m
+[1;33m[ 2][t 2][1796951042.118027210][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:main#2]	Have tmp_auth_key 2686109501227525298: OK[0m
+[1;33m[ 2][t 2][1796951042.148346185][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:main#1]	Have tmp_auth_key 6414261983109315528: OK[0m
+[1;33m[ 2][t 2][1796951042.177560806][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:main#0]	Have tmp_auth_key 8575401906617711112: OK[0m
+[1;33m[ 2][t 2][1796951042.329665422][AuthDataShared.cpp:118][#1000000001][!Session:1:main#0]	DcId{1} [auth_key_id:16992910874665116269][state:OK][created_at:1796951039][last_used:1797068039][0m
+[1;33m[ 2][t 5][1796951042.330186128][Client.cpp:10230][#1000000001][!Client/<redacted>]	Logged in as @hh_t_xxxxxxxx_bot[0m
+[1;33m[ 2][t12][1796951042.721720933][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 7.035176%[0m
+[1;33m[ 2][t12][1796951043.721718549][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 5.829146%[0m
+[1;33m[ 2][t12][1796951044.721928596][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 5.192630%[0m
+[1;33m[ 2][t12][1796951045.721313238][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 4.736842%[0m
+[1;33m[ 2][t12][1796951046.721118688][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 4.396064%[0m
+[1;33m[ 2][t 1][1796951047.334020376][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 6414261983109315528, 8575401906617711112}[0m
+[1;33m[ 2][t12][1796951047.721777200][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 4.243439%[0m
+[1;33m[ 2][t 1][1796951048.215386390][NetQueryDelayer.cpp:111][#1000000001][!NetQueryDelayer]	Delay: [Query:[id:1245184][tl:0xfef48f62]] [timeout:1][total_timeout:1] because of [Error : 500 : MSGID_DECREASE_RETRY] from Session:1:main#0::Connect::TCP::[149.154.175.58:443] to DcId{1} from [172.17.0.2:32836][0m
+[1;33m[ 2][t12][1796951048.721333026][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 4.020101%[0m
+[1;33m[ 2][t12][1796951049.721769094][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 3.836200%[0m
+[1;33m[ 2][t12][1796951050.721800088][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.176947%[0m
+[1;33m[ 2][t12][1796951051.721153497][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.153110%[0m
+[1;33m[ 2][t 1][1796951052.475760221][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 6414261983109315528, 8575401906617711112}[0m
+[1;33m[ 2][t12][1796951052.721812486][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.135231%[0m
+[1;33m[ 2][t12][1796951053.721175193][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.121325%[0m
+[1;33m[ 2][t12][1796951054.721571445][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.109846%[0m
+[1;33m[ 2][t12][1796951055.721552610][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009438%[0m
+[1;33m[ 2][t12][1796951056.721753358][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009489%[0m
+[1;33m[ 2][t 1][1796951057.617940187][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 6414261983109315528, 8575401906617711112}[0m
+[1;33m[ 2][t12][1796951057.721320152][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009569%[0m
+[1;33m[ 2][t12][1796951058.721579074][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.010050%[0m
+[1;33m[ 2][t12][1796951059.721233606][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.121720%[0m
+[1;33m[ 2][t12][1796951060.721424579][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.110553%[0m
+[1;33m[ 2][t12][1796951061.721385478][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.010050%[0m
+[1;33m[ 2][t12][1796951062.721474170][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.178163%[0m
+[1;33m[ 2][t 1][1796951062.761258125][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 6414261983109315528, 8575401906617711112}[0m
+[1;33m[ 2][t12][1796951063.720995426][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.154141%[0m
+[1;33m[ 2][t12][1796951064.721113204][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009209%[0m
+[1;33m[ 2][t12][1796951065.721092700][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009676%[0m
+[1;33m[ 2][t12][1796951066.721944570][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.109493%[0m
+[1;33m[ 2][t12][1796951067.721811532][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.806624%[0m
+[1;33m[ 2][t 1][1796951067.904779911][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 6414261983109315528, 8575401906617711112}[0m
+[1;33m[ 2][t12][1796951068.721027612][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.841004%[0m
+[1;33m[ 2][t12][1796951069.721244812][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.864245%[0m
+[1;33m[ 2][t12][1796951070.721323490][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.882845%[0m
+[1;33m[ 2][t12][1796951071.721379518][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.896616%[0m
+[1;33m[ 2][t12][1796951072.721665620][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.907950%[0m
+[1;33m[ 2][t 1][1796951073.047200679][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 6414261983109315528, 8575401906617711112}[0m
+[1;33m[ 2][t12][1796951073.721042871][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.176947%[0m
+[1;33m[ 2][t12][1796951074.721494436][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.152595%[0m
+[1;33m[ 2][t12][1796951075.721765279][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.134338%[0m
+[1;33m[ 2][t12][1796951076.721120119][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.120536%[0m
+[1;33m[ 2][t12][1796951077.721790790][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.209945%[0m
+[1;33m[ 2][t12][1796951078.721433877][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.209575%[0m
+[1;33m[ 2][t12][1796951079.721213340][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.175732%[0m
+[1;33m[ 2][t12][1796951080.721943855][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008608%[0m
+[1;33m[ 2][t12][1796951081.721139669][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008788%[0m
+[1;33m[ 2][t12][1796951082.721714258][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008181%[0m
+[1;33m[ 2][t12][1796951083.721288442][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008368%[0m
+[1;33m[ 2][t12][1796951084.720979213][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.841004%[0m
+[1;33m[ 2][t12][1796951085.721113204][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.865136%[0m
+[1;33m[ 2][t12][1796951086.721510648][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.882845%[0m
+[1;33m[ 2][t12][1796951087.721407175][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.896969%[0m
+[1;33m[ 2][t12][1796951088.721033573][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.908269%[0m
+[1;33m[ 2][t12][1796951089.721140146][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008704%[0m
+[1;33m[ 2][t12][1796951090.721917390][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008929%[0m
+[1;33m[ 2][t12][1796951091.721496343][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008608%[0m
+[1;33m[ 2][t12][1796951092.720973491][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008788%[0m
+[1;33m[ 2][t12][1796951093.721616744][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008929%[0m
+[1;33m[ 2][t12][1796951094.721652269][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009377%[0m
+[1;33m[ 2][t12][1796951095.721399307][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009489%[0m
+[1;33m[ 2][t12][1796951096.721770524][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.151566%[0m
+[1;33m[ 2][t12][1796951097.721911430][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009209%[0m
+[1;33m[ 2][t12][1796951098.721644878][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009302%[0m
+[1;33m[ 2][t12][1796951099.721620798][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009377%[0m
+[1;33m[ 2][t12][1796951100.721266031][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009489%[0m
+[1;33m[ 2][t12][1796951101.721835613][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009569%[0m
+[1;33m[ 2][t12][1796951102.721374988][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009209%[0m
+[1;33m[ 2][t12][1796951103.721918344][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.120930%[0m
+[1;33m[ 2][t12][1796951104.721029996][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.109493%[0m
+[1;33m[ 2][t12][1796951105.721216201][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009132%[0m
+[1;33m[ 2][t12][1796951106.721509456][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008368%[0m
+[1;33m[ 2][t12][1796951107.721801519][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.007648%[0m
+[1;33m[ 2][t12][1796951108.721040487][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008368%[0m
+[1;33m[ 2][t12][1796951109.721776247][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.119747%[0m
+[1;33m[ 2][t12][1796951110.721940755][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.209575%[0m
+[1;33m[ 2][t12][1796951111.721086263][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.283105%[0m
+[1;33m[ 2][t 5][1796951112.040022373][ClientManager.cpp:303][!ClientManager]	Graceful restart of TDLib instance of bot 1000000001 was requested[0m
+[1;33m[ 2][t12][1796951112.721793413][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.846776%[0m
+[1;33m[ 2][t 5][1796951112.767897367][ClientManager.cpp:429][!ClientManager]	Start graceful restart of TDLib instance of bot 1000000001 with uptime 74.028261 because of request[0m
+[1;33m[ 2][t 5][1796951112.769287109][Client.cpp:8758][#1000000001][!Client/<redacted>]	Failed to prepare temporary key for the next TDLib instance of bot 1000000001 in 0.001361 seconds: disabled[0m
+[1;33m[ 2][t 5][1796951112.769322156][Client.cpp:8777][#1000000001][!Client/<redacted>]	Start graceful restart of TDLib instance after 191 updates received in 74.029319 seconds[0m
+[1;33m[ 2][t 5][1796951112.932108402][Client.cpp:9111][#1000000001][!Client/<redacted>]	Hand over bot 1000000001 to a new TDLib instance: cut in 0.162699 seconds, copied 16368 bytes of the database[0m
+[1;33m[ 2][t 5][1796951112.932153701][ClientManager.cpp:523][!ClientManager]	Handed over bot 1000000001 to a new TDLib instance for restart in 0.164257 seconds; have 4 delayed queries[0m
+[1;33m[ 2][t 1][1796951112.936769247][AuthDataShared.cpp:118][#1000000001][!Td]	DcId{1} [auth_key_id:16992910874665116269][state:OK][created_at:1796951039][last_used:1797068039][0m
+[1;33m[ 2][t 2][1796951112.936946630][Session.cpp:268][#1000000001][!SessionProxy:1:main#0]	Generate new session_id 5253603316247992974 for temp auth key 0 for main DC1[0m
+[1;33m[ 2][t12][1796951113.721824169][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 3.445800%[0m
+[1;33m[ 2][t 2][1796951114.072197198][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:main#0]	Have tmp_auth_key 3232491685263721330: NoAuth[0m
+[1;33m[ 2][t 2][1796951114.072230100][Session.cpp:1426][#1000000001][!Session:1:main#0]	Update auth key in session_id 5253603316247992974 to 3232491685263721330[0m
+[1;33m[ 2][t 2][1796951114.287330389][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:main#0]	Have tmp_auth_key 3232491685263721330: OK[0m
+[1;33m[ 2][t 5][1796951114.434184551][Client.cpp:10230][#1000000001][!Client/<redacted>]	Logged in as @hh_t_xxxxxxxx_bot[0m
+[1;33m[ 2][t 5][1796951114.435190916][ClientManager.cpp:584][!ClientManager]	Route requests of bot 1000000001 to the new TDLib instance 1.503039 seconds after the switch: connected[0m
+[1;33m[ 2][t 4][1796951114.441076040][Session.cpp:268][#1000000001][!SessionProxy:1:upload#5]	Generate new session_id 9061889346349718498 for temp auth key 0 for DC1[0m
+[1;33m[ 2][t 4][1796951114.441099643][Session.cpp:268][#1000000001][!SessionProxy:1:upload#4]	Generate new session_id 17457000493337579613 for temp auth key 0 for DC1[0m
+[1;33m[ 2][t 4][1796951114.441142797][Session.cpp:268][#1000000001][!SessionProxy:1:upload#6]	Generate new session_id 1781605315742659755 for temp auth key 0 for DC1[0m
+[1;33m[ 2][t 4][1796951114.441157341][Session.cpp:268][#1000000001][!SessionProxy:1:upload#3]	Generate new session_id 1388216146961448 for temp auth key 0 for DC1[0m
+[1;33m[ 2][t12][1796951114.721220970][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 3.519062%[0m
+[1;33m[ 2][t 4][1796951115.471443414][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:upload#4]	Have tmp_auth_key 4766316247220141720: NoAuth[0m
+[1;33m[ 2][t 4][1796951115.471527338][Session.cpp:1426][#1000000001][!Session:1:upload#4]	Update auth key in session_id 17457000493337579613 to 4766316247220141720[0m
+[1;33m[ 2][t 4][1796951115.583472013][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:upload#3]	Have tmp_auth_key 13827188324202341115: NoAuth[0m
+[1;33m[ 2][t 4][1796951115.583755970][Session.cpp:1426][#1000000001][!Session:1:upload#3]	Update auth key in session_id 1388216146961448 to 13827188324202341115[0m
+[1;33m[ 2][t 4][1796951115.613668918][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:upload#4]	Have tmp_auth_key 4766316247220141720: OK[0m
+[1;33m[ 2][t 4][1796951115.653093814][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:upload#6]	Have tmp_auth_key 15721817383400648260: NoAuth[0m
+[1;33m[ 2][t 4][1796951115.653239250][Session.cpp:1426][#1000000001][!Session:1:upload#6]	Update auth key in session_id 1781605315742659755 to 15721817383400648260[0m
+[1;33m[ 2][t 4][1796951115.659741640][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:upload#5]	Have tmp_auth_key 6364330664048530212: NoAuth[0m
+[1;33m[ 2][t 4][1796951115.659796237][Session.cpp:1426][#1000000001][!Session:1:upload#5]	Update auth key in session_id 9061889346349718498 to 6364330664048530212[0m
+[1;33m[ 2][t12][1796951115.721370697][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 6.145251%[0m
+[1;33m[ 2][t 4][1796951115.726122617][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:upload#3]	Have tmp_auth_key 13827188324202341115: OK[0m
+[1;33m[ 2][t 4][1796951115.798957586][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:upload#6]	Have tmp_auth_key 15721817383400648260: OK[0m
+[1;33m[ 2][t 4][1796951115.803360700][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:upload#5]	Have tmp_auth_key 6364330664048530212: OK[0m
+[1;33m[ 2][t12][1796951116.721197843][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 5.832076%[0m
+[1;33m[ 2][t12][1796951117.721797227][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 9.057363%[0m
+[1;33m[ 2][t12][1796951118.721385955][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 7.883701%[0m
+[1;33m[ 2][t12][1796951119.721454143][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 7.041916%[0m
+[1;33m[ 2][t 5][1796951120.092471837][Client.cpp:9139][#1000000001][!Client/<redacted>]	Close retired TDLib instance of bot 1000000001 after 7.160362 seconds: 0 updates dropped, 2 forwarded, 5 duplicates skipped[0m
+[1;33m[ 2][t 1][1796951120.093668460][Td.cpp:782][#1000000001][!Td]	Close Td in state 1[0m
+[1;33m[ 2][t 5][1796951120.093769073][Client.cpp:10262][#1000000001][!Client/<redacted>]	Closing[0m
+[1;33m[ 2][t 5][1796951120.106337308][Client.cpp:10769][#1000000001][!Client/<redacted>]	Closed[0m
+[1;33m[ 2][t 5][1796951120.106390237][Client.cpp:9158][#1000000001][!Client/<redacted>]	Previous TDLib instance of bot 1000000001 was closed[0m
+[1;33m[ 2][t 2][1796951120.107580423][SessionMultiProxy.cpp:100][#1000000001][!SessionMultiProxy:1:main]	Change session_count from 1 to 3[0m
+[1;33m[ 2][t 2][1796951120.107615947][SessionProxy.cpp:159][#1000000001][!SessionProxy:1:main#1]	Loaded tmp_auth_key 6414261983109315528: OK[0m
+[1;33m[ 2][t 2][1796951120.107713222][Session.cpp:268][#1000000001][!SessionProxy:1:main#1]	Generate new session_id 4815400038064982548 for temp auth key 6414261983109315528 for main DC1[0m
+[1;33m[ 2][t 1][1796951120.107719421][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {3232491685263721330, 6414261983109315528}[0m
+[1;33m[ 2][t 2][1796951120.107728958][SessionProxy.cpp:159][#1000000001][!SessionProxy:1:main#2]	Loaded tmp_auth_key 2686109501227525298: OK[0m
+[1;33m[ 2][t 2][1796951120.107792854][Session.cpp:268][#1000000001][!SessionProxy:1:main#2]	Generate new session_id 7699371703979976492 for temp auth key 2686109501227525298 for main DC1[0m
+[1;33m[ 2][t 1][1796951120.357056856][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 3232491685263721330, 6414261983109315528}[0m
+[1;33m[ 2][t12][1796951120.721921205][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 6.538139%[0m
+[1;33m[ 2][t12][1796951121.721192121][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 6.148686%[0m
+[1;33m[ 2][t12][1796951122.721319198][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 5.732484%[0m
+[1;33m[ 2][t12][1796951123.721541166][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.345713%[0m
+[1;33m[ 2][t12][1796951124.721867322][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.440775%[0m
+[1;33m[ 2][t 1][1796951125.509296894][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 3232491685263721330, 6414261983109315528}[0m
+[1;33m[ 2][t12][1796951125.721574306][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.260833%[0m
+[1;33m[ 2][t12][1796951126.721546649][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.232974%[0m
+[1;33m[ 2][t12][1796951127.721908092][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.209945%[0m
+[1;33m[ 2][t12][1796951128.721281766][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.283105%[0m
+[1;33m[ 2][t12][1796951129.721346378][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.175125%[0m
+[1;33m[ 2][t 1][1796951130.653227090][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 3232491685263721330, 6414261983109315528}[0m
+[1;33m[ 2][t12][1796951130.721998691][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.294455%[0m
+[1;33m[ 2][t12][1796951131.721828937][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.132999%[0m
+[1;33m[ 2][t12][1796951132.720964670][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.119353%[0m
+[1;33m[ 2][t12][1796951133.721190214][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.208835%[0m
+[1;33m[ 2][t12][1796951134.721388101][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008032%[0m
+[1;33m[ 2][t12][1796951135.721721649][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.175125%[0m
+[1;33m[ 2][t 1][1796951135.872532844][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 3232491685263721330, 6414261983109315528}[0m
+[1;33m[ 2][t12][1796951136.721451044][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.151052%[0m
+[1;33m[ 2][t12][1796951137.721837759][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.133445%[0m
+[1;33m[ 2][t12][1796951138.721185445][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.118959%[0m
+[1;33m[ 2][t12][1796951139.721659898][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.408832%[0m
+[1;33m[ 2][t12][1796951140.721817731][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.343096%[0m
+[1;33m[ 2][t 1][1796951141.018856525][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 3232491685263721330, 6414261983109315528}[0m
+[1;33m[ 2][t12][1796951141.721981763][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.150538%[0m
+[1;33m[ 2][t12][1796951142.721971035][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.133445%[0m
+[1;33m[ 2][t12][1796951143.721868753][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.119353%[0m
+[1;33m[ 2][t12][1796951144.721613407][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.108787%[0m
+[1;33m[ 2][t12][1796951145.721073150][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.840491%[0m
+[1;33m[ 2][t 1][1796951146.165286302][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 3232491685263721330, 6414261983109315528}[0m
+[1;33m[ 2][t12][1796951146.721170186][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.865582%[0m
+[1;33m[ 2][t12][1796951147.721581935][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008368%[0m
+[1;33m[ 2][t12][1796951148.721339225][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008555%[0m
+[1;33m[ 2][t12][1796951149.721279144][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008032%[0m
+[1;33m[ 2][t12][1796951150.720976352][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.916933%[0m
+[1;33m[ 2][t 1][1796951151.311115026][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 3232491685263721330, 6414261983109315528}[0m
+[1;33m[ 2][t12][1796951151.721865892][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.175125%[0m
+[1;33m[ 2][t12][1796951152.721192598][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.151566%[0m
+[1;33m[ 2][t12][1796951153.721734285][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.133445%[0m
+[1;33m[ 2][t12][1796951154.721630573][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008555%[0m
+[1;33m[ 2][t12][1796951155.721624135][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.108434%[0m
+[1;33m[ 2][t12][1796951156.721073865][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.099498%[0m
+[1;33m[ 2][t12][1796951157.721445560][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.007808%[0m
+[1;33m[ 2][t12][1796951158.721066713][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008608%[0m
+[1;33m[ 2][t12][1796951159.721049785][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008368%[0m
+[1;33m[ 2][t12][1796951160.721952676][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.896263%[0m
+[1;33m[ 2][t12][1796951161.721264600][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008032%[0m
+[1;33m[ 2][t12][1796951162.721814870][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008032%[0m
+[1;33m[ 2][t12][1796951163.721714019][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.007808%[0m
+[1;33m[ 2][t12][1796951164.721556901][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.151566%[0m
+[1;33m[ 2][t12][1796951165.720989704][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.133445%[0m
+[1;33m[ 2][t12][1796951166.721834182][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008181%[0m
+[1;33m[ 2][t12][1796951167.721160888][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008032%[0m
+[1;33m[ 2][t12][1796951168.720975160][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.175125%[0m
+[1;33m[ 2][t12][1796951169.721390962][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.152595%[0m
+[1;33m[ 2][t12][1796951170.721442222][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.260360%[0m
+[1;33m[ 2][t12][1796951171.721413135][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.344622%[0m
+[1;33m[ 2][t 5][1796951172.040120124][ClientManager.cpp:303][!ClientManager]	Graceful restart of TDLib instance of bot 1000000001 was requested[0m
+[1;33m[ 2][t12][1796951172.721174240][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.311171%[0m
+[1;33m[ 2][t 5][1796951172.799672126][ClientManager.cpp:429][!ClientManager]	Start graceful restart of TDLib instance of bot 1000000001 with uptime 59.867506 because of request[0m
+[1;33m[ 2][t 5][1796951172.801042318][Client.cpp:8758][#1000000001][!Client/<redacted>]	Failed to prepare temporary key for the next TDLib instance of bot 1000000001 in 0.001305 seconds: disabled[0m
+[1;33m[ 2][t 5][1796951172.801088094][Client.cpp:8777][#1000000001][!Client/<redacted>]	Start graceful restart of TDLib instance after 202 updates received in 59.868908 seconds[0m
+[1;33m[ 2][t 5][1796951172.971585273][Client.cpp:9111][#1000000001][!Client/<redacted>]	Hand over bot 1000000001 to a new TDLib instance: cut in 0.170382 seconds, copied 16368 bytes of the database[0m
+[1;33m[ 2][t 5][1796951172.971667528][ClientManager.cpp:523][!ClientManager]	Handed over bot 1000000001 to a new TDLib instance for restart in 0.171996 seconds; have 4 delayed queries[0m
+[1;33m[ 2][t 1][1796951172.975822210][AuthDataShared.cpp:118][#1000000001][!Td]	DcId{1} [auth_key_id:16992910874665116269][state:OK][created_at:1796951039][last_used:1797068039][0m
+[1;33m[ 2][t 2][1796951172.976614475][Session.cpp:268][#1000000001][!SessionProxy:1:main#0]	Generate new session_id 3078677926539811447 for temp auth key 0 for main DC1[0m
+[1;33m[ 2][t12][1796951173.721754074][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 3.822938%[0m
+[1;33m[ 2][t 2][1796951174.067794799][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:main#0]	Have tmp_auth_key 3341873492787590579: NoAuth[0m
+[1;33m[ 2][t 2][1796951174.067846298][Session.cpp:1426][#1000000001][!Session:1:main#0]	Update auth key in session_id 3078677926539811447 to 3341873492787590579[0m
+[1;33m[ 2][t 2][1796951174.209670543][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:main#0]	Have tmp_auth_key 3341873492787590579: OK[0m
+[1;33m[ 2][t 5][1796951174.357753276][Client.cpp:10230][#1000000001][!Client/<redacted>]	Logged in as @hh_t_xxxxxxxx_bot[0m
+[1;33m[ 2][t 5][1796951174.360105991][ClientManager.cpp:584][!ClientManager]	Route requests of bot 1000000001 to the new TDLib instance 1.388440 seconds after the switch: connected[0m
+[1;33m[ 2][t 4][1796951174.366120338][Session.cpp:268][#1000000001][!SessionProxy:1:upload#4]	Generate new session_id 14423074572100828320 for temp auth key 0 for DC1[0m
+[1;33m[ 2][t 4][1796951174.366162300][Session.cpp:268][#1000000001][!SessionProxy:1:upload#6]	Generate new session_id 13842080357905663749 for temp auth key 0 for DC1[0m
+[1;33m[ 2][t 4][1796951174.366183519][Session.cpp:268][#1000000001][!SessionProxy:1:upload#7]	Generate new session_id 15359515792413999856 for temp auth key 0 for DC1[0m
+[1;33m[ 2][t 4][1796951174.366212129][Session.cpp:268][#1000000001][!SessionProxy:1:upload#3]	Generate new session_id 9708835630895429621 for temp auth key 0 for DC1[0m
+[1;33m[ 2][t12][1796951174.720986366][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 5.366126%[0m
+[1;33m[ 2][t 4][1796951175.511424064][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:upload#4]	Have tmp_auth_key 3450100542928471385: NoAuth[0m
+[1;33m[ 2][t 4][1796951175.511440038][Session.cpp:1426][#1000000001][!Session:1:upload#4]	Update auth key in session_id 14423074572100828320 to 3450100542928471385[0m
+[1;33m[ 2][t 4][1796951175.525458812][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:upload#3]	Have tmp_auth_key 4919336220623769592: NoAuth[0m
+[1;33m[ 2][t 4][1796951175.525477170][Session.cpp:1426][#1000000001][!Session:1:upload#3]	Update auth key in session_id 9708835630895429621 to 4919336220623769592[0m
+[1;33m[ 2][t 4][1796951175.560102939][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:upload#7]	Have tmp_auth_key 320541974184832463: NoAuth[0m
+[1;33m[ 2][t 4][1796951175.560116767][Session.cpp:1426][#1000000001][!Session:1:upload#7]	Update auth key in session_id 15359515792413999856 to 320541974184832463[0m
+[1;33m[ 2][t 4][1796951175.650130510][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:upload#4]	Have tmp_auth_key 3450100542928471385: OK[0m
+[1;33m[ 2][t 4][1796951175.658469200][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:upload#6]	Have tmp_auth_key 3312464386605943777: NoAuth[0m
+[1;33m[ 2][t 4][1796951175.658486604][Session.cpp:1426][#1000000001][!Session:1:upload#6]	Update auth key in session_id 13842080357905663749 to 3312464386605943777[0m
+[1;33m[ 2][t 4][1796951175.667862892][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:upload#3]	Have tmp_auth_key 4919336220623769592: OK[0m
+[1;33m[ 2][t 4][1796951175.703427791][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:upload#7]	Have tmp_auth_key 320541974184832463: OK[0m
+[1;33m[ 2][t12][1796951175.721736907][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 6.324868%[0m
+[1;33m[ 2][t 4][1796951175.802319526][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:upload#6]	Have tmp_auth_key 3312464386605943777: OK[0m
+[1;33m[ 2][t12][1796951176.721488237][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 5.911950%[0m
+[1;33m[ 2][t12][1796951177.721106529][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 5.477921%[0m
+[1;33m[ 2][t12][1796951178.721981048][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 6.639839%[0m
+[1;33m[ 2][t12][1796951179.721001148][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 6.033520%[0m
+[1;33m[ 2][t 5][1796951180.171166181][Client.cpp:9139][#1000000001][!Client/<redacted>]	Close retired TDLib instance of bot 1000000001 after 7.199581 seconds: 0 updates dropped, 2 forwarded, 5 duplicates skipped[0m
+[1;33m[ 2][t 1][1796951180.172327756][Td.cpp:782][#1000000001][!Td]	Close Td in state 1[0m
+[1;33m[ 2][t 5][1796951180.172374010][Client.cpp:10262][#1000000001][!Client/<redacted>]	Closing[0m
+[1;33m[ 2][t 5][1796951180.186018705][Client.cpp:10769][#1000000001][!Client/<redacted>]	Closed[0m
+[1;33m[ 2][t 5][1796951180.186079740][Client.cpp:9158][#1000000001][!Client/<redacted>]	Previous TDLib instance of bot 1000000001 was closed[0m
+[1;33m[ 2][t 2][1796951180.187500238][SessionMultiProxy.cpp:100][#1000000001][!SessionMultiProxy:1:main]	Change session_count from 1 to 3[0m
+[1;33m[ 2][t 2][1796951180.187534093][SessionProxy.cpp:159][#1000000001][!SessionProxy:1:main#1]	Loaded tmp_auth_key 6414261983109315528: OK[0m
+[1;33m[ 2][t 2][1796951180.187563419][Session.cpp:268][#1000000001][!SessionProxy:1:main#1]	Generate new session_id 17216064822193474663 for temp auth key 6414261983109315528 for main DC1[0m
+[1;33m[ 2][t 2][1796951180.187576532][SessionProxy.cpp:159][#1000000001][!SessionProxy:1:main#2]	Loaded tmp_auth_key 2686109501227525298: OK[0m
+[1;33m[ 2][t 2][1796951180.187624216][Session.cpp:268][#1000000001][!SessionProxy:1:main#2]	Generate new session_id 2475468931857465465 for temp auth key 2686109501227525298 for main DC1[0m
+[1;33m[ 2][t12][1796951180.720971345][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 5.457157%[0m
+[1;33m[ 2][t12][1796951181.721826553][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 5.025126%[0m
+[1;33m[ 2][t12][1796951182.721593856][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 4.577596%[0m
+[1;33m[ 2][t12][1796951183.721703767][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 4.320161%[0m
+[1;33m[ 2][t12][1796951184.720990657][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.173307%[0m
+[1;33m[ 2][t 1][1796951185.187843799][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 3341873492787590579, 6414261983109315528}[0m
+[1;33m[ 2][t12][1796951185.721354961][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.150024%[0m
+[1;33m[ 2][t12][1796951186.721727848][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.132999%[0m
+[1;33m[ 2][t12][1796951187.721297264][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.118565%[0m
+[1;33m[ 2][t12][1796951188.721451282][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.108081%[0m
+[1;33m[ 2][t12][1796951189.721620559][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009377%[0m
+[1;33m[ 2][t 1][1796951190.351241588][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 3341873492787590579, 6414261983109315528}[0m
+[1;33m[ 2][t12][1796951190.721808195][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.841004%[0m
+[1;33m[ 2][t12][1796951191.722789764][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008608%[0m
+[1;33m[ 2][t12][1796951192.721566915][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008788%[0m
+[1;33m[ 2][t12][1796951193.721056699][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008555%[0m
+[1;33m[ 2][t12][1796951194.721331119][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008704%[0m
+[1;33m[ 2][t 1][1796951195.497211217][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 3341873492787590579, 6414261983109315528}[0m
+[1;33m[ 2][t12][1796951195.721778392][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.007808%[0m
+[1;33m[ 2][t12][1796951196.721626758][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008608%[0m
+[1;33m[ 2][t12][1796951197.721208095][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.007948%[0m
+[1;33m[ 2][t12][1796951198.722000122][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.007808%[0m
+[1;33m[ 2][t12][1796951199.720994472][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.109140%[0m
+[1;33m[ 2][t 1][1796951200.644706726][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 3341873492787590579, 6414261983109315528}[0m
+[1;33m[ 2][t12][1796951200.721373796][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008521%[0m
+[1;33m[ 2][t12][1796951201.721018075][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008929%[0m
+[1;33m[ 2][t12][1796951202.721495389][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.153110%[0m
+[1;33m[ 2][t12][1796951203.721931457][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009209%[0m
+[1;33m[ 2][t12][1796951204.721542835][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009302%[0m
+[1;33m[ 2][t12][1796951205.721755504][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.109140%[0m
+[1;33m[ 2][t 1][1796951205.790024280][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 3341873492787590579, 6414261983109315528}[0m
+[1;33m[ 2][t12][1796951206.721521377][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008704%[0m
+[1;33m[ 2][t12][1796951207.721263170][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008929%[0m
+[1;33m[ 2][t12][1796951208.721285343][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009089%[0m
+[1;33m[ 2][t12][1796951209.721556425][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008788%[0m
+[1;33m[ 2][t12][1796951210.721093893][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.121325%[0m
+[1;33m[ 2][t 1][1796951210.934325218][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 3341873492787590579, 6414261983109315528}[0m
+[1;33m[ 2][t12][1796951211.721086740][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009714%[0m
+[1;33m[ 2][t12][1796951212.721656799][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008368%[0m
+[1;33m[ 2][t12][1796951213.721375942][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009569%[0m
+[1;33m[ 2][t12][1796951214.721871376][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.134784%[0m
+[1;33m[ 2][t12][1796951215.721290826][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008929%[0m
+[1;33m[ 2][t 1][1796951216.086332321][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 3341873492787590579, 6414261983109315528}[0m
+[1;33m[ 2][t12][1796951216.721592903][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008704%[0m
+[1;33m[ 2][t12][1796951217.721851110][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.808439%[0m
+[1;33m[ 2][t12][1796951218.721074104][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009489%[0m
+[1;33m[ 2][t12][1796951219.721025943][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009569%[0m
+[1;33m[ 2][t12][1796951220.721699953][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009629%[0m
+[1;33m[ 2][t12][1796951221.721599578][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.120536%[0m
+[1;33m[ 2][t12][1796951222.721105813][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.109493%[0m
+[1;33m[ 2][t12][1796951223.721042394][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.175732%[0m
+[1;33m[ 2][t12][1796951224.721660614][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.152080%[0m
+[1;33m[ 2][t12][1796951225.721093893][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.134784%[0m
+[1;33m[ 2][t12][1796951226.721442937][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.121325%[0m
+[1;33m[ 2][t12][1796951227.721397638][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.109846%[0m
+[1;33m[ 2][t12][1796951228.721730470][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.212538%[0m
+[1;33m[ 2][t12][1796951229.721418142][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.178771%[0m
+[1;33m[ 2][t12][1796951230.721905231][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.443114%[0m
+[1;33m[ 2][t12][1796951231.721056222][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.515196%[0m
+[1;33m[ 2][t 5][1796951232.040189743][ClientManager.cpp:303][!ClientManager]	Graceful restart of TDLib instance of bot 1000000001 was requested[0m
+[1;33m[ 2][t12][1796951232.721314191][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.570790%[0m
+[1;33m[ 2][t 5][1796951232.838135004][ClientManager.cpp:429][!ClientManager]	Start graceful restart of TDLib instance of bot 1000000001 with uptime 59.866437 because of request[0m
+[1;33m[ 2][t 5][1796951232.839420557][Client.cpp:8758][#1000000001][!Client/<redacted>]	Failed to prepare temporary key for the next TDLib instance of bot 1000000001 in 0.001235 seconds: disabled[0m
+[1;33m[ 2][t 5][1796951232.839460611][Client.cpp:8777][#1000000001][!Client/<redacted>]	Start graceful restart of TDLib instance after 205 updates received in 59.867739 seconds[0m
+[1;33m[ 2][t 5][1796951233.024972200][Client.cpp:9111][#1000000001][!Client/<redacted>]	Hand over bot 1000000001 to a new TDLib instance: cut in 0.185188 seconds, copied 16368 bytes of the database[0m
+[1;33m[ 2][t 5][1796951233.025010347][ClientManager.cpp:523][!ClientManager]	Handed over bot 1000000001 to a new TDLib instance for restart in 0.186878 seconds; have 5 delayed queries[0m
+[1;33m[ 2][t 1][1796951233.029916763][AuthDataShared.cpp:118][#1000000001][!Td]	DcId{1} [auth_key_id:16992910874665116269][state:OK][created_at:1796951039][last_used:1797068039][0m
+[1;33m[ 2][t 2][1796951233.030078172][Session.cpp:268][#1000000001][!SessionProxy:1:main#0]	Generate new session_id 8795585893580065400 for temp auth key 0 for main DC1[0m
+[1;33m[ 2][t12][1796951233.721528291][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 3.119235%[0m
+[1;33m[ 2][t 2][1796951234.183540582][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:main#0]	Have tmp_auth_key 7668309703877171234: NoAuth[0m
+[1;33m[ 2][t 2][1796951234.183673143][Session.cpp:1426][#1000000001][!Session:1:main#0]	Update auth key in session_id 8795585893580065400 to 7668309703877171234[0m
+[1;33m[ 2][t 2][1796951234.326471805][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:main#0]	Have tmp_auth_key 7668309703877171234: OK[0m
+[1;33m[ 2][t 5][1796951234.473349809][Client.cpp:10230][#1000000001][!Client/<redacted>]	Logged in as @hh_t_xxxxxxxx_bot[0m
+[1;33m[ 2][t 5][1796951234.474206686][ClientManager.cpp:584][!ClientManager]	Route requests of bot 1000000001 to the new TDLib instance 1.449198 seconds after the switch: connected[0m
+[1;33m[ 2][t 4][1796951234.479390382][Session.cpp:268][#1000000001][!SessionProxy:1:upload#3]	Generate new session_id 9456746796408480476 for temp auth key 0 for DC1[0m
+[1;33m[ 2][t 4][1796951234.479425668][Session.cpp:268][#1000000001][!SessionProxy:1:upload#5]	Generate new session_id 15852086153624576305 for temp auth key 0 for DC1[0m
+[1;33m[ 2][t 4][1796951234.479450225][Session.cpp:268][#1000000001][!SessionProxy:1:upload#7]	Generate new session_id 8082214217905124255 for temp auth key 0 for DC1[0m
+[1;33m[ 2][t 4][1796951234.479470014][Session.cpp:268][#1000000001][!SessionProxy:1:upload#4]	Generate new session_id 13355547021312608080 for temp auth key 0 for DC1[0m
+[1;33m[ 2][t12][1796951234.721745967][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 4.362416%[0m
+[1;33m[ 2][t 4][1796951235.586723327][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:upload#4]	Have tmp_auth_key 1666439465030923824: NoAuth[0m
+[1;33m[ 2][t 4][1796951235.586743831][Session.cpp:1426][#1000000001][!Session:1:upload#4]	Update auth key in session_id 13355547021312608080 to 1666439465030923824[0m
+[1;33m[ 2][t 4][1796951235.602355003][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:upload#7]	Have tmp_auth_key 2448248996726110001: NoAuth[0m
+[1;33m[ 2][t 4][1796951235.602367401][Session.cpp:1426][#1000000001][!Session:1:upload#7]	Update auth key in session_id 8082214217905124255 to 2448248996726110001[0m
+[1;33m[ 2][t 4][1796951235.617802381][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:upload#5]	Have tmp_auth_key 11181598484620246891: NoAuth[0m
+[1;33m[ 2][t 4][1796951235.617814540][Session.cpp:1426][#1000000001][!Session:1:upload#5]	Update auth key in session_id 15852086153624576305 to 11181598484620246891[0m
+[1;33m[ 2][t 4][1796951235.711560726][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:upload#3]	Have tmp_auth_key 6951863246905879368: NoAuth[0m
+[1;33m[ 2][t 4][1796951235.711575984][Session.cpp:1426][#1000000001][!Session:1:upload#3]	Update auth key in session_id 9456746796408480476 to 6951863246905879368[0m
+[1;33m[ 2][t12][1796951235.721383810][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 7.336370%[0m
+[1;33m[ 2][t 4][1796951235.740322351][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:upload#7]	Have tmp_auth_key 2448248996726110001: OK[0m
+[1;33m[ 2][t 4][1796951235.748150110][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:upload#4]	Have tmp_auth_key 1666439465030923824: OK[0m
+[1;33m[ 2][t 4][1796951235.759704113][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:upload#5]	Have tmp_auth_key 11181598484620246891: OK[0m
+[1;33m[ 2][t 4][1796951235.854631185][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:upload#3]	Have tmp_auth_key 6951863246905879368: OK[0m
+[1;33m[ 2][t12][1796951236.721400260][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 6.798154%[0m
+[1;33m[ 2][t12][1796951237.721007585][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 6.378217%[0m
+[1;33m[ 2][t12][1796951238.721376657][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 6.041282%[0m
+[1;33m[ 2][t12][1796951239.721164464][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 5.675057%[0m
+[1;33m[ 2][t 5][1796951240.331271648][Client.cpp:9139][#1000000001][!Client/<redacted>]	Close retired TDLib instance of bot 1000000001 after 7.306299 seconds: 0 updates dropped, 2 forwarded, 5 duplicates skipped[0m
+[1;33m[ 2][t 1][1796951240.332463502][Td.cpp:782][#1000000001][!Td]	Close Td in state 1[0m
+[1;33m[ 2][t 5][1796951240.332516193][Client.cpp:10262][#1000000001][!Client/<redacted>]	Closing[0m
+[1;33m[ 2][t 5][1796951240.346534729][Client.cpp:10769][#1000000001][!Client/<redacted>]	Closed[0m
+[1;33m[ 2][t 5][1796951240.346633911][Client.cpp:9158][#1000000001][!Client/<redacted>]	Previous TDLib instance of bot 1000000001 was closed[0m
+[1;33m[ 2][t 2][1796951240.346771717][SessionMultiProxy.cpp:100][#1000000001][!SessionMultiProxy:1:main]	Change session_count from 1 to 3[0m
+[1;33m[ 2][t 2][1796951240.346857547][SessionProxy.cpp:159][#1000000001][!SessionProxy:1:main#1]	Loaded tmp_auth_key 6414261983109315528: OK[0m
+[1;33m[ 2][t 2][1796951240.346933126][Session.cpp:268][#1000000001][!SessionProxy:1:main#1]	Generate new session_id 9717549169131223606 for temp auth key 6414261983109315528 for main DC1[0m
+[1;33m[ 2][t 2][1796951240.346950769][SessionProxy.cpp:159][#1000000001][!SessionProxy:1:main#2]	Loaded tmp_auth_key 2686109501227525298: OK[0m
+[1;33m[ 2][t 2][1796951240.346971511][Session.cpp:268][#1000000001][!SessionProxy:1:main#2]	Generate new session_id 2777264180119244890 for temp auth key 2686109501227525298 for main DC1[0m
+[1;33m[ 2][t 1][1796951240.348078727][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 6414261983109315528, 7668309703877171234}[0m
+[1;33m[ 2][t12][1796951240.722016334][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 6.375839%[0m
+[1;33m[ 2][t12][1796951241.721232414][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 5.749880%[0m
+[1;33m[ 2][t12][1796951242.721822023][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 5.406538%[0m
+[1;33m[ 2][t12][1796951243.721532106][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 5.028869%[0m
+[1;33m[ 2][t12][1796951244.721466064][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 4.727578%[0m
+[1;33m[ 2][t 1][1796951245.494101524][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 6414261983109315528, 7668309703877171234}[0m
+[1;33m[ 2][t12][1796951245.721385240][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 4.479659%[0m
+[1;33m[ 2][t12][1796951246.721489667][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.175732%[0m
+[1;33m[ 2][t12][1796951247.720991134][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.153110%[0m
+[1;33m[ 2][t12][1796951248.721568107][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.135231%[0m
+[1;33m[ 2][t12][1796951249.721085309][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.121720%[0m
+[1;33m[ 2][t 1][1796951250.637600660][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 6414261983109315528, 7668309703877171234}[0m
+[1;33m[ 2][t12][1796951250.721139907][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.110199%[0m
+[1;33m[ 2][t12][1796951251.721456527][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.101096%[0m
+[1;33m[ 2][t12][1796951252.721587419][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.011173%[0m
+[1;33m[ 2][t12][1796951253.721348524][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.155172%[0m
+[1;33m[ 2][t12][1796951254.721197843][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.137021%[0m
+[1;33m[ 2][t12][1796951255.721945047][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.122905%[0m
+[1;33m[ 2][t 1][1796951255.779633760][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 6414261983109315528, 7668309703877171234}[0m
+[1;33m[ 2][t12][1796951256.721718549][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.111968%[0m
+[1;33m[ 2][t12][1796951257.721809864][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.212538%[0m
+[1;33m[ 2][t 1][1796951258.338245630][NetQueryDelayer.cpp:111][#1000000001][!NetQueryDelayer]	Delay: [Query:[id:23134208][tl:0xfef48f62]] [timeout:1][total_timeout:1] because of [Error : 500 : MSGID_DECREASE_RETRY] from Session:1:main#0::Connect::TCP::[149.154.175.51:443] to DcId{1} from [172.17.0.2:52878][0m
+[1;33m[ 2][t12][1796951258.721873760][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.178163%[0m
+[1;33m[ 2][t12][1796951259.721454143][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.154141%[0m
+[1;33m[ 2][t12][1796951260.721323013][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.136126%[0m
+[1;33m[ 2][t 1][1796951260.922307014][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 6414261983109315528, 7668309703877171234}[0m
+[1;33m[ 2][t12][1796951261.721329689][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.122115%[0m
+[1;33m[ 2][t12][1796951262.721890449][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009377%[0m
+[1;33m[ 2][t12][1796951263.721937417][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009489%[0m
+[1;33m[ 2][t12][1796951264.721833944][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009569%[0m
+[1;33m[ 2][t12][1796951265.721140623][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.010050%[0m
+[1;33m[ 2][t 1][1796951266.067733287][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 6414261983109315528, 7668309703877171234}[0m
+[1;33m[ 2][t12][1796951266.721653461][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.122115%[0m
+[1;33m[ 2][t12][1796951267.721602678][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.010387%[0m
+[1;33m[ 2][t12][1796951268.721210956][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.178771%[0m
+[1;33m[ 2][t12][1796951269.721005201][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.155172%[0m
+[1;33m[ 2][t12][1796951270.720991849][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.137021%[0m
+[1;33m[ 2][t 1][1796951271.212473392][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 6414261983109315528, 7668309703877171234}[0m
+[1;33m[ 2][t12][1796951271.721977949][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.122905%[0m
+[1;33m[ 2][t12][1796951272.721933126][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.111260%[0m
+[1;33m[ 2][t12][1796951273.721381187][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.010050%[0m
+[1;33m[ 2][t12][1796951274.721054077][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.843061%[0m
+[1;33m[ 2][t12][1796951275.721843481][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.010531%[0m
+[1;33m[ 2][t12][1796951276.721721410][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.010892%[0m
+[1;33m[ 2][t12][1796951277.721152067][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.010799%[0m
+[1;33m[ 2][t12][1796951278.721818208][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.011398%[0m
+[1;33m[ 2][t12][1796951279.721312284][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.011173%[0m
+[1;33m[ 2][t12][1796951280.721795082][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.011013%[0m
+[1;33m[ 2][t12][1796951281.721914529][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.136573%[0m
+[1;33m[ 2][t12][1796951282.721371173][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.011173%[0m
+[1;33m[ 2][t12][1796951283.721880435][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.010050%[0m
+[1;33m[ 2][t12][1796951284.720976352][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.178163%[0m
+[1;33m[ 2][t12][1796951285.721805095][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.154141%[0m
+[1;33m[ 2][t12][1796951286.721112728][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.136573%[0m
+[1;33m[ 2][t12][1796951287.721852779][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.122510%[0m
+[1;33m[ 2][t12][1796951288.721498727][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.111614%[0m
+[1;33m[ 2][t12][1796951289.720943689][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.347024%[0m
+[1;33m[ 2][t12][1796951290.721340894][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.442529%[0m
+[1;33m[ 2][t12][1796951291.721031904][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.515196%[0m
+[1;33m[ 2][t 5][1796951292.040318727][ClientManager.cpp:303][!ClientManager]	Graceful restart of TDLib instance of bot 1000000001 was requested[0m
+[1;33m[ 2][t12][1796951292.721201658][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.571269%[0m
+[1;33m[ 2][t 5][1796951292.879246234][ClientManager.cpp:429][!ClientManager]	Start graceful restart of TDLib instance of bot 1000000001 with uptime 59.854225 because of request[0m
+[1;33m[ 2][t 5][1796951292.880510091][Client.cpp:8758][#1000000001][!Client/<redacted>]	Failed to prepare temporary key for the next TDLib instance of bot 1000000001 in 0.001236 seconds: disabled[0m
+[1;33m[ 2][t 5][1796951292.880548000][Client.cpp:8777][#1000000001][!Client/<redacted>]	Start graceful restart of TDLib instance after 199 updates received in 59.855515 seconds[0m
+[1;33m[ 2][t 5][1796951293.047414302][Client.cpp:9111][#1000000001][!Client/<redacted>]	Hand over bot 1000000001 to a new TDLib instance: cut in 0.166510 seconds, copied 16368 bytes of the database[0m
+[1;33m[ 2][t 5][1796951293.047462224][ClientManager.cpp:523][!ClientManager]	Handed over bot 1000000001 to a new TDLib instance for restart in 0.168216 seconds; have 4 delayed queries[0m
+[1;33m[ 2][t 1][1796951293.051449298][AuthDataShared.cpp:118][#1000000001][!Td]	DcId{1} [auth_key_id:16992910874665116269][state:OK][created_at:1796951039][last_used:1797068039][0m
+[1;33m[ 2][t 2][1796951293.051582574][Session.cpp:268][#1000000001][!SessionProxy:1:main#0]	Generate new session_id 13832376530998106330 for temp auth key 0 for main DC1[0m
+[1;33m[ 2][t12][1796951293.721715211][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 3.219856%[0m
+[1;33m[ 2][t 2][1796951294.069950580][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:main#0]	Have tmp_auth_key 6423946957906097756: NoAuth[0m
+[1;33m[ 2][t 2][1796951294.069991827][Session.cpp:1426][#1000000001][!Session:1:main#0]	Update auth key in session_id 13832376530998106330 to 6423946957906097756[0m
+[1;33m[ 2][t 2][1796951294.212381124][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:main#0]	Have tmp_auth_key 6423946957906097756: OK[0m
+[1;33m[ 2][t 5][1796951294.364524602][Client.cpp:10230][#1000000001][!Client/<redacted>]	Logged in as @hh_t_xxxxxxxx_bot[0m
+[1;33m[ 2][t 5][1796951294.364639043][ClientManager.cpp:584][!ClientManager]	Route requests of bot 1000000001 to the new TDLib instance 1.317180 seconds after the switch: connected[0m
+[1;33m[ 2][t 4][1796951294.370996475][Session.cpp:268][#1000000001][!SessionProxy:1:upload#3]	Generate new session_id 17176208948419128805 for temp auth key 0 for DC1[0m
+[1;33m[ 2][t 4][1796951294.371033191][Session.cpp:268][#1000000001][!SessionProxy:1:upload#5]	Generate new session_id 9944654953592904696 for temp auth key 0 for DC1[0m
+[1;33m[ 2][t 4][1796951294.371093988][Session.cpp:268][#1000000001][!SessionProxy:1:upload#2]	Generate new session_id 11879781885145836816 for temp auth key 0 for DC1[0m
+[1;33m[ 2][t 4][1796951294.371135950][Session.cpp:268][#1000000001][!SessionProxy:1:upload#1]	Generate new session_id 7979750181064119696 for temp auth key 0 for DC1[0m
+[1;33m[ 2][t12][1796951294.721805095][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 6.036217%[0m
+[1;33m[ 2][t 4][1796951295.476079225][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:upload#5]	Have tmp_auth_key 13080052191994263473: NoAuth[0m
+[1;33m[ 2][t 4][1796951295.476101398][Session.cpp:1426][#1000000001][!Session:1:upload#5]	Update auth key in session_id 9944654953592904696 to 13080052191994263473[0m
+[1;33m[ 2][t 4][1796951295.487630605][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:upload#3]	Have tmp_auth_key 2612761878990160620: NoAuth[0m
+[1;33m[ 2][t 4][1796951295.487645149][Session.cpp:1426][#1000000001][!Session:1:upload#3]	Update auth key in session_id 17176208948419128805 to 2612761878990160620[0m
+[1;33m[ 2][t 4][1796951295.528830051][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:upload#2]	Have tmp_auth_key 14145867039944262252: NoAuth[0m
+[1;33m[ 2][t 4][1796951295.528848171][Session.cpp:1426][#1000000001][!Session:1:upload#2]	Update auth key in session_id 11879781885145836816 to 14145867039944262252[0m
+[1;33m[ 2][t 4][1796951295.554762125][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:upload#1]	Have tmp_auth_key 14578949087693854683: NoAuth[0m
+[1;33m[ 2][t 4][1796951295.554777145][Session.cpp:1426][#1000000001][!Session:1:upload#1]	Update auth key in session_id 7979750181064119696 to 14578949087693854683[0m
+[1;33m[ 2][t 4][1796951295.616327047][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:upload#5]	Have tmp_auth_key 13080052191994263473: OK[0m
+[1;33m[ 2][t 4][1796951295.635066747][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:upload#3]	Have tmp_auth_key 2612761878990160620: OK[0m
+[1;33m[ 2][t 4][1796951295.669611930][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:upload#2]	Have tmp_auth_key 14145867039944262252: OK[0m
+[1;33m[ 2][t 4][1796951295.697263002][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:upload#1]	Have tmp_auth_key 14578949087693854683: OK[0m
+[1;33m[ 2][t12][1796951295.720985174][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 6.873428%[0m
+[1;33m[ 2][t12][1796951296.721394062][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 6.321839%[0m
+[1;33m[ 2][t12][1796951297.721700191][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 5.910711%[0m
+[1;33m[ 2][t12][1796951298.721555709][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 5.478941%[0m
+[1;33m[ 2][t12][1796951299.720956325][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 5.231388%[0m
+[1;33m[ 2][t 5][1796951300.063056468][Client.cpp:9139][#1000000001][!Client/<redacted>]	Close retired TDLib instance of bot 1000000001 after 7.015639 seconds: 0 updates dropped, 2 forwarded, 5 duplicates skipped[0m
+[1;33m[ 2][t 1][1796951300.064270973][Td.cpp:782][#1000000001][!Td]	Close Td in state 1[0m
+[1;33m[ 2][t 5][1796951300.064337015][Client.cpp:10262][#1000000001][!Client/<redacted>]	Closing[0m
+[1;33m[ 2][t 5][1796951300.076911449][Client.cpp:10769][#1000000001][!Client/<redacted>]	Closed[0m
+[1;33m[ 2][t 5][1796951300.076955795][Client.cpp:9158][#1000000001][!Client/<redacted>]	Previous TDLib instance of bot 1000000001 was closed[0m
+[1;33m[ 2][t 2][1796951300.078168630][SessionMultiProxy.cpp:100][#1000000001][!SessionMultiProxy:1:main]	Change session_count from 1 to 3[0m
+[1;33m[ 2][t 2][1796951300.078203678][SessionProxy.cpp:159][#1000000001][!SessionProxy:1:main#1]	Loaded tmp_auth_key 6414261983109315528: OK[0m
+[1;33m[ 2][t 2][1796951300.078240871][Session.cpp:268][#1000000001][!SessionProxy:1:main#1]	Generate new session_id 1710675789706589590 for temp auth key 6414261983109315528 for main DC1[0m
+[1;33m[ 2][t 2][1796951300.078249692][SessionProxy.cpp:159][#1000000001][!SessionProxy:1:main#2]	Loaded tmp_auth_key 2686109501227525298: OK[0m
+[1;33m[ 2][t 2][1796951300.078305721][Session.cpp:268][#1000000001][!SessionProxy:1:main#2]	Generate new session_id 5104094284539966038 for temp auth key 2686109501227525298 for main DC1[0m
+[1;33m[ 2][t 1][1796951300.078313589][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 6414261983109315528, 6423946957906097756}[0m
+[1;33m[ 2][t12][1796951300.721110343][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 4.191115%[0m
+[1;33m[ 2][t12][1796951301.721151113][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 3.880240%[0m
+[1;33m[ 2][t12][1796951302.721843719][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 3.646270%[0m
+[1;33m[ 2][t12][1796951303.721335172][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 3.464332%[0m
+[1;33m[ 2][t12][1796951304.721465349][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 3.318250%[0m
+[1;33m[ 2][t 1][1796951305.223308324][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 6414261983109315528, 6423946957906097756}[0m
+[1;33m[ 2][t12][1796951305.721437454][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.010724%[0m
+[1;33m[ 2][t12][1796951306.720959186][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.010612%[0m
+[1;33m[ 2][t12][1796951307.721013545][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.010531%[0m
+[1;33m[ 2][t12][1796951308.721079826][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.884422%[0m
+[1;33m[ 2][t12][1796951309.721447706][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.898381%[0m
+[1;33m[ 2][t 1][1796951310.368788003][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 6414261983109315528, 6423946957906097756}[0m
+[1;33m[ 2][t12][1796951310.720949888][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.010387%[0m
+[1;33m[ 2][t12][1796951311.721900463][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.842032%[0m
+[1;33m[ 2][t12][1796951312.721882104][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009569%[0m
+[1;33m[ 2][t12][1796951313.721578121][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009629%[0m
+[1;33m[ 2][t12][1796951314.721588850][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.897674%[0m
+[1;33m[ 2][t 1][1796951315.514203071][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 6414261983109315528, 6423946957906097756}[0m
+[1;33m[ 2][t12][1796951315.721832752][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.908589%[0m
+[1;33m[ 2][t12][1796951316.721950531][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008704%[0m
+[1;33m[ 2][t12][1796951317.721138715][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008929%[0m
+[1;33m[ 2][t12][1796951318.721446514][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009089%[0m
+[1;33m[ 2][t12][1796951319.721151351][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.134338%[0m
+[1;33m[ 2][t 1][1796951320.658619642][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 6414261983109315528, 6423946957906097756}[0m
+[1;33m[ 2][t12][1796951320.721937179][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.120536%[0m
+[1;33m[ 2][t12][1796951321.721588850][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.109846%[0m
+[1;33m[ 2][t12][1796951322.721492290][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.176339%[0m
+[1;33m[ 2][t12][1796951323.721489191][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.152595%[0m
+[1;33m[ 2][t12][1796951324.721892356][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.134784%[0m
+[1;33m[ 2][t12][1796951325.721859931][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.120930%[0m
+[1;33m[ 2][t 1][1796951325.825363397][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 6414261983109315528, 6423946957906097756}[0m
+[1;33m[ 2][t12][1796951326.721664428][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.109493%[0m
+[1;33m[ 2][t12][1796951327.721822261][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009377%[0m
+[1;33m[ 2][t12][1796951328.721699714][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009489%[0m
+[1;33m[ 2][t12][1796951329.721154928][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.010050%[0m
+[1;33m[ 2][t12][1796951330.721403360][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.135231%[0m
+[1;33m[ 2][t 1][1796951330.969935178][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 6414261983109315528, 6423946957906097756}[0m
+[1;33m[ 2][t12][1796951331.721791744][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009302%[0m
+[1;33m[ 2][t12][1796951332.721407651][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009377%[0m
+[1;33m[ 2][t12][1796951333.721211910][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008929%[0m
+[1;33m[ 2][t12][1796951334.721522569][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008608%[0m
+[1;33m[ 2][t12][1796951335.721107721][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009209%[0m
+[1;33m[ 2][t12][1796951336.721319437][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009302%[0m
+[1;33m[ 2][t12][1796951337.721493721][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009041%[0m
+[1;33m[ 2][t12][1796951338.720988035][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008827%[0m
+[1;33m[ 2][t 5][1796951338.725191116][ClientManager.cpp:957][!ClientManager]	[rss:48300KB][0m
+[1;33m[ 2][t 5][1796951338.725205898][ClientManager.cpp:958][!ClientManager]	[vm:260GB][0m
+[1;33m[ 2][t 5][1796951338.725209712][ClientManager.cpp:959][!ClientManager]	[rss_peak:48300KB][0m
+[1;33m[ 2][t 5][1796951338.725213289][ClientManager.cpp:960][!ClientManager]	[vm_peak:260GB][0m
+[1;33m[ 2][t 5][1796951338.725216865][ClientManager.cpp:962][!ClientManager]	[buffer_mem:129KB][0m
+[1;33m[ 2][t 5][1796951338.725220680][ClientManager.cpp:963][!ClientManager]	[buffer_slice_size:0B][0m
+[1;33m[ 2][t 5][1796951338.725224971][ClientManager.cpp:968][!ClientManager]	[pending queries:1][pending requests:0][0m
+[1;33m[ 2][t 5][1796951338.725229978][NetQueryStats.cpp:25][!ClientManager]	[pending net queries:0][0m
+[1;33m[ 2][t 5][1796951338.725305557][ClientManager.cpp:1016][!ClientManager]	[id:1000000001][update_count:0.252504 0.207612 0.267434 0.252504][request_count:4.149700 2.387535 4.638317 4.149700][0m
+[1;33m[ 2][t12][1796951339.721793174][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008368%[0m
+[1;33m[ 2][t12][1796951340.721055746][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009089%[0m
+[1;33m[ 2][t12][1796951341.721016645][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008788%[0m
+[1;33m[ 2][t12][1796951342.720971822][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008929%[0m
+[1;33m[ 2][t12][1796951343.721799373][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.908589%[0m
+[1;33m[ 2][t12][1796951344.721739768][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.917808%[0m
+[1;33m[ 2][t12][1796951345.721190929][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.842546%[0m
+[1;33m[ 2][t12][1796951346.721900463][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.865582%[0m
+[1;33m[ 2][t12][1796951347.721527338][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.883633%[0m
+[1;33m[ 2][t12][1796951348.721445083][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009302%[0m
+[1;33m[ 2][t12][1796951349.721873521][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008704%[0m
+[1;33m[ 2][t12][1796951350.721811056][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.611316%[0m
+[1;33m[ 2][t12][1796951351.721434116][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.680067%[0m
+[1;33m[ 2][t 5][1796951352.040426492][ClientManager.cpp:303][!ClientManager]	Graceful restart of TDLib instance of bot 1000000001 was requested[0m
+[1;33m[ 2][t12][1796951352.721303224][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.727925%[0m
+[1;33m[ 2][t 5][1796951352.917375326][ClientManager.cpp:429][!ClientManager]	Start graceful restart of TDLib instance of bot 1000000001 with uptime 59.869871 because of request[0m
+[1;33m[ 2][t 5][1796951352.918793678][Client.cpp:8758][#1000000001][!Client/<redacted>]	Failed to prepare temporary key for the next TDLib instance of bot 1000000001 in 0.001358 seconds: disabled[0m
+[1;33m[ 2][t 5][1796951352.918847560][Client.cpp:8777][#1000000001][!Client/<redacted>]	Start graceful restart of TDLib instance after 203 updates received in 59.871328 seconds[0m
+[1;33m[ 2][t 5][1796951353.075405359][Client.cpp:9111][#1000000001][!Client/<redacted>]	Hand over bot 1000000001 to a new TDLib instance: cut in 0.156385 seconds, copied 16368 bytes of the database[0m
+[1;33m[ 2][t 5][1796951353.075445175][ClientManager.cpp:523][!ClientManager]	Handed over bot 1000000001 to a new TDLib instance for restart in 0.158072 seconds; have 4 delayed queries[0m
+[1;33m[ 2][t 1][1796951353.079707145][AuthDataShared.cpp:118][#1000000001][!Td]	DcId{1} [auth_key_id:16992910874665116269][state:OK][created_at:1796951039][last_used:1797068039][0m
+[1;33m[ 2][t 2][1796951353.079827547][Session.cpp:268][#1000000001][!SessionProxy:1:main#0]	Generate new session_id 5246110428616070470 for temp auth key 0 for main DC1[0m
+[1;33m[ 2][t12][1796951353.720963478][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 3.644742%[0m
+[1;33m[ 2][t 2][1796951354.207639694][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:main#0]	Have tmp_auth_key 6821865084899569425: NoAuth[0m
+[1;33m[ 2][t 2][1796951354.207714080][Session.cpp:1426][#1000000001][!Session:1:main#0]	Update auth key in session_id 5246110428616070470 to 6821865084899569425[0m
+[1;33m[ 2][t 2][1796951354.349995613][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:main#0]	Have tmp_auth_key 6821865084899569425: OK[0m
+[1;33m[ 2][t 5][1796951354.500536441][Client.cpp:10230][#1000000001][!Client/<redacted>]	Logged in as @hh_t_xxxxxxxx_bot[0m
+[1;33m[ 2][t 5][1796951354.501973390][ClientManager.cpp:584][!ClientManager]	Route requests of bot 1000000001 to the new TDLib instance 1.426530 seconds after the switch: connected[0m
+[1;33m[ 2][t 4][1796951354.508044242][Session.cpp:268][#1000000001][!SessionProxy:1:upload#0]	Generate new session_id 12428310362758608239 for temp auth key 0 for DC1[0m
+[1;33m[ 2][t 4][1796951354.508130073][Session.cpp:268][#1000000001][!SessionProxy:1:upload#6]	Generate new session_id 15126707648988916083 for temp auth key 0 for DC1[0m
+[1;33m[ 2][t 4][1796951354.508171796][Session.cpp:268][#1000000001][!SessionProxy:1:upload#1]	Generate new session_id 14056639502716208028 for temp auth key 0 for DC1[0m
+[1;33m[ 2][t 4][1796951354.508208990][Session.cpp:268][#1000000001][!SessionProxy:1:upload#2]	Generate new session_id 6034388940570289954 for temp auth key 0 for DC1[0m
+[1;33m[ 2][t12][1796951354.721545934][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 3.685778%[0m
+[1;33m[ 2][t 4][1796951355.476079225][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:upload#1]	Have tmp_auth_key 12579803546890849479: NoAuth[0m
+[1;33m[ 2][t 4][1796951355.476095676][Session.cpp:1426][#1000000001][!Session:1:upload#1]	Update auth key in session_id 14056639502716208028 to 12579803546890849479[0m
+[1;33m[ 2][t 4][1796951355.598654031][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:upload#6]	Have tmp_auth_key 15394033614831440332: NoAuth[0m
+[1;33m[ 2][t 4][1796951355.598700284][Session.cpp:1426][#1000000001][!Session:1:upload#6]	Update auth key in session_id 15126707648988916083 to 15394033614831440332[0m
+[1;33m[ 2][t 4][1796951355.616181850][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:upload#1]	Have tmp_auth_key 12579803546890849479: OK[0m
+[1;33m[ 2][t 4][1796951355.658617734][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:upload#0]	Have tmp_auth_key 3797192882738523620: NoAuth[0m
+[1;33m[ 2][t 4][1796951355.658631801][Session.cpp:1426][#1000000001][!Session:1:upload#0]	Update auth key in session_id 12428310362758608239 to 3797192882738523620[0m
+[1;33m[ 2][t 4][1796951355.687057495][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:upload#2]	Have tmp_auth_key 16281934648377987731: NoAuth[0m
+[1;33m[ 2][t 4][1796951355.687070846][Session.cpp:1426][#1000000001][!Session:1:upload#2]	Update auth key in session_id 6034388940570289954 to 16281934648377987731[0m
+[1;33m[ 2][t12][1796951355.721376657][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 5.529491%[0m
+[1;33m[ 2][t 4][1796951355.740379571][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:upload#6]	Have tmp_auth_key 15394033614831440332: OK[0m
+[1;33m[ 2][t 4][1796951355.796736717][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:upload#0]	Have tmp_auth_key 3797192882738523620: OK[0m
+[1;33m[ 2][t 4][1796951355.828533649][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:upload#2]	Have tmp_auth_key 16281934648377987731: OK[0m
+[1;33m[ 2][t12][1796951356.720988750][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 7.550336%[0m
+[1;33m[ 2][t12][1796951357.721702575][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 6.757728%[0m
+[1;33m[ 2][t12][1796951358.721701145][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 6.162230%[0m
+[1;33m[ 2][t12][1796951359.721027851][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 5.812221%[0m
+[1;33m[ 2][t 5][1796951360.239006042][Client.cpp:9139][#1000000001][!Client/<redacted>]	Close retired TDLib instance of bot 1000000001 after 7.163600 seconds: 0 updates dropped, 2 forwarded, 4 duplicates skipped[0m
+[1;33m[ 2][t 1][1796951360.240175008][Td.cpp:782][#1000000001][!Td]	Close Td in state 1[0m
+[1;33m[ 2][t 5][1796951360.240273714][Client.cpp:10262][#1000000001][!Client/<redacted>]	Closing[0m
+[1;33m[ 2][t 5][1796951360.286556959][Client.cpp:10769][#1000000001][!Client/<redacted>]	Closed[0m
+[1;33m[ 2][t 5][1796951360.286694765][Client.cpp:9158][#1000000001][!Client/<redacted>]	Previous TDLib instance of bot 1000000001 was closed[0m
+[1;33m[ 2][t 2][1796951360.286800146][SessionMultiProxy.cpp:100][#1000000001][!SessionMultiProxy:1:main]	Change session_count from 1 to 3[0m
+[1;33m[ 2][t 2][1796951360.286834001][SessionProxy.cpp:159][#1000000001][!SessionProxy:1:main#1]	Loaded tmp_auth_key 6414261983109315528: OK[0m
+[1;33m[ 2][t 2][1796951360.286920547][Session.cpp:268][#1000000001][!SessionProxy:1:main#1]	Generate new session_id 13029884322516627689 for temp auth key 6414261983109315528 for main DC1[0m
+[1;33m[ 2][t 2][1796951360.286941528][SessionProxy.cpp:159][#1000000001][!SessionProxy:1:main#2]	Loaded tmp_auth_key 2686109501227525298: OK[0m
+[1;33m[ 2][t 2][1796951360.286998033][Session.cpp:268][#1000000001][!SessionProxy:1:main#2]	Generate new session_id 5071193440104723180 for temp auth key 2686109501227525298 for main DC1[0m
+[1;33m[ 2][t 1][1796951360.288029193][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 6414261983109315528, 6821865084899569425}[0m
+[1;33m[ 2][t12][1796951360.721429347][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 5.533199%[0m
+[1;33m[ 2][t12][1796951361.721148014][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.410445%[0m
+[1;33m[ 2][t12][1796951362.721510410][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.343750%[0m
+[1;33m[ 2][t12][1796951363.721212625][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.295552%[0m
+[1;33m[ 2][t12][1796951364.721565961][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.134338%[0m
+[1;33m[ 2][t 1][1796951365.433492422][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 6414261983109315528, 6821865084899569425}[0m
+[1;33m[ 2][t12][1796951365.721921443][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.120536%[0m
+[1;33m[ 2][t12][1796951366.721565961][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.807834%[0m
+[1;33m[ 2][t12][1796951367.721932888][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.674107%[0m
+[1;33m[ 2][t12][1796951368.721498966][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.866029%[0m
+[1;33m[ 2][t12][1796951369.721978425][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.758058%[0m
+[1;33m[ 2][t 1][1796951370.578511238][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 6414261983109315528, 6821865084899569425}[0m
+[1;33m[ 2][t12][1796951370.720989227][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.785714%[0m
+[1;33m[ 2][t12][1796951371.721106290][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.908589%[0m
+[1;33m[ 2][t12][1796951372.721459627][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.842032%[0m
+[1;33m[ 2][t12][1796951373.721536636][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009569%[0m
+[1;33m[ 2][t12][1796951374.721841096][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.010050%[0m
+[1;33m[ 2][t12][1796951375.721132993][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.898381%[0m
+[1;33m[ 2][t 1][1796951375.725266695][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 6414261983109315528, 6821865084899569425}[0m
+[1;33m[ 2][t12][1796951376.721592426][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.909228%[0m
+[1;33m[ 2][t12][1796951377.721143484][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.918684%[0m
+[1;33m[ 2][t12][1796951378.721426725][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.010050%[0m
+[1;33m[ 2][t12][1796951379.720946550][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009569%[0m
+[1;33m[ 2][t12][1796951380.721034049][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.010050%[0m
+[1;33m[ 2][t 1][1796951380.871225357][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 6414261983109315528, 6821865084899569425}[0m
+[1;33m[ 2][t12][1796951381.721525430][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.010050%[0m
+[1;33m[ 2][t12][1796951382.721863269][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.010050%[0m
+[1;33m[ 2][t12][1796951383.721833467][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.010050%[0m
+[1;33m[ 2][t12][1796951384.721041202][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.177554%[0m
+[1;33m[ 2][t12][1796951385.721977233][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009569%[0m
+[1;33m[ 2][t 1][1796951386.015869855][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {2686109501227525298, 6414261983109315528, 6821865084899569425}[0m
+[1;33m[ 2][t12][1796951386.721164703][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.135231%[0m
+[1;33m[ 2][t12][1796951387.721209764][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009676%[0m
+[1;33m[ 2][t12][1796951388.721065282][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.110199%[0m
+[1;33m[ 2][t12][1796951389.721129655][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.176339%[0m
+[1;33m[ 2][t 1][1796951390.368516683][telegram-bot-api.cpp:704]	Stopping engine with uptime 351.647749 seconds by a signal[0m
+[1;33m[ 2][t 5][1796951390.368806600][ClientManager.cpp:957][!ClientManager]	[rss:48544KB][0m
+[1;33m[ 2][t 5][1796951390.368820190][ClientManager.cpp:958][!ClientManager]	[vm:260GB][0m
+[1;33m[ 2][t 5][1796951390.368824005][ClientManager.cpp:959][!ClientManager]	[rss_peak:48544KB][0m
+[1;33m[ 2][t 5][1796951390.368827581][ClientManager.cpp:960][!ClientManager]	[vm_peak:260GB][0m
+[1;33m[ 2][t 5][1796951390.368830919][ClientManager.cpp:962][!ClientManager]	[buffer_mem:129KB][0m
+[1;33m[ 2][t 5][1796951390.368834495][ClientManager.cpp:963][!ClientManager]	[buffer_slice_size:0B][0m
+[1;33m[ 2][t 5][1796951390.368838548][ClientManager.cpp:968][!ClientManager]	[pending queries:1][pending requests:0][0m
+[1;33m[ 2][t 5][1796951390.368843317][NetQueryStats.cpp:25][!ClientManager]	[pending net queries:0][0m
+[1;33m[ 2][t 5][1796951390.368907451][ClientManager.cpp:1016][!ClientManager]	[id:1000000001][update_count:0.255226 0.319071 0.269574 0.255226][request_count:4.284954 2.552571 4.825377 4.284954][0m
+[1;33m[ 2][t 1][1796951390.370021343][Td.cpp:782][#1000000001][!Td]	Close Td in state 1[0m
+[1;33m[ 2][t 5][1796951390.370064496][Client.cpp:10262][#1000000001][!Client/<redacted>]	Closing[0m
+[1;33m[ 2][t 5][1796951390.375481605][Client.cpp:10769][#1000000001][!Client/<redacted>]	Closed[0m
+[1;33m[ 2][t 5][1796951390.375831842][ClientManager.cpp:1141][!ClientManager]	Closing databases[0m
+[1;33m[ 2][t 5][1796951390.380476474][ClientManager.cpp:1154][!ClientManager]	Stop ClientManager[0m
+[1;33m[ 2][t 1][1796951390.380784749][telegram-bot-api.cpp:761]	--------------------FINISH ENGINE--------------------[0m

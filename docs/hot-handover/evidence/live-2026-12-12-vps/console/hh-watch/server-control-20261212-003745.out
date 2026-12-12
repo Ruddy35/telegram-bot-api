@@ -1,0 +1,114 @@
+== WARNING: the server acts as if the bot had 4 main sessions; test bots only, their keys may be invalidated
+OK: bot under test 1000000001, poster 1000000002, in-flight URL set
+== server-control: server_test.py run --expect=control --count=5 --fake-session-count=4 --test-hooks=successor_key_timeout_seconds=0 --manual-every=1 (console: /root/handover-data/console/server-control-20261211-233747.out)
+[   0.018] run directory: /root/handover-data/server-control-20261211-233748
+[   0.070] server test server-control: expect control, 5 restarts, fake session count 4, test hooks successor_key_timeout_seconds=0, run tag 7ae6be
+[   0.153] docker run hh-server-control-20261211-233748 (the environment is in a temporary file of mode 600)
+[   3.770] the server answers getMe
+[   3.770] the server acts as if 4 main sessions were allowed
+[   4.171] the bot under test receives the posts of the poster (1 sync posts, 0.4 s)
+[   4.171] pre-run check: the bot under test must receive the private updates of the owner before the first restart
+[  12.472] NOW: send m0 to the bot, press b0, then block and unblock the bot
+[  15.171] button b0 pressed
+[  16.170] chat member update in 1000000003: kicked
+[  18.364] chat member update in 1000000003: member
+[  18.478] pre-run check: passed; the bot under test received m0, b0, the block and the unblock (the last 5.9 s after NOW)
+[  18.480] baseline for 60 s
+[  87.480] handover 1: restart requested
+[  87.783] NOW: send m1 to the bot, press b1, then block and unblock the bot
+[  90.846] button b1 pressed
+[  91.692] chat member update in 1000000003: kicked
+[  93.934] chat member update in 1000000003: member
+[  95.792] in-flight request 1 (sendVideo by URL): sent after 11.3 s
+[  95.847] handover 1: done (L4)
+[ 147.480] handover 2: restart requested
+[ 147.782] NOW: send m2 to the bot, press b2, then block and unblock the bot
+[ 150.644] button b2 pressed
+[ 151.484] chat member update in 1000000003: kicked
+[ 153.690] chat member update in 1000000003: member
+[ 155.806] in-flight request 2 (sendVideo by URL): sent after 11.3 s
+[ 155.831] handover 2: done (L4)
+[ 207.480] handover 3: restart requested
+[ 207.783] NOW: send m3 to the bot, press b3, then block and unblock the bot
+[ 210.848] button b3 pressed
+[ 211.692] chat member update in 1000000003: kicked
+[ 213.893] chat member update in 1000000003: member
+[ 216.288] in-flight request 3 (sendVideo by URL): sent after 11.8 s
+[ 216.304] handover 3: done (L4)
+[ 267.480] handover 4: restart requested
+[ 267.783] NOW: send m4 to the bot, press b4, then block and unblock the bot
+[ 270.646] button b4 pressed
+[ 271.527] chat member update in 1000000003: kicked
+[ 273.728] chat member update in 1000000003: member
+[ 275.967] in-flight request 4 (sendVideo by URL): sent after 11.5 s
+[ 276.008] handover 4: done (L4)
+[ 327.481] handover 5: restart requested
+[ 327.783] NOW: send m5 to the bot, press b5, then block and unblock the bot
+[ 330.753] button b5 pressed
+[ 331.488] chat member update in 1000000003: kicked
+[ 333.688] chat member update in 1000000003: member
+[ 335.644] in-flight request 5 (sendVideo by URL): sent after 11.2 s
+[ 335.676] handover 5: done (L4)
+[ 335.676] tail for 30 s
+[ 385.841] logOut of the bot under test: OK in 0.2 s; the server's log from now on is in server-logout.log, where only lines that the logOut doesn't cause fail the run
+[ 385.841] docker stop hh-server-control-20261211-233748
+
+mode: server-control, 5 restarts requested, fake session count 4, test hooks successor_key_timeout_seconds=0, image telegram-bot-api:hh-test built from commit ed9bbbfeacefb99c4c8f2f16bbaabbf8e2ff90b1
+clock of the container against the host: largest offset 0.000 s over 5 restart requests
+handover 1: L2 after 0.001492 s: disabled, cut 0.153778 s, 16420 bytes copied, switched 0.155581 s after L0 with 5 delayed queries, retired instance closed after 7.868435 s (1 dropped, 2 forwarded, 5 duplicates), L6 0.040 s after L5, requests to the new instance 1.319668 s after the switch (connected), 32 probes answered between them (the server sends them to the old instance), slowest 0.428 s, sessions 1->3 after L6, request pause 0.281 s (0.033 s after the routing line), update pause 1.176 s, 5 posts and 64 probes around the cut
+handover 2: L2 after 0.001503 s: disabled, cut 0.173664 s, 16420 bytes copied, switched 0.175551 s after L0 with 5 delayed queries, retired instance closed after 7.822050 s (1 dropped, 2 forwarded, 5 duplicates), L6 0.019 s after L5, requests to the new instance 1.465770 s after the switch (connected), 35 probes answered between them (the server sends them to the old instance), slowest 0.462 s, sessions 1->3 after L6, request pause 0.315 s (0.022 s after the routing line), update pause 1.355 s, 4 posts and 63 probes around the cut
+handover 3: L2 after 0.001278 s: disabled, cut 0.167667 s, 16420 bytes copied, switched 0.169294 s after L0 with 5 delayed queries, retired instance closed after 8.278192 s (1 dropped, 2 forwarded, 5 duplicates), L6 0.013 s after L5, requests to the new instance 1.370132 s after the switch (connected), 33 probes answered between them (the server sends them to the old instance), slowest 0.472 s, sessions 1->3 after L6, request pause 0.325 s (0.019 s after the routing line), update pause 1.262 s, 4 posts and 63 probes around the cut
+handover 4: L2 after 0.001043 s: disabled, cut 0.149333 s, 16420 bytes copied, switched 0.150819 s after L0 with 3 delayed queries, retired instance closed after 7.965577 s (1 dropped, 2 forwarded, 5 duplicates), L6 0.016 s after L5, requests to the new instance 1.270617 s after the switch (connected), 30 probes answered between them (the server sends them to the old instance), slowest 0.676 s, sessions 1->3 after L6, request pause 0.529 s (0.029 s after the routing line), update pause 1.152 s, 4 posts and 62 probes around the cut
+handover 5: L2 after 0.001220 s: disabled, cut 0.173247 s, 16420 bytes copied, switched 0.174720 s after L0 with 4 delayed queries, retired instance closed after 7.574259 s (1 dropped, 2 forwarded, 4 duplicates), L6 0.018 s after L5, requests to the new instance 1.336602 s after the switch (connected), 32 probes answered between them (the server sends them to the old instance), slowest 0.519 s, sessions 1->3 after L6, request pause 0.372 s (0.016 s after the routing line), update pause 1.240 s, 4 posts and 63 probes around the cut
+requests refused with USER_IS_BLOCKED while the owner kept the bot blocked after a prompt: 10 (not failures)
+first file operation after the routing line of handover 1: 2.010 s
+first file operation after the routing line of handover 2: 1.982 s
+first file operation after the routing line of handover 3: 2.025 s
+first file operation after the routing line of handover 4: 2.145 s
+first file operation after the routing line of handover 5: 2.024 s
+in-flight v1 (sendVideo by URL): sent after 11.311 s, after the cut, channel copies seen by the poster: 1
+in-flight v2 (sendVideo by URL): sent after 11.324 s, after the cut, channel copies seen by the poster: 1
+in-flight v3 (sendVideo by URL): sent after 11.807 s, after the cut, channel copies seen by the poster: 1
+in-flight v4 (sendVideo by URL): sent after 11.485 s, after the cut, channel copies seen by the poster: 1
+in-flight v5 (sendVideo by URL): sent after 11.162 s, after the cut, channel copies seen by the poster: 1
+metrics: restarts +5, failed restarts 0, restart_in_progress max 0, delayed requests max 0, instance uptime reset 5 times; non-200 answers: tgbotapi_bot_requests_total{bot=1000000001,code=403,method=sendchataction,reason=none} 10
+statistics page tdlib_restart_state seen: draining 3, none 4
+main sessions of the bot ([session_count:N]): 3
+requests to the new instance: 5 of 5 handovers when it was connected, 0 at the timeout, 0 without the routing line; after the switch p50 1.337 s, max 1.466 s
+start: the first getUpdates of the bot under test returned 0 update(s) before the run
+start: the poster sent 1 sync post(s) until the bot under test received one, 0.398 s after the start of its getUpdates (1 received in all, not counted as posts)
+start: pre-run check of private updates (k=0, not a handover): m0 +0.7 s after NOW, b0 +2.7 s after NOW, block +3.7 s after NOW, unblock +5.9 s after NOW
+end: logOut of the bot under test through the local server: OK in 0.156 s, so this run leaves no authorization of the bot; the server's log from then on is in server-logout.log
+posts: sent 90, lost 0, duplicates 0, order inversions 0; ignored 0 posts not sent by the poster in this run
+post latency after the poster's answer: baseline median 0.009 s; request latency: baseline median 0.147 s
+control run: request pause 0.529 s and update pause 1.355 s above the baseline medians, reported, not checked
+criteria:
+  PASS  every requested restart started (L0 5, accepted requests 5, requested 5)
+  PASS  every handover ran without the successor key: L2 'disabled' (0 bad: none)
+  PASS  every cut took < 0.5 s (L3) and L4 followed (0 bad: none)
+  PASS  every retired instance closed without the lifetime limit (L5), then L6 (0 bad: none)
+  PASS  one 'Change session_count from 1 to 3' per DC after every L6, none between L4 and L6 (0 bad: none)
+  PASS  requests went to the new instance after every switch (one routing line after L4 and before L5; 0 bad: none)
+  PASS  the server acts on TDLIB_TEST_SESSION_COUNT=4 (warning lines: 1)
+  PASS  no cancelled or failed restart (0)
+  PASS  no line about a closed new instance, a broken database slot, a recreated new instance, a stuck restart or a failed option of hot handovers (0)
+  PASS  metrics: the restarts of the bot increased by 5 (+5), failed restarts 0
+  PASS  every post exactly once (lost 0, duplicates 0)
+  PASS  posts in order (inversions 0)
+  PASS  every update_id once and increasing (115 updates, 0 duplicates, 0 inversions)
+  PASS  every manual message, button and chat member update exactly once (24 keys, 0 bad)
+  PASS  every prompted manual action was received (missing: none)
+  PASS  every in-flight request completed once, after the cut, with one copy in the channel (5 of 5 restarts, 0 bad)
+  PASS  every message and file that T sent to the channel has exactly one copy in it (44 checked, 0 bad)
+  PASS  no request failed (0)
+  PASS  the clock of the container agrees with the host within 0.25 s, since the windows around the cuts are placed by the server's log times (largest offset 0.000 s, 5 of 5 requests matched)
+  PASS  every restart has at least 3 posts and 10 probes around its cut (0 without: none)
+  PASS  the first getChat(C), getChat(U) and message to C of the new instance (after the routing line) succeeded after every switch (bad: none)
+  PASS  the first file operation of the new instance (after the routing line) succeeded after every switch (bad: none)
+  PASS  no unexpected line during the end-of-run logOut and stop (0; the lines of the logOut itself are expected)
+  PASS  no forbidden log line: AUTH_KEY_, Logging out, Destroy auth key, ... (0)
+  PASS  the run completed (no error)
+  PASS  no token, api_hash or statistics token in the artifacts (0 files with one, redacted now)
+RESULT: PASS
+summary: /root/handover-data/server-control-20261211-233748/summary.txt
+== server-control: PASS

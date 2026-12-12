@@ -1,0 +1,336 @@
+00:32:30.663 start on root@203.0.113.20:  handover/run_tests.sh server-offline (output /root/hh-run/server-offline-20261212-003230.out)
+00:32:32.720 | == server-offline: server_test.py selftest and dry runs (console: /root/handover-data/console/server-offline-20261211-233232.out)
+00:32:44.589 | == dry hot: expect hot, fault none, exit code 0 expected
+00:32:49.195 | [   4.612] NOW: send m0 to the bot, press b0, then block and unblock the bot
+00:32:49.197 IGNORED (offline step, the NOW line is of a mock): [   4.612] NOW: send m0 to the bot, press b0, then block and unblock the bot
+00:33:03.599 | [  19.016] handover 1: restart requested
+00:33:11.591 | [  27.017] handover 2: restart requested
+00:33:11.893 | [  27.321] NOW: send m2 to the bot, press b2, then block and unblock the bot
+00:33:11.893 IGNORED (offline step, the NOW line is of a mock): [  27.321] NOW: send m2 to the bot, press b2, then block and unblock the bot
+00:33:19.590 | [  35.017] handover 3: restart requested
+00:33:35.258 | handover 1: key 0.300162 s (L1), cut 0.100136 s, 12412 bytes copied, switched 0.400487 s after L0 with 2 delayed queries, retired instance closed after 1.615045 s (0 dropped, 0 forwarded, 0 duplicates), L6 0.010 s after L5, requests to the new instance 0.200153 s after the switch (connected), 6 probes answered between them (the server sends them to the old instance), slowest 0.098 s, sessions 1->3 after L6, request pause 0.093 s (0.002 s after the routing line), update pause 0.236 s, 10 posts and 64 probes around the cut
+00:33:35.258 | handover 2: key 0.302273 s (L1), cut 0.100132 s, 12412 bytes copied, switched 0.402589 s after L0 with 2 delayed queries, retired instance closed after 1.607963 s (0 dropped, 0 forwarded, 0 duplicates), L6 0.010 s after L5, requests to the new instance 0.200175 s after the switch (connected), 6 probes answered between them (the server sends them to the old instance), slowest 0.085 s, sessions 1->3 after L6, request pause 0.080 s (0.001 s after the routing line), update pause 0.246 s, 10 posts and 64 probes around the cut
+00:33:35.259 | handover 3: key 0.300156 s (L1), cut 0.100117 s, 12412 bytes copied, switched 0.400393 s after L0 with 2 delayed queries, retired instance closed after 1.613354 s (0 dropped, 0 forwarded, 0 duplicates), L6 0.010 s after L5, requests to the new instance 0.200138 s after the switch (connected), 6 probes answered between them (the server sends them to the old instance), slowest 0.069 s, sessions 1->3 after L6, request pause 0.064 s (0.001 s after the routing line), update pause 0.236 s, 10 posts and 58 probes around the cut
+00:33:35.259 | first file operation after the routing line of handover 1: 0.107 s
+00:33:35.259 | first file operation after the routing line of handover 2: 0.108 s
+00:33:35.259 | first file operation after the routing line of handover 3: 0.107 s
+00:33:35.259 | requests to the new instance: 3 of 3 handovers when it was connected, 0 at the timeout, 0 without the routing line; after the switch p50 0.200 s, max 0.200 s
+00:33:35.259 |   PASS  every requested restart started (L0 3, accepted requests 3, requested 3)
+00:33:35.259 |   PASS  every handover prepared the successor key (L1) in <= 5 s (0 bad: none)
+00:33:35.259 |   PASS  every cut took < 0.5 s (L3) and L4 followed (0 bad: none)
+00:33:35.259 |   PASS  every retired instance closed without the lifetime limit (L5), then L6 (0 bad: none)
+00:33:35.259 |   PASS  one 'Change session_count from 1 to 3' per DC after every L6, none between L4 and L6 (0 bad: none)
+00:33:35.259 |   PASS  requests went to the new instance because it was connected, at most 5 s after the switch (one routing line '... connected' after L4 and before L5; 0 bad: none)
+00:33:35.259 |   PASS  the server acts on TDLIB_TEST_SESSION_COUNT=4 (warning lines: 1)
+00:33:35.260 |   PASS  no cancelled or failed restart (0)
+00:33:35.260 |   PASS  no line about a closed new instance, a broken database slot, a recreated new instance, a stuck restart or a failed option of hot handovers (0)
+00:33:35.260 |   PASS  metrics: the restarts of the bot increased by 3 (+3), failed restarts 0
+00:33:35.260 |   PASS  every post exactly once (lost 0, duplicates 0)
+00:33:35.260 |   PASS  posts in order (inversions 0)
+00:33:35.260 |   PASS  every update_id once and increasing (62 updates, 0 duplicates, 0 inversions)
+00:33:35.260 |   PASS  every manual message, button and chat member update exactly once (8 keys, 0 bad)
+00:33:35.260 |   PASS  every prompted manual action was received (missing: none)
+00:33:35.260 |   PASS  every in-flight request completed once, after the cut, with one copy in the channel (3 of 3 restarts, 0 bad)
+00:33:35.260 |   PASS  every message and file that T sent to the channel has exactly one copy in it (15 checked, 0 bad)
+00:33:35.260 |   PASS  no request failed (0)
+00:33:35.260 |   PASS  the clock of the container agrees with the host within 0.25 s, since the windows around the cuts are placed by the server's log times (largest offset 0.000 s, 3 of 3 requests matched)
+00:33:35.261 |   PASS  request pause <= 1.0 s (0.093 s above the baseline median)
+00:33:35.261 |   PASS  update pause <= 1.0 s (0.246 s above the baseline median, from the poster's answer)
+00:33:35.261 |   PASS  every restart has at least 3 posts and 10 probes around its cut (0 without: none)
+00:33:35.261 |   PASS  the first getChat(C), getChat(U) and message to C of the new instance (after the routing line) succeeded after every switch (bad: none)
+00:33:35.261 |   PASS  the first file operation of the new instance (after the routing line) succeeded after every switch (bad: none)
+00:33:35.261 |   PASS  no unexpected line during the end-of-run logOut and stop (0; the lines of the logOut itself are expected)
+00:33:35.261 |   PASS  no forbidden log line: AUTH_KEY_, Logging out, Destroy auth key, ... (0)
+00:33:35.261 |   PASS  the run completed (no error)
+00:33:35.261 |   PASS  no token, api_hash or statistics token in the artifacts (0 files with one, redacted now)
+00:33:35.261 | RESULT: PASS
+00:33:35.261 | == dry hot: PASS  the pre-run check passed (the mock acted on its prompt) before the first post of the poster and the first restart request
+00:33:35.261 | == dry hot: PASS  the poster posted #1 only after the first getUpdates of T had returned and T had received a sync post
+00:33:35.262 | == dry hot: PASS  the sync covered the start of the mock, in which posts are lost (2 sync posts)
+00:33:35.262 | == dry hot: PASS  chat actions one at a time, at most one per second: 43 actions, 0 too early
+00:33:35.262 | == dry hot: PASS  the bot under test was logged out after the end of the run, and no request of it followed (0)
+00:33:35.262 | == dry hot: PASS  the server's lines of the logOut are in server-logout.log, not in server.log, and didn't abort the run
+00:33:35.262 | == dry hot: exit code 0 (expected 0): OK
+00:33:35.262 | == dry control: expect control, fault none, exit code 0 expected
+00:33:39.837 | [  55.266] NOW: send m0 to the bot, press b0, then block and unblock the bot
+00:33:39.838 IGNORED (offline step, the NOW line is of a mock): [  55.266] NOW: send m0 to the bot, press b0, then block and unblock the bot
+00:33:54.243 | [  69.671] handover 1: restart requested
+00:34:02.248 | [  77.671] handover 2: restart requested
+00:34:02.545 | [  77.975] NOW: send m2 to the bot, press b2, then block and unblock the bot
+00:34:02.546 IGNORED (offline step, the NOW line is of a mock): [  77.975] NOW: send m2 to the bot, press b2, then block and unblock the bot
+00:34:17.825 | handover 1: L2 after 0.000032 s: disabled, cut 0.100100 s, 12412 bytes copied, switched 0.100205 s after L0 with 3 delayed queries, retired instance closed after 1.913251 s (0 dropped, 0 forwarded, 0 duplicates), L6 0.010 s after L5, requests to the new instance 0.600138 s after the switch (connected), 15 probes answered between them (the server sends them to the old instance), slowest 0.101 s, sessions 1->3 after L6, request pause 0.096 s (0.001 s after the routing line), update pause 0.640 s, 9 posts and 64 probes around the cut
+00:34:17.825 | handover 2: L2 after 0.002202 s: disabled, cut 0.100098 s, 12412 bytes copied, switched 0.102391 s after L0 with 4 delayed queries, retired instance closed after 1.913902 s (0 dropped, 0 forwarded, 0 duplicates), L6 0.010 s after L5, requests to the new instance 0.600143 s after the switch (connected), 16 probes answered between them (the server sends them to the old instance), slowest 0.104 s, sessions 1->3 after L6, request pause 0.099 s (0.000 s after the routing line), update pause 0.494 s, 10 posts and 64 probes around the cut
+00:34:17.825 | first file operation after the routing line of handover 1: 0.108 s
+00:34:17.826 | first file operation after the routing line of handover 2: 0.107 s
+00:34:17.826 | requests to the new instance: 2 of 2 handovers when it was connected, 0 at the timeout, 0 without the routing line; after the switch p50 0.600 s, max 0.600 s
+00:34:17.826 |   PASS  every requested restart started (L0 2, accepted requests 2, requested 2)
+00:34:17.826 |   PASS  every handover ran without the successor key: L2 'disabled' (0 bad: none)
+00:34:17.826 |   PASS  every cut took < 0.5 s (L3) and L4 followed (0 bad: none)
+00:34:17.826 |   PASS  every retired instance closed without the lifetime limit (L5), then L6 (0 bad: none)
+00:34:17.826 |   PASS  one 'Change session_count from 1 to 3' per DC after every L6, none between L4 and L6 (0 bad: none)
+00:34:17.826 |   PASS  requests went to the new instance after every switch (one routing line after L4 and before L5; 0 bad: none)
+00:34:17.826 |   PASS  the server acts on TDLIB_TEST_SESSION_COUNT=4 (warning lines: 1)
+00:34:17.826 |   PASS  no cancelled or failed restart (0)
+00:34:17.826 |   PASS  no line about a closed new instance, a broken database slot, a recreated new instance, a stuck restart or a failed option of hot handovers (0)
+00:34:17.827 |   PASS  metrics: the restarts of the bot increased by 2 (+2), failed restarts 0
+00:34:17.827 |   PASS  every post exactly once (lost 0, duplicates 0)
+00:34:17.827 |   PASS  posts in order (inversions 0)
+00:34:17.827 |   PASS  every update_id once and increasing (50 updates, 0 duplicates, 0 inversions)
+00:34:17.827 |   PASS  every manual message, button and chat member update exactly once (8 keys, 0 bad)
+00:34:17.827 |   PASS  every prompted manual action was received (missing: none)
+00:34:17.827 |   PASS  every in-flight request completed once, after the cut, with one copy in the channel (2 of 2 restarts, 0 bad)
+00:34:17.827 |   PASS  every message and file that T sent to the channel has exactly one copy in it (11 checked, 0 bad)
+00:34:17.827 |   PASS  no request failed (0)
+00:34:17.827 |   PASS  the clock of the container agrees with the host within 0.25 s, since the windows around the cuts are placed by the server's log times (largest offset 0.000 s, 2 of 2 requests matched)
+00:34:17.827 |   PASS  every restart has at least 3 posts and 10 probes around its cut (0 without: none)
+00:34:17.827 |   PASS  the first getChat(C), getChat(U) and message to C of the new instance (after the routing line) succeeded after every switch (bad: none)
+00:34:17.827 |   PASS  the first file operation of the new instance (after the routing line) succeeded after every switch (bad: none)
+00:34:17.828 |   PASS  no unexpected line during the end-of-run logOut and stop (0; the lines of the logOut itself are expected)
+00:34:17.828 |   PASS  no forbidden log line: AUTH_KEY_, Logging out, Destroy auth key, ... (0)
+00:34:17.828 |   PASS  the run completed (no error)
+00:34:17.828 |   PASS  no token, api_hash or statistics token in the artifacts (0 files with one, redacted now)
+00:34:17.828 | RESULT: PASS
+00:34:17.828 | == dry control: PASS  the pre-run check passed (the mock acted on its prompt) before the first post of the poster and the first restart request
+00:34:17.828 | == dry control: PASS  the poster posted #1 only after the first getUpdates of T had returned and T had received a sync post
+00:34:17.828 | == dry control: PASS  the sync covered the start of the mock, in which posts are lost (2 sync posts)
+00:34:17.828 | == dry control: PASS  chat actions one at a time, at most one per second: 35 actions, 0 too early
+00:34:17.828 | == dry control: PASS  the bot under test was logged out after the end of the run, and no request of it followed (0)
+00:34:17.828 | == dry control: PASS  the server's lines of the logOut are in server-logout.log, not in server.log, and didn't abort the run
+00:34:17.828 | == dry control: exit code 0 (expected 0): OK
+00:34:17.828 | == dry cold: expect cold, fault none, exit code 0 expected
+00:34:22.223 | [  97.645] NOW: send m0 to the bot, press b0, then block and unblock the bot
+00:34:22.223 IGNORED (offline step, the NOW line is of a mock): [  97.645] NOW: send m0 to the bot, press b0, then block and unblock the bot
+00:34:36.626 | [ 112.052] handover 1: restart requested
+00:34:44.624 | [ 120.052] handover 2: restart requested
+00:34:44.928 | [ 120.356] NOW: send m2 to the bot, press b2, then block and unblock the bot
+00:34:44.928 IGNORED (offline step, the NOW line is of a mock): [ 120.356] NOW: send m2 to the bot, press b2, then block and unblock the bot
+00:34:59.199 |   PASS  every requested restart started (L0 2, accepted requests 2, requested 2)
+00:34:59.201 |   PASS  every restart was cold: L7 'session_count is <n>' with n < 2 and 'Closed TDLib instance' (0 bad: none)
+00:34:59.202 |   PASS  no hot handover line L1-L6 or routing line (0 restarts with one)
+00:34:59.202 |   PASS  the server ignores TDLIB_TEST_SESSION_COUNT (warning lines: 0)
+00:34:59.202 |   PASS  no cancelled or failed restart (0)
+00:34:59.203 |   PASS  no line about a closed new instance, a broken database slot, a recreated new instance, a stuck restart or a failed option of hot handovers (0)
+00:34:59.203 |   PASS  metrics: the restarts of the bot increased by 2 (+2), failed restarts 0
+00:34:59.203 |   PASS  every post exactly once (lost 0, duplicates 0)
+00:34:59.203 |   PASS  posts in order (inversions 0)
+00:34:59.203 |   PASS  every update_id once and increasing (49 updates, 0 duplicates, 0 inversions)
+00:34:59.203 |   PASS  every manual message, button and chat member update exactly once (8 keys, 0 bad)
+00:34:59.203 |   PASS  every prompted manual action was received (missing: none)
+00:34:59.203 |   PASS  every in-flight request completed once, with one copy in the channel (0 of 2 restarts, 0 bad)
+00:34:59.203 |   PASS  every message and file that T sent to the channel has exactly one copy in it (10 checked, 0 bad)
+00:34:59.203 |   PASS  no request failed (0)
+00:34:59.204 |   PASS  the clock of the container agrees with the host within 0.25 s, since the windows around the cuts are placed by the server's log times (largest offset 0.000 s, 2 of 2 requests matched)
+00:34:59.204 |   PASS  every restart has at least 3 posts and 10 probes around its cut (0 without: none)
+00:34:59.204 |   PASS  the first getChat(C), getChat(U) and message to C of the new instance (after the routing line) succeeded after every switch (bad: none)
+00:34:59.204 |   PASS  the first file operation of the new instance (after the routing line) succeeded after every switch (bad: none)
+00:34:59.204 |   PASS  no unexpected line during the end-of-run logOut and stop (0; the lines of the logOut itself are expected)
+00:34:59.204 |   PASS  no forbidden log line: AUTH_KEY_, Logging out, Destroy auth key, ... (0)
+00:34:59.204 |   PASS  the run completed (no error)
+00:34:59.204 |   PASS  no token, api_hash or statistics token in the artifacts (0 files with one, redacted now)
+00:34:59.204 | RESULT: PASS
+00:34:59.204 | == dry cold: PASS  the pre-run check passed (the mock acted on its prompt) before the first post of the poster and the first restart request
+00:34:59.204 | == dry cold: PASS  the poster posted #1 only after the first getUpdates of T had returned and T had received a sync post
+00:34:59.205 | == dry cold: PASS  the sync covered the start of the mock, in which posts are lost (2 sync posts)
+00:34:59.205 | == dry cold: PASS  chat actions one at a time, at most one per second: 33 actions, 0 too early
+00:34:59.205 | == dry cold: PASS  the bot under test was logged out after the end of the run, and no request of it followed (0)
+00:34:59.205 | == dry cold: PASS  the server's lines of the logOut are in server-logout.log, not in server.log, and didn't abort the run
+00:34:59.205 | == dry cold: exit code 0 (expected 0): OK
+00:34:59.205 | == dry duplicate: expect hot, fault duplicate, exit code 1 expected, --no-pre-check
+00:35:13.508 | [ 148.919] handover 1: restart requested
+00:35:21.493 | [ 156.919] handover 2: restart requested
+00:35:21.793 | [ 157.223] NOW: send m2 to the bot, press b2, then block and unblock the bot
+00:35:21.794 IGNORED (offline step, the NOW line is of a mock): [ 157.223] NOW: send m2 to the bot, press b2, then block and unblock the bot
+00:35:37.086 | handover 1: key 0.300143 s (L1), cut 0.100145 s, 12412 bytes copied, switched 0.400485 s after L0 with 2 delayed queries, retired instance closed after 1.612411 s (0 dropped, 0 forwarded, 0 duplicates), L6 0.010 s after L5, requests to the new instance 0.200170 s after the switch (connected), 6 probes answered between them (the server sends them to the old instance), slowest 0.097 s, sessions 1->3 after L6, request pause 0.092 s (0.003 s after the routing line), update pause 0.241 s, 10 posts and 64 probes around the cut
+00:35:37.087 | handover 2: key 0.301413 s (L1), cut 0.100110 s, 12412 bytes copied, switched 0.401681 s after L0 with 2 delayed queries, retired instance closed after 1.609029 s (0 dropped, 0 forwarded, 0 duplicates), L6 0.010 s after L5, requests to the new instance 0.200153 s after the switch (connected), 6 probes answered between them (the server sends them to the old instance), slowest 0.084 s, sessions 1->3 after L6, request pause 0.079 s (0.001 s after the routing line), update pause 0.234 s, 10 posts and 58 probes around the cut
+00:35:37.087 | first file operation after the routing line of handover 1: 0.108 s
+00:35:37.087 | first file operation after the routing line of handover 2: 0.108 s
+00:35:37.087 | requests to the new instance: 2 of 2 handovers when it was connected, 0 at the timeout, 0 without the routing line; after the switch p50 0.200 s, max 0.200 s
+00:35:37.087 |   PASS  every requested restart started (L0 2, accepted requests 2, requested 2)
+00:35:37.087 |   PASS  every handover prepared the successor key (L1) in <= 5 s (0 bad: none)
+00:35:37.087 |   PASS  every cut took < 0.5 s (L3) and L4 followed (0 bad: none)
+00:35:37.088 |   PASS  every retired instance closed without the lifetime limit (L5), then L6 (0 bad: none)
+00:35:37.088 |   PASS  one 'Change session_count from 1 to 3' per DC after every L6, none between L4 and L6 (0 bad: none)
+00:35:37.088 |   PASS  requests went to the new instance because it was connected, at most 5 s after the switch (one routing line '... connected' after L4 and before L5; 0 bad: none)
+00:35:37.088 |   PASS  the server acts on TDLIB_TEST_SESSION_COUNT=4 (warning lines: 1)
+00:35:37.088 |   PASS  no cancelled or failed restart (0)
+00:35:37.088 |   PASS  no line about a closed new instance, a broken database slot, a recreated new instance, a stuck restart or a failed option of hot handovers (0)
+00:35:37.088 |   PASS  metrics: the restarts of the bot increased by 2 (+2), failed restarts 0
+00:35:37.088 |   FAIL  every post exactly once (lost 0, duplicates 1)
+00:35:37.088 |   PASS  posts in order (inversions 0)
+00:35:37.089 |   PASS  every update_id once and increasing (47 updates, 0 duplicates, 0 inversions)
+00:35:37.089 |   PASS  every manual message, button and chat member update exactly once (4 keys, 0 bad)
+00:35:37.089 |   PASS  every prompted manual action was received (missing: none)
+00:35:37.089 |   PASS  every in-flight request completed once, after the cut, with one copy in the channel (2 of 2 restarts, 0 bad)
+00:35:37.089 |   PASS  every message and file that T sent to the channel has exactly one copy in it (11 checked, 0 bad)
+00:35:37.089 |   PASS  no request failed (0)
+00:35:37.089 |   PASS  the clock of the container agrees with the host within 0.25 s, since the windows around the cuts are placed by the server's log times (largest offset 0.000 s, 2 of 2 requests matched)
+00:35:37.089 |   PASS  request pause <= 1.0 s (0.092 s above the baseline median)
+00:35:37.089 |   PASS  update pause <= 1.0 s (0.241 s above the baseline median, from the poster's answer)
+00:35:37.089 |   PASS  every restart has at least 3 posts and 10 probes around its cut (0 without: none)
+00:35:37.089 |   PASS  the first getChat(C), getChat(U) and message to C of the new instance (after the routing line) succeeded after every switch (bad: none)
+00:35:37.089 |   PASS  the first file operation of the new instance (after the routing line) succeeded after every switch (bad: none)
+00:35:37.089 |   PASS  no unexpected line during the end-of-run logOut and stop (0; the lines of the logOut itself are expected)
+00:35:37.089 |   PASS  no forbidden log line: AUTH_KEY_, Logging out, Destroy auth key, ... (0)
+00:35:37.089 |   PASS  the run completed (no error)
+00:35:37.089 |   PASS  no token, api_hash or statistics token in the artifacts (0 files with one, redacted now)
+00:35:37.090 | RESULT: FAIL
+00:35:37.090 | == dry duplicate: PASS  the pre-run check was skipped (--no-pre-check)
+00:35:37.090 | == dry duplicate: PASS  the poster posted #1 only after the first getUpdates of T had returned and T had received a sync post
+00:35:37.090 | == dry duplicate: PASS  the sync covered the start of the mock, in which posts are lost (2 sync posts)
+00:35:37.090 | == dry duplicate: PASS  chat actions one at a time, at most one per second: 35 actions, 0 too early
+00:35:37.090 | == dry duplicate: PASS  the bot under test was logged out after the end of the run, and no request of it followed (0)
+00:35:37.090 | == dry duplicate: PASS  the server's lines of the logOut are in server-logout.log, not in server.log, and didn't abort the run
+00:35:37.090 | == dry duplicate: exit code 1 (expected 1), "every post exactly once" failed: OK
+00:35:37.090 | == dry lost: expect hot, fault lost, exit code 1 expected
+00:35:41.677 | [ 177.105] NOW: send m0 to the bot, press b0, then block and unblock the bot
+00:35:41.678 IGNORED (offline step, the NOW line is of a mock): [ 177.105] NOW: send m0 to the bot, press b0, then block and unblock the bot
+00:35:56.086 | [ 191.510] handover 1: restart requested
+00:36:04.089 | [ 199.511] handover 2: restart requested
+00:36:04.400 | [ 199.815] NOW: send m2 to the bot, press b2, then block and unblock the bot
+00:36:04.401 IGNORED (offline step, the NOW line is of a mock): [ 199.815] NOW: send m2 to the bot, press b2, then block and unblock the bot
+00:36:19.680 | handover 1: key 0.300127 s (L1), cut 0.100165 s, 12412 bytes copied, switched 0.400467 s after L0 with 2 delayed queries, retired instance closed after 1.614009 s (0 dropped, 0 forwarded, 0 duplicates), L6 0.010 s after L5, requests to the new instance 0.200195 s after the switch (connected), 6 probes answered between them (the server sends them to the old instance), slowest 0.098 s, sessions 1->3 after L6, request pause 0.093 s (0.003 s after the routing line), update pause 0.233 s, 10 posts and 64 probes around the cut
+00:36:19.681 | handover 2: key 0.302702 s (L1), cut 0.100104 s, 12412 bytes copied, switched 0.402934 s after L0 with 2 delayed queries, retired instance closed after 1.610832 s (0 dropped, 0 forwarded, 0 duplicates), L6 0.010 s after L5, requests to the new instance 0.200281 s after the switch (connected), 6 probes answered between them (the server sends them to the old instance), slowest 0.087 s, sessions 1->3 after L6, request pause 0.082 s (0.001 s after the routing line), update pause 0.001 s, 10 posts and 58 probes around the cut
+00:36:19.681 | first file operation after the routing line of handover 1: 0.108 s
+00:36:19.681 | first file operation after the routing line of handover 2: 0.108 s
+00:36:19.682 | requests to the new instance: 2 of 2 handovers when it was connected, 0 at the timeout, 0 without the routing line; after the switch p50 0.200 s, max 0.200 s
+00:36:19.682 |   PASS  every requested restart started (L0 2, accepted requests 2, requested 2)
+00:36:19.682 |   PASS  every handover prepared the successor key (L1) in <= 5 s (0 bad: none)
+00:36:19.682 |   PASS  every cut took < 0.5 s (L3) and L4 followed (0 bad: none)
+00:36:19.682 |   PASS  every retired instance closed without the lifetime limit (L5), then L6 (0 bad: none)
+00:36:19.683 |   PASS  one 'Change session_count from 1 to 3' per DC after every L6, none between L4 and L6 (0 bad: none)
+00:36:19.683 |   PASS  requests went to the new instance because it was connected, at most 5 s after the switch (one routing line '... connected' after L4 and before L5; 0 bad: none)
+00:36:19.683 |   PASS  the server acts on TDLIB_TEST_SESSION_COUNT=4 (warning lines: 1)
+00:36:19.684 |   PASS  no cancelled or failed restart (0)
+00:36:19.684 |   PASS  no line about a closed new instance, a broken database slot, a recreated new instance, a stuck restart or a failed option of hot handovers (0)
+00:36:19.684 |   PASS  metrics: the restarts of the bot increased by 2 (+2), failed restarts 0
+00:36:19.685 |   FAIL  every post exactly once (lost 2, duplicates 0)
+00:36:19.685 |   PASS  posts in order (inversions 0)
+00:36:19.685 |   PASS  every update_id once and increasing (48 updates, 0 duplicates, 0 inversions)
+00:36:19.686 |   PASS  every manual message, button and chat member update exactly once (8 keys, 0 bad)
+00:36:19.686 |   PASS  every prompted manual action was received (missing: none)
+00:36:19.686 |   PASS  every in-flight request completed once, after the cut, with one copy in the channel (2 of 2 restarts, 0 bad)
+00:36:19.686 |   PASS  every message and file that T sent to the channel has exactly one copy in it (11 checked, 0 bad)
+00:36:19.686 |   PASS  no request failed (0)
+00:36:19.686 |   PASS  the clock of the container agrees with the host within 0.25 s, since the windows around the cuts are placed by the server's log times (largest offset 0.000 s, 2 of 2 requests matched)
+00:36:19.686 |   PASS  request pause <= 1.0 s (0.093 s above the baseline median)
+00:36:19.686 |   PASS  update pause <= 1.0 s (0.233 s above the baseline median, from the poster's answer)
+00:36:19.686 |   PASS  every restart has at least 3 posts and 10 probes around its cut (0 without: none)
+00:36:19.687 |   PASS  the first getChat(C), getChat(U) and message to C of the new instance (after the routing line) succeeded after every switch (bad: none)
+00:36:19.687 |   PASS  the first file operation of the new instance (after the routing line) succeeded after every switch (bad: none)
+00:36:19.687 |   PASS  no unexpected line during the end-of-run logOut and stop (0; the lines of the logOut itself are expected)
+00:36:19.687 |   PASS  no forbidden log line: AUTH_KEY_, Logging out, Destroy auth key, ... (0)
+00:36:19.687 |   PASS  the run completed (no error)
+00:36:19.687 |   PASS  no token, api_hash or statistics token in the artifacts (0 files with one, redacted now)
+00:36:19.687 | RESULT: FAIL
+00:36:19.687 | == dry lost: PASS  the pre-run check passed (the mock acted on its prompt) before the first post of the poster and the first restart request
+00:36:19.687 | == dry lost: PASS  the poster posted #1 only after the first getUpdates of T had returned and T had received a sync post
+00:36:19.687 | == dry lost: PASS  the sync covered the start of the mock, in which posts are lost (2 sync posts)
+00:36:19.687 | == dry lost: PASS  chat actions one at a time, at most one per second: 35 actions, 0 too early
+00:36:19.687 | == dry lost: PASS  the bot under test was logged out after the end of the run, and no request of it followed (0)
+00:36:19.687 | == dry lost: PASS  the server's lines of the logOut are in server-logout.log, not in server.log, and didn't abort the run
+00:36:19.687 | == dry lost: exit code 1 (expected 1), "every post exactly once" failed: OK
+00:36:19.688 | == dry route-timeout: expect hot, fault route_timeout, exit code 1 expected
+00:36:24.268 | [ 219.693] NOW: send m0 to the bot, press b0, then block and unblock the bot
+00:36:24.268 IGNORED (offline step, the NOW line is of a mock): [ 219.693] NOW: send m0 to the bot, press b0, then block and unblock the bot
+00:36:38.671 | [ 234.097] handover 1: restart requested
+00:36:46.836 | [ 242.097] handover 2: restart requested
+00:36:47.159 | [ 242.401] NOW: send m2 to the bot, press b2, then block and unblock the bot
+00:36:47.159 IGNORED (offline step, the NOW line is of a mock): [ 242.401] NOW: send m2 to the bot, press b2, then block and unblock the bot
+00:37:02.251 | handover 1: key 0.300187 s (L1), cut 0.100112 s, 12412 bytes copied, switched 0.400475 s after L0 with 2 delayed queries, retired instance closed after 1.613762 s (0 dropped, 0 forwarded, 0 duplicates), L6 0.010 s after L5, requests to the new instance 1.000160 s after the switch (timeout), 23 probes answered between them (the server sends them to the old instance), slowest 0.098 s, sessions 1->3 after L6, request pause 0.093 s (0.002 s after the routing line), update pause 1.334 s, 10 posts and 64 probes around the cut
+00:37:02.251 | handover 2: key 0.301337 s (L1), cut 0.100116 s, 12412 bytes copied, switched 0.401598 s after L0 with 2 delayed queries, retired instance closed after 1.609815 s (0 dropped, 0 forwarded, 0 duplicates), L6 0.010 s after L5, requests to the new instance 1.000176 s after the switch (timeout), 23 probes answered between them (the server sends them to the old instance), slowest 0.084 s, sessions 1->3 after L6, request pause 0.079 s (0.001 s after the routing line), update pause 1.329 s, 10 posts and 58 probes around the cut
+00:37:02.251 | first file operation after the routing line of handover 1: 0.106 s
+00:37:02.251 | first file operation after the routing line of handover 2: 0.106 s
+00:37:02.251 | requests to the new instance: 0 of 2 handovers when it was connected, 2 at the timeout, 0 without the routing line; after the switch p50 1.000 s, max 1.000 s
+00:37:02.252 |   PASS  every requested restart started (L0 2, accepted requests 2, requested 2)
+00:37:02.252 |   PASS  every handover prepared the successor key (L1) in <= 5 s (0 bad: none)
+00:37:02.252 |   PASS  every cut took < 0.5 s (L3) and L4 followed (0 bad: none)
+00:37:02.252 |   PASS  every retired instance closed without the lifetime limit (L5), then L6 (0 bad: none)
+00:37:02.252 |   PASS  one 'Change session_count from 1 to 3' per DC after every L6, none between L4 and L6 (0 bad: none)
+00:37:02.252 |   FAIL  requests went to the new instance because it was connected, at most 5 s after the switch (one routing line '... connected' after L4 and before L5; 2 bad: [1, 2])
+00:37:02.252 |   PASS  the server acts on TDLIB_TEST_SESSION_COUNT=4 (warning lines: 1)
+00:37:02.252 |   PASS  no cancelled or failed restart (0)
+00:37:02.253 |   PASS  no line about a closed new instance, a broken database slot, a recreated new instance, a stuck restart or a failed option of hot handovers (0)
+00:37:02.253 |   PASS  metrics: the restarts of the bot increased by 2 (+2), failed restarts 0
+00:37:02.253 |   PASS  every post exactly once (lost 0, duplicates 0)
+00:37:02.253 |   PASS  posts in order (inversions 0)
+00:37:02.253 |   PASS  every update_id once and increasing (50 updates, 0 duplicates, 0 inversions)
+00:37:02.253 |   PASS  every manual message, button and chat member update exactly once (8 keys, 0 bad)
+00:37:02.253 |   PASS  every prompted manual action was received (missing: none)
+00:37:02.253 |   PASS  every in-flight request completed once, after the cut, with one copy in the channel (2 of 2 restarts, 0 bad)
+00:37:02.253 |   PASS  every message and file that T sent to the channel has exactly one copy in it (11 checked, 0 bad)
+00:37:02.253 |   PASS  no request failed (0)
+00:37:02.253 |   PASS  the clock of the container agrees with the host within 0.25 s, since the windows around the cuts are placed by the server's log times (largest offset 0.000 s, 2 of 2 requests matched)
+00:37:02.253 |   PASS  request pause <= 1.0 s (0.093 s above the baseline median)
+00:37:02.254 |   FAIL  update pause <= 1.0 s (1.334 s above the baseline median, from the poster's answer)
+00:37:02.254 |   PASS  every restart has at least 3 posts and 10 probes around its cut (0 without: none)
+00:37:02.254 |   PASS  the first getChat(C), getChat(U) and message to C of the new instance (after the routing line) succeeded after every switch (bad: none)
+00:37:02.254 |   PASS  the first file operation of the new instance (after the routing line) succeeded after every switch (bad: none)
+00:37:02.254 |   PASS  no unexpected line during the end-of-run logOut and stop (0; the lines of the logOut itself are expected)
+00:37:02.254 |   PASS  no forbidden log line: AUTH_KEY_, Logging out, Destroy auth key, ... (0)
+00:37:02.254 |   PASS  the run completed (no error)
+00:37:02.254 |   PASS  no token, api_hash or statistics token in the artifacts (0 files with one, redacted now)
+00:37:02.254 | RESULT: FAIL
+00:37:02.254 | == dry route-timeout: PASS  the pre-run check passed (the mock acted on its prompt) before the first post of the poster and the first restart request
+00:37:02.254 | == dry route-timeout: PASS  the poster posted #1 only after the first getUpdates of T had returned and T had received a sync post
+00:37:02.254 | == dry route-timeout: PASS  the sync covered the start of the mock, in which posts are lost (2 sync posts)
+00:37:02.254 | == dry route-timeout: PASS  chat actions one at a time, at most one per second: 35 actions, 0 too early
+00:37:02.254 | == dry route-timeout: PASS  the bot under test was logged out after the end of the run, and no request of it followed (0)
+00:37:02.254 | == dry route-timeout: PASS  the server's lines of the logOut are in server-logout.log, not in server.log, and didn't abort the run
+00:37:02.254 | == dry route-timeout: exit code 1 (expected 1), "requests went to the new instance because it was connected" failed: OK
+00:37:02.255 | == dry abort: expect hot, fault auth, exit code 3 expected
+00:37:02.255 | [ 257.683] server test dry-abort: expect hot, 3 restarts, fake session count 4, test hooks none, run tag c8c280
+00:37:06.887 | [ 262.271] NOW: send m0 to the bot, press b0, then block and unblock the bot
+00:37:06.887 IGNORED (offline step, the NOW line is of a mock): [ 262.271] NOW: send m0 to the bot, press b0, then block and unblock the bot
+00:37:21.253 | [ 276.676] handover 1: restart requested
+00:37:29.250 | [ 284.676] handover 2: restart requested
+00:37:29.264 | [ 284.680] ABORT: the server logged: [ 1][t 3][1797025049.408872128][Session.cpp:1234][#4468146784][!Session:2:main]	Receive error AUTH_KEY_UNREGISTERED
+00:37:31.265 | [ 286.694] logOut of the bot under test skipped: the run was aborted for safety, and its authorization is probably lost already
+00:37:31.394 | ABORTED: the server logged: [ 1][t 3][1797025049.408872128][Session.cpp:1234][#4468146784][!Session:2:main]	Receive error AUTH_KEY_UNREGISTERED
+00:37:31.394 | handover 1: key 0.300154 s (L1), cut 0.100146 s, 12412 bytes copied, switched 0.400460 s after L0 with 2 delayed queries, retired instance closed after 1.613588 s (0 dropped, 0 forwarded, 0 duplicates), L6 0.010 s after L5, requests to the new instance 0.200164 s after the switch (connected), 6 probes answered between them (the server sends them to the old instance), slowest 0.099 s, sessions 1->3 after L6, request pause 0.094 s (0.003 s after the routing line), update pause 0.244 s, 10 posts and 64 probes around the cut
+00:37:31.394 | first file operation after the routing line of handover 1: 0.108 s
+00:37:31.394 | requests to the new instance: 2 of 2 handovers when it was connected, 0 at the timeout, 0 without the routing line; after the switch p50 0.200 s, max 0.200 s
+00:37:31.394 | end: logOut of the bot under test skipped: the run was aborted for safety, and its authorization is probably lost already
+00:37:31.394 |   FORBIDDEN: [ 1][t 3][1797025049.408872128][Session.cpp:1234][#4468146784][!Session:2:main]	Receive error AUTH_KEY_UNREGISTERED
+00:37:31.394 |   FAIL  every requested restart started (L0 2, accepted requests 2, requested 3)
+00:37:31.394 |   PASS  every handover prepared the successor key (L1) in <= 5 s (0 bad: none)
+00:37:31.394 |   PASS  every cut took < 0.5 s (L3) and L4 followed (0 bad: none)
+00:37:31.394 |   PASS  every retired instance closed without the lifetime limit (L5), then L6 (0 bad: none)
+00:37:31.394 |   PASS  one 'Change session_count from 1 to 3' per DC after every L6, none between L4 and L6 (0 bad: none)
+00:37:31.394 |   PASS  requests went to the new instance because it was connected, at most 5 s after the switch (one routing line '... connected' after L4 and before L5; 0 bad: none)
+00:37:31.395 |   PASS  the server acts on TDLIB_TEST_SESSION_COUNT=4 (warning lines: 1)
+00:37:31.395 |   PASS  no cancelled or failed restart (0)
+00:37:31.395 |   PASS  no line about a closed new instance, a broken database slot, a recreated new instance, a stuck restart or a failed option of hot handovers (0)
+00:37:31.395 |   FAIL  metrics: the restarts of the bot increased by 3 (+2), failed restarts 0
+00:37:31.395 |   PASS  every post exactly once (lost 0, duplicates 0)
+00:37:31.395 |   PASS  posts in order (inversions 0)
+00:37:31.395 |   PASS  every update_id once and increasing (30 updates, 0 duplicates, 0 inversions)
+00:37:31.395 |   PASS  every manual message, button and chat member update exactly once (5 keys, 0 bad)
+00:37:31.395 |   PASS  every prompted manual action was received (missing: none)
+00:37:31.395 |   FAIL  every in-flight request completed once, after the cut, with one copy in the channel (2 of 3 restarts, 0 bad)
+00:37:31.395 |   PASS  every message and file that T sent to the channel has exactly one copy in it (3 checked, 0 bad)
+00:37:31.395 |   PASS  no request failed (0)
+00:37:31.395 |   PASS  the clock of the container agrees with the host within 0.25 s, since the windows around the cuts are placed by the server's log times (largest offset 0.000 s, 2 of 2 requests matched)
+00:37:31.395 |   PASS  request pause <= 1.0 s (0.094 s above the baseline median)
+00:37:31.395 |   PASS  update pause <= 1.0 s (0.244 s above the baseline median, from the poster's answer)
+00:37:31.395 |   FAIL  every restart has at least 3 posts and 10 probes around its cut (1 without: [2])
+00:37:31.395 |   FAIL  the first getChat(C), getChat(U) and message to C of the new instance (after the routing line) succeeded after every switch (bad: getChatC of handover 2, getChatU of handover 2, first-msgC of handover 2)
+00:37:31.395 |   FAIL  the first file operation of the new instance (after the routing line) succeeded after every switch (bad: [2])
+00:37:31.395 |   FAIL  no forbidden log line: AUTH_KEY_, Logging out, Destroy auth key, ... (1)
+00:37:31.395 |   PASS  the run completed (no error)
+00:37:31.395 |   PASS  no token, api_hash or statistics token in the artifacts (0 files with one, redacted now)
+00:37:31.395 | RESULT: ABORTED
+00:37:31.395 | summary: /root/handover-data/server-dry/dry-abort/summary.txt
+00:37:31.395 | == dry abort: PASS  the pre-run check passed (the mock acted on its prompt) before the first post of the poster and the first restart request
+00:37:31.395 | == dry abort: PASS  the poster posted #1 only after the first getUpdates of T had returned and T had received a sync post
+00:37:31.395 | == dry abort: PASS  the sync covered the start of the mock, in which posts are lost (2 sync posts)
+00:37:31.395 | == dry abort: PASS  chat actions one at a time, at most one per second: 21 actions, 0 too early
+00:37:31.395 | == dry abort: PASS  an aborted run doesn't log the bot out
+00:37:31.395 | == dry abort: exit code 3 (expected 3), "no forbidden log line" failed: OK
+00:37:31.450 | == server-offline: PASS
+00:37:43.704 runner: == dry abort: PASS  the poster posted #1 only after the first getUpdates of T had returned and T had received a sync post
+00:37:43.704 runner: == dry abort: PASS  the sync covered the start of the mock, in which posts are lost (2 sync posts)
+00:37:43.705 runner: == dry abort: PASS  chat actions one at a time, at most one per second: 21 actions, 0 too early
+00:37:43.705 runner: == dry abort: PASS  an aborted run doesn't log the bot out
+00:37:43.705 runner: == dry abort: exit code 3 (expected 3), "no forbidden log line" failed: OK
+00:37:43.705 runner: == server-offline: PASS
+00:37:43.705 done: rc=0 duration=313 s, lines 564

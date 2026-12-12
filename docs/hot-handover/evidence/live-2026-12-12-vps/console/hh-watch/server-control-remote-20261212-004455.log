@@ -1,0 +1,2 @@
+00:44:55.668 start on root@203.0.113.20: 'HH_SERVER_TEST_ARGS=--manual-every=1 --test-hooks=successor_key_timeout_seconds=0,successor_connect_timeout_seconds=0' handover/run_tests.sh server-control (output /root/hh-run/server-control-20261212-004455.out)
+00:45:22.814 done: rc=127 duration=27 s, lines 1
