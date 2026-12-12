@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Server-level live acceptance test of hot handovers: the patched Bot API server in a container of the test image
-(handover/server-test.Dockerfile) with --tdlib-restart-hot-handover, checked through its HTTP API, its log and its
-metrics only. TEST ONLY, test bots only. See the section "Server-level acceptance test" in handover/README.md.
+(handover/server-test.Dockerfile) with --tdlib-restart-hot-handover (without it for --expect=cold), checked through its
+HTTP API, its log and its metrics only. TEST ONLY, test bots only. See the section "Server-level acceptance test" in handover/README.md.
 
   server_test.py run --env-file <file> [options]  a live run; the environment file of handover/run_tests.sh
   server_test.py analyze <run directory>          analyse the events and the server log of a run again
@@ -69,7 +69,11 @@ NUM = r'([-+0-9.eE]+|inf|nan)'
 LOG_PATTERNS = [
     ('L0', re.compile(r'Start graceful restart of TDLib instance of bot (\S+) with uptime ' + NUM +
                       r' because of (.+)$')),
+    # a restart decided to be a usual one; the server logged it before every restart with the option became a hot
+    # handover, so a run must never have it
     ('L7', re.compile(r'Restart TDLib instance of bot (\S+) without hot handover: (.+)$')),
+    # the key step skipped: the bot has session_count 0 or 1 and no temporary keys, or session_count is unknown
+    ('L8', re.compile(r'Skip temporary key for the next TDLib instance of bot (\S+): session_count is (\S+)$')),
     ('L1', re.compile(r'Prepared temporary key for the next TDLib instance of bot (\S+) in ' + NUM + r' seconds$')),
     ('L2', re.compile(r'Failed to prepare temporary key for the next TDLib instance of bot (\S+) in ' + NUM +
                       r' seconds: (.*)$')),
@@ -102,10 +106,10 @@ LOG_PATTERNS = [
     ('recreated', re.compile(r'Create the new TDLib instance of bot (\S+) again')),
     ('restart_stuck', re.compile(r'Restart of TDLib instance of bot (\S+) lasts for ' + NUM + r' seconds in state (\S+)')),
 ]
-BOT_KINDS = ('L0', 'L7', 'L1', 'L2', 'L3', 'L4', 'route', 'cold', 'L5', 'L6', 'requested', 'failed', 'old_closed',
-             'slot_error', 'recreated', 'restart_stuck')
+BOT_KINDS = ('L0', 'L7', 'L8', 'L1', 'L2', 'L3', 'L4', 'route', 'cold', 'L5', 'L6', 'requested', 'failed',
+             'old_closed', 'slot_error', 'recreated', 'restart_stuck')
 UNEXPECTED_KINDS = ('old_closed', 'slot_error', 'recreated', 'restart_stuck', 'option_error')
-HOT_KINDS = ('L1', 'L2', 'L3', 'L4', 'route', 'L5', 'L6')
+HOT_KINDS = ('L8', 'L1', 'L2', 'L3', 'L4', 'route', 'L5', 'L6')
 # plan section 11.6, criterion 7; the run is aborted at the first line with one of ABORT
 FORBIDDEN = ['AUTH_KEY_', 'Logging out', 'Destroy auth key', 'Invalidate main key', 'Truncate', 'CRC',
              'from on updates_differenceTooLong', 'from updatePtsChanged', 'PTS changes from', 'PTS decreases from',
@@ -697,7 +701,9 @@ class ServerTest:
         env['TELEGRAM_API_ID'] = self.api_id
         env['TELEGRAM_API_HASH'] = self.api_hash
         env['TELEGRAM_HTTP_STAT_TOKEN'] = self.stat_token
-        env['TELEGRAM_TDLIB_RESTART_HOT_HANDOVER'] = 'true'
+        if a.expect != 'cold':
+            # a cold run tests the usual restart, which the server makes only without the option
+            env['TELEGRAM_TDLIB_RESTART_HOT_HANDOVER'] = 'true'
         env['TELEGRAM_TDLIB_RESTART_COOLDOWN_SECONDS'] = str(a.cooldown_seconds)
         # WARNING lines; the verbosity 3 and higher logs requests with secrets
         env['TELEGRAM_VERBOSITY'] = '2'
@@ -1195,12 +1201,12 @@ class ServerTest:
             self.sleep_until(time.time() + a.now_delay_seconds)
             self.events.emit('prompt', k=k)
             say(NOW_TEXT, k, k)
-        decision = self.state.wait(lambda: self.state.find(mark, ('L1', 'L2', 'L7', 'pause'), self.labels), 30)
+        decision = self.state.wait(lambda: self.state.find(mark, ('L1', 'L2', 'L8', 'L7', 'pause'), self.labels), 30)
         now = time.time()
         for delay in (0.0, 0.5, 1.5):
             self.post_at(now + delay)
         if decision is None:
-            raise RunFailed('handover %d: no decision line (L1, L2 or L7) in 30 s after the request' % k)
+            raise RunFailed('handover %d: no decision line (L1, L2, L8, L7 or the pause) in 30 s after the request' % k)
         switch = self.state.wait(lambda: self.state.find(mark, expect_switch, self.labels), a.switch_timeout_seconds)
         if switch is None:
             raise RunFailed("handover %d: the bot wasn't switched in %d s" % (k, a.switch_timeout_seconds))
@@ -1529,6 +1535,9 @@ def analyze(events, log_lines, unconfirmed_ok=False, logout_lines=None):
     expect = st['expect']
     count = int(st['count'])
     fake = int(st.get('fake') or 0)
+    # with the fake count the server's TDLib uses temporary keys, so the old instance prepares the successor key; a test
+    # bot without it has 1 main session and no temporary keys, so the server skips the key step (L8)
+    with_key = fake > 1
     bot = str(st['bot'])
     labels = (bot, bot + '_test')
     tag = st.get('tag', '')
@@ -1573,7 +1582,7 @@ def analyze(events, log_lines, unconfirmed_ok=False, logout_lines=None):
         j = l0_idx[n + 1] if n + 1 < len(l0_idx) else len(mine)
         seg = mine[i + 1:j]
         h = {'k': n + 1, 'L0': mine[i], 'seg': seg}
-        for kind in ('L7', 'L1', 'L2', 'pause', 'L3', 'L4', 'route', 'cold', 'L5', 'L6', 'cancel', 'failed',
+        for kind in ('L7', 'L8', 'L1', 'L2', 'pause', 'L3', 'L4', 'route', 'cold', 'L5', 'L6', 'cancel', 'failed',
                      'sc_change', 'option_error') + UNEXPECTED_KINDS:
             h[kind] = [r for r in seg if r['kind'] == kind]
         first = lambda kind, h=h: h[kind][0] if h[kind] else None  # noqa: E731
@@ -1676,7 +1685,9 @@ def analyze(events, log_lines, unconfirmed_ok=False, logout_lines=None):
         k = h['k']
         f = h['first']
         line = 'handover %d:' % k
-        l1, l2, l7 = f('L1'), h['L2'], f('L7')
+        l1, l2, l7, l8 = f('L1'), h['L2'], f('L7'), h['L8']
+        for r in l8:
+            line += ' key step skipped: session_count is %s (L8),' % r['m'][1]
         if l1:
             line += ' key %s s (L1),' % l1['m'][1]
         for r in l2:
@@ -1703,13 +1714,18 @@ def analyze(events, log_lines, unconfirmed_ok=False, logout_lines=None):
             if h[kind]:
                 line += ' %s,' % what
         # the mode's lines
-        if expect == 'hot':
+        if expect == 'hot' and not with_key:
+            # a bot with 1 main session uses no temporary keys, so the server skips the key step at once
+            if len(l8) != 1 or l8[0]['m'][1] not in ('0', '1') or l1 is not None or l2 or \
+                    l8[0]['t'] - h['t_l0'] > 1.0:
+                bad['key'].append(k)
+        elif expect == 'hot':
             excused = l2 and all(in_windows(r['t'], outages) for r in l2)
             key_ok = (l1 is not None and float(l1['m'][1]) <= max_key and not l2) or (l1 is None and excused)
-            if not key_ok:
+            if not key_ok or l8:
                 bad['key'].append(k)
         elif expect == 'control':
-            if l1 is not None or not l2 or l2[0]['m'][2] != 'disabled':
+            if l1 is not None or not l2 or l2[0]['m'][2] != 'disabled' or l8:
                 bad['key'].append(k)
         if expect in ('hot', 'control'):
             l3, l4, l5, l6 = f('L3'), f('L4'), f('L5'), f('L6')
@@ -1749,14 +1765,17 @@ def analyze(events, log_lines, unconfirmed_ok=False, logout_lines=None):
                         wrong += 1
                 if after:
                     line += ' sessions %s after L6,' % ', '.join('%s->%s' % r['m'] for r in after)
-                if between or not after or wrong or any(c != 1 for c in per_dc.values()):
+                if not with_key:
+                    # every instance of a bot with 1 main session keeps 1
+                    if between or after:
+                        bad['sessions'].append(k)
+                elif between or not after or wrong or any(c != 1 for c in per_dc.values()):
                     bad['sessions'].append(k)
             else:
                 bad['sessions'].append(k)
         if expect == 'cold':
-            reason = l7['m'][1] if l7 else ''
-            m = re.match(r'session_count is (\d+)$', reason)
-            if m is None or int(m.group(1)) >= 2 or f('cold') is None:
+            # without the option the server makes the usual restart without deciding anything
+            if l7 is not None or f('cold') is None:
                 bad['cold'].append(k)
             if any(h[kind] for kind in HOT_KINDS):
                 bad['hot_lines'].append(k)
@@ -2021,7 +2040,10 @@ def analyze(events, log_lines, unconfirmed_ok=False, logout_lines=None):
         rep.add('note: plan 11.7 A1 needs at least 50 handovers; this run requested %d' % count)
     rep.criterion('every requested restart started (L0 %d, accepted requests %d, requested %d)' %
                   (n_l0, len(triggers), count), n_l0 == count and len(triggers) == count)
-    if expect == 'hot':
+    if expect == 'hot' and not with_key:
+        rep.criterion("every handover skipped the key step at once: one L8 'session_count is 0' or '1' within 1 s after "
+                      "L0, no L1 or L2 (%d bad: %s)" % (len(bad['key']), bad['key'] or 'none'), not bad['key'])
+    elif expect == 'hot':
         rep.criterion('every handover prepared the successor key (L1) in <= %g s (%d bad: %s)' %
                       (max_key, len(bad['key']), bad['key'] or 'none'), not bad['key'])
     elif expect == 'control':
@@ -2032,9 +2054,13 @@ def analyze(events, log_lines, unconfirmed_ok=False, logout_lines=None):
                       (max_cut, len(bad['cut']), bad['cut'] or 'none'), not bad['cut'])
         rep.criterion('every retired instance closed without the lifetime limit (L5), then L6 (%d bad: %s)' %
                       (len(bad['close']), bad['close'] or 'none'), not bad['close'])
-        rep.criterion("one 'Change session_count from 1 to %s' per DC after every L6, none between L4 and L6 (%d bad: "
-                      "%s)" % (fake - 1 if fake > 1 else 'N-1', len(bad['sessions']), bad['sessions'] or 'none'),
-                      not bad['sessions'])
+        if with_key:
+            rep.criterion("one 'Change session_count from 1 to %s' per DC after every L6, none between L4 and L6 (%d "
+                          "bad: %s)" % (fake - 1 if fake > 1 else 'N-1', len(bad['sessions']), bad['sessions'] or
+                                        'none'), not bad['sessions'])
+        else:
+            rep.criterion("no 'Change session_count' line after L4: every instance of a bot with 1 main session keeps "
+                          "1 (%d bad: %s)" % (len(bad['sessions']), bad['sessions'] or 'none'), not bad['sessions'])
         if expect == 'hot':
             rep.criterion('requests went to the new instance because it was connected, at most %g s after the switch '
                           "(one routing line '... connected' after L4 and before L5; %d bad: %s)" %
@@ -2043,12 +2069,16 @@ def analyze(events, log_lines, unconfirmed_ok=False, logout_lines=None):
             rep.criterion('requests went to the new instance after every switch (one routing line after L4 and before '
                           'L5; %d bad: %s)' % (len(bad['route_line']), bad['route_line'] or 'none'),
                           not bad['route_line'])
-        rep.criterion('the server acts on TDLIB_TEST_SESSION_COUNT=%d (warning lines: %d)' % (fake, len(test_counts)),
-                      fake > 1 and bool(test_counts) and int(test_counts[0]['m'][0]) == fake)
+        if with_key:
+            rep.criterion('the server acts on TDLIB_TEST_SESSION_COUNT=%d (warning lines: %d)' %
+                          (fake, len(test_counts)), bool(test_counts) and int(test_counts[0]['m'][0]) == fake)
+        else:
+            rep.criterion('the server ignores TDLIB_TEST_SESSION_COUNT (warning lines: %d)' % len(test_counts),
+                          not test_counts)
     if expect == 'cold':
-        rep.criterion("every restart was cold: L7 'session_count is <n>' with n < 2 and 'Closed TDLib instance' "
-                      "(%d bad: %s)" % (len(bad['cold']), bad['cold'] or 'none'), not bad['cold'])
-        rep.criterion('no hot handover line L1-L6 or routing line (%d restarts with one)' % len(bad['hot_lines']),
+        rep.criterion("every restart was a usual one of the server without the option: 'Closed TDLib instance' and no "
+                      "decision line L7 (%d bad: %s)" % (len(bad['cold']), bad['cold'] or 'none'), not bad['cold'])
+        rep.criterion('no hot handover line L1-L6, L8 or routing line (%d restarts with one)' % len(bad['hot_lines']),
                       not bad['hot_lines'] and not any(r['kind'] in HOT_KINDS for r in mine))
         rep.criterion('the server ignores TDLIB_TEST_SESSION_COUNT (warning lines: %d)' % len(test_counts),
                       not test_counts)
@@ -2562,10 +2592,9 @@ class MockServer:
         if not self.hot_flag:
             return self.cold_restart(t0)
         if self.fake < 2:
-            self.log_client(8707, 'Restart TDLib instance of bot %s without hot handover: session_count is %d' %
-                            (bot, max(self.fake, 0) if self.fake < 2 else self.fake))
-            return self.cold_restart(t0)
-        if self.key_disabled:
+            # a bot with 1 main session uses no temporary keys
+            self.log_client(8729, 'Skip temporary key for the next TDLib instance of bot %s: session_count is 0' % bot)
+        elif self.key_disabled:
             self.log_client(8745, 'Failed to prepare temporary key for the next TDLib instance of bot %s in %f '
                                   'seconds: disabled' % (bot, time.time() - t0))
         else:
@@ -2592,7 +2621,7 @@ class MockServer:
             # the old instance answers the held and the new requests, updates wait for the new one
             self.state = 'connecting'
             self.cond.notify_all()
-        connect = self.tm['own_key'] if self.key_disabled else self.tm['connect']
+        connect = self.tm['own_key'] if self.key_disabled and self.fake > 1 else self.tm['connect']
         time.sleep(min(connect, self.tm['route_timeout']))
         self.log_cm(584, 'Route requests of bot %s to the new TDLib instance %f seconds after the switch: %s' %
                     (bot, time.time() - t_retired, 'connected' if connect <= self.tm['route_timeout'] else 'timeout'))
@@ -2608,8 +2637,9 @@ class MockServer:
                         (bot, time.time() - t_retired, ', because of the lifetime limit' if lifetime else ''))
         time.sleep(0.01)
         self.log_client(9156, 'Previous TDLib instance of bot %s was closed' % bot)
-        self.log('SessionMultiProxy.cpp', 100, 'SessionMultiProxy:2:main',
-                 'Change session_count from 1 to %d' % (self.fake - 1), tag=bot)
+        if self.fake > 1:
+            self.log('SessionMultiProxy.cpp', 100, 'SessionMultiProxy:2:main',
+                     'Change session_count from 1 to %d' % (self.fake - 1), tag=bot)
 
     def cold_restart(self, t0):
         bot = self.bot_id
@@ -2658,7 +2688,8 @@ def fake_token(rng):
 
 
 def synth(expect='hot', count=3, fault=None, fake=4):
-    """Synthetic events and log lines of a run, as ServerTest and the server would write them."""
+    """Synthetic events and log lines of a run, as ServerTest and the server would write them; a hot run with fake < 2
+    is one of a bot with 1 main session, whose key step the server skips."""
     fault = fault or set()
     bot = '7000000001'
     token_actor = 'Client/<redacted>'
@@ -2701,7 +2732,7 @@ def synth(expect='hot', count=3, fault=None, fake=4):
             e('pre_check', t + 94.6, result='missing', since=t + 2.3, missing=['b0', 'block', 'unblock'])
             e('setup_error', t + 94.6, what="pre-run check: the bot under test didn't receive b0, block, unblock in 90 "
                                             's after the NOW line')
-    if expect != 'cold':
+    if (expect != 'cold' and fake > 1) or 'test_count' in fault:
         line(t + 2, 'ConfigManager.cpp:1181', 'ConfigManager',
              'TDLIB_TEST_SESSION_COUNT=%d: acting as if the server allowed %d main sessions' % (fake, fake), bot)
     e('metrics', t + 3, v={'tgbotapi_tdlib_failed_restarts_total': 0, 'tgbotapi_bot_tdlib_restarts_total{bot=%s}' %
@@ -2735,9 +2766,15 @@ def synth(expect='hot', count=3, fault=None, fake=4):
              'Start graceful restart of TDLib instance of bot %s with uptime 60.1 because of request' % bot)
         e('prompt', tt + 0.3, k=k)
         key = 1.6 if 'slow_key' not in fault else 6.0
-        if expect == 'cold':
+        if 'l7' in fault:
+            # the decision of a usual restart, which the server made before every restart with the option was hot
             line(t0 + 0.01, 'Client.cpp:8707', token_actor,
                  'Restart TDLib instance of bot %s without hot handover: session_count is 0' % bot, bot)
+        if expect == 'cold':
+            # the server without the option decides nothing
+            if 'l8' in fault:
+                line(t0 + 0.01, 'Client.cpp:8729', token_actor, 'Skip temporary key for the next TDLib instance of bot '
+                     '%s: session_count is 0' % bot, bot)
             t_cut = t0 + 1.5
             line(t_cut, 'ClientManager.cpp:525', 'ClientManager',
                  'Closed TDLib instance of bot %s for restart in 1.5 seconds; have 7 delayed queries' % bot)
@@ -2750,7 +2787,16 @@ def synth(expect='hot', count=3, fault=None, fake=4):
             t_switch = t_cut
             t_route = None
         else:
-            if expect == 'control' or 'l2' in fault:
+            no_key = expect == 'hot' and fake < 2
+            if no_key or 'l8' in fault:
+                # the bot has 1 main session and no temporary keys
+                skip = 1.5 if 'slow_skip' in fault else 0.001
+                line(t0 + skip, 'Client.cpp:8729', token_actor, 'Skip temporary key for the next TDLib instance of '
+                     'bot %s: session_count is %s' % (bot, 'unknown' if 'skip_unknown' in fault else '0'), bot)
+                key = skip
+            if no_key and 'l1' not in fault and 'l2' not in fault:
+                pass
+            elif expect == 'control' or 'l2' in fault:
                 line(t0 + 0.001, 'Client.cpp:8745', token_actor, 'Failed to prepare temporary key for the next TDLib '
                      'instance of bot %s in 0.0001 seconds: %s' % (bot, 'disabled' if expect == 'control' else
                                                                    'timeout'), bot)
@@ -2801,8 +2847,9 @@ def synth(expect='hot', count=3, fault=None, fake=4):
                      (bot, ', because of the lifetime limit' if 'lifetime' in fault else ''), bot)
                 line(t5 + 0.002, 'Client.cpp:9155', token_actor, 'Previous TDLib instance of bot %s was closed' % bot,
                      bot)
-                line(t5 + 0.003, 'SessionMultiProxy.cpp:100', 'SessionMultiProxy:2:main',
-                     'Change session_count from 1 to %d' % (fake - 1), bot)
+                if fake > 1 or 'sc_change' in fault:
+                    line(t5 + 0.003, 'SessionMultiProxy.cpp:100', 'SessionMultiProxy:2:main',
+                         'Change session_count from 1 to %d' % max(fake - 1, 2), bot)
             if 'route_after_l5' in fault:
                 # the old instance was closed while it still got requests
                 t_route = t5 + 0.004
@@ -2973,6 +3020,12 @@ def selftest():
            'L7 of a test DC bot')
     expect(parse_log_line('x\tPrepared temporary key for the next TDLib instance of bot 5 in 1.5e-05 seconds')['kind']
            == 'L1', 'L1 with an exponent')
+    # the line of the offline test hot_one_session of 2026-12-12, the token redacted
+    r = parse_log_line('[ 2][t 6][1797093503.742069244][Client.cpp:8729][#1087968824][!Client/<redacted>]\tSkip '
+                       'temporary key for the next TDLib instance of bot 1087968824: session_count is 1')
+    expect(r['kind'] == 'L8' and r['m'] == ('1087968824', '1') and r['tag'] == '1087968824', 'L8 fields')
+    expect(parse_log_line('x\tSkip temporary key for the next TDLib instance of bot 5_test: session_count is '
+                          'unknown')['m'] == ('5_test', 'unknown'), 'L8 with an unknown session_count')
     expect(parse_log_line('[ 2][t 3][1.0][a.cpp:1]\tClose retired TDLib instance of bot 5 after 3600.2 seconds, '
                           'because of the lifetime limit: 1 updates dropped, 2 forwarded, 3 duplicates skipped')['m'][2]
            is not None, 'L5 with the lifetime limit')
@@ -3014,6 +3067,14 @@ def selftest():
                and senv['TELEGRAM_VERBOSITY'] == '2' and senv['TDLIB_TEST_SESSION_COUNT'] == '4' and
                senv['TELEGRAM_BOT_API_TEST_HOOKS'] == 'successor_key_timeout_seconds=0' and
                token not in json.dumps(senv), 'server environment')
+        for expect_mode, fake, hot_flag in (('hot', '0', True), ('cold', '0', False)):
+            test.args = parse_args(['run', '--env-file', '/dev/null', '--expect', expect_mode, '--fake-session-count',
+                                    fake])
+            senv = test.server_env()
+            expect(('TELEGRAM_TDLIB_RESTART_HOT_HANDOVER' in senv) == hot_flag and 'TDLIB_TEST_SESSION_COUNT' not in senv,
+                   'the server of a %s run without the fake count %s --tdlib-restart-hot-handover' %
+                   (expect_mode, 'has' if hot_flag else "doesn't have"))
+        test.args = args
         path = os.path.join(tmp, 'e.env')
         write_env_file(path, senv)
         expect(oct(os.stat(path).st_mode & 0o777) == '0o600', 'the environment file has mode 600')
@@ -3085,6 +3146,29 @@ def selftest():
     expect(rep.passed(), 'a clean control run passes:\n' + rep.to_string())
     rep = analyze(*synth('cold'))
     expect(rep.passed(), 'a clean cold run passes:\n' + rep.to_string())
+    rep = analyze(*synth('hot', fake=0))
+    expect(rep.passed() and crit(rep, 'every handover skipped the key step at once') is True and
+           crit(rep, "no 'Change session_count' line after L4") is True and
+           crit(rep, 'the server ignores TDLIB_TEST_SESSION_COUNT') is True and
+           rep.get('every handover prepared the successor key') is None and
+           'key step skipped: session_count is 0 (L8)' in rep.to_string(),
+           'a clean hot run of a bot with 1 main session passes:\n' + rep.to_string())
+    for fault, prefix in [('l1', 'every handover skipped the key step at once'),
+                          ('l2', 'every handover skipped the key step at once'),
+                          ('slow_skip', 'every handover skipped the key step at once'),
+                          ('skip_unknown', 'every handover skipped the key step at once'),
+                          ('sc_change', "no 'Change session_count' line after L4"),
+                          ('test_count', 'the server ignores TDLIB_TEST_SESSION_COUNT'),
+                          ('l7', 'every cut took'), ('route_timeout', 'requests went to the new instance because'),
+                          ('slow_requests', 'request pause <= 1.0 s'), ('lost_post', 'every post exactly once')]:
+        rep = analyze(*synth('hot', fake=0, fault={fault}))
+        expect(crit(rep, prefix) is False and not rep.passed(), 'hot without the key/%s fails "%s"' % (fault, prefix))
+    for mode, fault, prefix in [('hot', 'l8', 'every handover prepared the successor key'),
+                                ('control', 'l8', 'every handover ran without the successor key'),
+                                ('cold', 'l7', 'every restart was a usual one'),
+                                ('cold', 'l8', 'no hot handover line')]:
+        rep = analyze(*synth(mode, fault={fault}))
+        expect(crit(rep, prefix) is False and not rep.passed(), '%s/%s fails "%s"' % (mode, fault, prefix))
     # the lines of the end-of-run logOut: its own lines are expected, any other forbidden or unexpected line fails
     prefix = '[ 2][t 1][1796769920.000000000][AuthManager.cpp:948][#1][!Td]\t'
     own = [prefix + 'Logging out', prefix + 'Destroy auth key', prefix + 'Receive AUTH_KEY_UNREGISTERED']
@@ -3376,10 +3460,13 @@ def selftest():
 # ------------------------------------------------------------------------------------------------ dry runs
 DRY_SCENARIOS = [
     # name, expect, fake, hooks, fault of the mock, count, expected exit code, the criterion that must fail, more
-    # arguments; the cold run has no in-flight request, as the runner's server-cold; the mock acts on the pre-run check
+    # arguments; the cold run has no in-flight request, as the runner's server-cold; the mock acts on the pre-run check;
+    # hot-1-session is a bot with 1 main session, as the runner's server-hot-1-session
     ('hot', 'hot', 4, '', '', 3, EXIT_PASS, None, []),
+    ('hot-1-session', 'hot', 0, '', '', 3, EXIT_PASS, None, []),
     ('control', 'control', 4, 'successor_key_timeout_seconds=0', '', 2, EXIT_PASS, None, []),
     ('cold', 'cold', 0, '', '', 2, EXIT_PASS, None, []),
+    ('hot-1-session-lost', 'hot', 0, '', 'lost', 2, EXIT_FAIL, 'every post exactly once', ['--no-pre-check']),
     ('duplicate', 'hot', 4, '', 'duplicate', 2, EXIT_FAIL, 'every post exactly once', ['--no-pre-check']),
     ('lost', 'hot', 4, '', 'lost', 2, EXIT_FAIL, 'every post exactly once', []),
     ('route-timeout', 'hot', 4, '', 'route_timeout', 2, EXIT_FAIL, 'requests went to the new instance because it was '
@@ -3519,8 +3606,9 @@ def parse_args(argv):
     run.add_argument('--image', default=DEFAULT_IMAGE)
     run.add_argument('--docker', default='docker')
     run.add_argument('--expect', choices=('hot', 'control', 'cold'), default='hot',
-                     help='hot: A1; control: A2, the key step disabled by a test hook; cold: A5, without the fake '
-                          'count')
+                     help='hot: A1 with the fake count (the successor key), A8 with --fake-session-count=0 (the key '
+                          'step skipped, the bot has 1 main session); control: A2, the key step disabled by a test hook; '
+                          'cold: A5, the server without --tdlib-restart-hot-handover and without the fake count')
     run.add_argument('--count', type=int, default=20, help='the number of restarts')
     run.add_argument('--interval-seconds', type=float, default=60, help='seconds between restart requests, at least')
     run.add_argument('--fake-session-count', type=int, default=4,
@@ -3600,8 +3688,9 @@ def parse_args(argv):
             parser.error('--expect=cold needs --fake-session-count=0')
         if args.expect == 'control' and 'successor_key_timeout_seconds=0' not in args.test_hooks.replace(' ', ''):
             parser.error('--expect=control needs --test-hooks=successor_key_timeout_seconds=0')
-        if args.expect == 'hot' and args.fake_session_count < 2 and not args.test_hooks:
-            parser.error('--expect=hot needs --fake-session-count >= 2 (a test bot has 1 main session)')
+        if args.expect == 'control' and args.fake_session_count < 2:
+            parser.error('--expect=control needs --fake-session-count >= 2: a test bot without it has 1 main session, '
+                         'so the server skips the key step anyway')
         if not re.match(r'^[a-zA-Z0-9][a-zA-Z0-9_.-]*$', args.name):
             parser.error('--name must be a valid container name')
     return args

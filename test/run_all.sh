@@ -44,7 +44,7 @@ python3 test/test_docs.py
 
 echo "=== server"
 python3 test/restart/restart_test.py "$build"
-echo "=== server with --tdlib-restart-hot-handover for bots with one main session, which are restarted as without it"
+echo "=== server with --tdlib-restart-hot-handover for bots with one main session, whose restarts are hot handovers"
 python3 test/restart/restart_test.py "$build" --server-arg=--tdlib-restart-hot-handover
 echo "=== hot handovers"
 python3 test/restart/hot_handover_test.py "$build"

@@ -91,20 +91,25 @@ main sessions than its server allows; test bots only, their keys may be invalida
   resize              one instance shrinks from N-1 main sessions to 1 and grows back, twice, with requests in flight
                       (sendVideo by URL if HARNESS_INFLIGHT_URL is set, else a 100 MB upload)
 Server-level acceptance test (handover/server_test.py): the patched Bot API server in a container of the test image
-$HH_SERVER_IMAGE with --tdlib-restart-hot-handover, checked through its HTTP API, its log and its metrics. With
-TDLIB_TEST_SESSION_COUNT the server acts as if the bot had HH_FAKE_SESSION_COUNT (default 4) main sessions; test bots
-only, their keys may be invalidated. Every run first checks that the bot under test gets private updates (a NOW: line
+$HH_SERVER_IMAGE with --tdlib-restart-hot-handover (server-cold without it), checked through its HTTP API, its log and
+its metrics. With TDLIB_TEST_SESSION_COUNT the server acts as if the bot had HH_FAKE_SESSION_COUNT (default 4) main
+sessions; without it a test bot has 1 main session, and its two instances open 2 during a handover; test bots only,
+their keys may be invalidated. Every run first checks that the bot under test gets private updates (a NOW: line
 for m0, b0, a block and an unblock; HH_SERVER_TEST_ARGS=--no-pre-check skips it) and logs it out of the local server
 at its end. Not part of 'all':
   server-build [jobs] build the test image $HH_SERVER_IMAGE from handover/server-test.Dockerfile
   server-offline      selftest and dry runs of server_test.py against a local mock; no tokens, no network
   server-handover     A1: 50 hot handovers with the successor key, an in-flight request and probes around each,
                       manual actions at every 5th (every one: HH_SERVER_TEST_ARGS=--manual-every=1), about 60 min
+  server-hot-1-session  A8: 20 hot handovers of the bot with its real session_count (0 for a test bot), without
+                      TDLIB_TEST_SESSION_COUNT: the bot has 1 main session and no temporary keys, so the server skips
+                      the key step (L8) and both instances use the permanent key, about 25 min
   server-control      A2: 5 handovers without the successor key (the server's test hook
                       successor_key_timeout_seconds=0): the control run, whose pauses are reported for comparison
-  server-cold         A5: 3 restarts without TDLIB_TEST_SESSION_COUNT and without an in-flight request: the bot has 1
-                      main session, so every restart is cold (L7)
-  server-all          server-offline, server-handover, server-control and server-cold, stopping at the first failure
+  server-cold         A5: 3 restarts of the server without --tdlib-restart-hot-handover, without
+                      TDLIB_TEST_SESSION_COUNT and without an in-flight request: every restart is a usual one
+  server-all          server-offline, server-handover, server-hot-1-session, server-control and server-cold, stopping
+                      at the first failure
 Results:
   status              results so far and the last lines of the latest run
   analyze <events file name> [--unconfirmed-ok=1]  analyse an events file again
@@ -605,11 +610,16 @@ cmd_server_control() {
 # a cold restart waits until the active requests are finished (up to the drain timeout of 30 s), so an in-flight request
 # would only delay the cut and could make the restart fail; A5 doesn't need one
 cmd_server_cold() { server_live server-cold --expect=cold --count=3 --fake-session-count=0 --inflight=none; }
+# a bot with 1 main session is handed over too, with 2 main sessions during the overlap (RESTARTS.md, "When it applies")
+cmd_server_hot_1_session() {
+  info "WARNING: the bot under test has 2 main sessions during every handover, one more than its server allows; test bots only, their keys may be invalidated" >&2
+  server_live server-hot-1-session --expect=hot --count=20 --fake-session-count=0
+}
 
 cmd_server_all() {
   cmd_check || exit 2
   local step
-  for step in server-offline server-handover server-control server-cold; do
+  for step in server-offline server-handover server-hot-1-session server-control server-cold; do
     bash "$0" "$step" || {
       local rc=$?
       info "server-all: stopped at $step (rc=$rc); see '$0 status'"
@@ -746,6 +756,7 @@ case $command in
   server-build) cmd_server_build "$@" ;;
   server-offline) cmd_server_offline ;;
   server-handover) cmd_server_handover ;;
+  server-hot-1-session) cmd_server_hot_1_session ;;
   server-control) cmd_server_control ;;
   server-cold) cmd_server_cold ;;
   server-all) cmd_server_all ;;

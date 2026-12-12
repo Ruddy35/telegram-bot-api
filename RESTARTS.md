@@ -143,25 +143,55 @@ Requests and updates of a polling bot pause for less than a second instead of up
 
 ### When it applies
 
-Telegram allows a bot `tmp_sessions` main sessions at once (the TDLib option `session_count`); a client, which opens
-more, gets its authorization key invalidated (https://core.telegram.org/api/datacenter#parallel-sessions), and then this
-fork deletes the data of the bot. The two instances of a handover together never open more main sessions than allowed,
-which is possible only if at least 2 are allowed. So a restart is a hot handover only if
+With the option every restart is a hot handover; the server never makes a usual restart then. Every instance uses one
+main session per DC less than the bot is allowed (`session_count - 1`, at least 1), and the new instance of a handover
+starts with 1, so that the two instances together open `session_count` main sessions, but at least 2.
 
-* the option is set;
-* every option of the TDLib patches below was set successfully at the start of the instance;
-* `session_count` of the bot is at least 2.
+Telegram allows a bot `tmp_sessions` main sessions at once (the TDLib option `session_count`, which is 0 if the server
+sends no `tmp_sessions`); its documentation says: "The client must not open more concurrent sessions towards the home
+DC than the number specified in tmp_sessions (which defaults to 1 if the flag is absent), otherwise the server will
+terminate all sessions an AUTH_KEY_DUPLICATED error, which will also invalidate the authorization key"
+(https://core.telegram.org/api/datacenter#parallel-sessions). When a bot loses its authorization, this fork deletes its
+database and files.
 
-Otherwise the restart is a usual one, exactly as without the option, and the old instance logs the reason. Bots with 2
-or more main sessions always use perfect forward secrecy: every session uses its own temporary key bound to the
-permanent key of the bot.
+* A bot with `session_count` 2 or more uses perfect forward secrecy: every session uses its own temporary key bound to
+  the permanent key of the bot. Its instances stay within the limit, and the old instance prepares the temporary key of
+  the new one (step 1 of the phases below).
+* A bot with `session_count` 0 or 1 uses no temporary keys, because TDLib uses them only if `session_count` is above 1
+  or the option `use_pfs` is set, which the server never does (`NetQueryDispatcher::get_use_pfs`, changed by td-patch
+  0003). Both instances use the permanent key of the bot, and
+  during a handover they open 2 main sessions, one more than the documented limit, so the server may invalidate the key
+  and the bot loses its data. The owner of this fork accepted the risk, because the server didn't enforce the limit in
+  the live tests of the TDLib instances of 2026-12-07/08 with a test bot with `session_count = 0`
+  ([docs/hot-handover/evidence/live-2026-12-07](docs/hot-handover/evidence/live-2026-12-07/README.md)): with 1 main
+  session per instance (series 1) it made 48 hot handovers, and its two instances overlapped for 3 times 600 seconds
+  and once for 5855 seconds; with up to 4 main sessions at once (series 2) it made 10 more handovers and overlapped for
+  600 seconds; no TDLib log or events file of the runs has an `AUTH_KEY_` line, and no update was lost. Every
+  server-level acceptance run went further above the limit with the same bot: with the test-only
+  `TDLIB_TEST_SESSION_COUNT=4` each instance used 3 main sessions with temporary keys all the time, and 4 were open
+  during every handover. On a VPS on 2026-12-11 that made 60 hot handovers in about 63 minutes, and on 2026-12-11/12
+  15 more in about 19 minutes, with no `AUTH_KEY_` line in any server log and every update delivered exactly once
+  ([live-2026-12-11-vps](docs/hot-handover/evidence/live-2026-12-11-vps/README.md),
+  [live-2026-12-12-vps](docs/hot-handover/evidence/live-2026-12-12-vps/README.md)). Telegram can start to enforce
+  the limit at any time. The option applies to every bot of the server, so enable it only if the risk
+  is acceptable for every bot of the server with `session_count` 0 or 1. The step of the temporary key is skipped.
+* If `session_count` isn't known in 5 seconds, the step of the temporary key is skipped too; then the new instance of a
+  bot, which uses temporary keys, creates its own key when it connects.
 
-With the option every instance leaves one main session per DC unused (`session_count - 1`, at least 1), so that the next
-instance can use it during a handover. A bot without `tmp_sessions` has 1 main session with or without the option.
+If an option of the TDLib patches below wasn't set at the start of the instance, the instances could open more main
+sessions than intended, so the restart is cancelled, logged with the reason
+`options of hot handovers weren't set at the start of the TDLib instance` (see Log messages), and retried as a
+restart, whose requests weren't finished in time: an automatic restart after 5 minutes, 10 minutes after the second
+failure and so on up to 1 hour. The bot keeps working meanwhile, but the options are set only when an instance starts,
+so the next attempts fail too until the instance is started again, for example after the server is restarted. TDLib
+accepts the options, whose names begin with `x`, without checks except that a name must be at most 255 characters long
+(`OptionManager::set_option`), so this isn't expected.
 
 ### Phases
 
-1. **Preparing** (statistics state `preparing`). Requests aren't delayed. The old instance asks TDLib to create and bind
+1. **Preparing** (statistics state `preparing`). Requests aren't delayed. The old instance reads `session_count`. If it
+   is 0 or 1, the bot uses no temporary keys, and the step ends at once; if it isn't known in 5 seconds, the step ends
+   then (see "When it applies"). Otherwise the old instance asks TDLib to create and bind
    the temporary key of the main session of the new instance in a separate short-lived session, so that the new instance
    doesn't create one when it connects; this takes about 1.6 seconds plus a round trip (estimated from the live tests of
    [docs/hot-handover/evidence/live-2026-12-07](docs/hot-handover/evidence/live-2026-12-07/README.md)). The key is saved
@@ -172,8 +202,8 @@ instance can use it during a handover. A bot without `tmp_sessions` has 1 main s
 3. **Cut.** All requests are delayed. The old instance disables its network, waits 0.1 seconds without TDLib updates,
    stops saving its update state, writes its database and copies `td.binlog` to the other slot of the bot. Writing the
    slot to the pointer file commits the handover. The cut must finish in 2 seconds; otherwise the handover is
-   cancelled as a usual restart: the old instance saves its update state and receives updates again, and the bot works
-   as before. The copy runs on a thread without long tasks; once started, it isn't interrupted, so the deadline is
+   cancelled, and nothing is restarted: the old instance saves its update state and receives updates again, and the bot
+   works as before. The copy runs on a thread without long tasks; once started, it isn't interrupted, so the deadline is
    checked when it starts and before the pointer is written.
 4. **Switch.** A new instance opens the copy, restores the webhook, starts with one main session and receives all
    updates after the cut. The old instance enables its network again, and the delayed requests and new ones go to it in
@@ -217,7 +247,8 @@ copy `<bot dir>/1/<binlog>` over `<bot dir>/<binlog>` and delete `<bot dir>/db`.
 
 | Failure | Result |
 |---|---|
-| `close`, `logOut` or server shutdown before the switch, or a change of the webhook after the key step | The restart is cancelled as a usual restart; a change of the webhook during the key step doesn't cancel it |
+| An option of the TDLib patches wasn't set at the start of the instance | The restart is cancelled in Preparing, before requests are delayed, and retried later; it is never made as a usual restart |
+| `close`, `logOut` or server shutdown before the switch, or a change of the webhook after the key step | The restart is cancelled, and nothing is restarted: the instance is closed as requested, or after a change of the webhook it works as before, and an automatic restart is retried later, again as a hot handover; a change of the webhook during the key step doesn't cancel it |
 | An error or the 2-second deadline in the cut | The handover is cancelled; the old instance works as before |
 | The new instance fails to start | It is created once more, while requests go to the old instance; if it fails again, requests go to the old instance until the 5-second timeout, and the bot is removed after the old instance is closed and is created again on its next request |
 | `close`, `logOut` or a lost authorization after the switch | They go to the new instance at once; when it is closed, the old instance is closed too, and its remaining requests fail |
@@ -237,7 +268,7 @@ With the verbosity level 2 (WARNING), in the order of a handover:
 
 ```
 Start graceful restart of TDLib instance of bot <id> with uptime <seconds> because of <reason>
-Restart TDLib instance of bot <id> without hot handover: <session_count is <n>|session_count is unknown|failed to set options of TDLib>
+Skip temporary key for the next TDLib instance of bot <id>: session_count is <0|1|unknown>
 Prepared temporary key for the next TDLib instance of bot <id> in <seconds> seconds
 Failed to prepare temporary key for the next TDLib instance of bot <id> in <seconds> seconds: <timeout|disabled|error>
 Hand over bot <id> to a new TDLib instance: cut in <seconds> seconds, copied <bytes> bytes of the database
@@ -247,13 +278,18 @@ Close retired TDLib instance of bot <id> after <seconds> seconds[, because of th
 Previous TDLib instance of bot <id> was closed
 ```
 
-`<id>` has the suffix `_test` for bots of the test DC. `Route requests` says whether the new instance was connected,
+`<id>` has the suffix `_test` for bots of the test DC. `Skip temporary key` replaces `Prepared temporary key` and
+`Failed to prepare temporary key` for a bot with `session_count` 0 or 1, whose instances use its permanent key, and if
+`session_count` isn't known in 5 seconds. `Route requests` says whether the new instance was connected,
 which includes that it received its first update for the bot, or the 5-second timeout expired; it isn't logged if the
 new instance is closed before, for example by `close`. The numbers of `Close retired` count the updates of this
 handover only. A cancelled handover logs
 `Cancel graceful restart of TDLib instance: <reason>` with one of the reasons `the cut wasn't finished in time`,
 `failed to retire TDLib instance: ...`, `failed to save the database: ...`, `failed to copy the database: ...` and
-`failed to switch the database: ...`, and then `Failed to restart TDLib instance of bot <id>: <reason>`. If the new
+`failed to switch the database: ...`, and then `Failed to restart TDLib instance of bot <id>: <reason>`. A restart,
+which is cancelled because an option of the TDLib patches wasn't set at the start of the instance, logs these two lines
+with the reason `options of hot handovers weren't set at the start of the TDLib instance`; the instance logged
+`Failed to set an option of hot handovers: <error>` at its start. If the new
 instance is closed while the old one is still open, the server logs
 `Close the old TDLib instance of bot <id>, because the new one was closed`.
 
@@ -263,6 +299,8 @@ Lines, which must never appear, because they mean that the bot loses or may lose
 
 ### Limits
 
+* A bot with `session_count` 0 or 1 has 2 main sessions during a handover, one more than Telegram allows it; see
+  "When it applies".
 * Two edits of a message of a channel or a supergroup with the same type of content in the same second, one delivered by
   each instance, are delivered as one.
 * Both instances use the files directory of the bot during the drain.
@@ -294,9 +332,9 @@ cmake --build <build dir> --target telegram-bot-api restart-test-fake-auth resta
 python3 test/restart/restart_test.py <build dir> [scenario]...
 ```
 
-`test/restart/hot_handover_test.py` tests hot handovers in the same way with bots, which may open 4 main sessions, and
-`restart_test.py --server-arg=--tdlib-restart-hot-handover` checks that all scenarios above work as without the option
-for bots with 1 main session; see [VERIFICATION.md](VERIFICATION.md#hot-handovers).
+`test/restart/hot_handover_test.py` tests hot handovers in the same way with bots, which may open 4 main sessions or 1,
+and `restart_test.py --server-arg=--tdlib-restart-hot-handover` runs the scenarios above, except the 3 of waiting for
+active requests, as hot handovers of bots with 1 main session; see [VERIFICATION.md](VERIFICATION.md#hot-handovers).
 
 Restarts wait until no TDLib request of the bot is active. Without a patch of TDLib, an instance, which has sent
 millions of requests, could never be restarted again; `container-test` checks the patch, see

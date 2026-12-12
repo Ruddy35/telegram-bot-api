@@ -6,11 +6,12 @@
 """Offline integration tests of hot handovers of bots to a new TDLib instance during graceful restarts
 (--tdlib-restart-hot-handover; RESTARTS.md, "Hot handover").
 
-The databases of the test bots are marked as databases of bots, for which the Telegram server allows 4 main sessions
-(restart-test-fake-auth with session_count), so their restarts are hot handovers. Without network access the old
-instance can't prepare the temporary key of the new one, so every handover continues without it after the timeout of
-the key step, which the test hook successor_key_timeout_seconds of TELEGRAM_BOT_API_TEST_HOOKS shortens; a prepared
-key is tested only live. Offline the new instance never connects to Telegram, so after the switch requests go to the
+With the option every restart is a hot handover. The databases of the test bots are marked as databases of bots, for
+which the Telegram server allows 4 main sessions (restart-test-fake-auth with session_count), so that the old instance
+prepares the temporary key of the new one; hot_one_session tests bots with 1 main session, which use no temporary
+keys. Without network access the old instance can't prepare the key, so every handover continues without it after the
+timeout of the key step, which the test hook successor_key_timeout_seconds of TELEGRAM_BOT_API_TEST_HOOKS shortens; a
+prepared key is tested only live. Offline the new instance never connects to Telegram, so after the switch requests go to the
 old instance until the timeout of the test hook successor_connect_timeout_seconds. Every scenario also has the checks of
 restart_test.TestServer: the server exits with the code 0 and logs no errors.
 
@@ -47,9 +48,12 @@ L3 = 'to a new TDLib instance: cut in'
 L4 = 'to a new TDLib instance for restart in'
 L5 = 'Close retired TDLib instance of bot'
 L6 = 'Previous TDLib instance of bot'
+# the line of a restart, which was decided to be a usual one; with the option it must never appear
 L7 = 'without hot handover: '
+L8 = 'Skip temporary key for the next TDLib instance of bot'
 ROUTE = 'Route requests of bot'
 COLD = 'Closed TDLib instance of bot'
+OPTION_ERROR = 'Failed to set an option of hot handovers'
 RECREATED = 'Create the new TDLib instance of bot'
 CLOSED_OLD = 'Close the old TDLib instance of bot'
 
@@ -83,12 +87,16 @@ class HotServer(restart_test.TestServer):
             env['TELEGRAM_BOT_API_TEST_HOOKS'] = hooks
         args = (['--tdlib-restart-hot-handover'] if hot else []) + ['--tdlib-restart-cooldown-seconds=1'] + list(args)
         super().__init__(name, args, update_count, env=env, session_count=session_count, **kwargs)
+        self.hot = hot
         self.killed = False
 
     def __exit__(self, *exc):
         if self.killed and exc[0] is None:
             return  # the test killed the server
         super().__exit__(*exc)
+        if exc[0] is None and self.hot:
+            # with the option a restart is never a usual one
+            assert self.count(COLD) == 0 and self.count(L7) == 0, (self.lines(COLD), self.lines(L7))
         if exc[0] is None:
             # every commit is followed by the switch, unless the server was stopped
             assert self.count(L4) <= self.count(L3), (self.count(L3), self.count(L4))
@@ -170,7 +178,7 @@ def scenario_hot_key_timeout():
         key_time = float(re.search(r' in ([0-9.e-]+) seconds: timeout$', line).group(1))
         log('the key step timed out in %.2f seconds' % key_time)
         assert 9.9 < key_time < 11, line
-        assert server.count(L1) == 0 and server.count(L7) == 0
+        assert server.count(L1) == 0 and server.count(L7) == 0 and server.count(L8) == 0
         server.wait_retired_closed(1)
         route = server.lines(ROUTE)[0]
         log('requests were routed to the new instance %.2f seconds after the switch' % route_seconds(route))
@@ -739,17 +747,183 @@ def scenario_hot_malloc_trim():
         assert released > closed + 9, (released, closed)
 
 
-def scenario_hot_guard():
-    """A bot, for which the Telegram server allows only one main session, is restarted cold."""
-    for session_count, expected in [(1, 'session_count is 1'), (None, 'session_count is 0')]:
-        with HotServer('hot_guard_%s' % session_count, session_count=session_count) as server:
+def scenario_hot_one_session():
+    """A bot, for which the Telegram server allows 1 main session (session_count 1 or no session_count), is handed over
+    too, at once without the key step: TDLib uses temporary keys only if session_count > 1, so both instances use the
+    permanent key of the bot. Every update is received exactly once and in order over 2 handovers, no instance changes
+    its number of main sessions, and the database keeps no option of the handover."""
+    for session_count in (None, 1):
+        expected = ': session_count is %d' % (session_count or 0)
+        # the production timeout of the key step, so that a key step would take 10 seconds and log L2
+        hooks = 'successor_connect_timeout_seconds=1'
+        server = HotServer('hot_one_session_%s' % session_count, update_count=20, hooks=hooks,
+                           session_count=session_count)
+        with server:
+            result, _ = server.api('getUpdates', limit=5)  # the updates aren't confirmed
+            first = result['result'][0]['update_id']
+            received = []
+            for i in range(2):
+                server.request_restart()
+                server.wait_handovers(i + 1)
+                server.wait_retired_closed(i + 1)
+                received += get_updates_once(server, first + len(received), 10 * (i + 1) - len(received))
+            assert received == list(range(first, first + 20)), received
+            skips = server.lines(L8)
+            assert len(skips) == 2 and all(line.endswith(expected) for line in skips), skips
+            assert server.count(L1) == 0 and server.count(L2) == 0, (server.lines(L1), server.lines(L2))
+            for start, skip in zip(server.lines(L0), skips):
+                assert line_time(skip) - line_time(start) < 1, (start, skip)
+            assert server.count(L3) == 2 and server.count(ROUTE) == 2, server.lines(L3)
+            assert server.count('Change session_count') == 0, server.lines('Change session_count')
+            assert server.pointer() == '0' and server.failed_restart_count() == 0
+            values = server.metrics()
+            assert metric_sum(values, 'tgbotapi_bot_tdlib_restarts_total') == 2
+            assert metric_sum(values, 'tgbotapi_tdlib_failed_restarts_total') == 0
+            log('the key step was skipped in %s seconds' % ', '.join(
+                '%.3f' % (line_time(skip) - line_time(start)) for start, skip in zip(server.lines(L0), skips)))
+        options = saved_options(os.path.join(server.bot_dir(), 'td.binlog'))
+        hot_options = {'xinvoke_without_updates', 'xsingle_main_session', 'xkeep_temp_auth_keys',
+                       'xprepare_successor_key'}
+        assert not options & hot_options, options & hot_options
+
+
+def scenario_hot_unknown_session_count():
+    """If session_count isn't received in the 5 seconds of the first step of a restart (test hook lose_session_count),
+    the bot is handed over without the key step."""
+    hooks = HOOKS + ',lose_session_count=1'
+    with HotServer('hot_unknown_session_count', update_count=5, hooks=hooks) as server:
+        assert server.api('getMe')[0]['ok']
+        server.request_restart()
+        server.wait_preparing()
+        server.wait_handovers(1)
+        server.wait_retired_closed(1)
+        skips = server.lines(L8)
+        assert len(skips) == 1 and skips[0].endswith(': session_count is unknown'), skips
+        assert server.count(L1) == 0 and server.count(L2) == 0, (server.lines(L1), server.lines(L2))
+        waited = line_time(skips[0]) - line_time(server.lines(L0)[0])
+        log('session_count was unknown after %.2f seconds' % waited)
+        assert 4.9 < waited < 6, waited
+        assert server.pointer() == '1' and server.failed_restart_count() == 0
+        result, _ = server.api('getUpdates')
+        assert result['ok'] and len(result['result']) == 5, result
+
+
+def scenario_hot_option_failure():
+    """If an option of hot handovers wasn't set at the start of the instance (test hook fail_hot_option), the restart
+    is cancelled instead of a usual one: the bot keeps working, and an automatic restart isn't retried at once."""
+    reason = 'options of hot handovers weren\'t set at the start of the TDLib instance'
+    args = ['--tdlib-restart-interval-seconds=2', '--tdlib-restart-cooldown-seconds=0']
+    with HotServer('hot_option_failure', args, update_count=3, hooks=HOOKS + ',fail_hot_option=1') as server:
+        assert server.api('getMe')[0]['ok']
+        wait_for(lambda: server.count(OPTION_ERROR) >= 1, 10, 'the failed option')
+        assert 'Option name is too long' in server.lines(OPTION_ERROR)[0], server.lines(OPTION_ERROR)
+        wait_for(lambda: server.failed_restart_count() >= 1, 30, 'cancelled restart')
+        assert server.count('Cancel graceful restart of TDLib instance: ' + reason) == 1, server.lines('Cancel')
+        assert server.count('Failed to restart TDLib instance of bot %d: %s' % (BOT_ID, reason)) == 1
+        assert 'because of uptime' in server.lines(L0)[0], server.lines(L0)
+        # the restart was cancelled in its first step: requests weren't paused, and the bot works as before
+        assert server.count('Start graceful restart of TDLib instance after') == 0
+        assert server.count(L8) == 0 and server.count(L3) == 0 and server.pointer() is None
+        result, _ = server.api('getUpdates')
+        assert result['ok'] and len(result['result']) == 3, result
+        # the next automatic restart waits for 5 minutes
+        time.sleep(8)
+        assert server.count(L0) == 1 and server.failed_restart_count() == 1, server.lines(L0)
+        # a requested restart isn't delayed and is cancelled again
+        server.request_restart()
+        wait_for(lambda: server.failed_restart_count() >= 2, 30, 'the second cancelled restart')
+        assert server.restart_count() == 0 and server.count(COLD) == 0
+        assert server.api('getMe')[0]['ok']
+        values = server.check_request_metrics()
+        assert metric_sum(values, 'tgbotapi_tdlib_failed_restarts_total') == 2
+
+
+def scenario_hot_cold_without_flag():
+    """Without --tdlib-restart-hot-handover every restart is a usual one, whatever session_count is."""
+    for session_count in (None, 1, 4):
+        with HotServer('hot_cold_without_flag_%s' % session_count, update_count=3, session_count=session_count,
+                       hot=False) as server:
             assert server.api('getMe')[0]['ok']
             server.request_restart()
             wait_for(lambda: server.restart_count() >= 1, 30, 'restart')
-            assert server.count(L7 + expected) == 1, server.lines(L7)
-            assert server.count(COLD) == 1 and server.count(L2) == 0 and server.count(L3) == 0
+            assert server.count(COLD) == 1, server.lines(COLD)
+            for text in (L1, L2, L3, L7, L8, OPTION_ERROR):
+                assert server.count(text) == 0, server.lines(text)
             assert server.pointer() is None
-            assert server.api('getMe')[0]['ok']
+            result, _ = server.api('getUpdates')
+            assert result['ok'] and len(result['result']) == 3, result
+
+
+def bot_events(server, text):
+    """Returns (time, bot identifier) of the log lines with text."""
+    return [(line_time(line), int(re.search(r' bot (\d+)', line).group(1))) for line in server.lines(text)]
+
+
+def old_instance_lives(server):
+    """Returns (bot identifier, switch time, close time) of every old instance; an old instance, which isn't closed
+    yet, has the close time infinity."""
+    closes = bot_events(server, L5)
+    result = []
+    for switch_time, bot_id in bot_events(server, L4):
+        close_times = [t for t, bot in closes if bot == bot_id and t > switch_time]
+        result.append((bot_id, switch_time, min(close_times, default=float('inf'))))
+    return result
+
+
+def scenario_hot_policy():
+    """The restart policies hand bots over. Memory of an old instance is released only when it is closed, so the memory
+    limit of the server doesn't restart bots while an old instance is alive, but the memory limit of a bot does
+    (RESTARTS.md, "Hot handover", step 5 of the phases). Here every old instance lives for 6 seconds, until requests
+    are routed to the new one, which is longer than the period of 5 seconds of the memory checks."""
+    hooks = 'successor_connect_timeout_seconds=6'
+    common = ['--tdlib-restart-min-uptime-seconds=0', '--tdlib-restart-cooldown-seconds=0']
+    with HotServer('hot_policy_memory_limit', ['--tdlib-restart-memory-limit-mib=1'] + common, hooks=hooks,
+                   session_count=None, second_bot=True) as server:
+        assert server.api('getMe')[0]['ok'] and server.api('getMe', token=TOKEN2)[0]['ok']
+        server.wait_handovers(3, 90)
+        starts = server.lines(L0)
+        assert all('because of memory limit' in line for line in starts), starts
+        lives = old_instance_lives(server)
+        log('old instances (bot, switch, close):', [(bot, '%.3f' % (s % 1000), 'alive' if c == float('inf') else
+                                                     '%.3f' % (c % 1000)) for bot, s, c in lives])
+        # every restart starts after the old instance of the previous one was closed
+        for (_, switch_time, close_time), start in zip(lives, starts[1:]):
+            assert switch_time + 5.9 < close_time < line_time(start), (switch_time, close_time, start)
+        assert server.failed_restart_count() == 0
+
+    def load(server, token, methods):
+        while not stop:
+            for method in methods:
+                result, _ = server.api(method, token=token)
+                if not result.get('ok'):
+                    errors.append((token == TOKEN2, method, result))
+
+    with HotServer('hot_policy_bot_memory_limit', ['--memory-sampling-interval-kib=4',
+                                                   '--tdlib-restart-bot-memory-limit-mib=1'] + common,
+                   hooks=hooks, session_count=None, second_bot=True) as server:
+        assert server.api('getMe')[0]['ok'] and server.api('getMe', token=TOKEN2)[0]['ok']
+        stop = False
+        errors = []
+        threads = [threading.Thread(target=load, args=(server, token, ['getMe', 'getWebhookInfo']), daemon=True)
+                   for token in (TOKEN, TOKEN2, TOKEN, TOKEN2)]
+        for thread in threads:
+            thread.start()
+
+        def overlaps():
+            # restarts, which were started while an old instance of another bot was alive
+            return [(start_time, bot_id) for start_time, bot_id in bot_events(server, L0)
+                    if any(bot != bot_id and switch_time < start_time < close_time
+                           for bot, switch_time, close_time in old_instance_lives(server))]
+        wait_for(lambda: overlaps(), 90, 'a restart of a bot while an old instance of another bot is alive')
+        stop = True
+        for thread in threads:
+            thread.join(30)
+        log('restarts while an old instance of another bot was alive (time, bot):',
+            [('%.3f' % (t % 1000), bot) for t, bot in overlaps()])
+        assert not errors, errors[:5]
+        starts = server.lines(L0)
+        assert all('because of bot memory limit' in line for line in starts), starts
+        assert server.failed_restart_count() == 0
 
 
 def scenario_hot_test_dc():
@@ -776,7 +950,8 @@ def scenario_hot_test_dc():
 SCENARIOS = ['hot_key_timeout', 'hot_key_cancel', 'hot_inflight', 'hot_routing', 'hot_delayed_uploads',
              'hot_polling_pending', 'hot_long_poll', 'hot_webhook', 'hot_cut_failures', 'hot_kill',
              'hot_without_flag_after_handover', 'hot_bad_pointer', 'hot_restart_all', 'hot_successor_failure',
-             'hot_close_during_drain', 'hot_metrics_stats_shutdown', 'hot_malloc_trim', 'hot_guard', 'hot_test_dc']
+             'hot_close_during_drain', 'hot_metrics_stats_shutdown', 'hot_malloc_trim', 'hot_one_session',
+             'hot_unknown_session_count', 'hot_option_failure', 'hot_cold_without_flag', 'hot_policy', 'hot_test_dc']
 
 
 def main():
