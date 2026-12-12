@@ -166,8 +166,14 @@ database and files.
   ([docs/hot-handover/evidence/live-2026-12-07](docs/hot-handover/evidence/live-2026-12-07/README.md)): with 1 main
   session per instance (series 1) it made 48 hot handovers, and its two instances overlapped for 3 times 600 seconds
   and once for 5855 seconds; with up to 4 main sessions at once (series 2) it made 10 more handovers and overlapped for
-  600 seconds; no TDLib log or events file of the runs has an `AUTH_KEY_` line, and no update was lost. Telegram can
-  start to enforce the limit at any time. The option applies to every bot of the server, so enable it only if the risk
+  600 seconds; no TDLib log or events file of the runs has an `AUTH_KEY_` line, and no update was lost. Every
+  server-level acceptance run went further above the limit with the same bot: with the test-only
+  `TDLIB_TEST_SESSION_COUNT=4` each instance used 3 main sessions with temporary keys all the time, and 4 were open
+  during every handover. On a VPS on 2026-12-11 that made 60 hot handovers in about 63 minutes, and on 2026-12-11/12
+  15 more in about 19 minutes, with no `AUTH_KEY_` line in any server log and every update delivered exactly once
+  ([live-2026-12-11-vps](docs/hot-handover/evidence/live-2026-12-11-vps/README.md),
+  [live-2026-12-12-vps](docs/hot-handover/evidence/live-2026-12-12-vps/README.md)). Telegram can start to enforce
+  the limit at any time. The option applies to every bot of the server, so enable it only if the risk
   is acceptable for every bot of the server with `session_count` 0 or 1. The step of the temporary key is skipped.
 * If `session_count` isn't known in 5 seconds, the step of the temporary key is skipped too; then the new instance of a
   bot, which uses temporary keys, creates its own key when it connects.
