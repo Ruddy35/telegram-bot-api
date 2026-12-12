@@ -183,15 +183,14 @@ accepts the options, whose names begin with `x`, without checks (`OptionManager:
 ### Phases
 
 1. **Preparing** (statistics state `preparing`). Requests aren't delayed. The old instance reads `session_count`. If it
-   is 2 or more, the old instance asks TDLib to create and bind
+   is 0 or 1, the bot uses no temporary keys, and the step ends at once; if it isn't known in 5 seconds, the step ends
+   then (see "When it applies"). Otherwise the old instance asks TDLib to create and bind
    the temporary key of the main session of the new instance in a separate short-lived session, so that the new instance
    doesn't create one when it connects; this takes about 1.6 seconds plus a round trip (estimated from the live tests of
    [docs/hot-handover/evidence/live-2026-12-07](docs/hot-handover/evidence/live-2026-12-07/README.md)). The key is saved
    with its server salts, so that the first message of the new instance needs no extra round trip for a salt. The handover
    continues after 10 seconds without the key; then the new instance creates its own key and connects about 1.3 seconds
-   later (live tests of 2026-12-10: 2.09 instead of 0.76 seconds after the cut, medians), so updates pause longer. If
-   `session_count` is 0 or 1, the step of the key is skipped at once, and if it isn't known in 5 seconds, then (see
-   "When it applies").
+   later (live tests of 2026-12-10: 2.09 instead of 0.76 seconds after the cut, medians), so updates pause longer.
 2. **Pausing.** As in a usual restart, except that active requests aren't waited for.
 3. **Cut.** All requests are delayed. The old instance disables its network, waits 0.1 seconds without TDLib updates,
    stops saving its update state, writes its database and copies `td.binlog` to the other slot of the bot. Writing the

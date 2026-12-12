@@ -220,7 +220,7 @@ the `Client` and its TDLib instance are replaced. The new `Client` reuses the sa
 ```
 start_restart (flag on) ──────────►  Preparing          everything -> Client       Preparing (getOption session_count;
      Client::prepare_restart(P0)                                                     key step up to 10 s)
- P0 ok -> on_restart_prepared ─────► Pausing            as above                   cold or hot, decided by the Client
+ P0 ok -> on_restart_prepared ─────► Pausing            as above                   always hot with the flag (Client)
      Client::restart(drain, P1)      ... as above ...
  P2 ok, Client::is_retired() ──────► finish_restart     -                          old: Closing (retired);
      old_client_ = client_; client_bit_ ^= 1;                                       new Client: successor
