@@ -854,6 +854,74 @@ def scenario_hot_cold_without_flag():
             assert result['ok'] and len(result['result']) == 3, result
 
 
+def bot_events(server, text):
+    """Returns (time, bot identifier) of the log lines with text."""
+    return [(line_time(line), int(re.search(r' bot (\d+)', line).group(1))) for line in server.lines(text)]
+
+
+def old_instance_lives(server):
+    """Returns (bot identifier, switch time, close time) of every old instance; an old instance, which isn't closed
+    yet, has the close time infinity."""
+    closes = bot_events(server, L5)
+    result = []
+    for switch_time, bot_id in bot_events(server, L4):
+        close_times = [t for t, bot in closes if bot == bot_id and t > switch_time]
+        result.append((bot_id, switch_time, min(close_times, default=float('inf'))))
+    return result
+
+
+def scenario_hot_policy():
+    """The restart policies hand bots over. Memory of an old instance is released only when it is closed, so the memory
+    limit of the server doesn't restart bots while an old instance is alive, but the memory limit of a bot does
+    (RESTARTS.md, "Hot handover", step 5 of the phases). Here every old instance lives for 6 seconds, until requests
+    are routed to the new one, which is longer than the period of 5 seconds of the memory checks."""
+    hooks = 'successor_connect_timeout_seconds=6'
+    common = ['--tdlib-restart-min-uptime-seconds=0', '--tdlib-restart-cooldown-seconds=0']
+    with HotServer('hot_policy_memory_limit', ['--tdlib-restart-memory-limit-mib=1'] + common, hooks=hooks,
+                   session_count=None, second_bot=True) as server:
+        assert server.api('getMe')[0]['ok'] and server.api('getMe', token=TOKEN2)[0]['ok']
+        server.wait_handovers(3, 90)
+        starts = server.lines(L0)
+        assert all('because of memory limit' in line for line in starts), starts
+        lives = old_instance_lives(server)
+        log('old instances (bot, switch, close):', [(bot, '%.3f' % (s % 1000), 'alive' if c == float('inf') else
+                                                     '%.3f' % (c % 1000)) for bot, s, c in lives])
+        # every restart starts after the old instance of the previous one was closed
+        for (_, switch_time, close_time), start in zip(lives, starts[1:]):
+            assert switch_time + 5.9 < close_time < line_time(start), (switch_time, close_time, start)
+        assert server.failed_restart_count() == 0
+
+    def load(token, methods):
+        while not stop:
+            for method in methods:
+                assert server.api(method, token=token)[0]['ok']
+
+    with HotServer('hot_policy_bot_memory_limit', ['--memory-sampling-interval-kib=4',
+                                                   '--tdlib-restart-bot-memory-limit-mib=1'] + common,
+                   hooks=hooks, session_count=None, second_bot=True) as server:
+        assert server.api('getMe')[0]['ok'] and server.api('getMe', token=TOKEN2)[0]['ok']
+        stop = False
+        threads = [threading.Thread(target=load, args=(token, ['getMe', 'getWebhookInfo']), daemon=True)
+                   for token in (TOKEN, TOKEN2, TOKEN, TOKEN2)]
+        for thread in threads:
+            thread.start()
+
+        def overlaps():
+            # restarts, which were started while an old instance of another bot was alive
+            return [(start_time, bot_id) for start_time, bot_id in bot_events(server, L0)
+                    if any(bot != bot_id and switch_time < start_time < close_time
+                           for bot, switch_time, close_time in old_instance_lives(server))]
+        wait_for(lambda: overlaps(), 90, 'a restart of a bot while an old instance of another bot is alive')
+        stop = True
+        for thread in threads:
+            thread.join(30)
+        log('restarts while an old instance of another bot was alive (time, bot):',
+            [('%.3f' % (t % 1000), bot) for t, bot in overlaps()])
+        starts = server.lines(L0)
+        assert all('because of bot memory limit' in line for line in starts), starts
+        assert server.failed_restart_count() == 0
+
+
 def scenario_hot_test_dc():
     """A bot of the test DC is handed over with its database td_test.binlog."""
     # @GroupAnonymousBot of the test DC, which is known to TDLib without network access
@@ -879,7 +947,7 @@ SCENARIOS = ['hot_key_timeout', 'hot_key_cancel', 'hot_inflight', 'hot_routing',
              'hot_polling_pending', 'hot_long_poll', 'hot_webhook', 'hot_cut_failures', 'hot_kill',
              'hot_without_flag_after_handover', 'hot_bad_pointer', 'hot_restart_all', 'hot_successor_failure',
              'hot_close_during_drain', 'hot_metrics_stats_shutdown', 'hot_malloc_trim', 'hot_one_session',
-             'hot_unknown_session_count', 'hot_option_failure', 'hot_cold_without_flag', 'hot_test_dc']
+             'hot_unknown_session_count', 'hot_option_failure', 'hot_cold_without_flag', 'hot_policy', 'hot_test_dc']
 
 
 def main():

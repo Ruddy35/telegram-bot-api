@@ -12,7 +12,7 @@ test/run_all.sh <build dir>   # all tests below except the long experiments and 
 |---|---|---|---|
 | A graceful restart doesn't fail requests, lose or duplicate updates, or change the webhook | Integration scenarios with a real server | `test/restart/restart_test.py` | All outcomes below pass |
 | An instance, which sent millions of TDLib requests, can still be restarted, and a webhook keeps opening connections: a slot of `td::Container`, which isn't reused after an overflow of its generation, isn't counted | A test of `td::Container` with the real generation step; servers, whose slots overflow after 255 releases or whose request slot was reused 16777215 times | `container-test`; `test/verify/container_overflow.py` with the modified servers described below | Pass; with the original `Container.h` the test fails, every restart after an overflow is cancelled, and a webhook stops after 255 of 300 updates |
-| A hot handover doesn't fail requests, lose or duplicate updates, or change the webhook, and pauses requests for about 0.1 seconds offline; after the switch requests go to the old instance until the new one is connected, except the requests of the update delivery, `close` and `logOut`; with `--tdlib-restart-hot-handover` every restart is a hot handover, a bot with 1 main session is handed over without the key step, and a restart, for which an option of the TDLib patches is missing, is cancelled, never made as a usual one | Integration scenarios with bots, which may open 4 main sessions or 1; the scenarios of graceful restarts with the option; unit tests of the classification table of the update gate, the deduplication class, the methods, which go to the new instance at once, and the copy; the gate, deduplication and wakeup inside `Client` and the connection of the new instance don't run offline | `test/restart/hot_handover_test.py`, `test/restart/restart_test.py --server-arg=--tdlib-restart-hot-handover`, `handover-test` | All outcomes in [Hot handovers](#hot-handovers) pass |
+| A hot handover doesn't fail requests, lose or duplicate updates, or change the webhook, and pauses requests for about 0.1 seconds offline; after the switch requests go to the old instance until the new one is connected, except the requests of the update delivery, `close` and `logOut`; with `--tdlib-restart-hot-handover` every restart is a hot handover, a bot with 1 main session is handed over without the key step, and a restart, for which an option of the TDLib patches is missing, is cancelled, never made as a usual one; the restart policies hand bots over, and the memory limit of the server doesn't restart bots while an old instance is alive | Integration scenarios with bots, which may open 4 main sessions or 1; the scenarios of graceful restarts with the option; unit tests of the classification table of the update gate, the deduplication class, the methods, which go to the new instance at once, and the copy; the gate, deduplication and wakeup inside `Client` and the connection of the new instance don't run offline | `test/restart/hot_handover_test.py`, `test/restart/restart_test.py --server-arg=--tdlib-restart-hot-handover`, `handover-test` | All outcomes in [Hot handovers](#hot-handovers) pass |
 | The build requires td-patches 0003 and 0004 and can be configured again | CMake on fresh copies of the repository with unpatched TDLib | `test/handover/guard_check.sh`, run manually, because it needs an unpatched TDLib directory | Pass |
 | Every answered request of a bot is counted exactly once, and the metrics page is valid | Scenarios compare the counted requests with the requests answered to the test; every page read by the tests is validated | `test/restart/restart_test.py` | Pass |
 | The total heap size is counted exactly | Comparison with statistics of glibc and jemalloc | `heap-sampler-test exact stress drift limits` | Equal to the byte |
@@ -61,10 +61,14 @@ delayed requests and a restart lasting longer than the drain timeout plus 120 se
 handovers, so every restart is a hot handover. The test bots have no `session_count`, so each server checks that every
 started restart logged `Skip temporary key for the next TDLib instance of bot <id>: session_count is 0` and that no line
 of a usual restart appeared (`Closed TDLib instance`, `Close TDLib instance for restart` and the former
-`without hot handover`). The scenarios `drain_timeout`, `cancel_with_getupdates`, `close_during_restart`, `policy` and
-`policy_limits` are skipped unless they are named: a hot handover doesn't wait for active requests, and the memory limit
-doesn't restart bots while an old instance is alive, so the policies don't make the counted restarts in time (all 5
-failed for these reasons in the run of 2026-12-12; the other 13 passed).
+`without hot handover`). The scenarios `drain_timeout`, `cancel_with_getupdates` and `close_during_restart` are skipped
+unless they are named, because a hot handover doesn't wait for active requests (all 3 failed for this reason in the run
+of 2026-12-12). In `policy` and `policy_limits` the test hook `successor_connect_timeout_seconds=0` routes requests to
+the new instance right after the switch, so that the old instance is closed then, as when the new instance connects
+in production: offline the new instance never connects, so every old instance would live for the 5-second timeout of
+the routing, and the memory limit, which doesn't restart bots while an old instance is alive, would make too few
+restarts in the time of the scenarios (both failed so without the hook in the run of 2026-12-12; with it both pass).
+`hot_policy` below tests the policies with old instances alive.
 
 ## Hot handovers
 
@@ -78,7 +82,7 @@ except in `hot_key_timeout`. The new instance never connects offline, so after t
 instance until the timeout of 5 seconds, which a test hook shortens to 1 second in most scenarios; every server checks
 that requests were routed to the new instance at most once per switch, by the timeout, that no old instance was
 closed by itself before, and, with the option, that no restart was a usual one (no `Closed TDLib instance` line). The
-values below are from the run of 2026-12-10, of the last four scenarios before `hot_test_dc` from the run of
+values below are from the run of 2026-12-10, of the last five scenarios before `hot_test_dc` from the run of
 2026-12-12.
 
 | Scenario | Outcome |
@@ -104,6 +108,7 @@ values below are from the run of 2026-12-10, of the last four scenarios before `
 | `hot_unknown_session_count` | If `session_count` isn't received (test hook), the bot is handed over without the key step 5.00 seconds after the start of the restart, with `session_count is unknown` |
 | `hot_option_failure` | If an option of the TDLib patches wasn't set at the start (test hook; TDLib answers `Option name is too long`), an automatic restart is cancelled in Preparing with `options of hot handovers weren't set at the start of the TDLib instance`, requests aren't paused, the pending updates are served, the next automatic restart isn't started in the next 8 seconds, and a requested restart is cancelled again; nothing is restarted as a usual restart |
 | `hot_cold_without_flag` | Without the option bots with `session_count` 4, 1 and none are restarted as usual: `Closed TDLib instance`, no line of a hot handover and no pointer file |
+| `hot_policy` | With 2 bots without `session_count`, minimum uptime 0 and cooldown 0, and every old instance alive for 6 seconds (routing timeout), longer than the period of 5 seconds of the memory checks: `--tdlib-restart-memory-limit-mib=1` makes 3 handovers, each started after the old instance of the previous one was closed (old instances lived 6.03-6.04 seconds; without the condition `retired_instance_count_ == 0` in `ClientManager::check_restarts`, the second bot was restarted 1.1 seconds before the old instance of the first one was closed, and the scenario failed); `--tdlib-restart-bot-memory-limit-mib=1` under a load of both bots restarts a bot while the old instance of the other one is alive |
 | `hot_test_dc` | A bot of the test DC is handed over with `td_test.binlog`; its log lines have the label `<id>_test` |
 
 The 5 cuts of `hot_inflight` and `hot_webhook` took 0.105-0.117 seconds, of which 0.1 seconds is the quiet period after

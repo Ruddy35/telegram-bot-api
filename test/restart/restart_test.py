@@ -12,7 +12,7 @@ server exits with the code 0 and logs no errors, and every metrics page is check
 With --server-arg=<argument> (repeatable) the argument is passed to every server. With
 --server-arg=--tdlib-restart-hot-handover every restart must be a hot handover; the test bots have no session_count, so
 the step of the temporary key must be skipped. The scenarios of COLD_ONLY, which test how a usual restart waits for
-active requests or how often the policies restart bots, are skipped then, unless they are named.
+active requests, are skipped then, unless they are named.
 
 Usage:
   cmake --build <build dir> --target telegram-bot-api restart-test-fake-auth restart-test-fake-updates
@@ -46,14 +46,24 @@ SERVER_ARGS = []  # passed to every server
 SKIP_KEY = 'Skip temporary key for the next TDLib instance of bot '
 COLD_LINES = ['without hot handover: ', 'Closed TDLib instance of bot', 'Close TDLib instance for restart']
 # scenarios of the usual restart, which aren't run with the option unless they are named: a hot handover doesn't wait for
-# active requests (test/restart/hot_handover_test.py tests what it does instead), and the memory limit doesn't restart
-# bots while an old instance is alive, so the policies can't make the counted restarts in time (RESTARTS.md, "Hot
-# handover", step 5 of the phases)
-COLD_ONLY = ['drain_timeout', 'cancel_with_getupdates', 'close_during_restart', 'policy', 'policy_limits']
+# active requests (test/restart/hot_handover_test.py tests what it does instead)
+COLD_ONLY = ['drain_timeout', 'cancel_with_getupdates', 'close_during_restart']
 
 
 def log(*args):
     print('[%.3f]' % (time.time() % 1000), *args, flush=True)
+
+
+def policy_env():
+    """Returns the environment of the servers of the restart policies. After the switch of a hot handover the old
+    instance answers requests until the new one is connected to Telegram, which offline happens only after the timeout
+    of 5 seconds, and the memory limit doesn't restart bots while an old instance is alive (RESTARTS.md, "Hot handover",
+    step 5 of the phases), so with the option the test hook successor_connect_timeout_seconds=0 routes requests to the
+    new instance at once, as if it were connected; hot_handover_test.py's hot_policy tests the policies with old
+    instances alive."""
+    if '--tdlib-restart-hot-handover' in SERVER_ARGS:
+        return {'TELEGRAM_BOT_API_TEST_HOOKS': 'successor_connect_timeout_seconds=0'}
+    return None
 
 
 class TestServer(testlib.Server):
@@ -471,7 +481,7 @@ def scenario_restart_all():
 def scenario_policy():
     """Automatic restarts because of the memory limit and the uptime; restarts don't leak memory."""
     with TestServer('memory_limit', ['--tdlib-restart-memory-limit-mib=1', '--tdlib-restart-min-uptime-seconds=0',
-                                     '--tdlib-restart-cooldown-seconds=0']) as server:
+                                     '--tdlib-restart-cooldown-seconds=0'], env=policy_env()) as server:
         load = Load(server, ['getMe', 'getWebhookInfo'], threads=4)
         wait_for(lambda: server.restart_count() >= 2, 30, 'restarts')
         first_heap = metric_sum(server.metrics(), 'tgbotapi_heap_bytes')
@@ -484,7 +494,8 @@ def scenario_policy():
         assert last_heap < 1.1 * first_heap, 'memory leak'
         assert 'because of memory limit' in '\n'.join(server.log_lines())
 
-    with TestServer('uptime', ['--tdlib-restart-interval-seconds=5', '--tdlib-restart-cooldown-seconds=0']) as server:
+    with TestServer('uptime', ['--tdlib-restart-interval-seconds=5', '--tdlib-restart-cooldown-seconds=0'],
+                    env=policy_env()) as server:
         load = Load(server, ['getMe'], threads=2)
         time.sleep(20)
         load.finish()
@@ -496,7 +507,7 @@ def scenario_policy():
 def scenario_policy_limits():
     """The minimum uptime and the cooldown limit automatic restarts."""
     with TestServer('min_uptime', ['--tdlib-restart-memory-limit-mib=1', '--tdlib-restart-min-uptime-seconds=6',
-                                   '--tdlib-restart-cooldown-seconds=0'], second_bot=True) as server:
+                                   '--tdlib-restart-cooldown-seconds=0'], second_bot=True, env=policy_env()) as server:
         assert server.api('getMe')[0]['ok'] and server.api('getMe', token=TOKEN2)[0]['ok']
         wait_for(lambda: {bot_id for _, bot_id, _ in server.restart_starts()} == {BOT_ID, BOT2_ID}, 60,
                  'restarts of both bots')
@@ -506,7 +517,7 @@ def scenario_policy_limits():
         assert all(uptime >= 6 for _, _, uptime in starts), starts
 
     with TestServer('cooldown', ['--tdlib-restart-memory-limit-mib=1', '--tdlib-restart-min-uptime-seconds=0',
-                                 '--tdlib-restart-cooldown-seconds=8'], second_bot=True) as server:
+                                 '--tdlib-restart-cooldown-seconds=8'], second_bot=True, env=policy_env()) as server:
         assert server.api('getMe')[0]['ok'] and server.api('getMe', token=TOKEN2)[0]['ok']
         wait_for(lambda: len(server.restart_starts()) >= 3, 60, '3 restarts')
         times = [start[0] for start in server.restart_starts()]
