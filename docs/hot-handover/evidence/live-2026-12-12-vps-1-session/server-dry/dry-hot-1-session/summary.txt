@@ -1,0 +1,52 @@
+mode: server-hot, 3 restarts requested, fake session count none, test hooks none, image mock
+clock of the container against the host: largest offset 0.000 s over 3 restart requests
+handover 1: key step skipped: session_count is 0 (L8), cut 0.100091 s, 12412 bytes copied, switched 0.100201 s after L0 with 3 delayed queries, retired instance closed after 1.911831 s (0 dropped, 0 forwarded, 0 duplicates), L6 0.010 s after L5, requests to the new instance 0.200140 s after the switch (connected), 7 probes answered between them (the server sends them to the old instance), slowest 0.104 s, request pause 0.099 s (0.004 s after the routing line), update pause 0.235 s, 9 posts and 64 probes around the cut
+handover 2: key step skipped: session_count is 0 (L8), cut 0.100143 s, 12412 bytes copied, switched 0.101721 s after L0 with 4 delayed queries, retired instance closed after 1.911547 s (0 dropped, 0 forwarded, 0 duplicates), L6 0.010 s after L5, requests to the new instance 0.200170 s after the switch (connected), 8 probes answered between them (the server sends them to the old instance), slowest 0.105 s, request pause 0.100 s (0.001 s after the routing line), update pause 0.082 s, 10 posts and 64 probes around the cut
+handover 3: key step skipped: session_count is 0 (L8), cut 0.100100 s, 12412 bytes copied, switched 0.100193 s after L0 with 3 delayed queries, retired instance closed after 1.912831 s (0 dropped, 0 forwarded, 0 duplicates), L6 0.010 s after L5, requests to the new instance 0.200157 s after the switch (connected), 7 probes answered between them (the server sends them to the old instance), slowest 0.100 s, request pause 0.095 s (0.001 s after the routing line), update pause 0.231 s, 10 posts and 63 probes around the cut
+first file operation after the routing line of handover 1: 0.108 s
+first file operation after the routing line of handover 2: 0.108 s
+first file operation after the routing line of handover 3: 0.107 s
+in-flight v1 (sendDocument 1 MiB): sent after 3.011 s, after the cut, channel copies seen by the poster: 1
+in-flight v2 (sendDocument 1 MiB): sent after 3.01 s, after the cut, channel copies seen by the poster: 1
+in-flight v3 (sendDocument 1 MiB): sent after 3.01 s, after the cut, channel copies seen by the poster: 1
+metrics: restarts +3, failed restarts 0, restart_in_progress max 0, delayed requests max 0, instance uptime reset 3 times; non-200 answers: none
+statistics page tdlib_restart_state seen: draining 2, none 3
+main sessions of the bot ([session_count:N]): 1
+requests to the new instance: 3 of 3 handovers when it was connected, 0 at the timeout, 0 without the routing line; after the switch p50 0.200 s, max 0.200 s
+start: the first getUpdates of the bot under test returned 0 update(s) before the run
+start: the poster sent 2 sync post(s) until the bot under test received one, 2.08 s after the start of its getUpdates (1 received in all, not counted as posts)
+start: pre-run check of private updates (k=0, not a handover): m0 +0.6 s after NOW, b0 +1.0 s after NOW, block +1.4 s after NOW, unblock +2.2 s after NOW
+end: logOut of the bot under test through the local server: OK in 0.005 s, so this run leaves no authorization of the bot; the server's log from then on is in server-logout.log
+posts: sent 53, lost 0, duplicates 0, order inversions 0; ignored 0 posts not sent by the poster in this run
+post latency after the poster's answer: baseline median 0.030 s; request latency: baseline median 0.005 s
+note: plan 11.7 A1 needs at least 50 handovers; this run requested 3
+criteria:
+  PASS  every requested restart started (L0 3, accepted requests 3, requested 3)
+  PASS  every handover skipped the key step at once: one L8 'session_count is 0' or '1' within 1 s after L0, no L1 or L2 (0 bad: none)
+  PASS  every cut took < 0.5 s (L3) and L4 followed (0 bad: none)
+  PASS  every retired instance closed without the lifetime limit (L5), then L6 (0 bad: none)
+  PASS  no 'Change session_count' line after L4: every instance of a bot with 1 main session keeps 1 (0 bad: none)
+  PASS  requests went to the new instance because it was connected, at most 5 s after the switch (one routing line '... connected' after L4 and before L5; 0 bad: none)
+  PASS  the server ignores TDLIB_TEST_SESSION_COUNT (warning lines: 0)
+  PASS  no cancelled or failed restart (0)
+  PASS  no line about a closed new instance, a broken database slot, a recreated new instance, a stuck restart or a failed option of hot handovers (0)
+  PASS  metrics: the restarts of the bot increased by 3 (+3), failed restarts 0
+  PASS  every post exactly once (lost 0, duplicates 0)
+  PASS  posts in order (inversions 0)
+  PASS  every update_id once and increasing (62 updates, 0 duplicates, 0 inversions)
+  PASS  every manual message, button and chat member update exactly once (8 keys, 0 bad)
+  PASS  every prompted manual action was received (missing: none)
+  PASS  every in-flight request completed once, after the cut, with one copy in the channel (3 of 3 restarts, 0 bad)
+  PASS  every message and file that T sent to the channel has exactly one copy in it (15 checked, 0 bad)
+  PASS  no request failed (0)
+  PASS  the clock of the container agrees with the host within 0.25 s, since the windows around the cuts are placed by the server's log times (largest offset 0.000 s, 3 of 3 requests matched)
+  PASS  request pause <= 1.0 s (0.100 s above the baseline median)
+  PASS  update pause <= 1.0 s (0.235 s above the baseline median, from the poster's answer)
+  PASS  every restart has at least 3 posts and 10 probes around its cut (0 without: none)
+  PASS  the first getChat(C), getChat(U) and message to C of the new instance (after the routing line) succeeded after every switch (bad: none)
+  PASS  the first file operation of the new instance (after the routing line) succeeded after every switch (bad: none)
+  PASS  no unexpected line during the end-of-run logOut and stop (0; the lines of the logOut itself are expected)
+  PASS  no forbidden log line: AUTH_KEY_, Logging out, Destroy auth key, ... (0)
+  PASS  the run completed (no error)
+  PASS  no token, api_hash or statistics token in the artifacts (0 files with one, redacted now)
+RESULT: PASS

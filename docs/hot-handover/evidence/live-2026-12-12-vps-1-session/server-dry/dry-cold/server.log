@@ -1,0 +1,12 @@
+[1;33m[ 2][t 3][1797107208.008475065][telegram-bot-api.cpp:520]	Bot API mock started, hot handover False[0m
+[1;33m[ 2][t 3][1797107208.010129213][SessionMultiProxy.cpp:157][#1703016403][!SessionMultiProxy:2:main]	[session_count:1][0m
+[1;33m[ 2][t 3][1797107226.803645134][ClientManager.cpp:298][!ClientManager]	Graceful restart of TDLib instance of bot 1703016403 was requested[0m
+[1;33m[ 2][t 3][1797107226.803899288][ClientManager.cpp:421][!ClientManager]	Start graceful restart of TDLib instance of bot 1703016403 with uptime 18.796414 because of request[0m
+[1;33m[ 2][t 3][1797107226.803926229][Client.cpp:8764][#1703016403][!Client/<redacted>]	Start graceful restart of TDLib instance after 100 updates received in 18.796442 seconds[0m
+[1;33m[ 2][t 3][1797107226.803955793][Client.cpp:8923][#1703016403][!Client/<redacted>]	Close TDLib instance for restart[0m
+[1;33m[ 2][t 3][1797107227.304167509][ClientManager.cpp:525][!ClientManager]	Closed TDLib instance of bot 1703016403 for restart in 0.500256 seconds; have 11 delayed queries[0m
+[1;33m[ 2][t 3][1797107234.803443432][ClientManager.cpp:298][!ClientManager]	Graceful restart of TDLib instance of bot 1703016403 was requested[0m
+[1;33m[ 2][t 3][1797107234.803693771][ClientManager.cpp:421][!ClientManager]	Start graceful restart of TDLib instance of bot 1703016403 with uptime 7.499537 because of request[0m
+[1;33m[ 2][t 3][1797107234.805197716][Client.cpp:8764][#1703016403][!Client/<redacted>]	Start graceful restart of TDLib instance after 100 updates received in 7.501055 seconds[0m
+[1;33m[ 2][t 3][1797107234.805223703][Client.cpp:8923][#1703016403][!Client/<redacted>]	Close TDLib instance for restart[0m
+[1;33m[ 2][t 3][1797107235.305363655][ClientManager.cpp:525][!ClientManager]	Closed TDLib instance of bot 1703016403 for restart in 0.501676 seconds; have 12 delayed queries[0m
