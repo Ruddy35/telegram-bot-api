@@ -554,17 +554,43 @@ automated yet.
 
 ### Pre-run check and logOut
 
-Each run logs T in with a new volume, a new authorization of T, and until the end-of-run logOut no run logged it out
-(master at ed9bbbf and before), so the authorizations of T piled up. Each of them gets the channel posts, but the Bot
-API doesn't promise a bot's updates to a given one: "You must log out the bot before running it locally, otherwise
-there is no guarantee that the bot will receive updates" (https://core.telegram.org/bots/api#logout). In both
-`server-control` runs on a VPS on 2026-12-11 T received every channel post, but none of the actions of its only prompt
-(`m5`, `b5`, and the block and the unblock 12-14 s later, when only the new instance existed), while the control runs
-of 2026-12-10 on another machine, with the previous code, received them (the acceptance results of 2026-12-11,
-`console/AGENT-REPORT-VPS-PR17.md`, not in the repository). Stale authorizations are the leading explanation (an
-estimate, not proven); the other is a bug of the control path, in which the new instance creates its own temporary key.
+Both were added after the two `server-control` runs on a VPS on 2026-12-11 (server at ed9bbbf) failed "every prompted
+manual action was received (missing: m5, b5, block/unblock 5)" while T received every channel post. Two causes were
+suspected then: authorizations of T piled up by the earlier runs, each of which had logged in with a new volume and
+never logged out, or a bug of the control path, in which the new instance creates its own temporary key. **Neither
+was the cause: the actions were made after the runs had ended.**
 
-* The pre-run check (step 3 above) finds a T that doesn't get private updates before the first restart. Its summary
+Times below are those of the VPS (UTC+2), which the run directories and `status.tsv` use; the owner's agent logged
+Moscow time (UTC+3).
+
+* **The actions were late.** The owner's agent read the output of the step through ssh, and its watcher started
+  reading it only when the `ssh -f` call that started the step returned, at the end of the step. In both runs the test
+  printed the `NOW:` line of k=5, the server stopped 38.0-38.2 s after that line, the watcher got the line 41.0-41.1 s
+  after it, together with `RESULT: FAIL`, and `m5` was sent 41.4-41.5 s after it. Measured: `events.jsonl` (the event
+  `prompt` with k=5) and `server.log` (`Stopping engine`) of `server-control-20261211-030358` and `-031606`, and the
+  watcher's logs `console/hh-watch/server-control-remote-20261211-040355.log` and `-041604.log` (Moscow time), in the
+  results archive collected on 2026-12-11, not in the repository; the agent's clock was 0.1-0.4 s behind the VPS's
+  (from the times of the actions it made in time).
+* **The control path works.** With the watcher fixed (it starts reading before it starts the step), three
+  `server-control` runs of the same server image passed on 2026-12-11 between 23:37 and 23:59: with the pre-run check,
+  without it, and with the routing of requests to the old instance off (`successor_connect_timeout_seconds=0`); T
+  received every private action of every prompt (`server-control-20261211-233748`, `-234612` and `-235253` in the
+  results archive collected on 2026-12-12, not in the repository). The two attempts before them, with the watcher
+  not yet fixed, failed the pre-run check in the same way: `m0`, `b0`, the block and the unblock were missing, because
+  the watcher got the `NOW:` line together with the setup error, about 95 s after it, after the server had stopped.
+* **Piled-up authorizations explain no result.** The 50-restart `server-handover` run on the same VPS, made before the
+  two control runs and after the four server-test runs of T on 2026-12-10 on another machine, which logged in with new
+  volumes and never logged out, received every action of the 35 prompts that the agent acted on (handovers 16-50, 140
+  updates; its watcher was attached to the running step from handover 16 on). The token of T was revoked before the
+  passing control runs, so those runs alone don't test piled-up authorizations. Untested: whether a second
+  authorization that is online at the same time (T logged in on the cloud Bot API or on another server) takes updates
+  of T; the Bot API promises nothing then: "You must log out the bot before running it locally; otherwise, there is
+  no guarantee that the bot will receive updates" (https://core.telegram.org/bots/api#logout).
+
+Both stay: the pre-run check finds a missing or late actor, or a T that doesn't receive private updates, before the
+first restart, and the logOut leaves no authorization of T behind.
+
+* The pre-run check (step 3 above) runs the prompt of a handover with k=0 before the first restart. Its summary
   line is `start: pre-run check of private updates (k=0, not a handover): m0 +<s> s after NOW, b0 ..., block ...,
   unblock ...` (`MISSING` for an action that didn't arrive; `skipped (--no-pre-check)`). Its actions count in "every
   manual message, button and chat member update exactly once", not in "every prompted manual action was received",
@@ -582,12 +608,19 @@ estimate, not proven); the other is a bug of the control path, in which the new 
   that the logOut itself causes (`Logging out`, `Destroy auth key`, `AUTH_KEY_` errors of the closing sessions) are
   expected, and any other forbidden or unexpected line fails the criterion "no unexpected line during the end-of-run
   logOut and stop".
-* When results suggest stale authorizations, revoke the token of T once: the pre-run check failed, or private updates
-  (`m<k>`, `b<k>`, chat member updates) are missing while the channel posts arrive. Revoke it in @BotFather
-  (`/revoke`), which should end the authorizations made with the old token (an estimate, not checked), set the new one
-  with `printf '%s\n' "$TOKEN" | handover/run_tests.sh set-secret HARNESS_BOT_TOKEN` (the value isn't shown) and run
-  the step again. Runs from then on log out at their end, so the authorizations don't pile up again. If the pre-run
-  check still fails with the new token while you act on its `NOW:` line, look for another program that uses T.
+* When the pre-run check fails, or private updates (`m<k>`, `b<k>`, chat member updates) are missing while the channel
+  posts arrive, check first that the actions were made in time: a late action looks exactly like a lost update, and
+  neither the test nor the server can tell them apart. In time means within `--pre-check-timeout-seconds` (90 s) of
+  the `NOW:` line for the pre-run check and before the end of the step for a handover, and in practice within 1-2 s:
+  the `NOW:` lines are meant to be acted on at once. Compare the times of the actions in the actor's own log with the
+  time of the `NOW:` line, the field `t` of the event `prompt` in `events.jsonl` (the console shows only seconds since
+  the start). A plain sign of a late actor: it got the `NOW:` line together with `SETUP ERROR` or `RESULT:`. An agent
+  that reads the output through ssh must start reading before it starts the step. Only if the actions were made in
+  time, look for another program that uses T (another server, the cloud Bot API) and stop it; if you find none, revoke
+  the token of T in @BotFather (`/revoke`), which should end every authorization of T, also one you didn't find (an
+  estimate: Telegram doesn't document it), set the new one with
+  `printf '%s\n' "$TOKEN" | handover/run_tests.sh set-secret HARNESS_BOT_TOKEN` (the value isn't shown) and run the
+  step again.
 
 ### Log lines and pass criteria
 
@@ -690,7 +723,8 @@ the real log formats of the server's tests, on the exact texts of its unexpected
 of TDLib (a colored run is analysed as a plain one), the start (sync posts aren't posts of the run, a post skipped by
 the first `getUpdates` is foreign), the chat actions (one at a time, one per second, a `429` delays the next one by
 its `retry after`), the pre-run check (the prompt and the `NOW:` line of a handover with k=0; it passes with `m0`,
-`b0`, the block and the unblock and is a setup error with the advice to revoke the token without them, also in a whole
+`b0`, the block and the unblock, and without them is a setup error that first says to check the time of the actions,
+also in a whole
 run against the mock whose T gets no private update: exit code 2, and T is logged out; its actions aren't those of a
 handover), the end-of-run logOut (skipped without a login, after an abort and with `--keep-volume`; once it is due, no
 request of T is sent or counted), the redaction, the checks of the environment file and of `--server-env`, and the

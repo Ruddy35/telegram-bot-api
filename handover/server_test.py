@@ -18,7 +18,7 @@ HARNESS_INFLIGHT_URL, else sendDocument of a generated file). The poster bot P p
 observes T's posts in C. Restarts are requested through the statistics port with a token generated for the run, the
 next one only after the old instance of the previous one was closed (its log line). Before the first restart a pre-run
 check (k=0) asks the owner U for the manual actions of a prompt, which T must receive (--no-pre-check skips it). At the
-end T is logged out of the local server (logOut), so that runs don't pile up authorizations of T.
+end T is logged out of the local server (logOut), so that a run leaves no authorization of T behind.
 
 Exit codes: 0 pass, 1 a criterion failed, 2 usage or setup error, 3 aborted for safety at the first AUTH_KEY_ or
 Logging out line. The tokens of T and P, api_hash and the statistics token are read from the environment file or
@@ -1121,12 +1121,11 @@ class ServerTest:
     def pre_check(self):
         """The pre-run check of private updates (k=0), after the sync and before the first restart request: the prompt
         of a handover, T's button message and NOW: --prompt-lead-seconds and --now-delay-seconds later, and T must then
-        receive m0, b0 and the chat member updates of the block and the unblock in --pre-check-timeout-seconds. A bot
-        with several authorizations gets the channel posts in each of them, but the Bot API doesn't promise its updates
-        to a given one: 'You must log out the bot before running it locally, otherwise there is no guarantee that the
-        bot will receive updates' (https://core.telegram.org/bots/api#logout). In both server-control runs on the VPS
-        of 2026-12-11 T received the channel posts, but none of the actions of its only prompt (m5, b5, the block and
-        the unblock 12-14 s later), and every run before them had logged in with a new volume and never logged out."""
+        receive m0, b0 and the chat member updates of the block and the unblock in --pre-check-timeout-seconds. It finds
+        a missing or late actor, or a T that doesn't receive private updates, before the first restart. In both
+        server-control runs on the VPS on 2026-12-11 the owner's agent acted about 41 s after the NOW line of handover
+        5, after the run had ended, because its watcher got the output of the step only at its end, and that looked like
+        lost private updates (handover/README.md, "Pre-run check and logOut")."""
         a = self.args
         if a.no_pre_check:
             self.events.emit('pre_check', result='skipped')
@@ -1157,10 +1156,11 @@ class ServerTest:
                 self.events.emit('pre_check', result='missing', since=round(since, 6), missing=missing)
                 raise SetupError(
                     "pre-run check: the bot under test didn't receive %s in %g s after the NOW line, although it "
-                    "receives the posts of the channel. If the owner acted on the NOW line, the bot's current "
-                    "authorization doesn't receive private updates, and other authorizations of the bot may exist: each "
-                    "run logs in afresh. Revoke the token of the bot under test in @BotFather, set the new one with "
-                    "'handover/run_tests.sh set-secret HARNESS_BOT_TOKEN' and run the step again" %
+                    "receives the posts of the channel. Check first that the owner acted on the NOW line in time: an "
+                    "action made late, for example by an agent that gets the output of the step late, looks exactly "
+                    "like a lost update. If the actions were made in time, another program may use the bot (another "
+                    "server, the cloud Bot API): stop it, or revoke the token of the bot under test in @BotFather, set "
+                    "the new one with 'handover/run_tests.sh set-secret HARNESS_BOT_TOKEN' and run the step again" %
                     (', '.join(missing), a.pre_check_timeout_seconds))
             time.sleep(0.2)
         after = max(found.values()) - t_now
@@ -1343,9 +1343,9 @@ class ServerTest:
 
     # ---------------------------------------------------------------- the end-of-run logOut
     def log_out_skip_reason(self, rc):
-        """Why the end-of-run logOut of T is skipped, or None. Each run logs T in with a new volume; without logOut its
-        authorizations would pile up, and with several of them the Bot API doesn't guarantee that the bot receives its
-        updates (logOut, https://core.telegram.org/bots/api#logout)."""
+        """Why the end-of-run logOut of T is skipped, or None. Each run logs T in with a new volume; logOut ends that
+        authorization, so that a run leaves none behind (the Bot API asks to log a bot out of the cloud server before it
+        runs locally: https://core.telegram.org/bots/api#logout)."""
         if not self.ready:
             return "the bot under test wasn't logged in (the server didn't answer getMe)"
         if rc == EXIT_ABORT or self.state.abort_reason:
@@ -3268,7 +3268,7 @@ def selftest():
            'every prompted manual action was received (missing: none)' in rep.to_string(),
            'a failed pre-run check is reported apart from the prompts of the handovers:\n' + rep.to_string())
     # the pre-run check of a live run: T's button message and the NOW line of k=0, then the owner's actions, or a setup
-    # error with the advice to revoke the token
+    # error that says to check the time of the actions first
     private = {'m0': {'message': {'message_id': 9, 'chat': {'id': 55, 'type': 'private'}, 'text': 'm0'}},
                'b0': {'callback_query': {'id': '77', 'data': 'b0'}},
                'block': {'my_chat_member': {'chat': {'id': 55}, 'date': 1, 'old_chat_member': {'status': 'member'},
@@ -3315,6 +3315,7 @@ def selftest():
                        'the pre-run check passes with m0, b0, the block and the unblock: %s %s' % (error, results))
             else:
                 expect(error is not None and "didn't receive b0, block, unblock in 0.6 s after the NOW line" in error and
+                       'Check first that the owner acted on the NOW line in time' in error and
                        '@BotFather' in error and 'set-secret HARNESS_BOT_TOKEN' in error and len(results) == 1 and
                        results[0]['missing'] == ['b0', 'block', 'unblock'],
                        'the pre-run check without b0, the block and the unblock is a setup error: %s %s' %
