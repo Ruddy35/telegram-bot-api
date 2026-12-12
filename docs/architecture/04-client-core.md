@@ -372,8 +372,10 @@ learns it from `continue_restart` failing with `400 "Restart was cancelled"`.
 
 ```
 None --prepare_restart(P0)--> Preparing   [getOption("session_count"); requests are not delayed]
-Preparing: has_hot_option_error_ or session_count < 2 -> log "without hot handover", state None, P0.ok (cold restart)
-           otherwise is_hot_restart_ = true; setOption(xprepare_successor_key=true); wait for updateOption
+Preparing: has_hot_option_error_ -> cancel_restart (P0 error; retried with the backoff of failed restarts, never cold)
+           otherwise is_hot_restart_ = true (with the flag every restart is hot); session_count < 2 or no answer in
+           5 s -> log "Skip temporary key", state None, P0.ok (no temporary keys without PFS);
+           otherwise setOption(xprepare_successor_key=true); wait for updateOption
            xsuccessor_key_ready=true received after that answer, or 10 s; on a timeout or an error reset the option;
            state None, P0.ok
 restart (hot): as above, but can_finish_restart_pause() ignores the active request count

@@ -10,8 +10,9 @@ updates are added to the update queue of the server by restart-test-fake-updates
 server exits with the code 0 and logs no errors, and every metrics page is checked by testlib.check_metrics_page.
 
 With --server-arg=<argument> (repeatable) the argument is passed to every server. With
---server-arg=--tdlib-restart-hot-handover the test bots aren't allowed to open several main sessions, so every
-restart must be decided to be cold and work as without the option.
+--server-arg=--tdlib-restart-hot-handover every restart must be a hot handover; the test bots have no session_count, so
+the step of the temporary key must be skipped. The scenarios of COLD_ONLY, which test how a usual restart waits for
+active requests or how often the policies restart bots, are skipped then, unless they are named.
 
 Usage:
   cmake --build <build dir> --target telegram-bot-api restart-test-fake-auth restart-test-fake-updates
@@ -42,10 +43,13 @@ WORK_ROOT = None
 SERVER_ARGS = []  # passed to every server
 
 # log lines of hot handovers
-COLD_DECISION = 'without hot handover: '
-HOT_LINES = ['Prepared temporary key for the next TDLib instance', 'Failed to prepare temporary key for the next',
-             'to a new TDLib instance', 'Route requests of bot', 'Close retired TDLib instance',
-             'Previous TDLib instance of bot']
+SKIP_KEY = 'Skip temporary key for the next TDLib instance of bot '
+COLD_LINES = ['without hot handover: ', 'Closed TDLib instance of bot', 'Close TDLib instance for restart']
+# scenarios of the usual restart, which aren't run with the option unless they are named: a hot handover doesn't wait for
+# active requests (test/restart/hot_handover_test.py tests what it does instead), and the memory limit doesn't restart
+# bots while an old instance is alive, so the policies can't make the counted restarts in time (RESTARTS.md, "Hot
+# handover", step 5 of the phases)
+COLD_ONLY = ['drain_timeout', 'cancel_with_getupdates', 'close_during_restart', 'policy', 'policy_limits']
 
 
 def log(*args):
@@ -81,19 +85,20 @@ class TestServer(testlib.Server):
                       not any(expected in line for expected in self.expected_errors)]
             assert not errors, errors[:5]
             if '--tdlib-restart-hot-handover' in SERVER_ARGS:
-                self.check_cold_restarts()
+                self.check_hot_restarts()
 
-    def check_cold_restarts(self):
-        """Checks that every restart was decided to be cold; a restart, which was cancelled at the server exit before
+    def check_hot_restarts(self):
+        """Checks that every restart was a hot handover without the key step, because the test bots have no
+        session_count, and that no restart was a usual one; a restart, which was cancelled at the server exit before
         the decision, has no decision line."""
         lines = self.log_lines()
         starts = sum('Start graceful restart of TDLib instance of bot' in line for line in lines)
-        decisions = [line for line in lines if COLD_DECISION in line]
-        assert all('session_count is 0' in line for line in decisions), decisions[:5]
+        decisions = [line for line in lines if SKIP_KEY in line]
+        assert all(line.endswith(': session_count is 0') for line in decisions), decisions[:5]
         assert starts - 1 <= len(decisions) <= starts, (starts, len(decisions))
-        hot = [line for line in lines if any(text in line for text in HOT_LINES)]
-        assert not hot, hot[:5]
-        log('%d restarts were decided to be cold' % len(decisions))
+        cold = [line for line in lines if any(text in line for text in COLD_LINES)]
+        assert not cold, cold[:5]
+        log('%d restarts were hot handovers without the key step' % len(decisions))
 
     def api(self, method, token=TOKEN, http_timeout=60, **params):
         result, latency = super().api(method, token, http_timeout, **params)
@@ -921,6 +926,9 @@ def main():
     SERVER_ARGS.extend(server_args)
     WORK_ROOT = tempfile.mkdtemp(prefix='telegram-bot-api-restart-test-')
     failed = []
+    if not names and '--tdlib-restart-hot-handover' in SERVER_ARGS:
+        log('skip the scenarios of the usual restart:', ' '.join(COLD_ONLY))
+        names = [name for name in SCENARIOS if name not in COLD_ONLY]
     try:
         for name in names or SCENARIOS:
             log('run scenario', name)

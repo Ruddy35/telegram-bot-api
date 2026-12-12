@@ -307,8 +307,9 @@ the send result.
 6. Cancellation (drain deadline, webhook change, close/logout, network-off failure) -> `Client::cancel_restart`
    (resume the webhook, network back on, P error) -> `ClientManager::cancel_restart`: back to `None`, retry backoff
    300 s x min(failures, 12), held queries sent to the old `Client`.
-7. Hot handover (`--tdlib-restart-hot-handover`, bots with `session_count >= 2`): `start_restart` first calls
-   `Client::prepare_restart` (state `Preparing`, nothing held; TDLib prepares the temporary key of the next instance),
+7. Hot handover (`--tdlib-restart-hot-handover`, every restart of every bot): `start_restart` first calls
+   `Client::prepare_restart` (state `Preparing`, nothing held; TDLib prepares the temporary key of the next instance,
+   if `session_count >= 2`; the restart is cancelled if an option of the TDLib patches wasn't set at the start),
    Pausing doesn't wait for active requests, and Draining becomes a cut of at most 2 s: network off, a 0.1-s quiet
    period, the retirement options of td-patch 0003, a binlog barrier, the copy of `td.binlog` to the other slot and the
    pointer `<dir>/<token>/db` as the commit. Then `ClientManager` keeps the old `Client` as `old_client_` and creates the

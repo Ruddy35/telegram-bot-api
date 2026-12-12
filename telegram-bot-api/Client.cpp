@@ -8698,30 +8698,41 @@ void Client::prepare_restart(td::Promise<td::Unit> promise) {
 }
 
 void Client::on_restart_session_count(td::uint64 restart_generation, object_ptr<td_api::Object> result) {
-  if (restart_generation != restart_generation_ || restart_state_ != RestartState::Preparing) {
+  if (restart_generation != restart_generation_ || restart_state_ != RestartState::Preparing ||
+      get_test_hook("lose_session_count", 0) > 0) {
     return;
   }
-  td::string cold_reason;
-  if (has_hot_option_error_) {
-    cold_reason = "failed to set options of TDLib";
-  } else if (result->get_id() == td_api::error::ID) {
-    cold_reason = "session_count is unknown";
-  } else {
-    // the number of main sessions allowed by the server; 2 instances of the bot must not open more of them
-    int64 session_count = 0;
-    if (result->get_id() == td_api::optionValueInteger::ID) {
-      session_count = static_cast<const td_api::optionValueInteger *>(result.get())->value_;
-    }
-    if (session_count < 2) {
-      cold_reason = PSTRING() << "session_count is " << session_count;
-    }
+  // the number of main sessions allowed by the server, or -1 if it is unknown
+  int64 session_count = -1;
+  if (result->get_id() == td_api::optionValueInteger::ID) {
+    session_count = static_cast<const td_api::optionValueInteger *>(result.get())->value_;
+  } else if (result->get_id() != td_api::error::ID) {
+    session_count = 0;
   }
-  if (!cold_reason.empty()) {
-    LOG(WARNING) << "Restart TDLib instance of bot " << get_bot_label() << " without hot handover: " << cold_reason;
-    return finish_restart_preparation(td::Slice());
+  prepare_hot_restart(session_count);
+}
+
+void Client::prepare_hot_restart(int64 session_count) {
+  if (has_hot_option_error_) {
+    // without the options the instances could open more main sessions than the handover needs, and with
+    // --tdlib-restart-hot-handover a restart is never a usual one, so the restart is retried later
+    return cancel_restart("options of hot handovers weren't set at the start of the TDLib instance");
   }
 
+  // with --tdlib-restart-hot-handover every restart is a hot handover
   is_hot_restart_ = true;
+  if (session_count < 2) {
+    // TDLib uses temporary keys only if session_count > 1 (NetQueryDispatcher::get_use_pfs), so both instances of a
+    // bot with 0 or 1 use its permanent key, and together they open 2 main sessions during the handover, one more than
+    // the server allows; see RESTARTS.md, "When it applies". If session_count is unknown, the next instance creates its
+    // own temporary key if it uses one
+    LOG(WARNING) << "Skip temporary key for the next TDLib instance of bot " << get_bot_label()
+                 << ": session_count is " << (session_count < 0 ? td::string("unknown") : td::to_string(session_count));
+    restart_state_ = RestartState::None;
+    cancel_timeout();
+    return restart_promise_.set_value(td::Unit());
+  }
+
   auto timeout = get_test_hook("successor_key_timeout_seconds", RESTART_SUCCESSOR_KEY_TIMEOUT);
   if (timeout <= 0.0) {
     return finish_restart_preparation("disabled");
@@ -8841,8 +8852,7 @@ void Client::check_restart() {
       return set_timeout_at(restart_deadline_);
     }
     if (!is_hot_restart_) {
-      LOG(WARNING) << "Restart TDLib instance of bot " << get_bot_label()
-                   << " without hot handover: session_count is unknown";
+      return prepare_hot_restart(-1);  // session_count wasn't received in time
     }
     return finish_restart_preparation("timeout");
   }
@@ -10190,6 +10200,10 @@ void Client::on_update_authorization_state() {
         set_handover_option("xinvoke_without_updates", false);
         set_handover_option("xprepare_successor_key", false);
         set_handover_option("xsuccessor_key_ready", false);
+        if (get_test_hook("fail_hot_option", 0) > 0) {
+          // test only: TDLib refuses an option, whose name is longer than 255 characters
+          set_handover_option(td::string(256, 'x'), false);
+        }
       }
       static int failed_successor_count = 0;  // all Clients run on the same scheduler
       if (is_successor_ && failed_successor_count < get_test_hook("fail_successor_init", 0)) {

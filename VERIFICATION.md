@@ -12,7 +12,7 @@ test/run_all.sh <build dir>   # all tests below except the long experiments and 
 |---|---|---|---|
 | A graceful restart doesn't fail requests, lose or duplicate updates, or change the webhook | Integration scenarios with a real server | `test/restart/restart_test.py` | All outcomes below pass |
 | An instance, which sent millions of TDLib requests, can still be restarted, and a webhook keeps opening connections: a slot of `td::Container`, which isn't reused after an overflow of its generation, isn't counted | A test of `td::Container` with the real generation step; servers, whose slots overflow after 255 releases or whose request slot was reused 16777215 times | `container-test`; `test/verify/container_overflow.py` with the modified servers described below | Pass; with the original `Container.h` the test fails, every restart after an overflow is cancelled, and a webhook stops after 255 of 300 updates |
-| A hot handover doesn't fail requests, lose or duplicate updates, or change the webhook, and pauses requests for about 0.1 seconds offline; after the switch requests go to the old instance until the new one is connected, except the requests of the update delivery, `close` and `logOut`; with `--tdlib-restart-hot-handover` a bot with 1 main session is restarted as without it | Integration scenarios with bots, which may open 4 main sessions; the scenarios of graceful restarts with the option; unit tests of the classification table of the update gate, the deduplication class, the methods, which go to the new instance at once, and the copy; the gate, deduplication and wakeup inside `Client` and the connection of the new instance don't run offline | `test/restart/hot_handover_test.py`, `test/restart/restart_test.py --server-arg=--tdlib-restart-hot-handover`, `handover-test` | All outcomes in [Hot handovers](#hot-handovers) pass |
+| A hot handover doesn't fail requests, lose or duplicate updates, or change the webhook, and pauses requests for about 0.1 seconds offline; after the switch requests go to the old instance until the new one is connected, except the requests of the update delivery, `close` and `logOut`; with `--tdlib-restart-hot-handover` every restart is a hot handover, a bot with 1 main session is handed over without the key step, and a restart, for which an option of the TDLib patches is missing, is cancelled, never made as a usual one | Integration scenarios with bots, which may open 4 main sessions or 1; the scenarios of graceful restarts with the option; unit tests of the classification table of the update gate, the deduplication class, the methods, which go to the new instance at once, and the copy; the gate, deduplication and wakeup inside `Client` and the connection of the new instance don't run offline | `test/restart/hot_handover_test.py`, `test/restart/restart_test.py --server-arg=--tdlib-restart-hot-handover`, `handover-test` | All outcomes in [Hot handovers](#hot-handovers) pass |
 | The build requires td-patches 0003 and 0004 and can be configured again | CMake on fresh copies of the repository with unpatched TDLib | `test/handover/guard_check.sh`, run manually, because it needs an unpatched TDLib directory | Pass |
 | Every answered request of a bot is counted exactly once, and the metrics page is valid | Scenarios compare the counted requests with the requests answered to the test; every page read by the tests is validated | `test/restart/restart_test.py` | Pass |
 | The total heap size is counted exactly | Comparison with statistics of glibc and jemalloc | `heap-sampler-test exact stress drift limits` | Equal to the byte |
@@ -58,21 +58,28 @@ network was disabled. They don't cover two safety limits, which can't be reached
 delayed requests and a restart lasting longer than the drain timeout plus 120 seconds.
 
 `restart_test.py <build dir> --server-arg=--tdlib-restart-hot-handover` runs the same scenarios with the option of hot
-handovers. The test bots have no `session_count`, so every restart must be decided to be cold and behave as without
-the option: each server checks that every started restart logged `without hot handover: session_count is 0` and that
-no line of a hot handover appeared (24 servers in the run of 2026-12-10, all scenarios passed).
+handovers, so every restart is a hot handover. The test bots have no `session_count`, so each server checks that every
+started restart logged `Skip temporary key for the next TDLib instance of bot <id>: session_count is 0` and that no line
+of a usual restart appeared (`Closed TDLib instance`, `Close TDLib instance for restart` and the former
+`without hot handover`). The scenarios `drain_timeout`, `cancel_with_getupdates`, `close_during_restart`, `policy` and
+`policy_limits` are skipped unless they are named: a hot handover doesn't wait for active requests, and the memory limit
+doesn't restart bots while an old instance is alive, so the policies don't make the counted restarts in time (all 5
+failed for these reasons in the run of 2026-12-12; the other 13 passed).
 
 ## Hot handovers
 
 `test/restart/hot_handover_test.py <build dir> [scenario]...` runs a real server with `--tdlib-restart-hot-handover`
-for every scenario. `restart-test-fake-auth <td.binlog> <bot id> 4` also writes the option `session_count = 4` into the
-database, as if Telegram allowed the bot 4 main sessions, so restarts are hot handovers, and every instance uses 3 main
-sessions. Without network access the old instance can't prepare the temporary key of the new one (td-patch 0004): every
+for every scenario except `hot_cold_without_flag`. `restart-test-fake-auth <td.binlog> <bot id> 4` also writes the
+option `session_count = 4` into the database, as if Telegram allowed the bot 4 main sessions, so that the old instance
+runs the key step, and every instance uses 3 main sessions; `hot_one_session` uses bots with `session_count` 1 and none.
+Without network access the old instance can't prepare the temporary key of the new one (td-patch 0004): every
 scenario checks the handover without the key, after the timeout of the key step, which is shortened by a test hook
 except in `hot_key_timeout`. The new instance never connects offline, so after the switch requests go to the old
 instance until the timeout of 5 seconds, which a test hook shortens to 1 second in most scenarios; every server checks
-that requests were routed to the new instance at most once per switch, by the timeout, and that no old instance was
-closed by itself before. The values below are from the run of 2026-12-10.
+that requests were routed to the new instance at most once per switch, by the timeout, that no old instance was
+closed by itself before, and, with the option, that no restart was a usual one (no `Closed TDLib instance` line). The
+values below are from the run of 2026-12-10, of the last four scenarios before `hot_test_dc` from the run of
+2026-12-12.
 
 | Scenario | Outcome |
 |---|---|
@@ -93,7 +100,10 @@ closed by itself before. The values below are from the run of 2026-12-10.
 | `hot_close_during_drain` | `close` after the switch, while requests go to the old instance (routing timeout 30 seconds), closes the new instance and then at once the old one, which was finishing a request (lifetime limit 60 seconds): the request fails with `500 request aborted` right after the close, no routing line is logged, and the bot works again on the next request |
 | `hot_metrics_stats_shutdown` | While the old instance finishes a request, every metrics page is valid, the bot is listed once with the uptime of the new instance, and the server stops in 0.03 seconds |
 | `hot_malloc_trim` | `--malloc-trim` returns free memory once, 10 seconds after the old instance was closed by its lifetime limit of 12 seconds, so not 10 seconds after the switch |
-| `hot_guard` | Bots with `session_count` 1 and without it are restarted cold with `session_count is 1` and `session_count is 0` |
+| `hot_one_session` | Bots with `session_count` 1 and without it are handed over twice with the production timeout of the key step: each handover logs `Skip temporary key ... session_count is 1` (or `0`) 0.001-0.004 seconds after the start of the restart and neither `Prepared temporary key` nor `Failed to prepare temporary key`; all 20 pending updates are received exactly once and in order, no instance logs `Change session_count`, and the database keeps none of the options of the handover |
+| `hot_unknown_session_count` | If `session_count` isn't received (test hook), the bot is handed over without the key step 5.00 seconds after the start of the restart, with `session_count is unknown` |
+| `hot_option_failure` | If an option of the TDLib patches wasn't set at the start (test hook; TDLib answers `Option name is too long`), an automatic restart is cancelled in Preparing with `options of hot handovers weren't set at the start of the TDLib instance`, requests aren't paused, the pending updates are served, the next automatic restart isn't started in the next 8 seconds, and a requested restart is cancelled again; nothing is restarted as a usual restart |
+| `hot_cold_without_flag` | Without the option bots with `session_count` 4, 1 and none are restarted as usual: `Closed TDLib instance`, no line of a hot handover and no pointer file |
 | `hot_test_dc` | A bot of the test DC is handed over with `td_test.binlog`; its log lines have the label `<id>_test` |
 
 The 5 cuts of `hot_inflight` and `hot_webhook` took 0.105-0.117 seconds, of which 0.1 seconds is the quiet period after
@@ -131,6 +141,8 @@ it the server works as in production:
 | `retired_lifetime_seconds=<s>` | Lifetime of the old instance after the switch | 3600 |
 | `successor_connect_timeout_seconds=<s>` | Maximum time after the switch, during which requests go to the old instance until the new one is connected; 0 sends all requests to the new instance at once | 5 |
 | `fail_successor_init=<n>` | The first n new instances of handovers close themselves at start, as if they failed to start | 0 |
+| `fail_hot_option=1` | Every instance sets one more option of hot handovers, whose name TDLib refuses as too long, at its start | 0 |
+| `lose_session_count=1` | The answer for `session_count` at the start of a restart is ignored, as if it didn't come in 5 seconds | 0 |
 
 `test/handover/guard_check.sh <unpatched TDLib directory> <work directory>` configures fresh copies of the repository:
 CMake applies all td-patches and configures the same tree again; without the patch 0003 or 0004, or without one of

@@ -620,6 +620,8 @@ class Client final : public WebhookActor::Callback {
 
   void on_restart_session_count(td::uint64 restart_generation, object_ptr<td_api::Object> result);
 
+  void prepare_hot_restart(int64 session_count);
+
   void on_successor_key_requested(td::uint64 restart_generation, object_ptr<td_api::Object> result);
 
   void finish_restart_preparation(td::Slice error);
