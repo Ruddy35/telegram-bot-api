@@ -30,3 +30,24 @@ This repository is `Ruddy35/telegram-bot-api`, a fork of `tdlib/telegram-bot-api
 - Claims in specifications carry evidence: a code location (`file:line`), a documentation URL with a quote, a
   measurement with its file, or an explicit estimate.
 - Never write bot tokens, `api_hash` or other secrets into the repository, logs or evidence files.
+
+## Development rules
+
+- **Minimal changes, maximal tests.** A change touches as little code as it can (TDLib only through `td-patches/`)
+  and comes with as many tests as can check it.
+- **Pull requests.**
+  - Every change goes through a pull request opened as a draft; the owner reviews and merges it.
+  - Every follow-up starts on a new branch from the current `master`.
+  - Before pushing to a branch, check that its pull request isn't merged or closed; never push to the branch of a
+    merged pull request.
+  - Never force-push or rewrite published history.
+- **Live tests.**
+  - Only bots, channels and accounts made for the tests take part; never a production bot (the test tools refuse the
+    IDs in `HARNESS_PRODUCTION_BOT_IDS`).
+  - Tests may be fully automated, on the owner's computer or on a VPS, including the actions of a person's account.
+  - Secrets (bot tokens, `api_hash`, sessions of accounts) stay on the machines that run the tests: they reach the test
+    tools from stdin (`handover/run_tests.sh set-secret`) or from the owner, and the tools redact them in their outputs.
+- **Evidence.** Results of live runs are committed only after anonymization: IDs of bots, channels and accounts,
+  usernames, IP addresses of servers and the name of the home directory are replaced with the placeholders of the
+  earlier evidence (table in `docs/hot-handover/evidence/live-2026-12-07/README.md`), and the files are scanned for
+  token-like strings before the commit.
