@@ -891,17 +891,20 @@ def scenario_hot_policy():
             assert switch_time + 5.9 < close_time < line_time(start), (switch_time, close_time, start)
         assert server.failed_restart_count() == 0
 
-    def load(token, methods):
+    def load(server, token, methods):
         while not stop:
             for method in methods:
-                assert server.api(method, token=token)[0]['ok']
+                result, _ = server.api(method, token=token)
+                if not result.get('ok'):
+                    errors.append((token == TOKEN2, method, result))
 
     with HotServer('hot_policy_bot_memory_limit', ['--memory-sampling-interval-kib=4',
                                                    '--tdlib-restart-bot-memory-limit-mib=1'] + common,
                    hooks=hooks, session_count=None, second_bot=True) as server:
         assert server.api('getMe')[0]['ok'] and server.api('getMe', token=TOKEN2)[0]['ok']
         stop = False
-        threads = [threading.Thread(target=load, args=(token, ['getMe', 'getWebhookInfo']), daemon=True)
+        errors = []
+        threads = [threading.Thread(target=load, args=(server, token, ['getMe', 'getWebhookInfo']), daemon=True)
                    for token in (TOKEN, TOKEN2, TOKEN, TOKEN2)]
         for thread in threads:
             thread.start()
@@ -917,6 +920,7 @@ def scenario_hot_policy():
             thread.join(30)
         log('restarts while an old instance of another bot was alive (time, bot):',
             [('%.3f' % (t % 1000), bot) for t, bot in overlaps()])
+        assert not errors, errors[:5]
         starts = server.lines(L0)
         assert all('because of bot memory limit' in line for line in starts), starts
         assert server.failed_restart_count() == 0
