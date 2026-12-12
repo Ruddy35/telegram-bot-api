@@ -1,0 +1,62 @@
+[1;33m[ 2][t 1][1797026353.946798563][telegram-bot-api.cpp:628]	Bot API 10.3 server started[0m
+[1;33m[ 2][t 5][1797026353.948625087][ClientManager.cpp:839][!ClientManager]	Loaded 0 TQueue events in 0.001037 seconds[0m
+[1;33m[ 2][t 5][1797026353.949239492][ClientManager.cpp:957][!ClientManager]	[rss:15296KB][0m
+[1;33m[ 2][t 5][1797026353.949339151][ClientManager.cpp:958][!ClientManager]	[vm:260GB][0m
+[1;33m[ 2][t 5][1797026353.949438810][ClientManager.cpp:959][!ClientManager]	[rss_peak:15296KB][0m
+[1;33m[ 2][t 5][1797026353.949514865][ClientManager.cpp:960][!ClientManager]	[vm_peak:260GB][0m
+[1;33m[ 2][t 5][1797026353.949568510][ClientManager.cpp:962][!ClientManager]	[buffer_mem:1088B][0m
+[1;33m[ 2][t 5][1797026353.949637413][ClientManager.cpp:963][!ClientManager]	[buffer_slice_size:0B][0m
+[1;33m[ 2][t 5][1797026353.949751138][ClientManager.cpp:968][!ClientManager]	[pending queries:0][pending requests:0][0m
+[1;33m[ 2][t 5][1797026353.949850559][NetQueryStats.cpp:25][!ClientManager]	[pending net queries:0][0m
+[1;33m[ 2][t12][1797026353.951578378][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: UNKNOWN[0m
+[1;33m[ 2][t 1][1797026353.969557762][AuthDataShared.cpp:118][#1000000001][!Td]	DcId{1} [auth_key_id:0][state:Empty][created_at:0][last_used:0][0m
+[1;33m[ 2][t 2][1797026353.970658779][Session.cpp:268][#1000000001][!SessionProxy:1:main]	Generate new session_id 11745911398098698473 for auth key 0 for main DC1[0m
+[1;33m[ 2][t12][1797026354.945961236][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 12.162162%[0m
+[1;33m[ 2][t 2][1797026355.643112421][AuthDataShared.cpp:118][#1000000001][!Session:1:main]	DcId{1} [auth_key_id:17450238657333866979][state:NoAuth][created_at:1797026354][last_used:0][0m
+[1;33m[ 2][t 2][1797026355.643151521][Session.cpp:1426][#1000000001][!Session:1:main]	Update auth key in session_id 11745911398098698473 to 17450238657333866979[0m
+[1;33m[ 2][t 1][1797026355.789406061][ConfigManager.cpp:1181][#1000000001][!ConfigManager]	TDLIB_TEST_SESSION_COUNT=4: acting as if the server allowed 4 main sessions[0m
+[1;33m[ 2][t 2][1797026355.789512872][SessionMultiProxy.cpp:100][#1000000001][!SessionMultiProxy:1:main]	Change session_count from 1 to 3[0m
+[1;33m[ 2][t 2][1797026355.789617061][SessionMultiProxy.cpp:157][#1000000001][!SessionMultiProxy:1:main]	[session_count:3][0m
+[1;33m[ 2][t 2][1797026355.789648294][Session.cpp:268][#1000000001][!SessionProxy:1:main#0]	Generate new session_id 7991416961899641693 for temp auth key 0 for main DC1[0m
+[1;33m[ 2][t 2][1797026355.789742946][Session.cpp:268][#1000000001][!SessionProxy:1:main#1]	Generate new session_id 3619483913484176166 for temp auth key 0 for main DC1[0m
+[1;33m[ 2][t 2][1797026355.789825916][Session.cpp:268][#1000000001][!SessionProxy:1:main#2]	Generate new session_id 3929611390842740295 for temp auth key 0 for main DC1[0m
+[1;33m[ 2][t12][1797026355.946352958][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 7.064760%[0m
+[1;33m[ 2][t 2][1797026356.907619953][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:main#2]	Have tmp_auth_key 3818103847411675735: NoAuth[0m
+[1;33m[ 2][t 2][1797026356.907693624][Session.cpp:1426][#1000000001][!Session:1:main#2]	Update auth key in session_id 3929611390842740295 to 3818103847411675735[0m
+[1;33m[ 2][t12][1797026356.945520401][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 10.414334%[0m
+[1;33m[ 2][t 2][1797026356.963118553][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:main#1]	Have tmp_auth_key 16581117816441967783: NoAuth[0m
+[1;33m[ 2][t 2][1797026356.963157653][Session.cpp:1426][#1000000001][!Session:1:main#1]	Update auth key in session_id 3619483913484176166 to 16581117816441967783[0m
+[1;33m[ 2][t 2][1797026356.976536989][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:main#0]	Have tmp_auth_key 1697553250053981796: NoAuth[0m
+[1;33m[ 2][t 2][1797026356.976587533][Session.cpp:1426][#1000000001][!Session:1:main#0]	Update auth key in session_id 7991416961899641693 to 1697553250053981796[0m
+[1;33m[ 2][t 2][1797026357.051800251][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:main#2]	Have tmp_auth_key 3818103847411675735: OK[0m
+[1;33m[ 2][t 1][1797026357.077378988][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {1697553250053981796, 3818103847411675735, -1865626257267583833}[0m
+[1;33m[ 2][t 2][1797026357.105777502][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:main#1]	Have tmp_auth_key 16581117816441967783: OK[0m
+[1;33m[ 2][t 2][1797026357.116993665][SessionProxy.cpp:318][#1000000001][!SessionProxy:1:main#0]	Have tmp_auth_key 1697553250053981796: OK[0m
+[1;33m[ 2][t 1][1797026357.262105464][NetQueryDelayer.cpp:102][#1000000001][!NetQueryDelayer]	Failed: [Query:[id:196608][tl:0x67a3ff2c]] [timeout:1568][total_timeout:1568] because of [Error : 420 : FLOOD_WAIT_1568] from Session:1:main#0::Connect::TCP::[149.154.175.58:443] to DcId{1} from [172.17.0.2:43378][0m
+[1;33m[ 2][t 5][1797026357.263365030][Client.cpp:9210][#1000000001][!Client/<redacted>]	Logging out due to error 429: Too Many Requests: retry after 1568[0m
+[1;33m[ 2][t 1][1797026357.263636589][AuthManager.cpp:944][#1000000001][!AuthManager]	Destroying auth keys by user request[0m
+[1;33m[ 2][t 2][1797026357.264317035][SessionMultiProxy.cpp:100][#1000000001][!SessionMultiProxy:1:main]	Change session_count from 3 to 1[0m
+[1;33m[ 2][t 2][1797026357.264346837][SessionMultiProxy.cpp:117][#1000000001][!SessionMultiProxy:1:main]	Destroy auth key[0m
+[1;33m[ 2][t 5][1797026357.264600515][Client.cpp:10249][#1000000001][!Client/<redacted>]	Logging out[0m
+[1;33m[ 2][t 2][1797026357.264612197][SessionProxy.cpp:162][#1000000001][!SessionProxy:1:main#0]	Drop saved tmp_auth_key[0m
+[1;33m[ 2][t 2][1797026357.264652490][Session.cpp:268][#1000000001][!SessionProxy:1:main#0]	Generate new session_id 5881408453372199275 for auth key 17450238657333866979 for main DC1[0m
+[1;33m[ 2][t 1][1797026357.365730524][TempAuthKeyWatchdog.h:131][#1000000001][!TempAuthKeyWatchdog]	Start auth_dropTempAuthKeys except keys {}[0m
+[1;33m[ 2][t 2][1797026357.544848442][AuthDataShared.cpp:118][#1000000001][!Session:1:main#0]	DcId{1} [auth_key_id:0][state:Empty][created_at:0][last_used:1797143355][0m
+[1;33m[ 2][t 2][1797026357.545001029][Session.cpp:668][#1000000001][!Session:1:main#0]	Session connection with 0 pending requests was closed: [Error : 0 : Close because of on_destroy_auth_key] Session:1:main#0::Connect::TCP::[149.154.175.58:443] to DcId{1} from [172.17.0.2:42676][0m
+[1;33m[ 2][t 1][1797026357.545961856][Td.cpp:782][#1000000001][!Td]	Destroy Td in state 1[0m
+[1;33m[ 2][t 5][1797026357.549475431][Client.cpp:10769][#1000000001][!Client/<redacted>]	Closed[0m
+[1;33m[ 2][t12][1797026357.946106910][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 8.305369%[0m
+[1;33m[ 2][t 1][1797026358.318109273][telegram-bot-api.cpp:704]	Stopping engine with uptime 4.372785 seconds by a signal[0m
+[1;33m[ 2][t 5][1797026358.318307876][ClientManager.cpp:957][!ClientManager]	[rss:38980KB][0m
+[1;33m[ 2][t 5][1797026358.318317413][ClientManager.cpp:958][!ClientManager]	[vm:260GB][0m
+[1;33m[ 2][t 5][1797026358.318321228][ClientManager.cpp:959][!ClientManager]	[rss_peak:38980KB][0m
+[1;33m[ 2][t 5][1797026358.318324804][ClientManager.cpp:960][!ClientManager]	[vm_peak:260GB][0m
+[1;33m[ 2][t 5][1797026358.318327903][ClientManager.cpp:962][!ClientManager]	[buffer_mem:66752B][0m
+[1;33m[ 2][t 5][1797026358.318332195][ClientManager.cpp:963][!ClientManager]	[buffer_slice_size:0B][0m
+[1;33m[ 2][t 5][1797026358.318336009][ClientManager.cpp:968][!ClientManager]	[pending queries:0][pending requests:0][0m
+[1;33m[ 2][t 5][1797026358.318341255][NetQueryStats.cpp:25][!ClientManager]	[pending net queries:0][0m
+[1;33m[ 2][t 5][1797026358.318425178][ClientManager.cpp:1016][!ClientManager]	[id:1000000001][update_count:0.000000 0.000000 0.000000 0.000000][request_count:0.186584 0.186584 0.186584 0.186584][0m
+[1;33m[ 2][t 5][1797026358.318459033][Client.cpp:10878][#1000000001][!Client/<redacted>]	Stop client[0m
+[1;33m[ 2][t 5][1797026358.318556547][ClientManager.cpp:1141][!ClientManager]	Closing databases[0m
+[1;33m[ 2][t 5][1797026358.320516347][ClientManager.cpp:1154][!ClientManager]	Stop ClientManager[0m
+[1;33m[ 2][t 1][1797026358.320571422][telegram-bot-api.cpp:761]	--------------------FINISH ENGINE--------------------[0m

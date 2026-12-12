@@ -1,0 +1,2 @@
+00:44:27.272 start on root@203.0.113.20: 'HH_SERVER_TEST_ARGS=--manual-every=1 --no-pre-check' handover/run_tests.sh server-control (output /root/hh-run/server-control-20261212-004427.out)
+00:44:53.543 done: rc=127 duration=26 s, lines 1

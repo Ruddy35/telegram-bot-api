@@ -645,6 +645,8 @@ See appendix A.
 - `evidence/drafts/`: early drafts: the first design's TDLib patch, the session wrapper probe, and `botapi-prototype-v0/`, the Bot API prototype of the first design with its offline test logs (evidence only; Stage 3 starts from this final design).
 - `evidence/raw-agent-results/hot-handover-sessions/`: the workflow script, its journal and its structured result.
 - `evidence/live-2026-12-07/`: the anonymized results of the first live runs on test bots, with their analysis: no key invalidation, subscription per connection, exactly once, in-flight requests completed, reserve 1 works, and a pause of about 2 s caused by the successor's temporary key.
+- `evidence/live-2026-12-11-vps/`: the anonymized server-level acceptance of PR #17 on a VPS, with its analysis: 50 hot handovers with the successor key, request pause p50 0.162 s and max 0.405 s, update pause p50 0.173 s, exactly once; the two control runs failed only because the manual actions were made after the runs had ended.
+- `evidence/live-2026-12-12-vps/`: the anonymized diagnostic runs on the same VPS, with their analysis: three control runs without the successor key pass, with the routing to the old instance (request pause up to 0.53 s) and without it (up to 1.8 s); Telegram's limit on bot logins stopped a hot run before its first restart.
 - `evidence/elastic/`: research and offline experiments on changing the number of main sessions of a running instance (drafts 0004 and 0005); recommends reserving 1 main session per instance instead of the cap of 1 of section 3.
 
 ---

@@ -1,0 +1,34 @@
+04:10:17.207 start on root@203.0.113.20:  handover/run_tests.sh server-cold (output /root/hh-run/server-cold-20261211-041017.out)
+04:14:07.553 | == server-cold: server_test.py run --expect=cold --count=3 --fake-session-count=0 --inflight=none  (console: /root/handover-data/console/server-cold-20261211-031019.out)
+04:14:07.554 | [   0.017] run directory: /root/handover-data/server-cold-20261211-031019
+04:14:07.554 | [  74.224] handover 1: restart requested
+04:14:07.554 | [ 134.224] handover 2: restart requested
+04:14:07.554 | [ 194.224] handover 3: restart requested
+04:14:07.554 | mode: server-cold, 3 restarts requested, fake session count none, test hooks none, image telegram-bot-api:hh-test built from commit ed9bbbfeacefb99c4c8f2f16bbaabbf8e2ff90b1
+04:14:07.554 |   PASS  every requested restart started (L0 3, accepted requests 3, requested 3)
+04:14:07.554 |   PASS  every restart was cold: L7 'session_count is <n>' with n < 2 and 'Closed TDLib instance' (0 bad: none)
+04:14:07.554 |   PASS  no hot handover line L1-L6 or routing line (0 restarts with one)
+04:14:07.554 |   PASS  the server ignores TDLIB_TEST_SESSION_COUNT (warning lines: 0)
+04:14:07.555 |   PASS  no cancelled or failed restart (0)
+04:14:07.555 |   PASS  no line about a closed new instance, a broken database slot, a recreated new instance, a stuck restart or a failed option of hot handovers (0)
+04:14:07.555 |   PASS  metrics: the restarts of the bot increased by 3 (+3), failed restarts 0
+04:14:07.555 |   PASS  every post exactly once (lost 0, duplicates 0)
+04:14:07.555 |   PASS  posts in order (inversions 0)
+04:14:07.555 |   PASS  every update_id once and increasing (57 updates, 0 duplicates, 0 inversions)
+04:14:07.555 |   PASS  every manual message, button and chat member update exactly once (0 keys, 0 bad)
+04:14:07.555 |   PASS  every prompted manual action was received (missing: none)
+04:14:07.555 |   PASS  every in-flight request completed once, with one copy in the channel (0 of 3 restarts, 0 bad)
+04:14:07.555 |   PASS  every message and file that T sent to the channel has exactly one copy in it (27 checked, 0 bad)
+04:14:07.555 |   PASS  no request failed (0)
+04:14:07.555 |   PASS  the clock of the container agrees with the host within 0.25 s, since the windows around the cuts are placed by the server's log times (largest offset 0.000 s, 3 of 3 requests matched)
+04:14:07.555 |   PASS  every restart has at least 3 posts and 10 probes around its cut (0 without: none)
+04:14:07.555 |   PASS  the first getChat(C), getChat(U) and message to C of the new instance (after the routing line) succeeded after every switch (bad: none)
+04:14:07.555 |   PASS  the first file operation of the new instance (after the routing line) succeeded after every switch (bad: none)
+04:14:07.555 |   PASS  no forbidden log line: AUTH_KEY_, Logging out, Destroy auth key, ... (0)
+04:14:07.555 |   PASS  the run completed (no error)
+04:14:07.556 |   PASS  no token, api_hash or statistics token in the artifacts (0 files with one, redacted now)
+04:14:07.556 | RESULT: PASS
+04:14:07.556 | == server-cold: PASS
+04:14:30.132 runner: == server-cold: server_test.py run --expect=cold --count=3 --fake-session-count=0 --inflight=none  (console: /root/handover-data/console/server-cold-20261211-031019.out)
+04:14:30.135 runner: == server-cold: PASS
+04:14:30.135 done: rc=0 duration=253 s, lines 59

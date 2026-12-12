@@ -1,0 +1,56 @@
+== WARNING: the server acts as if the bot had 4 main sessions; test bots only, their keys may be invalidated
+OK: bot under test 1000000001, poster 1000000002, in-flight URL set
+== server-control: server_test.py run --expect=control --count=5 --fake-session-count=4 --test-hooks=successor_key_timeout_seconds=0 --manual-every=1 (console: /root/handover-data/console/server-control-20261211-232928.out)
+[   0.016] run directory: /root/handover-data/server-control-20261211-232928
+[   0.075] server test server-control: expect control, 5 restarts, fake session count 4, test hooks successor_key_timeout_seconds=0, run tag 5f8e71
+[   0.176] docker run hh-server-control-20261211-232928 (the environment is in a temporary file of mode 600)
+[   2.401] the server answers getMe
+[   2.402] the server acts as if 4 main sessions were allowed
+[   5.066] the bot under test receives the posts of the poster (2 sync posts, 2.7 s)
+[   5.066] pre-run check: the bot under test must receive the private updates of the owner before the first restart
+[  13.366] NOW: send m0 to the bot, press b0, then block and unblock the bot
+[ 103.444] SETUP ERROR: pre-run check: the bot under test didn't receive m0, b0, block, unblock in 90 s after the NOW line, although it receives the posts of the channel. If the owner acted on the NOW line, the bot's current authorization doesn't receive private updates, and other authorizations of the bot may exist: each run logs in afresh. Revoke the token of the bot under test in @BotFather, set the new one with 'handover/run_tests.sh set-secret HARNESS_BOT_TOKEN' and run the step again
+[ 105.407] logOut of the bot under test: OK in 0.2 s; the server's log from now on is in server-logout.log, where only lines that the logOut doesn't cause fail the run
+[ 105.407] docker stop hh-server-control-20261211-232928
+
+mode: server-control, 5 restarts requested, fake session count 4, test hooks successor_key_timeout_seconds=0, image telegram-bot-api:hh-test built from commit ed9bbbfeacefb99c4c8f2f16bbaabbf8e2ff90b1
+setup error: pre-run check: the bot under test didn't receive m0, b0, block, unblock in 90 s after the NOW line, although it receives the posts of the channel. If the owner acted on the NOW line, the bot's current authorization doesn't receive private updates, and other authorizations of the bot may exist: each run logs in afresh. Revoke the token of the bot under test in @BotFather, set the new one with 'handover/run_tests.sh set-secret HARNESS_BOT_TOKEN' and run the step again
+metrics: restarts +0, failed restarts 0, restart_in_progress max 0, delayed requests max 0, instance uptime reset 0 times; non-200 answers: none
+main sessions of the bot ([session_count:N]): 3
+requests to the new instance: 0 of 0 handovers when it was connected, 0 at the timeout, 0 without the routing line; after the switch p50 n/a s, max n/a s
+start: the first getUpdates of the bot under test returned 0 update(s) before the run
+start: the poster sent 2 sync post(s) until the bot under test received one, 2.659 s after the start of its getUpdates (1 received in all, not counted as posts)
+start: pre-run check of private updates (k=0, not a handover): m0 MISSING, b0 MISSING, block MISSING, unblock MISSING; the run stopped before the first restart
+end: logOut of the bot under test through the local server: OK in 0.154 s, so this run leaves no authorization of the bot; the server's log from then on is in server-logout.log
+posts: sent 0, lost 0, duplicates 0, order inversions 0; ignored 0 posts not sent by the poster in this run
+post latency after the poster's answer: baseline median n/a s; request latency: baseline median n/a s
+control run: request pause n/a s and update pause n/a s above the baseline medians, reported, not checked
+criteria:
+  FAIL  every requested restart started (L0 0, accepted requests 0, requested 5)
+  PASS  every handover ran without the successor key: L2 'disabled' (0 bad: none)
+  PASS  every cut took < 0.5 s (L3) and L4 followed (0 bad: none)
+  PASS  every retired instance closed without the lifetime limit (L5), then L6 (0 bad: none)
+  PASS  one 'Change session_count from 1 to 3' per DC after every L6, none between L4 and L6 (0 bad: none)
+  PASS  requests went to the new instance after every switch (one routing line after L4 and before L5; 0 bad: none)
+  PASS  the server acts on TDLIB_TEST_SESSION_COUNT=4 (warning lines: 1)
+  PASS  no cancelled or failed restart (0)
+  PASS  no line about a closed new instance, a broken database slot, a recreated new instance, a stuck restart or a failed option of hot handovers (0)
+  FAIL  metrics: the restarts of the bot increased by 5 (+0), failed restarts 0
+  PASS  every post exactly once (lost 0, duplicates 0)
+  PASS  posts in order (inversions 0)
+  PASS  every update_id once and increasing (1 updates, 0 duplicates, 0 inversions)
+  PASS  every manual message, button and chat member update exactly once (0 keys, 0 bad)
+  PASS  every prompted manual action was received (missing: none)
+  FAIL  every in-flight request completed once, after the cut, with one copy in the channel (0 of 5 restarts, 0 bad)
+  PASS  every message and file that T sent to the channel has exactly one copy in it (0 checked, 0 bad)
+  PASS  no request failed (0)
+  FAIL  every restart has at least 3 posts and 10 probes around its cut (0 without: none)
+  FAIL  the first getChat(C), getChat(U) and message to C of the new instance (after the routing line) succeeded after every switch (bad: none)
+  FAIL  the first file operation of the new instance (after the routing line) succeeded after every switch (bad: none)
+  PASS  no unexpected line during the end-of-run logOut and stop (0; the lines of the logOut itself are expected)
+  PASS  no forbidden log line: AUTH_KEY_, Logging out, Destroy auth key, ... (0)
+  FAIL  the run completed (pre-run check: the bot under test didn't receive m0, b0, block, unblock in 90 s after the NOW line, although it receives the posts of the channel. If the owner acted on the NOW line, the bot's current authorization doesn't receive private updates, and other authorizations of the bot may exist: each run logs in afresh. Revoke the token of the bot under test in @BotFather, set the new one with 'handover/run_tests.sh set-secret HARNESS_BOT_TOKEN' and run the step again)
+  PASS  no token, api_hash or statistics token in the artifacts (0 files with one, redacted now)
+RESULT: FAIL
+summary: /root/handover-data/server-control-20261211-232928/summary.txt
+== server-control: ERROR rc=2

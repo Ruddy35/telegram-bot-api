@@ -1,0 +1,486 @@
+03:27:53.224 attach to /root/hh-run/server-handover-20261211-031202.out from line 71 (earlier NOW lines are not acted on)
+03:28:18.361 | [ 973.433] handover 16: restart requested
+03:28:18.669 | [ 973.734] NOW: send m16 to the bot, press b16, then block and unblock the bot
+03:28:18.671 ACTION start act 16 (NOW seen 03:28:18.670, queued 0.00 s)
+03:28:24.563   hh-user: 03:28:19.135 act 16: send m16
+03:28:24.563   hh-user: 03:28:20.371 act 16: press b16 (message 968)
+03:28:24.563   hh-user: 03:28:21.686 act 16: block
+03:28:24.563   hh-user: 03:28:24.347 act 16: unblock
+03:28:24.563   hh-user: 03:28:24.558 act 16: done
+03:28:24.563 ACTION end act 16 rc=0 in 5.9 s
+03:29:18.381 | [1033.433] handover 17: restart requested
+03:29:18.681 | [1033.735] NOW: send m17 to the bot, press b17, then block and unblock the bot
+03:29:18.682 ACTION start act 17 (NOW seen 03:29:18.681, queued 0.00 s)
+03:29:24.596   hh-user: 03:29:19.163 act 17: send m17
+03:29:24.597   hh-user: 03:29:20.444 act 17: press b17 (message 970)
+03:29:24.597   hh-user: 03:29:21.721 act 17: block
+03:29:24.597   hh-user: 03:29:24.385 act 17: unblock
+03:29:24.597   hh-user: 03:29:24.592 act 17: done
+03:29:24.597 ACTION end act 17 rc=0 in 5.9 s
+03:30:18.385 | [1093.433] handover 18: restart requested
+03:30:18.683 | [1093.735] NOW: send m18 to the bot, press b18, then block and unblock the bot
+03:30:18.685 ACTION start act 18 (NOW seen 03:30:18.684, queued 0.00 s)
+03:30:24.595   hh-user: 03:30:19.175 act 18: send m18
+03:30:24.596   hh-user: 03:30:20.445 act 18: press b18 (message 972)
+03:30:24.596   hh-user: 03:30:21.738 act 18: block
+03:30:24.596   hh-user: 03:30:24.389 act 18: unblock
+03:30:24.596   hh-user: 03:30:24.592 act 18: done
+03:30:24.597 ACTION end act 18 rc=0 in 5.9 s
+03:31:18.383 | [1153.433] handover 19: restart requested
+03:31:18.686 | [1153.734] NOW: send m19 to the bot, press b19, then block and unblock the bot
+03:31:18.687 ACTION start act 19 (NOW seen 03:31:18.687, queued 0.00 s)
+03:31:24.571   hh-user: 03:31:19.146 act 19: send m19
+03:31:24.571   hh-user: 03:31:20.364 act 19: press b19 (message 974)
+03:31:24.571   hh-user: 03:31:21.685 act 19: block
+03:31:24.571   hh-user: 03:31:24.366 act 19: unblock
+03:31:24.571   hh-user: 03:31:24.567 act 19: done
+03:31:24.572 ACTION end act 19 rc=0 in 5.9 s
+03:32:18.404 | [1213.433] handover 20: restart requested
+03:32:18.683 | [1213.735] NOW: send m20 to the bot, press b20, then block and unblock the bot
+03:32:18.684 ACTION start act 20 (NOW seen 03:32:18.684, queued 0.00 s)
+03:32:24.652   hh-user: 03:32:19.187 act 20: send m20
+03:32:24.652   hh-user: 03:32:20.408 act 20: press b20 (message 976)
+03:32:24.652   hh-user: 03:32:21.724 act 20: block
+03:32:24.652   hh-user: 03:32:24.402 act 20: unblock
+03:32:24.652   hh-user: 03:32:24.649 act 20: done
+03:32:24.652 ACTION end act 20 rc=0 in 6.0 s
+03:33:18.394 | [1273.433] handover 21: restart requested
+03:33:18.684 | [1273.735] NOW: send m21 to the bot, press b21, then block and unblock the bot
+03:33:18.685 ACTION start act 21 (NOW seen 03:33:18.684, queued 0.00 s)
+03:33:24.650   hh-user: 03:33:19.187 act 21: send m21
+03:33:24.650   hh-user: 03:33:20.409 act 21: press b21 (message 978)
+03:33:24.650   hh-user: 03:33:21.721 act 21: block
+03:33:24.650   hh-user: 03:33:24.410 act 21: unblock
+03:33:24.650   hh-user: 03:33:24.646 act 21: done
+03:33:24.651 ACTION end act 21 rc=0 in 6.0 s
+03:34:18.489 | [1333.433] handover 22: restart requested
+03:34:18.694 | [1333.736] NOW: send m22 to the bot, press b22, then block and unblock the bot
+03:34:18.696 ACTION start act 22 (NOW seen 03:34:18.695, queued 0.00 s)
+03:34:24.683   hh-user: 03:34:19.223 act 22: send m22
+03:34:24.684   hh-user: 03:34:20.441 act 22: press b22 (message 980)
+03:34:24.684   hh-user: 03:34:21.762 act 22: block
+03:34:24.684   hh-user: 03:34:24.458 act 22: unblock
+03:34:24.684   hh-user: 03:34:24.679 act 22: done
+03:34:24.684 ACTION end act 22 rc=0 in 6.0 s
+03:35:18.483 | [1393.433] handover 23: restart requested
+03:35:18.689 | [1393.735] NOW: send m23 to the bot, press b23, then block and unblock the bot
+03:35:18.690 ACTION start act 23 (NOW seen 03:35:18.690, queued 0.00 s)
+03:35:24.645   hh-user: 03:35:19.155 act 23: send m23
+03:35:24.645   hh-user: 03:35:20.394 act 23: press b23 (message 982)
+03:35:24.645   hh-user: 03:35:21.759 act 23: block
+03:35:24.646   hh-user: 03:35:24.385 act 23: unblock
+03:35:24.646   hh-user: 03:35:24.642 act 23: done
+03:35:24.646 ACTION end act 23 rc=0 in 6.0 s
+03:36:18.398 | [1453.434] handover 24: restart requested
+03:36:18.686 | [1453.736] NOW: send m24 to the bot, press b24, then block and unblock the bot
+03:36:18.686 ACTION start act 24 (NOW seen 03:36:18.686, queued 0.00 s)
+03:36:25.279   hh-user: 03:36:19.129 act 24: send m24
+03:36:25.280   hh-user: 03:36:20.344 act 24: press b24 (message 984)
+03:36:25.280   hh-user: 03:36:21.658 act 24: block
+03:36:25.280   hh-user: 03:36:25.072 act 24: unblock
+03:36:25.280   hh-user: 03:36:25.276 act 24: done
+03:36:25.281 ACTION end act 24 rc=0 in 6.6 s
+03:37:18.600 | [1513.434] handover 25: restart requested
+03:37:18.703 | [1513.736] NOW: send m25 to the bot, press b25, then block and unblock the bot
+03:37:18.705 ACTION start act 25 (NOW seen 03:37:18.704, queued 0.00 s)
+03:37:24.606   hh-user: 03:37:19.171 act 25: send m25
+03:37:24.606   hh-user: 03:37:20.421 act 25: press b25 (message 986)
+03:37:24.606   hh-user: 03:37:21.773 act 25: block
+03:37:24.607   hh-user: 03:37:24.395 act 25: unblock
+03:37:24.607   hh-user: 03:37:24.604 act 25: done
+03:37:24.607 ACTION end act 25 rc=0 in 5.9 s
+03:38:18.506 | [1573.434] handover 26: restart requested
+03:38:18.691 | [1573.735] NOW: send m26 to the bot, press b26, then block and unblock the bot
+03:38:18.692 ACTION start act 26 (NOW seen 03:38:18.692, queued 0.00 s)
+03:38:24.631   hh-user: 03:38:19.167 act 26: send m26
+03:38:24.631   hh-user: 03:38:20.391 act 26: press b26 (message 988)
+03:38:24.632   hh-user: 03:38:21.693 act 26: block
+03:38:24.632   hh-user: 03:38:24.403 act 26: unblock
+03:38:24.632   hh-user: 03:38:24.628 act 26: done
+03:38:24.632 ACTION end act 26 rc=0 in 5.9 s
+03:39:18.418 | [1633.434] handover 27: restart requested
+03:39:18.807 | [1633.736] NOW: send m27 to the bot, press b27, then block and unblock the bot
+03:39:18.813 ACTION start act 27 (NOW seen 03:39:18.812, queued 0.00 s)
+03:39:24.936   hh-user: 03:39:19.490 act 27: send m27
+03:39:24.936   hh-user: 03:39:20.698 act 27: press b27 (message 990)
+03:39:24.936   hh-user: 03:39:22.026 act 27: block
+03:39:24.937   hh-user: 03:39:24.709 act 27: unblock
+03:39:24.937   hh-user: 03:39:24.931 act 27: done
+03:39:24.937 ACTION end act 27 rc=0 in 6.1 s
+03:40:18.417 | [1693.434] handover 28: restart requested
+03:40:18.690 | [1693.736] NOW: send m28 to the bot, press b28, then block and unblock the bot
+03:40:18.691 ACTION start act 28 (NOW seen 03:40:18.691, queued 0.00 s)
+03:40:24.584   hh-user: 03:40:19.157 act 28: send m28
+03:40:24.584   hh-user: 03:40:20.403 act 28: press b28 (message 992)
+03:40:24.585   hh-user: 03:40:21.793 act 28: block
+03:40:24.585   hh-user: 03:40:24.367 act 28: unblock
+03:40:24.585   hh-user: 03:40:24.581 act 28: done
+03:40:24.585 ACTION end act 28 rc=0 in 5.9 s
+03:41:18.516 | [1753.547] handover 29: restart requested
+03:41:18.833 | [1753.852] NOW: send m29 to the bot, press b29, then block and unblock the bot
+03:41:18.834 ACTION start act 29 (NOW seen 03:41:18.834, queued 0.00 s)
+03:41:24.906   hh-user: 03:41:19.272 act 29: send m29
+03:41:24.906   hh-user: 03:41:20.483 act 29: press b29 (message 994)
+03:41:24.906   hh-user: 03:41:21.915 act 29: block
+03:41:24.906   hh-user: 03:41:24.697 act 29: unblock
+03:41:24.906   hh-user: 03:41:24.902 act 29: done
+03:41:24.906 ACTION end act 29 rc=0 in 6.1 s
+03:42:18.650 | [1813.547] handover 30: restart requested
+03:42:18.800 | [1813.849] NOW: send m30 to the bot, press b30, then block and unblock the bot
+03:42:18.800 ACTION start act 30 (NOW seen 03:42:18.800, queued 0.00 s)
+03:42:24.744   hh-user: 03:42:19.265 act 30: send m30
+03:42:24.745   hh-user: 03:42:20.503 act 30: press b30 (message 996)
+03:42:24.745   hh-user: 03:42:21.913 act 30: block
+03:42:24.745   hh-user: 03:42:24.515 act 30: unblock
+03:42:24.745   hh-user: 03:42:24.740 act 30: done
+03:42:24.745 ACTION end act 30 rc=0 in 5.9 s
+03:43:18.540 | [1873.548] handover 31: restart requested
+03:43:18.800 | [1873.849] NOW: send m31 to the bot, press b31, then block and unblock the bot
+03:43:18.802 ACTION start act 31 (NOW seen 03:43:18.801, queued 0.00 s)
+03:43:24.775   hh-user: 03:43:19.309 act 31: send m31
+03:43:24.775   hh-user: 03:43:20.526 act 31: press b31 (message 998)
+03:43:24.775   hh-user: 03:43:21.842 act 31: block
+03:43:24.775   hh-user: 03:43:24.560 act 31: unblock
+03:43:24.775   hh-user: 03:43:24.771 act 31: done
+03:43:24.775 ACTION end act 31 rc=0 in 6.0 s
+03:44:18.501 | [1933.548] handover 32: restart requested
+03:44:18.800 | [1933.850] NOW: send m32 to the bot, press b32, then block and unblock the bot
+03:44:18.801 ACTION start act 32 (NOW seen 03:44:18.801, queued 0.00 s)
+03:44:24.711   hh-user: 03:44:19.246 act 32: send m32
+03:44:24.711   hh-user: 03:44:20.472 act 32: press b32 (message 1000)
+03:44:24.711   hh-user: 03:44:21.763 act 32: block
+03:44:24.712   hh-user: 03:44:24.485 act 32: unblock
+03:44:24.712   hh-user: 03:44:24.705 act 32: done
+03:44:24.712 ACTION end act 32 rc=0 in 5.9 s
+03:45:18.459 | [1993.548] handover 33: restart requested
+03:45:18.762 | [1993.850] NOW: send m33 to the bot, press b33, then block and unblock the bot
+03:45:18.762 ACTION start act 33 (NOW seen 03:45:18.762, queued 0.00 s)
+03:45:25.093   hh-user: 03:45:19.653 act 33: send m33
+03:45:25.093   hh-user: 03:45:20.976 act 33: press b33 (message 1002)
+03:45:25.093   hh-user: 03:45:22.198 act 33: block
+03:45:25.093   hh-user: 03:45:24.865 act 33: unblock
+03:45:25.094   hh-user: 03:45:25.089 act 33: done
+03:45:25.094 ACTION end act 33 rc=0 in 6.3 s
+03:46:18.463 | [2053.548] handover 34: restart requested
+03:46:18.772 | [2053.850] NOW: send m34 to the bot, press b34, then block and unblock the bot
+03:46:18.773 ACTION start act 34 (NOW seen 03:46:18.772, queued 0.00 s)
+03:46:24.763   hh-user: 03:46:19.295 act 34: send m34
+03:46:24.764   hh-user: 03:46:20.568 act 34: press b34 (message 1004)
+03:46:24.764   hh-user: 03:46:21.892 act 34: block
+03:46:24.764   hh-user: 03:46:24.531 act 34: unblock
+03:46:24.764   hh-user: 03:46:24.760 act 34: done
+03:46:24.765 ACTION end act 34 rc=0 in 6.0 s
+03:47:18.467 | [2113.548] handover 35: restart requested
+03:47:18.759 | [2113.850] NOW: send m35 to the bot, press b35, then block and unblock the bot
+03:47:18.760 ACTION start act 35 (NOW seen 03:47:18.760, queued 0.00 s)
+03:47:24.682   hh-user: 03:47:19.219 act 35: send m35
+03:47:24.682   hh-user: 03:47:20.434 act 35: press b35 (message 1006)
+03:47:24.683   hh-user: 03:47:21.746 act 35: block
+03:47:24.683   hh-user: 03:47:24.460 act 35: unblock
+03:47:24.683   hh-user: 03:47:24.680 act 35: done
+03:47:24.683 ACTION end act 35 rc=0 in 5.9 s
+03:48:18.454 | [2173.548] handover 36: restart requested
+03:48:18.756 | [2173.850] NOW: send m36 to the bot, press b36, then block and unblock the bot
+03:48:18.757 ACTION start act 36 (NOW seen 03:48:18.756, queued 0.00 s)
+03:48:24.838   hh-user: 03:48:19.326 act 36: send m36
+03:48:24.838   hh-user: 03:48:20.548 act 36: press b36 (message 1008)
+03:48:24.838   hh-user: 03:48:21.881 act 36: block
+03:48:24.839   hh-user: 03:48:24.611 act 36: unblock
+03:48:24.839   hh-user: 03:48:24.835 act 36: done
+03:48:24.839 ACTION end act 36 rc=0 in 6.1 s
+03:49:18.458 | [2233.548] handover 37: restart requested
+03:49:18.843 | [2233.850] NOW: send m37 to the bot, press b37, then block and unblock the bot
+03:49:18.847 ACTION start act 37 (NOW seen 03:49:18.845, queued 0.00 s)
+03:49:24.788   hh-user: 03:49:19.303 act 37: send m37
+03:49:24.789   hh-user: 03:49:20.540 act 37: press b37 (message 1010)
+03:49:24.789   hh-user: 03:49:21.842 act 37: block
+03:49:24.789   hh-user: 03:49:24.576 act 37: unblock
+03:49:24.789   hh-user: 03:49:24.785 act 37: done
+03:49:24.789 ACTION end act 37 rc=0 in 5.9 s
+03:50:18.452 | [2293.548] handover 38: restart requested
+03:50:18.755 | [2293.850] NOW: send m38 to the bot, press b38, then block and unblock the bot
+03:50:18.756 ACTION start act 38 (NOW seen 03:50:18.756, queued 0.00 s)
+03:50:24.674   hh-user: 03:50:19.218 act 38: send m38
+03:50:24.674   hh-user: 03:50:20.440 act 38: press b38 (message 1012)
+03:50:24.675   hh-user: 03:50:21.817 act 38: block
+03:50:24.675   hh-user: 03:50:24.438 act 38: unblock
+03:50:24.675   hh-user: 03:50:24.671 act 38: done
+03:50:24.675 ACTION end act 38 rc=0 in 5.9 s
+03:51:18.463 | [2353.548] handover 39: restart requested
+03:51:18.755 | [2353.851] NOW: send m39 to the bot, press b39, then block and unblock the bot
+03:51:18.756 ACTION start act 39 (NOW seen 03:51:18.755, queued 0.00 s)
+03:51:24.865   hh-user: 03:51:19.258 act 39: send m39
+03:51:24.865   hh-user: 03:51:20.572 act 39: press b39 (message 1014)
+03:51:24.865   hh-user: 03:51:21.960 act 39: block
+03:51:24.865   hh-user: 03:51:24.647 act 39: unblock
+03:51:24.866   hh-user: 03:51:24.862 act 39: done
+03:51:24.866 ACTION end act 39 rc=0 in 6.1 s
+03:52:18.454 | [2413.549] handover 40: restart requested
+03:52:18.772 | [2413.851] NOW: send m40 to the bot, press b40, then block and unblock the bot
+03:52:18.773 ACTION start act 40 (NOW seen 03:52:18.773, queued 0.00 s)
+03:52:24.720   hh-user: 03:52:19.277 act 40: send m40
+03:52:24.720   hh-user: 03:52:20.505 act 40: press b40 (message 1016)
+03:52:24.721   hh-user: 03:52:21.809 act 40: block
+03:52:24.721   hh-user: 03:52:24.502 act 40: unblock
+03:52:24.721   hh-user: 03:52:24.717 act 40: done
+03:52:24.721 ACTION end act 40 rc=0 in 5.9 s
+03:53:18.454 | [2473.549] handover 41: restart requested
+03:53:18.756 | [2473.851] NOW: send m41 to the bot, press b41, then block and unblock the bot
+03:53:18.757 ACTION start act 41 (NOW seen 03:53:18.756, queued 0.00 s)
+03:53:24.770   hh-user: 03:53:19.280 act 41: send m41
+03:53:24.771   hh-user: 03:53:20.490 act 41: press b41 (message 1018)
+03:53:24.771   hh-user: 03:53:21.857 act 41: block
+03:53:24.771   hh-user: 03:53:24.557 act 41: unblock
+03:53:24.771   hh-user: 03:53:24.766 act 41: done
+03:53:24.771 ACTION end act 41 rc=0 in 6.0 s
+03:54:18.462 | [2533.549] handover 42: restart requested
+03:54:18.762 | [2533.851] NOW: send m42 to the bot, press b42, then block and unblock the bot
+03:54:18.763 ACTION start act 42 (NOW seen 03:54:18.762, queued 0.00 s)
+03:54:24.723   hh-user: 03:54:19.259 act 42: send m42
+03:54:24.724   hh-user: 03:54:20.467 act 42: press b42 (message 1020)
+03:54:24.724   hh-user: 03:54:21.774 act 42: block
+03:54:24.724   hh-user: 03:54:24.481 act 42: unblock
+03:54:24.724   hh-user: 03:54:24.720 act 42: done
+03:54:24.724 ACTION end act 42 rc=0 in 6.0 s
+03:55:18.473 | [2593.549] handover 43: restart requested
+03:55:18.755 | [2593.851] NOW: send m43 to the bot, press b43, then block and unblock the bot
+03:55:18.756 ACTION start act 43 (NOW seen 03:55:18.755, queued 0.00 s)
+03:55:24.698   hh-user: 03:55:19.240 act 43: send m43
+03:55:24.699   hh-user: 03:55:20.442 act 43: press b43 (message 1022)
+03:55:24.699   hh-user: 03:55:21.779 act 43: block
+03:55:24.699   hh-user: 03:55:24.468 act 43: unblock
+03:55:24.699   hh-user: 03:55:24.693 act 43: done
+03:55:24.699 ACTION end act 43 rc=0 in 5.9 s
+03:56:18.469 | [2653.549] handover 44: restart requested
+03:56:18.754 | [2653.851] NOW: send m44 to the bot, press b44, then block and unblock the bot
+03:56:18.754 ACTION start act 44 (NOW seen 03:56:18.754, queued 0.00 s)
+03:56:24.763   hh-user: 03:56:19.299 act 44: send m44
+03:56:24.764   hh-user: 03:56:20.533 act 44: press b44 (message 1024)
+03:56:24.764   hh-user: 03:56:21.842 act 44: block
+03:56:24.764   hh-user: 03:56:24.528 act 44: unblock
+03:56:24.764   hh-user: 03:56:24.757 act 44: done
+03:56:24.764 ACTION end act 44 rc=0 in 6.0 s
+03:57:18.454 | [2713.549] handover 45: restart requested
+03:57:18.761 | [2713.852] NOW: send m45 to the bot, press b45, then block and unblock the bot
+03:57:18.762 ACTION start act 45 (NOW seen 03:57:18.762, queued 0.00 s)
+03:57:24.697   hh-user: 03:57:19.232 act 45: send m45
+03:57:24.697   hh-user: 03:57:20.438 act 45: press b45 (message 1026)
+03:57:24.697   hh-user: 03:57:21.767 act 45: block
+03:57:24.697   hh-user: 03:57:24.445 act 45: unblock
+03:57:24.698   hh-user: 03:57:24.692 act 45: done
+03:57:24.698 ACTION end act 45 rc=0 in 5.9 s
+03:58:18.456 | [2773.549] handover 46: restart requested
+03:58:18.753 | [2773.851] NOW: send m46 to the bot, press b46, then block and unblock the bot
+03:58:18.754 ACTION start act 46 (NOW seen 03:58:18.754, queued 0.00 s)
+03:58:24.747   hh-user: 03:58:19.231 act 46: send m46
+03:58:24.747   hh-user: 03:58:20.444 act 46: press b46 (message 1028)
+03:58:24.748   hh-user: 03:58:21.814 act 46: block
+03:58:24.748   hh-user: 03:58:24.489 act 46: unblock
+03:58:24.748   hh-user: 03:58:24.743 act 46: done
+03:58:24.748 ACTION end act 46 rc=0 in 6.0 s
+03:59:18.455 | [2833.549] handover 47: restart requested
+03:59:18.753 | [2833.851] NOW: send m47 to the bot, press b47, then block and unblock the bot
+03:59:18.754 ACTION start act 47 (NOW seen 03:59:18.753, queued 0.00 s)
+03:59:24.684   hh-user: 03:59:19.210 act 47: send m47
+03:59:24.685   hh-user: 03:59:20.426 act 47: press b47 (message 1030)
+03:59:24.685   hh-user: 03:59:21.720 act 47: block
+03:59:24.685   hh-user: 03:59:24.448 act 47: unblock
+03:59:24.685   hh-user: 03:59:24.682 act 47: done
+03:59:24.685 ACTION end act 47 rc=0 in 5.9 s
+04:00:18.456 | [2893.549] handover 48: restart requested
+04:00:18.811 | [2893.851] NOW: send m48 to the bot, press b48, then block and unblock the bot
+04:00:18.812 ACTION start act 48 (NOW seen 04:00:18.811, queued 0.00 s)
+04:00:24.734   hh-user: 04:00:19.269 act 48: send m48
+04:00:24.735   hh-user: 04:00:20.486 act 48: press b48 (message 1032)
+04:00:24.735   hh-user: 04:00:21.792 act 48: block
+04:00:24.735   hh-user: 04:00:24.506 act 48: unblock
+04:00:24.735   hh-user: 04:00:24.732 act 48: done
+04:00:24.735 ACTION end act 48 rc=0 in 5.9 s
+04:01:18.491 | [2953.550] handover 49: restart requested
+04:01:18.781 | [2953.852] NOW: send m49 to the bot, press b49, then block and unblock the bot
+04:01:18.782 ACTION start act 49 (NOW seen 04:01:18.781, queued 0.00 s)
+04:01:24.687   hh-user: 04:01:19.211 act 49: send m49
+04:01:24.688   hh-user: 04:01:20.421 act 49: press b49 (message 1034)
+04:01:24.688   hh-user: 04:01:21.740 act 49: block
+04:01:24.688   hh-user: 04:01:24.427 act 49: unblock
+04:01:24.688   hh-user: 04:01:24.685 act 49: done
+04:01:24.688 ACTION end act 49 rc=0 in 5.9 s
+04:02:18.631 | [3013.550] handover 50: restart requested
+04:02:18.784 | [3013.852] NOW: send m50 to the bot, press b50, then block and unblock the bot
+04:02:18.786 ACTION start act 50 (NOW seen 04:02:18.785, queued 0.00 s)
+04:02:24.814   hh-user: 04:02:19.384 act 50: send m50
+04:02:24.815   hh-user: 04:02:20.596 act 50: press b50 (message 1036)
+04:02:24.815   hh-user: 04:02:21.901 act 50: block
+04:02:24.815   hh-user: 04:02:24.607 act 50: unblock
+04:02:24.815   hh-user: 04:02:24.810 act 50: done
+04:02:24.815 ACTION end act 50 rc=0 in 6.0 s
+04:02:58.677 | mode: server-hot, 50 restarts requested, fake session count 4, test hooks none, image telegram-bot-api:hh-test built from commit ed9bbbfeacefb99c4c8f2f16bbaabbf8e2ff90b1
+04:02:58.679 | handover 1: key 1.305435 s (L1), cut 0.168752 s, 18448 bytes copied, switched 1.474411 s after L0 with 4 delayed queries, retired instance closed after 6.305182 s (0 dropped, 1 forwarded, 5 duplicates), L6 0.012 s after L5, requests to the new instance 0.315040 s after the switch (connected), 10 probes answered between them (the server sends them to the old instance), slowest 0.152 s, sessions 1->3 after L6, request pause 0.162 s (0.162 s after the routing line), update pause 0.173 s, 4 posts and 63 probes around the cut
+04:02:58.679 | handover 2: key 1.322392 s (L1), cut 0.163156 s, 18448 bytes copied, switched 1.485841 s after L0 with 4 delayed queries, retired instance closed after 6.211736 s (0 dropped, 1 forwarded, 5 duplicates), L6 0.010 s after L5, requests to the new instance 0.316039 s after the switch (connected), 10 probes answered between them (the server sends them to the old instance), slowest 0.493 s, sessions 1->3 after L6, request pause 0.348 s (0.164 s after the routing line), update pause 0.198 s, 4 posts and 63 probes around the cut
+04:02:58.680 | handover 3: key 1.145640 s (L1), cut 0.157564 s, 18448 bytes copied, switched 1.303436 s after L0 with 5 delayed queries, retired instance closed after 6.453748 s (0 dropped, 1 forwarded, 5 duplicates), L6 0.020 s after L5, requests to the new instance 0.292654 s after the switch (connected), 10 probes answered between them (the server sends them to the old instance), slowest 0.340 s, sessions 1->3 after L6, request pause 0.235 s (0.235 s after the routing line), update pause 0.188 s, 4 posts and 64 probes around the cut
+04:02:58.680 | handover 4: key 1.202095 s (L1), cut 0.158837 s, 18448 bytes copied, switched 1.361107 s after L0 with 5 delayed queries, retired instance closed after 6.612990 s (0 dropped, 1 forwarded, 5 duplicates), L6 0.014 s after L5, requests to the new instance 0.291317 s after the switch (connected), 10 probes answered between them (the server sends them to the old instance), slowest 0.416 s, sessions 1->3 after L6, request pause 0.271 s (0.162 s after the routing line), update pause 0.166 s, 4 posts and 64 probes around the cut
+04:02:58.680 | handover 5: key 1.289277 s (L1), cut 0.157456 s, 18448 bytes copied, switched 1.447013 s after L0 with 4 delayed queries, retired instance closed after 6.358355 s (0 dropped, 1 forwarded, 5 duplicates), L6 0.014 s after L5, requests to the new instance 0.287878 s after the switch (connected), 10 probes answered between them (the server sends them to the old instance), slowest 0.528 s, sessions 1->3 after L6, request pause 0.383 s (0.171 s after the routing line), update pause 0.143 s, 4 posts and 63 probes around the cut
+04:02:58.680 | handover 6: key 1.321968 s (L1), cut 0.156404 s, 18448 bytes copied, switched 1.478568 s after L0 with 4 delayed queries, retired instance closed after 6.257027 s (0 dropped, 1 forwarded, 5 duplicates), L6 0.014 s after L5, requests to the new instance 0.295084 s after the switch (connected), 9 probes answered between them (the server sends them to the old instance), slowest 0.119 s, sessions 1->3 after L6, request pause 0.166 s (0.166 s after the routing line), update pause 0.121 s, 4 posts and 63 probes around the cut
+04:02:58.680 | handover 7: key 1.167886 s (L1), cut 0.154864 s, 18448 bytes copied, switched 1.323059 s after L0 with 4 delayed queries, retired instance closed after 6.259785 s (0 dropped, 1 forwarded, 5 duplicates), L6 0.012 s after L5, requests to the new instance 0.292184 s after the switch (connected), 10 probes answered between them (the server sends them to the old instance), slowest 0.454 s, sessions 1->3 after L6, request pause 0.309 s (0.172 s after the routing line), update pause 0.177 s, 4 posts and 63 probes around the cut
+04:02:58.680 | handover 8: key 1.214542 s (L1), cut 0.159997 s, 18448 bytes copied, switched 1.374887 s after L0 with 4 delayed queries, retired instance closed after 7.813861 s (0 dropped, 1 forwarded, 5 duplicates), L6 0.016 s after L5, requests to the new instance 0.291843 s after the switch (connected), 10 probes answered between them (the server sends them to the old instance), slowest 0.539 s, sessions 1->3 after L6, request pause 0.394 s (0.176 s after the routing line), update pause 0.173 s, 4 posts and 63 probes around the cut
+04:02:58.680 | handover 9: key 1.189626 s (L1), cut 0.170763 s, 18448 bytes copied, switched 1.360660 s after L0 with 4 delayed queries, retired instance closed after 6.159209 s (0 dropped, 1 forwarded, 4 duplicates), L6 0.017 s after L5, requests to the new instance 0.376508 s after the switch (connected), 12 probes answered between them (the server sends them to the old instance), slowest 0.550 s, sessions 1->3 after L6, request pause 0.405 s (0.163 s after the routing line), update pause 0.254 s, 4 posts and 63 probes around the cut
+04:02:58.680 | handover 10: key 1.298854 s (L1), cut 0.170985 s, 18448 bytes copied, switched 1.470118 s after L0 with 5 delayed queries, retired instance closed after 5.963591 s (0 dropped, 1 forwarded, 4 duplicates), L6 0.009 s after L5, requests to the new instance 0.285617 s after the switch (connected), 9 probes answered between them (the server sends them to the old instance), slowest 0.164 s, sessions 1->3 after L6, request pause 0.158 s (0.158 s after the routing line), update pause 0.175 s, 4 posts and 63 probes around the cut
+04:02:58.680 | handover 11: key 1.211154 s (L1), cut 0.170660 s, 18448 bytes copied, switched 1.382056 s after L0 with 5 delayed queries, retired instance closed after 6.000940 s (0 dropped, 1 forwarded, 4 duplicates), L6 0.010 s after L5, requests to the new instance 0.282596 s after the switch (connected), 9 probes answered between them (the server sends them to the old instance), slowest 0.140 s, sessions 1->3 after L6, request pause 0.199 s (0.199 s after the routing line), update pause 0.174 s, 4 posts and 64 probes around the cut
+04:02:58.681 | handover 12: key 1.328763 s (L1), cut 0.156569 s, 18448 bytes copied, switched 1.485555 s after L0 with 4 delayed queries, retired instance closed after 6.066099 s (0 dropped, 1 forwarded, 4 duplicates), L6 0.009 s after L5, requests to the new instance 0.289759 s after the switch (connected), 10 probes answered between them (the server sends them to the old instance), slowest 0.470 s, sessions 1->3 after L6, request pause 0.325 s (0.161 s after the routing line), update pause 0.175 s, 4 posts and 63 probes around the cut
+04:02:58.681 | handover 13: key 1.273798 s (L1), cut 0.158345 s, 18448 bytes copied, switched 1.432346 s after L0 with 4 delayed queries, retired instance closed after 5.912644 s (0 dropped, 1 forwarded, 4 duplicates), L6 0.009 s after L5, requests to the new instance 0.289397 s after the switch (connected), 10 probes answered between them (the server sends them to the old instance), slowest 0.443 s, sessions 1->3 after L6, request pause 0.298 s (0.159 s after the routing line), update pause 0.160 s, 4 posts and 63 probes around the cut
+04:02:58.681 | handover 14: key 1.301490 s (L1), cut 0.172135 s, 18448 bytes copied, switched 1.473817 s after L0 with 4 delayed queries, retired instance closed after 5.901440 s (0 dropped, 1 forwarded, 4 duplicates), L6 0.009 s after L5, requests to the new instance 0.287887 s after the switch (connected), 9 probes answered between them (the server sends them to the old instance), slowest 0.136 s, sessions 1->3 after L6, request pause 0.172 s (0.172 s after the routing line), update pause 0.166 s, 4 posts and 63 probes around the cut
+04:02:58.681 | handover 15: key 1.296979 s (L1), cut 0.165268 s, 18448 bytes copied, switched 1.462532 s after L0 with 4 delayed queries, retired instance closed after 5.743227 s (0 dropped, 1 forwarded, 4 duplicates), L6 0.012 s after L5, requests to the new instance 0.291768 s after the switch (connected), 9 probes answered between them (the server sends them to the old instance), slowest 0.143 s, sessions 1->3 after L6, request pause 0.153 s (0.153 s after the routing line), update pause 0.158 s, 4 posts and 63 probes around the cut
+04:02:58.681 | handover 16: key 1.305828 s (L1), cut 0.172468 s, 18448 bytes copied, switched 1.478773 s after L0 with 5 delayed queries, retired instance closed after 5.702281 s (0 dropped, 1 forwarded, 4 duplicates), L6 0.010 s after L5, requests to the new instance 0.284821 s after the switch (connected), 9 probes answered between them (the server sends them to the old instance), slowest 0.164 s, sessions 1->3 after L6, request pause 0.154 s (0.154 s after the routing line), update pause 0.179 s, 4 posts and 63 probes around the cut
+04:02:58.681 | handover 17: key 1.318360 s (L1), cut 0.164745 s, 18504 bytes copied, switched 1.483433 s after L0 with 4 delayed queries, retired instance closed after 5.707261 s (0 dropped, 1 forwarded, 4 duplicates), L6 0.009 s after L5, requests to the new instance 0.287949 s after the switch (connected), 9 probes answered between them (the server sends them to the old instance), slowest 0.129 s, sessions 1->3 after L6, request pause 0.157 s (0.157 s after the routing line), update pause 0.183 s, 4 posts and 63 probes around the cut
+04:02:58.681 | handover 18: key 1.276507 s (L1), cut 0.162905 s, 18504 bytes copied, switched 1.439609 s after L0 with 4 delayed queries, retired instance closed after 5.791668 s (0 dropped, 1 forwarded, 4 duplicates), L6 0.009 s after L5, requests to the new instance 0.285565 s after the switch (connected), 9 probes answered between them (the server sends them to the old instance), slowest 0.145 s, sessions 1->3 after L6, request pause 0.159 s (0.159 s after the routing line), update pause 0.175 s, 4 posts and 63 probes around the cut
+04:02:58.681 | handover 19: key 1.135584 s (L1), cut 0.151393 s, 18504 bytes copied, switched 1.287144 s after L0 with 4 delayed queries, retired instance closed after 7.019790 s (0 dropped, 1 forwarded, 4 duplicates), L6 0.009 s after L5, requests to the new instance 0.286886 s after the switch (connected), 8 probes answered between them (the server sends them to the old instance), slowest 0.107 s, sessions 1->3 after L6, request pause 0.152 s (0.152 s after the routing line), update pause 0.158 s, 4 posts and 63 probes around the cut
+04:02:58.681 | handover 20: key 1.240202 s (L1), cut 0.168396 s, 18504 bytes copied, switched 1.408914 s after L0 with 4 delayed queries, retired instance closed after 6.657780 s (0 dropped, 1 forwarded, 4 duplicates), L6 0.017 s after L5, requests to the new instance 0.285766 s after the switch (connected), 9 probes answered between them (the server sends them to the old instance), slowest 0.146 s, sessions 1->3 after L6, request pause 0.154 s (0.154 s after the routing line), update pause 0.172 s, 4 posts and 63 probes around the cut
+04:02:58.681 | handover 21: key 1.262745 s (L1), cut 0.189846 s, 18504 bytes copied, switched 1.453182 s after L0 with 4 delayed queries, retired instance closed after 6.561461 s (0 dropped, 1 forwarded, 4 duplicates), L6 0.012 s after L5, requests to the new instance 0.300005 s after the switch (connected), 9 probes answered between them (the server sends them to the old instance), slowest 0.153 s, sessions 1->3 after L6, request pause 0.172 s (0.172 s after the routing line), update pause 0.197 s, 4 posts and 63 probes around the cut
+04:02:58.682 | handover 22: key 1.153596 s (L1), cut 0.169882 s, 18504 bytes copied, switched 1.323687 s after L0 with 4 delayed queries, retired instance closed after 6.758914 s (0 dropped, 1 forwarded, 4 duplicates), L6 0.016 s after L5, requests to the new instance 0.286393 s after the switch (connected), 9 probes answered between them (the server sends them to the old instance), slowest 0.138 s, sessions 1->3 after L6, request pause 0.161 s (0.161 s after the routing line), update pause 0.136 s, 4 posts and 63 probes around the cut
+04:02:58.682 | handover 23: key 1.166975 s (L1), cut 0.171689 s, 18504 bytes copied, switched 1.338898 s after L0 with 5 delayed queries, retired instance closed after 6.622698 s (0 dropped, 1 forwarded, 4 duplicates), L6 0.015 s after L5, requests to the new instance 0.287320 s after the switch (connected), 10 probes answered between them (the server sends them to the old instance), slowest 0.170 s, sessions 1->3 after L6, request pause 0.159 s (0.159 s after the routing line), update pause 0.166 s, 4 posts and 63 probes around the cut
+04:02:58.682 | handover 24: key 1.163053 s (L1), cut 0.176998 s, 18504 bytes copied, switched 1.340421 s after L0 with 4 delayed queries, retired instance closed after 6.714399 s (0 dropped, 1 forwarded, 4 duplicates), L6 0.009 s after L5, requests to the new instance 0.286669 s after the switch (connected), 8 probes answered between them (the server sends them to the old instance), slowest 0.140 s, sessions 1->3 after L6, request pause 0.160 s (0.160 s after the routing line), update pause 0.474 s, 4 posts and 57 probes around the cut
+04:02:58.682 | handover 25: key 1.283245 s (L1), cut 0.171376 s, 18504 bytes copied, switched 1.454807 s after L0 with 5 delayed queries, retired instance closed after 6.467524 s (0 dropped, 1 forwarded, 4 duplicates), L6 0.028 s after L5, requests to the new instance 0.288174 s after the switch (connected), 9 probes answered between them (the server sends them to the old instance), slowest 0.164 s, sessions 1->3 after L6, request pause 0.165 s (0.165 s after the routing line), update pause 0.164 s, 4 posts and 63 probes around the cut
+04:02:58.682 | handover 26: key 1.444249 s (L1), cut 0.156827 s, 18504 bytes copied, switched 1.601290 s after L0 with 4 delayed queries, retired instance closed after 6.362596 s (0 dropped, 1 forwarded, 4 duplicates), L6 0.013 s after L5, requests to the new instance 0.286074 s after the switch (connected), 8 probes answered between them (the server sends them to the old instance), slowest 0.126 s, sessions 1->3 after L6, request pause 0.160 s (0.160 s after the routing line), update pause 0.139 s, 4 posts and 63 probes around the cut
+04:02:58.682 | handover 27: key 1.345500 s (L1), cut 0.213572 s, 18504 bytes copied, switched 1.559291 s after L0 with 6 delayed queries, retired instance closed after 6.213364 s (0 dropped, 1 forwarded, 4 duplicates), L6 0.009 s after L5, requests to the new instance 0.295354 s after the switch (connected), 10 probes answered between them (the server sends them to the old instance), slowest 0.203 s, sessions 1->3 after L6, request pause 0.163 s (0.163 s after the routing line), update pause 0.231 s, 4 posts and 62 probes around the cut
+04:02:58.682 | handover 28: key 1.161975 s (L1), cut 0.167217 s, 18504 bytes copied, switched 1.329614 s after L0 with 4 delayed queries, retired instance closed after 6.509725 s (0 dropped, 1 forwarded, 4 duplicates), L6 0.012 s after L5, requests to the new instance 0.307784 s after the switch (connected), 11 probes answered between them (the server sends them to the old instance), slowest 0.518 s, sessions 1->3 after L6, request pause 0.373 s (0.163 s after the routing line), update pause 0.190 s, 4 posts and 63 probes around the cut
+04:02:58.682 | handover 29: key 1.280161 s (L1), cut 0.165758 s, 18504 bytes copied, switched 1.446162 s after L0 with 4 delayed queries, retired instance closed after 6.365785 s (0 dropped, 1 forwarded, 4 duplicates), L6 0.013 s after L5, requests to the new instance 0.290331 s after the switch (connected), 9 probes answered between them (the server sends them to the old instance), slowest 0.129 s, sessions 1->3 after L6, request pause 0.163 s (0.163 s after the routing line), update pause 0.194 s, 4 posts and 63 probes around the cut
+04:02:58.682 | handover 30: key 1.354855 s (L1), cut 0.159629 s, 18504 bytes copied, switched 1.514739 s after L0 with 5 delayed queries, retired instance closed after 6.267525 s (0 dropped, 1 forwarded, 4 duplicates), L6 0.044 s after L5, requests to the new instance 0.292955 s after the switch (connected), 9 probes answered between them (the server sends them to the old instance), slowest 0.157 s, sessions 1->3 after L6, request pause 0.163 s (0.163 s after the routing line), update pause 0.148 s, 4 posts and 63 probes around the cut
+04:02:58.682 | handover 31: key 1.175014 s (L1), cut 0.161741 s, 18504 bytes copied, switched 1.337003 s after L0 with 4 delayed queries, retired instance closed after 6.513777 s (0 dropped, 1 forwarded, 4 duplicates), L6 0.013 s after L5, requests to the new instance 0.294874 s after the switch (connected), 9 probes answered between them (the server sends them to the old instance), slowest 0.141 s, sessions 1->3 after L6, request pause 0.162 s (0.162 s after the routing line), update pause 0.183 s, 4 posts and 63 probes around the cut
+04:02:58.682 | handover 32: key 1.277827 s (L1), cut 0.155597 s, 18504 bytes copied, switched 1.433642 s after L0 with 4 delayed queries, retired instance closed after 6.365103 s (0 dropped, 1 forwarded, 4 duplicates), L6 0.009 s after L5, requests to the new instance 0.282884 s after the switch (connected), 9 probes answered between them (the server sends them to the old instance), slowest 0.129 s, sessions 1->3 after L6, request pause 0.156 s (0.156 s after the routing line), update pause 0.147 s, 4 posts and 63 probes around the cut
+04:02:58.683 | handover 33: key 1.249021 s (L1), cut 0.169517 s, 18504 bytes copied, switched 1.418726 s after L0 with 5 delayed queries, retired instance closed after 6.310439 s (0 dropped, 1 forwarded, 4 duplicates), L6 0.012 s after L5, requests to the new instance 0.290073 s after the switch (connected), 9 probes answered between them (the server sends them to the old instance), slowest 0.154 s, sessions 1->3 after L6, request pause 0.157 s (0.157 s after the routing line), update pause 0.175 s, 4 posts and 62 probes around the cut
+04:02:58.683 | handover 34: key 1.339328 s (L1), cut 0.161318 s, 18504 bytes copied, switched 1.500876 s after L0 with 4 delayed queries, retired instance closed after 6.156070 s (0 dropped, 1 forwarded, 4 duplicates), L6 0.020 s after L5, requests to the new instance 0.282713 s after the switch (connected), 9 probes answered between them (the server sends them to the old instance), slowest 0.145 s, sessions 1->3 after L6, request pause 0.160 s (0.160 s after the routing line), update pause 0.157 s, 4 posts and 63 probes around the cut
+04:02:58.683 | handover 35: key 1.654229 s (L1), cut 0.182893 s, 18504 bytes copied, switched 1.837491 s after L0 with 5 delayed queries, retired instance closed after 6.157902 s (0 dropped, 1 forwarded, 4 duplicates), L6 0.025 s after L5, requests to the new instance 0.295236 s after the switch (connected), 11 probes answered between them (the server sends them to the old instance), slowest 0.187 s, sessions 1->3 after L6, request pause 0.163 s (0.163 s after the routing line), update pause 0.166 s, 4 posts and 63 probes around the cut
+04:02:58.683 | handover 36: key 1.312075 s (L1), cut 0.164302 s, 18504 bytes copied, switched 1.476565 s after L0 with 4 delayed queries, retired instance closed after 6.417272 s (0 dropped, 1 forwarded, 4 duplicates), L6 0.022 s after L5, requests to the new instance 0.289475 s after the switch (connected), 9 probes answered between them (the server sends them to the old instance), slowest 0.127 s, sessions 1->3 after L6, request pause 0.166 s (0.166 s after the routing line), update pause 0.166 s, 4 posts and 63 probes around the cut
+04:02:58.683 | handover 37: key 1.305112 s (L1), cut 0.189373 s, 18504 bytes copied, switched 1.494813 s after L0 with 5 delayed queries, retired instance closed after 6.254774 s (0 dropped, 1 forwarded, 4 duplicates), L6 0.013 s after L5, requests to the new instance 0.294296 s after the switch (connected), 10 probes answered between them (the server sends them to the old instance), slowest 0.185 s, sessions 1->3 after L6, request pause 0.165 s (0.165 s after the routing line), update pause 0.182 s, 4 posts and 63 probes around the cut
+04:02:58.683 | handover 38: key 1.193298 s (L1), cut 0.156778 s, 18504 bytes copied, switched 1.350389 s after L0 with 4 delayed queries, retired instance closed after 6.146310 s (0 dropped, 1 forwarded, 4 duplicates), L6 0.045 s after L5, requests to the new instance 0.282807 s after the switch (connected), 9 probes answered between them (the server sends them to the old instance), slowest 0.148 s, sessions 1->3 after L6, request pause 0.167 s (0.167 s after the routing line), update pause 0.164 s, 5 posts and 63 probes around the cut
+04:02:58.683 | handover 39: key 1.261742 s (L1), cut 0.158110 s, 18504 bytes copied, switched 1.420122 s after L0 with 4 delayed queries, retired instance closed after 6.160853 s (0 dropped, 1 forwarded, 4 duplicates), L6 0.020 s after L5, requests to the new instance 0.286385 s after the switch (connected), 9 probes answered between them (the server sends them to the old instance), slowest 0.126 s, sessions 1->3 after L6, request pause 0.161 s (0.161 s after the routing line), update pause 0.116 s, 5 posts and 63 probes around the cut
+04:02:58.683 | handover 40: key 1.312299 s (L1), cut 0.164579 s, 18504 bytes copied, switched 1.477398 s after L0 with 4 delayed queries, retired instance closed after 6.055947 s (0 dropped, 1 forwarded, 4 duplicates), L6 0.030 s after L5, requests to the new instance 0.283921 s after the switch (connected), 9 probes answered between them (the server sends them to the old instance), slowest 0.144 s, sessions 1->3 after L6, request pause 0.147 s (0.147 s after the routing line), update pause 0.161 s, 5 posts and 63 probes around the cut
+04:02:58.683 | handover 41: key 1.221973 s (L1), cut 0.163747 s, 18504 bytes copied, switched 1.385950 s after L0 with 5 delayed queries, retired instance closed after 6.317379 s (0 dropped, 1 forwarded, 4 duplicates), L6 0.012 s after L5, requests to the new instance 0.290682 s after the switch (connected), 10 probes answered between them (the server sends them to the old instance), slowest 0.165 s, sessions 1->3 after L6, request pause 0.158 s (0.158 s after the routing line), update pause 0.157 s, 5 posts and 63 probes around the cut
+04:02:58.683 | handover 42: key 1.238588 s (L1), cut 0.167373 s, 18504 bytes copied, switched 1.406209 s after L0 with 4 delayed queries, retired instance closed after 6.014707 s (0 dropped, 1 forwarded, 4 duplicates), L6 0.013 s after L5, requests to the new instance 0.283314 s after the switch (connected), 9 probes answered between them (the server sends them to the old instance), slowest 0.152 s, sessions 1->3 after L6, request pause 0.155 s (0.155 s after the routing line), update pause 0.172 s, 5 posts and 62 probes around the cut
+04:02:58.683 | handover 43: key 1.316873 s (L1), cut 0.169910 s, 18504 bytes copied, switched 1.486996 s after L0 with 4 delayed queries, retired instance closed after 5.912293 s (0 dropped, 1 forwarded, 4 duplicates), L6 0.016 s after L5, requests to the new instance 0.308709 s after the switch (connected), 10 probes answered between them (the server sends them to the old instance), slowest 0.149 s, sessions 1->3 after L6, request pause 0.161 s (0.161 s after the routing line), update pause 0.203 s, 5 posts and 63 probes around the cut
+04:02:58.683 | handover 44: key 1.350925 s (L1), cut 0.175698 s, 18504 bytes copied, switched 1.526845 s after L0 with 5 delayed queries, retired instance closed after 5.961521 s (0 dropped, 1 forwarded, 4 duplicates), L6 0.009 s after L5, requests to the new instance 0.285321 s after the switch (connected), 9 probes answered between them (the server sends them to the old instance), slowest 0.155 s, sessions 1->3 after L6, request pause 0.158 s (0.158 s after the routing line), update pause 0.185 s, 5 posts and 62 probes around the cut
+04:02:58.684 | handover 45: key 1.340259 s (L1), cut 0.166614 s, 18504 bytes copied, switched 1.507095 s after L0 with 4 delayed queries, retired instance closed after 5.754485 s (0 dropped, 1 forwarded, 4 duplicates), L6 0.024 s after L5, requests to the new instance 0.296229 s after the switch (connected), 9 probes answered between them (the server sends them to the old instance), slowest 0.142 s, sessions 1->3 after L6, request pause 0.158 s (0.158 s after the routing line), update pause 0.187 s, 5 posts and 63 probes around the cut
+04:02:58.684 | handover 46: key 1.341793 s (L1), cut 0.162976 s, 18508 bytes copied, switched 1.505101 s after L0 with 4 delayed queries, retired instance closed after 5.736592 s (0 dropped, 1 forwarded, 4 duplicates), L6 0.021 s after L5, requests to the new instance 0.288855 s after the switch (connected), 9 probes answered between them (the server sends them to the old instance), slowest 0.151 s, sessions 1->3 after L6, request pause 0.173 s (0.173 s after the routing line), update pause 0.165 s, 5 posts and 63 probes around the cut
+04:02:58.684 | handover 47: key 1.288156 s (L1), cut 0.190625 s, 18508 bytes copied, switched 1.479026 s after L0 with 5 delayed queries, retired instance closed after 6.062221 s (0 dropped, 1 forwarded, 4 duplicates), L6 0.018 s after L5, requests to the new instance 0.288988 s after the switch (connected), 10 probes answered between them (the server sends them to the old instance), slowest 0.175 s, sessions 1->3 after L6, request pause 0.158 s (0.158 s after the routing line), update pause 0.199 s, 5 posts and 63 probes around the cut
+04:02:58.684 | handover 48: key 1.212210 s (L1), cut 0.183712 s, 18508 bytes copied, switched 1.396241 s after L0 with 4 delayed queries, retired instance closed after 6.111283 s (0 dropped, 2 forwarded, 5 duplicates), L6 0.020 s after L5, requests to the new instance 0.291876 s after the switch (connected), 9 probes answered between them (the server sends them to the old instance), slowest 0.151 s, sessions 1->3 after L6, request pause 0.160 s (0.160 s after the routing line), update pause 0.350 s, 5 posts and 63 probes around the cut
+04:02:58.684 | handover 49: key 1.225647 s (L1), cut 0.166798 s, 18508 bytes copied, switched 1.392766 s after L0 with 5 delayed queries, retired instance closed after 5.814036 s (0 dropped, 2 forwarded, 5 duplicates), L6 0.024 s after L5, requests to the new instance 0.290066 s after the switch (connected), 9 probes answered between them (the server sends them to the old instance), slowest 0.157 s, sessions 1->3 after L6, request pause 0.159 s (0.159 s after the routing line), update pause 0.268 s, 5 posts and 61 probes around the cut
+04:02:58.684 | handover 50: key 1.341061 s (L1), cut 0.158334 s, 18508 bytes copied, switched 1.499614 s after L0 with 4 delayed queries, retired instance closed after 5.813867 s (0 dropped, 2 forwarded, 5 duplicates), L6 0.013 s after L5, requests to the new instance 0.287502 s after the switch (connected), 9 probes answered between them (the server sends them to the old instance), slowest 0.120 s, sessions 1->3 after L6, request pause 0.160 s (0.160 s after the routing line), update pause 0.291 s, 5 posts and 63 probes around the cut
+04:02:58.684 | first file operation after the routing line of handover 1: 2.013 s
+04:02:58.684 | first file operation after the routing line of handover 2: 1.937 s
+04:02:58.684 | first file operation after the routing line of handover 3: 1.983 s
+04:02:58.684 | first file operation after the routing line of handover 4: 2.027 s
+04:02:58.684 | first file operation after the routing line of handover 5: 1.949 s
+04:02:58.684 | first file operation after the routing line of handover 6: 2.015 s
+04:02:58.684 | first file operation after the routing line of handover 7: 2.030 s
+04:02:58.684 | first file operation after the routing line of handover 8: 1.991 s
+04:02:58.685 | first file operation after the routing line of handover 9: 1.975 s
+04:02:58.685 | first file operation after the routing line of handover 10: 1.976 s
+04:02:58.685 | first file operation after the routing line of handover 11: 2.032 s
+04:02:58.685 | first file operation after the routing line of handover 12: 2.007 s
+04:02:58.685 | first file operation after the routing line of handover 13: 2.138 s
+04:02:58.685 | first file operation after the routing line of handover 14: 1.920 s
+04:02:58.685 | first file operation after the routing line of handover 15: 2.064 s
+04:02:58.685 | first file operation after the routing line of handover 16: 2.052 s
+04:02:58.685 | first file operation after the routing line of handover 17: 2.006 s
+04:02:58.685 | first file operation after the routing line of handover 18: 1.953 s
+04:02:58.685 | first file operation after the routing line of handover 19: 1.968 s
+04:02:58.685 | first file operation after the routing line of handover 20: 2.046 s
+04:02:58.685 | first file operation after the routing line of handover 21: 1.994 s
+04:02:58.685 | first file operation after the routing line of handover 22: 2.050 s
+04:02:58.685 | first file operation after the routing line of handover 23: 1.982 s
+04:02:58.685 | first file operation after the routing line of handover 24: 2.100 s
+04:02:58.686 | first file operation after the routing line of handover 25: 1.917 s
+04:02:58.686 | first file operation after the routing line of handover 26: 2.040 s
+04:02:58.686 | first file operation after the routing line of handover 27: 2.044 s
+04:02:58.686 | first file operation after the routing line of handover 28: 2.127 s
+04:02:58.686 | first file operation after the routing line of handover 29: 2.036 s
+04:02:58.686 | first file operation after the routing line of handover 30: 2.151 s
+04:02:58.686 | first file operation after the routing line of handover 31: 2.079 s
+04:02:58.686 | first file operation after the routing line of handover 32: 2.011 s
+04:02:58.687 | first file operation after the routing line of handover 33: 2.209 s
+04:02:58.687 | first file operation after the routing line of handover 34: 1.972 s
+04:02:58.687 | first file operation after the routing line of handover 35: 1.965 s
+04:02:58.687 | first file operation after the routing line of handover 36: 2.044 s
+04:02:58.687 | first file operation after the routing line of handover 37: 2.059 s
+04:02:58.687 | first file operation after the routing line of handover 38: 1.931 s
+04:02:58.687 | first file operation after the routing line of handover 39: 1.956 s
+04:02:58.687 | first file operation after the routing line of handover 40: 2.068 s
+04:02:58.687 | first file operation after the routing line of handover 41: 2.140 s
+04:02:58.687 | first file operation after the routing line of handover 42: 2.058 s
+04:02:58.687 | first file operation after the routing line of handover 43: 2.059 s
+04:02:58.687 | first file operation after the routing line of handover 44: 1.924 s
+04:02:58.687 | first file operation after the routing line of handover 45: 2.024 s
+04:02:58.687 | first file operation after the routing line of handover 46: 1.979 s
+04:02:58.687 | first file operation after the routing line of handover 47: 1.977 s
+04:02:58.687 | first file operation after the routing line of handover 48: 2.039 s
+04:02:58.687 | first file operation after the routing line of handover 49: 1.906 s
+04:02:58.688 | first file operation after the routing line of handover 50: 1.967 s
+04:02:58.688 | requests to the new instance: 50 of 50 handovers when it was connected, 0 at the timeout, 0 without the routing line; after the switch p50 0.289 s, max 0.377 s
+04:02:58.688 |   PASS  every requested restart started (L0 50, accepted requests 50, requested 50)
+04:02:58.688 |   PASS  every handover prepared the successor key (L1) in <= 5 s (0 bad: none)
+04:02:58.688 |   PASS  every cut took < 0.5 s (L3) and L4 followed (0 bad: none)
+04:02:58.688 |   PASS  every retired instance closed without the lifetime limit (L5), then L6 (0 bad: none)
+04:02:58.688 |   PASS  one 'Change session_count from 1 to 3' per DC after every L6, none between L4 and L6 (0 bad: none)
+04:02:58.688 |   PASS  requests went to the new instance because it was connected, at most 5 s after the switch (one routing line '... connected' after L4 and before L5; 0 bad: none)
+04:02:58.688 |   PASS  the server acts on TDLIB_TEST_SESSION_COUNT=4 (warning lines: 1)
+04:02:58.688 |   PASS  no cancelled or failed restart (0)
+04:02:58.688 |   PASS  no line about a closed new instance, a broken database slot, a recreated new instance, a stuck restart or a failed option of hot handovers (0)
+04:02:58.688 |   PASS  metrics: the restarts of the bot increased by 50 (+50), failed restarts 0
+04:02:58.688 |   PASS  every post exactly once (lost 0, duplicates 0)
+04:02:58.689 |   PASS  posts in order (inversions 0)
+04:02:58.689 |   PASS  every update_id once and increasing (950 updates, 0 duplicates, 0 inversions)
+04:02:58.689 |   PASS  every manual message, button and chat member update exactly once (140 keys, 0 bad)
+04:02:58.689 |   FAIL  every prompted manual action was received (missing: m1, b1, m2, b2, m3, b3, m4, b4, m5, b5, m6, b6, m7, b7, m8, b8, m9, b9, m10, b10, m11, b11, m12, b12, m13, b13, m14, b14, m15, b15)
+04:02:58.689 |   PASS  every in-flight request completed once, after the cut, with one copy in the channel (50 of 50 restarts, 0 bad)
+04:02:58.689 |   PASS  every message and file that T sent to the channel has exactly one copy in it (404 checked, 0 bad)
+04:02:58.689 |   PASS  no request failed (0)
+04:02:58.689 |   PASS  the clock of the container agrees with the host within 0.25 s, since the windows around the cuts are placed by the server's log times (largest offset 0.000 s, 50 of 50 requests matched)
+04:02:58.689 |   PASS  request pause <= 1.0 s (0.405 s above the baseline median)
+04:02:58.689 |   PASS  update pause <= 1.0 s (0.474 s above the baseline median, from the poster's answer)
+04:02:58.689 |   PASS  every restart has at least 3 posts and 10 probes around its cut (0 without: none)
+04:02:58.689 |   PASS  the first getChat(C), getChat(U) and message to C of the new instance (after the routing line) succeeded after every switch (bad: none)
+04:02:58.689 |   PASS  the first file operation of the new instance (after the routing line) succeeded after every switch (bad: none)
+04:02:58.689 |   PASS  no forbidden log line: AUTH_KEY_, Logging out, Destroy auth key, ... (0)
+04:02:58.689 |   PASS  the run completed (no error)
+04:02:58.689 |   PASS  no token, api_hash or statistics token in the artifacts (0 files with one, redacted now)
+04:02:58.689 | RESULT: FAIL
+04:02:59.187 | == server-handover: FAIL: a criterion failed, see the summary above
+04:03:21.287 runner: == WARNING: the server acts as if the bot had 4 main sessions; test bots only, their keys may be invalidated
+04:03:21.290 runner: == server-handover: server_test.py run --expect=hot --count=50 --fake-session-count=4 --manual-every=1 (console: /root/handover-data/console/server-handover-20261211-021204.out)
+04:03:21.291 runner: == server-handover: FAIL: a criterion failed, see the summary above
+04:03:21.291 done: rc=1 duration=2130 s, lines 511
+04:03:21.291 summary action: NOW 03:28:18.670 act 16 rc=0 delay=0.0 s took=5.9 s
+04:03:21.291 summary action: NOW 03:29:18.681 act 17 rc=0 delay=0.0 s took=5.9 s
+04:03:21.292 summary action: NOW 03:30:18.684 act 18 rc=0 delay=0.0 s took=5.9 s
+04:03:21.294 summary action: NOW 03:31:18.687 act 19 rc=0 delay=0.0 s took=5.9 s
+04:03:21.294 summary action: NOW 03:32:18.684 act 20 rc=0 delay=0.0 s took=6.0 s
+04:03:21.294 summary action: NOW 03:33:18.684 act 21 rc=0 delay=0.0 s took=6.0 s
+04:03:21.294 summary action: NOW 03:34:18.695 act 22 rc=0 delay=0.0 s took=6.0 s
+04:03:21.295 summary action: NOW 03:35:18.690 act 23 rc=0 delay=0.0 s took=6.0 s
+04:03:21.295 summary action: NOW 03:36:18.686 act 24 rc=0 delay=0.0 s took=6.6 s
+04:03:21.295 summary action: NOW 03:37:18.704 act 25 rc=0 delay=0.0 s took=5.9 s
+04:03:21.295 summary action: NOW 03:38:18.692 act 26 rc=0 delay=0.0 s took=5.9 s
+04:03:21.295 summary action: NOW 03:39:18.812 act 27 rc=0 delay=0.0 s took=6.1 s
+04:03:21.295 summary action: NOW 03:40:18.691 act 28 rc=0 delay=0.0 s took=5.9 s
+04:03:21.295 summary action: NOW 03:41:18.834 act 29 rc=0 delay=0.0 s took=6.1 s
+04:03:21.295 summary action: NOW 03:42:18.800 act 30 rc=0 delay=0.0 s took=5.9 s
+04:03:21.296 summary action: NOW 03:43:18.801 act 31 rc=0 delay=0.0 s took=6.0 s
+04:03:21.296 summary action: NOW 03:44:18.801 act 32 rc=0 delay=0.0 s took=5.9 s
+04:03:21.296 summary action: NOW 03:45:18.762 act 33 rc=0 delay=0.0 s took=6.3 s
+04:03:21.296 summary action: NOW 03:46:18.772 act 34 rc=0 delay=0.0 s took=6.0 s
+04:03:21.296 summary action: NOW 03:47:18.760 act 35 rc=0 delay=0.0 s took=5.9 s
+04:03:21.296 summary action: NOW 03:48:18.756 act 36 rc=0 delay=0.0 s took=6.1 s
+04:03:21.296 summary action: NOW 03:49:18.845 act 37 rc=0 delay=0.0 s took=5.9 s
+04:03:21.296 summary action: NOW 03:50:18.756 act 38 rc=0 delay=0.0 s took=5.9 s
+04:03:21.296 summary action: NOW 03:51:18.755 act 39 rc=0 delay=0.0 s took=6.1 s
+04:03:21.297 summary action: NOW 03:52:18.773 act 40 rc=0 delay=0.0 s took=5.9 s
+04:03:21.297 summary action: NOW 03:53:18.756 act 41 rc=0 delay=0.0 s took=6.0 s
+04:03:21.297 summary action: NOW 03:54:18.762 act 42 rc=0 delay=0.0 s took=6.0 s
+04:03:21.297 summary action: NOW 03:55:18.755 act 43 rc=0 delay=0.0 s took=5.9 s
+04:03:21.297 summary action: NOW 03:56:18.754 act 44 rc=0 delay=0.0 s took=6.0 s
+04:03:21.297 summary action: NOW 03:57:18.762 act 45 rc=0 delay=0.0 s took=5.9 s
+04:03:21.297 summary action: NOW 03:58:18.754 act 46 rc=0 delay=0.0 s took=6.0 s
+04:03:21.297 summary action: NOW 03:59:18.753 act 47 rc=0 delay=0.0 s took=5.9 s
+04:03:21.297 summary action: NOW 04:00:18.811 act 48 rc=0 delay=0.0 s took=5.9 s
+04:03:21.297 summary action: NOW 04:01:18.781 act 49 rc=0 delay=0.0 s took=5.9 s
+04:03:21.297 summary action: NOW 04:02:18.785 act 50 rc=0 delay=0.0 s took=6.0 s

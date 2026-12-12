@@ -1,0 +1,48 @@
+[   0.016] run directory: /root/handover-data/server-handover-20261211-235913
+[   0.071] server test server-handover: expect hot, 10 restarts, fake session count 4, test hooks none, run tag 353a10
+[   0.142] docker run hh-server-handover-20261211-235913 (the environment is in a temporary file of mode 600)
+[   4.001] ABORT: the server logged: [ 2][t 5][1797026357.263365030][Client.cpp:9210][#1000000001][!Client/<redacted>]	Logging out due to error 429: Too Many Requests: retry after 1568
+[   5.009] logOut of the bot under test skipped: the bot under test wasn't logged in (the server didn't answer getMe)
+[   5.009] docker stop hh-server-handover-20261211-235913
+
+mode: server-hot, 10 restarts requested, fake session count 4, test hooks none, image telegram-bot-api:hh-test built from commit ed9bbbfeacefb99c4c8f2f16bbaabbf8e2ff90b1
+ABORTED: the server logged: [ 2][t 5][1797026357.263365030][Client.cpp:9210][#1000000001][!Client/<redacted>]	Logging out due to error 429: Too Many Requests: retry after 1568
+metrics: restarts +0, failed restarts 0, restart_in_progress max 0, delayed requests max 0, instance uptime reset 0 times; non-200 answers: none
+main sessions of the bot ([session_count:N]): 3
+requests to the new instance: 0 of 0 handovers when it was connected, 0 at the timeout, 0 without the routing line; after the switch p50 n/a s, max n/a s
+end: logOut of the bot under test skipped: the bot under test wasn't logged in (the server didn't answer getMe)
+posts: sent 0, lost 0, duplicates 0, order inversions 0; ignored 0 posts not sent by the poster in this run
+post latency after the poster's answer: baseline median n/a s; request latency: baseline median n/a s
+  FORBIDDEN: [ 2][t 5][1797026357.263365030][Client.cpp:9210][#1000000001][!Client/<redacted>]	Logging out due to error 429: Too Many Requests: retry after 1568
+  FORBIDDEN: [ 2][t 2][1797026357.264346837][SessionMultiProxy.cpp:117][#1000000001][!SessionMultiProxy:1:main]	Destroy auth key
+  FORBIDDEN: [ 2][t 5][1797026357.264600515][Client.cpp:10249][#1000000001][!Client/<redacted>]	Logging out
+note: plan 11.7 A1 needs at least 50 handovers; this run requested 10
+criteria:
+  FAIL  every requested restart started (L0 0, accepted requests 0, requested 10)
+  PASS  every handover prepared the successor key (L1) in <= 5 s (0 bad: none)
+  PASS  every cut took < 0.5 s (L3) and L4 followed (0 bad: none)
+  PASS  every retired instance closed without the lifetime limit (L5), then L6 (0 bad: none)
+  PASS  one 'Change session_count from 1 to 3' per DC after every L6, none between L4 and L6 (0 bad: none)
+  PASS  requests went to the new instance because it was connected, at most 5 s after the switch (one routing line '... connected' after L4 and before L5; 0 bad: none)
+  PASS  the server acts on TDLIB_TEST_SESSION_COUNT=4 (warning lines: 1)
+  PASS  no cancelled or failed restart (0)
+  PASS  no line about a closed new instance, a broken database slot, a recreated new instance, a stuck restart or a failed option of hot handovers (0)
+  FAIL  metrics: the restarts of the bot increased by 10 (+0), failed restarts 0
+  PASS  every post exactly once (lost 0, duplicates 0)
+  PASS  posts in order (inversions 0)
+  PASS  every update_id once and increasing (0 updates, 0 duplicates, 0 inversions)
+  PASS  every manual message, button and chat member update exactly once (0 keys, 0 bad)
+  PASS  every prompted manual action was received (missing: none)
+  FAIL  every in-flight request completed once, after the cut, with one copy in the channel (0 of 10 restarts, 0 bad)
+  PASS  every message and file that T sent to the channel has exactly one copy in it (0 checked, 0 bad)
+  PASS  no request failed (0)
+  FAIL  request pause <= 1.0 s (n/a s above the baseline median)
+  FAIL  update pause <= 1.0 s (n/a s above the baseline median, from the poster's answer)
+  FAIL  every restart has at least 3 posts and 10 probes around its cut (0 without: none)
+  FAIL  the first getChat(C), getChat(U) and message to C of the new instance (after the routing line) succeeded after every switch (bad: none)
+  FAIL  the first file operation of the new instance (after the routing line) succeeded after every switch (bad: none)
+  FAIL  no forbidden log line: AUTH_KEY_, Logging out, Destroy auth key, ... (3)
+  PASS  the run completed (no error)
+  PASS  no token, api_hash or statistics token in the artifacts (0 files with one, redacted now)
+RESULT: ABORTED
+summary: /root/handover-data/server-handover-20261211-235913/summary.txt

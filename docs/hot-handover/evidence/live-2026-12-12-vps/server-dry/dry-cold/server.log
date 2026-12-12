@@ -1,0 +1,14 @@
+[1;33m[ 2][t 3][1797024857.982455492][telegram-bot-api.cpp:520]	Bot API mock started, hot handover True[0m
+[1;33m[ 2][t 3][1797024857.985439301][SessionMultiProxy.cpp:157][#1908653416][!SessionMultiProxy:2:main]	[session_count:1][0m
+[1;33m[ 2][t 3][1797024876.782383204][ClientManager.cpp:298][!ClientManager]	Graceful restart of TDLib instance of bot 1908653416 was requested[0m
+[1;33m[ 2][t 3][1797024876.782610893][ClientManager.cpp:421][!ClientManager]	Start graceful restart of TDLib instance of bot 1908653416 with uptime 18.801310 because of request[0m
+[1;33m[ 2][t 3][1797024876.782634497][Client.cpp:8707][#1908653416][!Client/<redacted>]	Restart TDLib instance of bot 1908653416 without hot handover: session_count is 0[0m
+[1;33m[ 2][t 3][1797024876.782649994][Client.cpp:8764][#1908653416][!Client/<redacted>]	Start graceful restart of TDLib instance after 100 updates received in 18.801354 seconds[0m
+[1;33m[ 2][t 3][1797024876.782659769][Client.cpp:8923][#1908653416][!Client/<redacted>]	Close TDLib instance for restart[0m
+[1;33m[ 2][t 3][1797024877.282798052][ClientManager.cpp:525][!ClientManager]	Closed TDLib instance of bot 1908653416 for restart in 0.500173 seconds; have 11 delayed queries[0m
+[1;33m[ 2][t 3][1797024884.782366753][ClientManager.cpp:298][!ClientManager]	Graceful restart of TDLib instance of bot 1908653416 was requested[0m
+[1;33m[ 2][t 3][1797024884.782664776][ClientManager.cpp:421][!ClientManager]	Start graceful restart of TDLib instance of bot 1908653416 with uptime 7.499887 because of request[0m
+[1;33m[ 2][t 3][1797024884.784118414][Client.cpp:8707][#1908653416][!Client/<redacted>]	Restart TDLib instance of bot 1908653416 without hot handover: session_count is 0[0m
+[1;33m[ 2][t 3][1797024884.784149647][Client.cpp:8764][#1908653416][!Client/<redacted>]	Start graceful restart of TDLib instance after 100 updates received in 7.501375 seconds[0m
+[1;33m[ 2][t 3][1797024884.784166098][Client.cpp:8923][#1908653416][!Client/<redacted>]	Close TDLib instance for restart[0m
+[1;33m[ 2][t 3][1797024885.284337759][ClientManager.cpp:525][!ClientManager]	Closed TDLib instance of bot 1908653416 for restart in 0.501656 seconds; have 12 delayed queries[0m

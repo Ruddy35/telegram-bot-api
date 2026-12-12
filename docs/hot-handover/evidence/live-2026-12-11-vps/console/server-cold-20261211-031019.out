@@ -1,0 +1,56 @@
+[   0.017] run directory: /root/handover-data/server-cold-20261211-031019
+[   0.063] server test server-cold: expect cold, 3 restarts, fake session count none, test hooks none, run tag fcbb9f
+[   0.131] docker run hh-server-cold-20261211-031019 (the environment is in a temporary file of mode 600)
+[   2.518] the server answers getMe
+[   5.222] the bot under test receives the posts of the poster (1 sync posts, 2.7 s)
+[   5.223] baseline for 60 s
+[  74.224] handover 1: restart requested
+[  75.308] handover 1: done (cold)
+[ 134.224] handover 2: restart requested
+[ 135.342] handover 2: done (cold)
+[ 194.224] handover 3: restart requested
+[ 195.373] handover 3: done (cold)
+[ 195.373] tail for 30 s
+[ 225.377] docker stop hh-server-cold-20261211-031019
+
+mode: server-cold, 3 restarts requested, fake session count none, test hooks none, image telegram-bot-api:hh-test built from commit ed9bbbfeacefb99c4c8f2f16bbaabbf8e2ff90b1
+clock of the container against the host: largest offset 0.000 s over 3 restart requests
+network outages of the test machine (the poster got no answer): +126..+257 s
+handover 1: without hot handover: session_count is 0, closed (cold) 0.526802 s after L0 with 13 delayed queries, request pause 0.918 s, update pause 0.744 s, 4 posts and 64 probes around the cut
+handover 2: without hot handover: session_count is 0, closed (cold) 0.525846 s after L0 with 12 delayed queries, request pause 0.939 s, update pause 0.680 s, 4 posts and 64 probes around the cut
+handover 3: without hot handover: session_count is 0, closed (cold) 0.522814 s after L0 with 12 delayed queries, request pause 0.936 s, update pause 0.775 s, 4 posts and 26 probes around the cut
+first file operation after the switch of handover 1: 1.051 s
+first file operation after the switch of handover 2: 1.037 s
+first file operation after the switch of handover 3: 1.158 s
+metrics: restarts +3, failed restarts 0, restart_in_progress max 1, delayed requests max 9, instance uptime reset 3 times; non-200 answers: none
+statistics page tdlib_restart_state seen: draining 6, none 3
+start: the first getUpdates of the bot under test returned 0 update(s) before the run
+start: the poster sent 1 sync post(s) until the bot under test received one, 2.702 s after the start of its getUpdates (1 received in all, not counted as posts)
+posts: sent 56, lost 0, duplicates 0, order inversions 0; ignored 0 posts not sent by the poster in this run
+post latency after the poster's answer: baseline median 0.010 s; request latency: baseline median 0.147 s
+cold run: request pause 0.939 s and update pause 0.775 s above the baseline medians, reported, not checked
+criteria:
+  PASS  every requested restart started (L0 3, accepted requests 3, requested 3)
+  PASS  every restart was cold: L7 'session_count is <n>' with n < 2 and 'Closed TDLib instance' (0 bad: none)
+  PASS  no hot handover line L1-L6 or routing line (0 restarts with one)
+  PASS  the server ignores TDLIB_TEST_SESSION_COUNT (warning lines: 0)
+  PASS  no cancelled or failed restart (0)
+  PASS  no line about a closed new instance, a broken database slot, a recreated new instance, a stuck restart or a failed option of hot handovers (0)
+  PASS  metrics: the restarts of the bot increased by 3 (+3), failed restarts 0
+  PASS  every post exactly once (lost 0, duplicates 0)
+  PASS  posts in order (inversions 0)
+  PASS  every update_id once and increasing (57 updates, 0 duplicates, 0 inversions)
+  PASS  every manual message, button and chat member update exactly once (0 keys, 0 bad)
+  PASS  every prompted manual action was received (missing: none)
+  PASS  every in-flight request completed once, with one copy in the channel (0 of 3 restarts, 0 bad)
+  PASS  every message and file that T sent to the channel has exactly one copy in it (27 checked, 0 bad)
+  PASS  no request failed (0)
+  PASS  the clock of the container agrees with the host within 0.25 s, since the windows around the cuts are placed by the server's log times (largest offset 0.000 s, 3 of 3 requests matched)
+  PASS  every restart has at least 3 posts and 10 probes around its cut (0 without: none)
+  PASS  the first getChat(C), getChat(U) and message to C of the new instance (after the routing line) succeeded after every switch (bad: none)
+  PASS  the first file operation of the new instance (after the routing line) succeeded after every switch (bad: none)
+  PASS  no forbidden log line: AUTH_KEY_, Logging out, Destroy auth key, ... (0)
+  PASS  the run completed (no error)
+  PASS  no token, api_hash or statistics token in the artifacts (0 files with one, redacted now)
+RESULT: PASS
+summary: /root/handover-data/server-cold-20261211-031019/summary.txt

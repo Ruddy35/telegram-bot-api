@@ -1,0 +1,305 @@
+[1;33m[ 2][t 1][1796951420.011502027][telegram-bot-api.cpp:628]	Bot API 10.3 server started[0m
+[1;33m[ 2][t 5][1796951420.013263225][ClientManager.cpp:839][!ClientManager]	Loaded 0 TQueue events in 0.001029 seconds[0m
+[1;33m[ 2][t 5][1796951420.013674497][ClientManager.cpp:957][!ClientManager]	[rss:15416KB][0m
+[1;33m[ 2][t 5][1796951420.013712406][ClientManager.cpp:958][!ClientManager]	[vm:260GB][0m
+[1;33m[ 2][t 5][1796951420.013715982][ClientManager.cpp:959][!ClientManager]	[rss_peak:15416KB][0m
+[1;33m[ 2][t 5][1796951420.013719320][ClientManager.cpp:960][!ClientManager]	[vm_peak:260GB][0m
+[1;33m[ 2][t 5][1796951420.013722658][ClientManager.cpp:962][!ClientManager]	[buffer_mem:1088B][0m
+[1;33m[ 2][t 5][1796951420.013725996][ClientManager.cpp:963][!ClientManager]	[buffer_slice_size:0B][0m
+[1;33m[ 2][t 5][1796951420.013729333][ClientManager.cpp:968][!ClientManager]	[pending queries:0][pending requests:0][0m
+[1;33m[ 2][t 5][1796951420.013748645][NetQueryStats.cpp:25][!ClientManager]	[pending net queries:0][0m
+[1;33m[ 2][t12][1796951420.014485597][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: UNKNOWN[0m
+[1;33m[ 2][t 1][1796951420.043867588][AuthDataShared.cpp:118][#1000000001][!Td]	DcId{1} [auth_key_id:0][state:Empty][created_at:0][last_used:0][0m
+[1;33m[ 2][t 2][1796951420.044857978][Session.cpp:268][#1000000001][!SessionProxy:1:main]	Generate new session_id 17477836885974282252 for auth key 0 for main DC1[0m
+[1;33m[ 2][t12][1796951421.010804653][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 5.042017%[0m
+[1;33m[ 2][t 2][1796951421.645575284][AuthDataShared.cpp:118][#1000000001][!Session:1:main]	DcId{1} [auth_key_id:7782204164428412877][state:NoAuth][created_at:1796951420][last_used:0][0m
+[1;33m[ 2][t 2][1796951421.645647287][Session.cpp:1426][#1000000001][!Session:1:main]	Update auth key in session_id 17477836885974282252 to 7782204164428412877[0m
+[1;33m[ 2][t 2][1796951421.795013666][AuthDataShared.cpp:118][#1000000001][!Session:1:main]	DcId{1} [auth_key_id:7782204164428412877][state:OK][created_at:1796951420][last_used:1797068421][0m
+[1;33m[ 2][t 5][1796951421.795480489][Client.cpp:10230][#1000000001][!Client/<redacted>]	Logged in as @hh_t_xxxxxxxx_bot[0m
+[1;33m[ 2][t12][1796951422.010272026][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 3.517588%[0m
+[1;33m[ 2][t12][1796951423.010389089][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 3.015075%[0m
+[1;33m[ 2][t12][1796951424.010380744][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.761506%[0m
+[1;33m[ 2][t12][1796951425.010318040][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.409639%[0m
+[1;33m[ 2][t12][1796951426.010751485][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.343096%[0m
+[1;33m[ 2][t12][1796951427.010797262][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.295004%[0m
+[1;33m[ 2][t12][1796951428.010472059][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.132999%[0m
+[1;33m[ 2][t12][1796951429.011200428][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.118959%[0m
+[1;33m[ 2][t12][1796951430.011182546][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.108081%[0m
+[1;33m[ 2][t12][1796951431.010783433][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.806020%[0m
+[1;33m[ 2][t12][1796951432.010320663][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.840491%[0m
+[1;33m[ 2][t12][1796951433.010593414][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.721253%[0m
+[1;33m[ 2][t12][1796951434.010769367][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.756955%[0m
+[1;33m[ 2][t12][1796951435.011163711][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.785050%[0m
+[1;33m[ 2][t12][1796951436.011154174][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.809045%[0m
+[1;33m[ 2][t12][1796951437.010909080][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.842546%[0m
+[1;33m[ 2][t12][1796951438.010415315][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.866475%[0m
+[1;33m[ 2][t12][1796951439.011188268][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.883633%[0m
+[1;33m[ 2][t12][1796951440.011224031][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.897321%[0m
+[1;33m[ 2][t12][1796951441.011122226][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.908589%[0m
+[1;33m[ 2][t12][1796951442.011020660][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008368%[0m
+[1;33m[ 2][t12][1796951443.010650634][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009089%[0m
+[1;33m[ 2][t12][1796951444.010403394][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009209%[0m
+[1;33m[ 2][t12][1796951445.010555982][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008929%[0m
+[1;33m[ 2][t12][1796951446.011224031][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.908908%[0m
+[1;33m[ 2][t12][1796951447.011167049][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.010050%[0m
+[1;33m[ 2][t12][1796951448.010583162][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.010612%[0m
+[1;33m[ 2][t12][1796951449.010625839][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.010050%[0m
+[1;33m[ 2][t12][1796951450.010416507][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.010471%[0m
+[1;33m[ 2][t12][1796951451.010587215][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.010424%[0m
+[1;33m[ 2][t12][1796951452.010428190][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.010387%[0m
+[1;33m[ 2][t12][1796951453.010666847][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.010050%[0m
+[1;33m[ 2][t12][1796951454.010292530][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009569%[0m
+[1;33m[ 2][t12][1796951455.010509967][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009629%[0m
+[1;33m[ 2][t12][1796951456.011018753][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008929%[0m
+[1;33m[ 2][t12][1796951457.010618448][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008704%[0m
+[1;33m[ 2][t12][1796951458.011325120][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.007360%[0m
+[1;33m[ 2][t12][1796951459.011187791][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.007248%[0m
+[1;33m[ 2][t12][1796951460.010827302][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.864245%[0m
+[1;33m[ 2][t12][1796951461.010965585][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008368%[0m
+[1;33m[ 2][t12][1796951462.010525465][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008181%[0m
+[1;33m[ 2][t12][1796951463.010722875][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008032%[0m
+[1;33m[ 2][t12][1796951464.010440826][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009489%[0m
+[1;33m[ 2][t12][1796951465.010885953][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.153110%[0m
+[1;33m[ 2][t12][1796951466.011037588][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.135231%[0m
+[1;33m[ 2][t12][1796951467.010779142][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.121720%[0m
+[1;33m[ 2][t12][1796951468.010965824][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.211055%[0m
+[1;33m[ 2][t12][1796951469.011028289][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.412060%[0m
+[1;33m[ 2][t12][1796951470.010376453][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.345059%[0m
+[1;33m[ 2][t12][1796951471.010937690][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.297200%[0m
+[1;33m[ 2][t12][1796951472.010795354][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.261307%[0m
+[1;33m[ 2][t12][1796951473.010830640][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.233389%[0m
+[1;33m[ 2][t12][1796951474.011034488][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.010050%[0m
+[1;33m[ 2][t12][1796951475.010887622][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.178163%[0m
+[1;33m[ 2][t12][1796951476.010587692][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.011013%[0m
+[1;33m[ 2][t12][1796951477.011365652][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.010892%[0m
+[1;33m[ 2][t12][1796951478.011333703][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.122115%[0m
+[1;33m[ 2][t12][1796951479.011234521][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.211055%[0m
+[1;33m[ 2][t12][1796951480.011347055][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.178163%[0m
+[1;33m[ 2][t12][1796951481.011085987][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.297200%[0m
+[1;33m[ 2][t12][1796951482.010473728][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.260833%[0m
+[1;33m[ 2][t12][1796951483.010864257][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.232974%[0m
+[1;33m[ 2][t12][1796951484.011214733][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009377%[0m
+[1;33m[ 2][t12][1796951485.011170625][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.176947%[0m
+[1;33m[ 2][t12][1796951486.010762691][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009569%[0m
+[1;33m[ 2][t12][1796951487.011198043][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009629%[0m
+[1;33m[ 2][t12][1796951488.010341167][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009676%[0m
+[1;33m[ 2][t12][1796951489.010823965][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009041%[0m
+[1;33m[ 2][t12][1796951490.011229038][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.176947%[0m
+[1;33m[ 2][t12][1796951491.011098384][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.152595%[0m
+[1;33m[ 2][t12][1796951492.010892391][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.260360%[0m
+[1;33m[ 2][t12][1796951493.010867118][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.345059%[0m
+[1;33m[ 2][t 5][1796951493.504449367][ClientManager.cpp:303][!ClientManager]	Graceful restart of TDLib instance of bot 1000000001 was requested[0m
+[1;33m[ 2][t12][1796951494.010270833][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.412869%[0m
+[1;33m[ 2][t 5][1796951494.059089183][ClientManager.cpp:429][!ClientManager]	Start graceful restart of TDLib instance of bot 1000000001 with uptime 74.030131 because of request[0m
+[1;33m[ 2][t 5][1796951494.060464382][Client.cpp:8720][#1000000001][!Client/<redacted>]	Restart TDLib instance of bot 1000000001 without hot handover: session_count is 0[0m
+[1;33m[ 2][t 5][1796951494.060490131][Client.cpp:8777][#1000000001][!Client/<redacted>]	Start graceful restart of TDLib instance after 189 updates received in 74.031205 seconds[0m
+[1;33m[ 2][t 5][1796951494.561914443][Client.cpp:8939][#1000000001][!Client/<redacted>]	Close TDLib instance for restart[0m
+[1;33m[ 2][t 1][1796951494.563160181][Td.cpp:782][#1000000001][!Td]	Close Td in state 1[0m
+[1;33m[ 2][t 5][1796951494.563311100][Client.cpp:10262][#1000000001][!Client/<redacted>]	Closing[0m
+[1;33m[ 2][t 5][1796951494.585839271][Client.cpp:10769][#1000000001][!Client/<redacted>]	Closed[0m
+[1;33m[ 2][t 5][1796951494.585889339][ClientManager.cpp:523][!ClientManager]	Closed TDLib instance of bot 1000000001 for restart in 0.526802 seconds; have 13 delayed queries[0m
+[1;33m[ 2][t 1][1796951494.589782238][AuthDataShared.cpp:118][#1000000001][!Td]	DcId{1} [auth_key_id:7782204164428412877][state:OK][created_at:1796951420][last_used:1797068421][0m
+[1;33m[ 2][t 2][1796951494.589899063][Session.cpp:268][#1000000001][!SessionProxy:1:main]	Generate new session_id 5985307054453560256 for auth key 7782204164428412877 for main DC1[0m
+[1;33m[ 2][t 5][1796951494.875811338][Client.cpp:10230][#1000000001][!Client/<redacted>]	Logged in as @hh_t_xxxxxxxx_bot[0m
+[1;33m[ 2][t 4][1796951494.880947828][Session.cpp:268][#1000000001][!SessionProxy:1:upload#4]	Generate new session_id 8000693539840319778 for auth key 7782204164428412877 for DC1[0m
+[1;33m[ 2][t 4][1796951494.881032228][Session.cpp:268][#1000000001][!SessionProxy:1:upload#5]	Generate new session_id 13978853372164401773 for auth key 7782204164428412877 for DC1[0m
+[1;33m[ 2][t 4][1796951494.881089210][Session.cpp:268][#1000000001][!SessionProxy:1:upload#1]	Generate new session_id 7723471668922356946 for auth key 7782204164428412877 for DC1[0m
+[1;33m[ 2][t 4][1796951494.881125211][Session.cpp:268][#1000000001][!SessionProxy:1:upload#3]	Generate new session_id 8850595028022933523 for auth key 7782204164428412877 for DC1[0m
+[1;33m[ 2][t12][1796951495.011320352][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 3.017097%[0m
+[1;33m[ 2][t12][1796951496.010499954][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 3.352892%[0m
+[1;33m[ 2][t12][1796951497.011050701][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 3.303807%[0m
+[1;33m[ 2][t12][1796951498.011169910][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 3.269070%[0m
+[1;33m[ 2][t12][1796951499.011106252][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 3.127327%[0m
+[1;33m[ 2][t12][1796951500.010787248][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 3.116622%[0m
+[1;33m[ 2][t12][1796951501.011194944][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.845188%[0m
+[1;33m[ 2][t12][1796951502.010410547][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.870127%[0m
+[1;33m[ 2][t12][1796951503.010549545][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.637087%[0m
+[1;33m[ 2][t12][1796951504.010277748][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.679070%[0m
+[1;33m[ 2][t12][1796951505.010334730][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.611316%[0m
+[1;33m[ 2][t12][1796951506.011269569][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.210315%[0m
+[1;33m[ 2][t12][1796951507.011185169][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.176947%[0m
+[1;33m[ 2][t12][1796951508.010625362][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.152595%[0m
+[1;33m[ 2][t12][1796951509.010554552][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.134784%[0m
+[1;33m[ 2][t12][1796951510.011295080][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.232558%[0m
+[1;33m[ 2][t12][1796951511.010863304][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.210685%[0m
+[1;33m[ 2][t12][1796951512.010316371][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.176339%[0m
+[1;33m[ 2][t12][1796951513.010630369][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.152595%[0m
+[1;33m[ 2][t12][1796951514.010702133][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.135231%[0m
+[1;33m[ 2][t12][1796951515.010546684][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.232558%[0m
+[1;33m[ 2][t12][1796951516.011283636][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.310784%[0m
+[1;33m[ 2][t12][1796951517.011152744][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.412060%[0m
+[1;33m[ 2][t12][1796951518.010963678][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.344404%[0m
+[1;33m[ 2][t12][1796951519.010890960][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.296101%[0m
+[1;33m[ 2][t12][1796951520.011321544][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.260360%[0m
+[1;33m[ 2][t12][1796951521.011302947][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.232974%[0m
+[1;33m[ 2][t12][1796951522.010475158][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.311171%[0m
+[1;33m[ 2][t12][1796951523.010333538][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.176339%[0m
+[1;33m[ 2][t12][1796951524.010718345][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.152080%[0m
+[1;33m[ 2][t12][1796951525.010695695][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008788%[0m
+[1;33m[ 2][t12][1796951526.010935306][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.120141%[0m
+[1;33m[ 2][t12][1796951527.010503053][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.109493%[0m
+[1;33m[ 2][t12][1796951528.010379791][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.007360%[0m
+[1;33m[ 2][t12][1796951529.010735034][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.007808%[0m
+[1;33m[ 2][t12][1796951530.010890960][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.007648%[0m
+[1;33m[ 2][t12][1796951531.010812759][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.007948%[0m
+[1;33m[ 2][t12][1796951532.010469436][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.119747%[0m
+[1;33m[ 2][t12][1796951533.011090755][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009377%[0m
+[1;33m[ 2][t12][1796951534.011270761][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.176339%[0m
+[1;33m[ 2][t12][1796951535.010851621][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009089%[0m
+[1;33m[ 2][t12][1796951536.010741472][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.134338%[0m
+[1;33m[ 2][t12][1796951537.010570526][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.120930%[0m
+[1;33m[ 2][t12][1796951538.010968923][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.109493%[0m
+[1;33m[ 2][t12][1796951539.010565280][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.176339%[0m
+[1;33m[ 2][t12][1796951540.010816335][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.153110%[0m
+[1;33m[ 2][t12][1796951541.010947942][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.259887%[0m
+[1;33m[ 2][t12][1796951542.010347366][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.232143%[0m
+[1;33m[ 2][t12][1796951543.010732173][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.209945%[0m
+[1;33m[ 2][t12][1796951544.010390043][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.191114%[0m
+[1;33m[ 2][t12][1796951545.010818481][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.175125%[0m
+[1;33m[ 2][t12][1796951546.010411977][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.151566%[0m
+[1;33m[ 2][t12][1796951547.010590791][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.259414%[0m
+[1;33m[ 2][t12][1796951548.010360956][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.119747%[0m
+[1;33m[ 2][t12][1796951549.010572433][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.209575%[0m
+[1;33m[ 2][t12][1796951550.010901927][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009377%[0m
+[1;33m[ 2][t12][1796951551.010983943][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008929%[0m
+[1;33m[ 2][t12][1796951552.010530948][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.153625%[0m
+[1;33m[ 2][t12][1796951553.011010169][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.260833%[0m
+[1;33m[ 2][t 5][1796951553.504333019][ClientManager.cpp:303][!ClientManager]	Graceful restart of TDLib instance of bot 1000000001 was requested[0m
+[1;33m[ 2][t12][1796951554.010890960][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.457185%[0m
+[1;33m[ 2][t 5][1796951554.095049142][ClientManager.cpp:429][!ClientManager]	Start graceful restart of TDLib instance of bot 1000000001 with uptime 59.509144 because of request[0m
+[1;33m[ 2][t 5][1796951554.096322059][Client.cpp:8720][#1000000001][!Client/<redacted>]	Restart TDLib instance of bot 1000000001 without hot handover: session_count is 0[0m
+[1;33m[ 2][t 5][1796951554.096349716][Client.cpp:8777][#1000000001][!Client/<redacted>]	Start graceful restart of TDLib instance after 189 updates received in 59.510417 seconds[0m
+[1;33m[ 2][t 5][1796951554.597031354][Client.cpp:8939][#1000000001][!Client/<redacted>]	Close TDLib instance for restart[0m
+[1;33m[ 2][t 1][1796951554.598262548][Td.cpp:782][#1000000001][!Td]	Close Td in state 1[0m
+[1;33m[ 2][t 5][1796951554.598322868][Client.cpp:10262][#1000000001][!Client/<redacted>]	Closing[0m
+[1;33m[ 2][t 5][1796951554.620781421][Client.cpp:10769][#1000000001][!Client/<redacted>]	Closed[0m
+[1;33m[ 2][t 5][1796951554.620894908][ClientManager.cpp:523][!ClientManager]	Closed TDLib instance of bot 1000000001 for restart in 0.525846 seconds; have 12 delayed queries[0m
+[1;33m[ 2][t 1][1796951554.625512599][AuthDataShared.cpp:118][#1000000001][!Td]	DcId{1} [auth_key_id:7782204164428412877][state:OK][created_at:1796951420][last_used:1797068421][0m
+[1;33m[ 2][t 2][1796951554.625754833][Session.cpp:268][#1000000001][!SessionProxy:1:main]	Generate new session_id 1973390814961209996 for auth key 7782204164428412877 for main DC1[0m
+[1;33m[ 2][t 5][1796951554.910211324][Client.cpp:10230][#1000000001][!Client/<redacted>]	Logged in as @hh_t_xxxxxxxx_bot[0m
+[1;33m[ 2][t 4][1796951554.913571119][Session.cpp:268][#1000000001][!SessionProxy:1:upload#0]	Generate new session_id 6351745253592150855 for auth key 7782204164428412877 for DC1[0m
+[1;33m[ 2][t 4][1796951554.913601636][Session.cpp:268][#1000000001][!SessionProxy:1:upload#5]	Generate new session_id 16986274095886978090 for auth key 7782204164428412877 for DC1[0m
+[1;33m[ 2][t 4][1796951554.913614749][Session.cpp:268][#1000000001][!SessionProxy:1:upload#3]	Generate new session_id 11450446898767878710 for auth key 7782204164428412877 for DC1[0m
+[1;33m[ 2][t 4][1796951554.913656711][Session.cpp:268][#1000000001][!SessionProxy:1:upload#1]	Generate new session_id 17294617291715512457 for auth key 7782204164428412877 for DC1[0m
+[1;33m[ 2][t12][1796951555.010388135][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.614379%[0m
+[1;33m[ 2][t12][1796951556.010510444][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 3.354767%[0m
+[1;33m[ 2][t12][1796951557.010375499][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 3.306973%[0m
+[1;33m[ 2][t12][1796951558.010427713][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 3.269755%[0m
+[1;33m[ 2][t12][1796951559.010997056][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 3.129074%[0m
+[1;33m[ 2][t12][1796951560.011208295][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 3.017097%[0m
+[1;33m[ 2][t12][1796951561.011177778][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.613065%[0m
+[1;33m[ 2][t12][1796951562.011133193][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.511862%[0m
+[1;33m[ 2][t12][1796951563.010546684][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.296101%[0m
+[1;33m[ 2][t12][1796951564.010799169][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.259887%[0m
+[1;33m[ 2][t12][1796951565.010305404][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.232143%[0m
+[1;33m[ 2][t12][1796951566.010606288][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.310010%[0m
+[1;33m[ 2][t12][1796951567.011211633][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.839978%[0m
+[1;33m[ 2][t12][1796951568.010396003][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.864245%[0m
+[1;33m[ 2][t12][1796951569.010728597][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.882058%[0m
+[1;33m[ 2][t12][1796951570.010986566][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.896263%[0m
+[1;33m[ 2][t12][1796951571.010733842][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.907311%[0m
+[1;33m[ 2][t12][1796951572.010426521][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.916350%[0m
+[1;33m[ 2][t12][1796951573.010802984][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.840491%[0m
+[1;33m[ 2][t12][1796951574.010762214][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008608%[0m
+[1;33m[ 2][t12][1796951575.010642051][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008368%[0m
+[1;33m[ 2][t12][1796951576.010478258][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008555%[0m
+[1;33m[ 2][t12][1796951577.010574340][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.908269%[0m
+[1;33m[ 2][t12][1796951578.010884284][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.010050%[0m
+[1;33m[ 2][t12][1796951579.010382652][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.010050%[0m
+[1;33m[ 2][t12][1796951580.011203765][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.153110%[0m
+[1;33m[ 2][t12][1796951581.010632276][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.134784%[0m
+[1;33m[ 2][t12][1796951582.010436773][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.121325%[0m
+[1;33m[ 2][t12][1796951583.011122465][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.210315%[0m
+[1;33m[ 2][t12][1796951584.011360645][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.176339%[0m
+[1;33m[ 2][t12][1796951585.011115550][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.152595%[0m
+[1;33m[ 2][t12][1796951586.011144638][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.134784%[0m
+[1;33m[ 2][t12][1796951587.010854005][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.120536%[0m
+[1;33m[ 2][t12][1796951588.011096954][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.109493%[0m
+[1;33m[ 2][t12][1796951589.010824918][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009489%[0m
+[1;33m[ 2][t12][1796951590.011073827][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.152595%[0m
+[1;33m[ 2][t12][1796951591.011235475][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.135231%[0m
+[1;33m[ 2][t12][1796951592.010845184][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.120930%[0m
+[1;33m[ 2][t12][1796951593.011183261][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.109846%[0m
+[1;33m[ 2][t12][1796951594.011248350][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.211055%[0m
+[1;33m[ 2][t12][1796951595.010375499][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.177554%[0m
+[1;33m[ 2][t12][1796951596.010742902][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.152080%[0m
+[1;33m[ 2][t12][1796951597.011062145][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.134338%[0m
+[1;33m[ 2][t12][1796951598.010518550][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.120930%[0m
+[1;33m[ 2][t12][1796951599.010467290][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.109846%[0m
+[1;33m[ 2][t12][1796951600.011080741][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008368%[0m
+[1;33m[ 2][t12][1796951601.011048316][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008608%[0m
+[1;33m[ 2][t12][1796951602.011118650][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008788%[0m
+[1;33m[ 2][t12][1796951603.010471820][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008555%[0m
+[1;33m[ 2][t12][1796951604.010986804][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008368%[0m
+[1;33m[ 2][t12][1796951605.010894298][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008215%[0m
+[1;33m[ 2][t12][1796951606.010600566][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.007808%[0m
+[1;33m[ 2][t12][1796951607.010877609][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008128%[0m
+[1;33m[ 2][t12][1796951608.010880708][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008788%[0m
+[1;33m[ 2][t12][1796951609.010466337][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009302%[0m
+[1;33m[ 2][t12][1796951610.010519266][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008704%[0m
+[1;33m[ 2][t12][1796951611.010975599][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.211796%[0m
+[1;33m[ 2][t12][1796951612.010953426][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.346369%[0m
+[1;33m[ 2][t12][1796951613.010664463][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.585588%[0m
+[1;33m[ 2][t 5][1796951613.504719972][ClientManager.cpp:303][!ClientManager]	Graceful restart of TDLib instance of bot 1000000001 was requested[0m
+[1;33m[ 2][t12][1796951614.011204719][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.513089%[0m
+[1;33m[ 2][t 5][1796951614.128883600][ClientManager.cpp:429][!ClientManager]	Start graceful restart of TDLib instance of bot 1000000001 with uptime 59.507906 because of request[0m
+[1;33m[ 2][t 5][1796951614.130085229][Client.cpp:8720][#1000000001][!Client/<redacted>]	Restart TDLib instance of bot 1000000001 without hot handover: session_count is 0[0m
+[1;33m[ 2][t 5][1796951614.130105257][Client.cpp:8777][#1000000001][!Client/<redacted>]	Start graceful restart of TDLib instance after 188 updates received in 59.509100 seconds[0m
+[1;33m[ 2][t 5][1796951614.630985021][Client.cpp:8939][#1000000001][!Client/<redacted>]	Close TDLib instance for restart[0m
+[1;33m[ 2][t 1][1796951614.632182359][Td.cpp:782][#1000000001][!Td]	Close Td in state 1[0m
+[1;33m[ 2][t 5][1796951614.632392644][Client.cpp:10262][#1000000001][!Client/<redacted>]	Closing[0m
+[1;33m[ 2][t 5][1796951614.651650190][Client.cpp:10769][#1000000001][!Client/<redacted>]	Closed[0m
+[1;33m[ 2][t 5][1796951614.651696443][ClientManager.cpp:523][!ClientManager]	Closed TDLib instance of bot 1000000001 for restart in 0.522814 seconds; have 12 delayed queries[0m
+[1;33m[ 2][t 1][1796951614.655599355][AuthDataShared.cpp:118][#1000000001][!Td]	DcId{1} [auth_key_id:7782204164428412877][state:OK][created_at:1796951420][last_used:1797068421][0m
+[1;33m[ 2][t 2][1796951614.656055688][Session.cpp:268][#1000000001][!SessionProxy:1:main]	Generate new session_id 13163458266362218180 for auth key 7782204164428412877 for main DC1[0m
+[1;33m[ 2][t 5][1796951614.949307203][Client.cpp:10230][#1000000001][!Client/<redacted>]	Logged in as @hh_t_xxxxxxxx_bot[0m
+[1;33m[ 2][t 4][1796951614.954792499][Session.cpp:268][#1000000001][!SessionProxy:1:upload#7]	Generate new session_id 5532208169782768774 for auth key 7782204164428412877 for DC1[0m
+[1;33m[ 2][t 4][1796951614.954866170][Session.cpp:268][#1000000001][!SessionProxy:1:upload#0]	Generate new session_id 7494673051304715320 for auth key 7782204164428412877 for DC1[0m
+[1;33m[ 2][t 4][1796951614.954899549][Session.cpp:268][#1000000001][!SessionProxy:1:upload#3]	Generate new session_id 16918110629235189282 for auth key 7782204164428412877 for DC1[0m
+[1;33m[ 2][t 4][1796951614.955093622][Session.cpp:268][#1000000001][!SessionProxy:1:upload#6]	Generate new session_id 18138480608511159132 for auth key 7782204164428412877 for DC1[0m
+[1;33m[ 2][t12][1796951615.010853290][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.680566%[0m
+[1;33m[ 2][t12][1796951616.010736465][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.714477%[0m
+[1;33m[ 2][t12][1796951617.011232137][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 3.013393%[0m
+[1;33m[ 2][t12][1796951618.011142015][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.871500%[0m
+[1;33m[ 2][t12][1796951619.010717153][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.763241%[0m
+[1;33m[ 2][t12][1796951620.010790586][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.679568%[0m
+[1;33m[ 2][t12][1796951621.011202096][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.612190%[0m
+[1;33m[ 2][t12][1796951622.011071205][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.465753%[0m
+[1;33m[ 2][t12][1796951623.010901927][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.842032%[0m
+[1;33m[ 2][t12][1796951624.011315822][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.722076%[0m
+[1;33m[ 2][t12][1796951625.010913372][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.883633%[0m
+[1;33m[ 2][t12][1796951626.010849714][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.897674%[0m
+[1;33m[ 2][t12][1796951627.010666370][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.909228%[0m
+[1;33m[ 2][t12][1796951628.010484933][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.918100%[0m
+[1;33m[ 2][t12][1796951629.011360168][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008929%[0m
+[1;33m[ 2][t12][1796951630.010937452][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009089%[0m
+[1;33m[ 2][t12][1796951631.010381460][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.884028%[0m
+[1;33m[ 2][t12][1796951632.010953903][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.008929%[0m
+[1;33m[ 2][t12][1796951633.010318756][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.908908%[0m
+[1;33m[ 2][t12][1796951634.011027574][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.917516%[0m
+[1;33m[ 2][t12][1796951635.011262178][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.841518%[0m
+[1;33m[ 2][t12][1796951636.010582685][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009089%[0m
+[1;33m[ 2][t12][1796951637.010423898][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.883633%[0m
+[1;33m[ 2][t12][1796951638.011259317][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 1.897321%[0m
+[1;33m[ 2][t12][1796951639.010622978][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009041%[0m
+[1;33m[ 2][t12][1796951640.010408401][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.009132%[0m
+[1;33m[ 2][t12][1796951641.010475397][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.176339%[0m
+[1;33m[ 2][t12][1796951642.010804176][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.295552%[0m
+[1;33m[ 2][t12][1796951643.010466814][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.134338%[0m
+[1;33m[ 2][t12][1796951644.011273384][Stats.cpp:37][!RunOnSchedulerWorker]	CPU usage: 2.231728%[0m
+[1;33m[ 2][t 1][1796951644.723318338][telegram-bot-api.cpp:704]	Stopping engine with uptime 224.713205 seconds by a signal[0m
+[1;33m[ 2][t 5][1796951644.723511934][ClientManager.cpp:957][!ClientManager]	[rss:46376KB][0m
+[1;33m[ 2][t 5][1796951644.723529338][ClientManager.cpp:958][!ClientManager]	[vm:260GB][0m
+[1;33m[ 2][t 5][1796951644.723534822][ClientManager.cpp:959][!ClientManager]	[rss_peak:46376KB][0m
+[1;33m[ 2][t 5][1796951644.723539590][ClientManager.cpp:960][!ClientManager]	[vm_peak:260GB][0m
+[1;33m[ 2][t 5][1796951644.723544120][ClientManager.cpp:962][!ClientManager]	[buffer_mem:111KB][0m
+[1;33m[ 2][t 5][1796951644.723548889][ClientManager.cpp:963][!ClientManager]	[buffer_slice_size:0B][0m
+[1;33m[ 2][t 5][1796951644.723554849][ClientManager.cpp:968][!ClientManager]	[pending queries:1][pending requests:0][0m
+[1;33m[ 2][t 5][1796951644.723560810][NetQueryStats.cpp:25][!ClientManager]	[pending net queries:0][0m
+[1;33m[ 2][t 5][1796951644.723648071][ClientManager.cpp:1016][!ClientManager]	[id:1000000001][update_count:0.252554 0.217768 0.278309 0.252554][request_count:3.868059 2.395448 4.424146 3.868059][0m
+[1;33m[ 2][t 1][1796951644.724821567][Td.cpp:782][#1000000001][!Td]	Close Td in state 1[0m
+[1;33m[ 2][t 5][1796951644.724906921][Client.cpp:10262][#1000000001][!Client/<redacted>]	Closing[0m
+[1;33m[ 2][t 5][1796951644.729567289][Client.cpp:10769][#1000000001][!Client/<redacted>]	Closed[0m
+[1;33m[ 2][t 5][1796951644.730030536][ClientManager.cpp:1141][!ClientManager]	Closing databases[0m
+[1;33m[ 2][t 5][1796951644.741977214][ClientManager.cpp:1154][!ClientManager]	Stop ClientManager[0m
+[1;33m[ 2][t 1][1796951644.742205858][telegram-bot-api.cpp:761]	--------------------FINISH ENGINE--------------------[0m

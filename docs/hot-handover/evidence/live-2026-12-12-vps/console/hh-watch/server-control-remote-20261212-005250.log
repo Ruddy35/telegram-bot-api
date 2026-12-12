@@ -1,0 +1,107 @@
+00:52:50.622 start on root@203.0.113.20: HH_SERVER_TEST_ARGS='--manual-every=1 --test-hooks=successor_key_timeout_seconds=0,successor_connect_timeout_seconds=0' handover/run_tests.sh server-control (output /root/hh-run/server-control-20261212-005250.out)
+00:52:52.579 | == WARNING: the server acts as if the bot had 4 main sessions; test bots only, their keys may be invalidated
+00:52:52.692 | == server-control: server_test.py run --expect=control --count=5 --fake-session-count=4 --test-hooks=successor_key_timeout_seconds=0 --manual-every=1 --test-hooks=successor_key_timeout_seconds=0,successor_connect_timeout_seconds=0 (console: /root/handover-data/console/server-control-20261211-235252.out)
+00:52:52.902 | [   0.015] run directory: /root/handover-data/server-control-20261211-235253
+00:53:05.562 | [  12.677] NOW: send m0 to the bot, press b0, then block and unblock the bot
+00:53:05.563 ACTION start act 0 (NOW seen 00:53:05.563, queued 0.00 s)
+00:53:11.479   hh-user: 00:53:06.011 act 0: send m0
+00:53:11.479   hh-user: 00:53:07.231 act 0: press b0 (message 1084)
+00:53:11.479   hh-user: 00:53:08.417 act 0: block
+00:53:11.479   hh-user: 00:53:11.221 act 0: unblock
+00:53:11.479   hh-user: 00:53:11.475 act 0: done
+00:53:11.479 ACTION end act 0 rc=0 in 5.9 s
+00:54:20.575 | [  87.685] handover 1: restart requested
+00:54:20.878 | [  87.987] NOW: send m1 to the bot, press b1, then block and unblock the bot
+00:54:20.878 ACTION start act 1 (NOW seen 00:54:20.878, queued 0.00 s)
+00:54:26.913   hh-user: 00:54:21.469 act 1: send m1
+00:54:26.914   hh-user: 00:54:22.698 act 1: press b1 (message 1086)
+00:54:26.914   hh-user: 00:54:24.027 act 1: block
+00:54:26.914   hh-user: 00:54:26.669 act 1: unblock
+00:54:26.914   hh-user: 00:54:26.911 act 1: done
+00:54:26.914 ACTION end act 1 rc=0 in 6.0 s
+00:55:21.611 | [ 147.685] handover 2: restart requested
+00:55:21.615 | [ 147.987] NOW: send m2 to the bot, press b2, then block and unblock the bot
+00:55:21.618 ACTION start act 2 (NOW seen 00:55:21.616, queued 0.00 s)
+00:55:30.794   hh-user: 00:55:22.669 act 2: send m2
+00:55:30.795   hh-user: 00:55:23.868 act 2: press b2 (message 1088)
+00:55:30.795   hh-user: 00:55:27.968 act 2: block
+00:55:30.795   hh-user: 00:55:30.541 act 2: unblock
+00:55:30.795   hh-user: 00:55:30.786 act 2: done
+00:55:30.795 ACTION end act 2 rc=0 in 9.2 s
+00:56:27.044 | [ 207.685] handover 3: restart requested
+00:56:27.045 | [ 207.988] NOW: send m3 to the bot, press b3, then block and unblock the bot
+00:56:27.047 ACTION start act 3 (NOW seen 00:56:27.045, queued 0.00 s)
+00:56:58.075   hh-user: 00:56:29.516 act 3: send m3
+00:56:58.077   hh-user: 00:56:37.137 act 3: press b3 (message 1090)
+00:56:58.077   hh-user: 00:56:39.829 act 3: block
+00:56:58.078   hh-user: 00:56:51.947 act 3: unblock
+00:56:58.079   hh-user: 00:56:58.035 act 3: done
+00:56:58.079 ACTION end act 3 rc=0 in 31.0 s
+00:57:20.574 | [ 267.685] handover 4: restart requested
+00:57:20.876 | [ 267.988] NOW: send m4 to the bot, press b4, then block and unblock the bot
+00:57:20.879 ACTION start act 4 (NOW seen 00:57:20.876, queued 0.00 s)
+00:57:26.949   hh-user: 00:57:21.426 act 4: send m4
+00:57:26.950   hh-user: 00:57:22.636 act 4: press b4 (message 1092)
+00:57:26.950   hh-user: 00:57:23.946 act 4: block
+00:57:26.950   hh-user: 00:57:26.636 act 4: unblock
+00:57:26.950   hh-user: 00:57:26.944 act 4: done
+00:57:26.950 ACTION end act 4 rc=0 in 6.1 s
+00:58:20.579 | [ 327.685] handover 5: restart requested
+00:58:20.872 | [ 327.988] NOW: send m5 to the bot, press b5, then block and unblock the bot
+00:58:20.876 ACTION start act 5 (NOW seen 00:58:20.875, queued 0.00 s)
+00:58:26.789   hh-user: 00:58:21.332 act 5: send m5
+00:58:26.789   hh-user: 00:58:22.590 act 5: press b5 (message 1094)
+00:58:26.789   hh-user: 00:58:23.846 act 5: block
+00:58:26.789   hh-user: 00:58:26.559 act 5: unblock
+00:58:26.789   hh-user: 00:58:26.786 act 5: done
+00:58:26.789 ACTION end act 5 rc=0 in 5.9 s
+00:58:59.906 | mode: server-control, 5 restarts requested, fake session count 4, test hooks successor_key_timeout_seconds=0,successor_connect_timeout_seconds=0, image telegram-bot-api:hh-test built from commit ed9bbbfeacefb99c4c8f2f16bbaabbf8e2ff90b1
+00:58:59.906 | handover 1: L2 after 0.001471 s: disabled, cut 0.171351 s, 16548 bytes copied, switched 0.173175 s after L0 with 5 delayed queries, retired instance closed after 8.277623 s (1 dropped, 2 forwarded, 4 duplicates), L6 0.031 s after L5, requests to the new instance 0.000023 s after the switch (timeout), 0 probes answered between them (the server sends them to the old instance), slowest n/a s, sessions 1->3 after L6, request pause 1.811 s (1.811 s after the routing line), update pause 1.126 s, 5 posts and 62 probes around the cut
+00:58:59.906 | handover 2: L2 after 0.001335 s: disabled, cut 0.175261 s, 16548 bytes copied, switched 0.177004 s after L0 with 5 delayed queries, retired instance closed after 8.070640 s (0 dropped, 2 forwarded, 5 duplicates), L6 0.012 s after L5, requests to the new instance 0.000021 s after the switch (timeout), 0 probes answered between them (the server sends them to the old instance), slowest n/a s, sessions 1->3 after L6, request pause 1.668 s (1.668 s after the routing line), update pause 1.004 s, 5 posts and 63 probes around the cut
+00:58:59.906 | handover 3: L2 after 0.001260 s: disabled, cut 0.158341 s, 16548 bytes copied, switched 0.159961 s after L0 with 4 delayed queries, retired instance closed after 8.466645 s (0 dropped, 2 forwarded, 5 duplicates), L6 0.015 s after L5, requests to the new instance 0.000019 s after the switch (timeout), 0 probes answered between them (the server sends them to the old instance), slowest n/a s, sessions 1->3 after L6, request pause 1.815 s (1.815 s after the routing line), update pause 1.178 s, 5 posts and 63 probes around the cut
+00:58:59.906 | handover 4: L2 after 0.001486 s: disabled, cut 0.147049 s, 16548 bytes copied, switched 0.149100 s after L0 with 4 delayed queries, retired instance closed after 7.810031 s (1 dropped, 3 forwarded, 4 duplicates), L6 0.011 s after L5, requests to the new instance 0.000027 s after the switch (timeout), 0 probes answered between them (the server sends them to the old instance), slowest n/a s, sessions 1->3 after L6, request pause 1.521 s (1.521 s after the routing line), update pause 1.071 s, 5 posts and 63 probes around the cut
+00:58:59.906 | handover 5: L2 after 0.001265 s: disabled, cut 0.160466 s, 16548 bytes copied, switched 0.162028 s after L0 with 4 delayed queries, retired instance closed after 7.874919 s (1 dropped, 3 forwarded, 4 duplicates), L6 0.010 s after L5, requests to the new instance 0.000028 s after the switch (timeout), 0 probes answered between them (the server sends them to the old instance), slowest n/a s, sessions 1->3 after L6, request pause 1.568 s (1.568 s after the routing line), update pause 1.136 s, 5 posts and 63 probes around the cut
+00:58:59.907 | first file operation after the routing line of handover 1: 3.584 s
+00:58:59.907 | first file operation after the routing line of handover 2: 3.325 s
+00:58:59.907 | first file operation after the routing line of handover 3: 3.588 s
+00:58:59.907 | first file operation after the routing line of handover 4: 3.466 s
+00:58:59.907 | first file operation after the routing line of handover 5: 3.454 s
+00:58:59.907 | requests to the new instance: 0 of 5 handovers when it was connected, 5 at the timeout, 0 without the routing line; after the switch p50 0.000 s, max 0.000 s
+00:58:59.907 |   PASS  every requested restart started (L0 5, accepted requests 5, requested 5)
+00:58:59.907 |   PASS  every handover ran without the successor key: L2 'disabled' (0 bad: none)
+00:58:59.907 |   PASS  every cut took < 0.5 s (L3) and L4 followed (0 bad: none)
+00:58:59.907 |   PASS  every retired instance closed without the lifetime limit (L5), then L6 (0 bad: none)
+00:58:59.907 |   PASS  one 'Change session_count from 1 to 3' per DC after every L6, none between L4 and L6 (0 bad: none)
+00:58:59.907 |   PASS  requests went to the new instance after every switch (one routing line after L4 and before L5; 0 bad: none)
+00:58:59.907 |   PASS  the server acts on TDLIB_TEST_SESSION_COUNT=4 (warning lines: 1)
+00:58:59.907 |   PASS  no cancelled or failed restart (0)
+00:58:59.907 |   PASS  no line about a closed new instance, a broken database slot, a recreated new instance, a stuck restart or a failed option of hot handovers (0)
+00:58:59.908 |   PASS  metrics: the restarts of the bot increased by 5 (+5), failed restarts 0
+00:58:59.908 |   PASS  every post exactly once (lost 0, duplicates 0)
+00:58:59.908 |   PASS  posts in order (inversions 0)
+00:58:59.908 |   PASS  every update_id once and increasing (115 updates, 0 duplicates, 0 inversions)
+00:58:59.908 |   PASS  every manual message, button and chat member update exactly once (24 keys, 0 bad)
+00:58:59.908 |   PASS  every prompted manual action was received (missing: none)
+00:58:59.908 |   PASS  every in-flight request completed once, after the cut, with one copy in the channel (5 of 5 restarts, 0 bad)
+00:58:59.908 |   PASS  every message and file that T sent to the channel has exactly one copy in it (44 checked, 0 bad)
+00:58:59.908 |   PASS  no request failed (0)
+00:58:59.908 |   PASS  the clock of the container agrees with the host within 0.25 s, since the windows around the cuts are placed by the server's log times (largest offset 0.000 s, 5 of 5 requests matched)
+00:58:59.908 |   PASS  every restart has at least 3 posts and 10 probes around its cut (0 without: none)
+00:58:59.908 |   PASS  the first getChat(C), getChat(U) and message to C of the new instance (after the routing line) succeeded after every switch (bad: none)
+00:58:59.908 |   PASS  the first file operation of the new instance (after the routing line) succeeded after every switch (bad: none)
+00:58:59.909 |   PASS  no unexpected line during the end-of-run logOut and stop (0; the lines of the logOut itself are expected)
+00:58:59.909 |   PASS  no forbidden log line: AUTH_KEY_, Logging out, Destroy auth key, ... (0)
+00:58:59.909 |   PASS  the run completed (no error)
+00:58:59.909 |   PASS  no token, api_hash or statistics token in the artifacts (0 files with one, redacted now)
+00:58:59.909 | RESULT: PASS
+00:58:59.995 | == server-control: PASS
+00:59:08.650 runner: == WARNING: the server acts as if the bot had 4 main sessions; test bots only, their keys may be invalidated
+00:59:08.650 runner: == server-control: server_test.py run --expect=control --count=5 --fake-session-count=4 --test-hooks=successor_key_timeout_seconds=0 --manual-every=1 --test-hooks=successor_key_timeout_seconds=0,successor_connect_timeout_seconds=0 (console: /root/handover-data/console/server-control-20261211-235252.out)
+00:59:08.651 runner: == server-control: PASS
+00:59:08.651 done: rc=0 duration=378 s, lines 114
+00:59:08.651 summary action: NOW 00:53:05.563 act 0 rc=0 delay=0.0 s took=5.9 s
+00:59:08.651 summary action: NOW 00:54:20.878 act 1 rc=0 delay=0.0 s took=6.0 s
+00:59:08.651 summary action: NOW 00:55:21.616 act 2 rc=0 delay=0.0 s took=9.2 s
+00:59:08.651 summary action: NOW 00:56:27.045 act 3 rc=0 delay=0.0 s took=31.0 s
+00:59:08.651 summary action: NOW 00:57:20.876 act 4 rc=0 delay=0.0 s took=6.1 s
+00:59:08.652 summary action: NOW 00:58:20.875 act 5 rc=0 delay=0.0 s took=5.9 s

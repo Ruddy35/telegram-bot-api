@@ -568,14 +568,14 @@ Moscow time (UTC+3).
   printed the `NOW:` line of k=5, the server stopped 38.0-38.2 s after that line, the watcher got the line 41.0-41.1 s
   after it, together with `RESULT: FAIL`, and `m5` was sent 41.4-41.5 s after it. Measured: `events.jsonl` (the event
   `prompt` with k=5) and `server.log` (`Stopping engine`) of `server-control-20261211-030358` and `-031606`, and the
-  watcher's logs `console/hh-watch/server-control-remote-20261211-040355.log` and `-041604.log` (Moscow time), in the
-  results archive collected on 2026-12-11, not in the repository; the agent's clock was 0.1-0.4 s behind the VPS's
-  (from the times of the actions it made in time).
+  watcher's logs `console/hh-watch/server-control-remote-20261211-040355.log` and `-041604.log` (Moscow time), in
+  `docs/hot-handover/evidence/live-2026-12-11-vps/`; the agent's clock was 0.1-0.4 s behind the VPS's (from the times
+  of the actions it made in time).
 * **The control path works.** With the watcher fixed (it starts reading before it starts the step), three
   `server-control` runs of the same server image passed on 2026-12-11 between 23:37 and 23:59: with the pre-run check,
   without it, and with the routing of requests to the old instance off (`successor_connect_timeout_seconds=0`); T
-  received every private action of every prompt (`server-control-20261211-233748`, `-234612` and `-235253` in the
-  results archive collected on 2026-12-12, not in the repository). The two attempts before them, with the watcher
+  received every private action of every prompt (`server-control-20261211-233748`, `-234612` and `-235253` in
+  `docs/hot-handover/evidence/live-2026-12-12-vps/`). The two attempts before them, with the watcher
   not yet fixed, failed the pre-run check in the same way: `m0`, `b0`, the block and the unblock were missing, because
   the watcher got the `NOW:` line together with the setup error, about 95 s after it, after the server had stopped.
 * **Piled-up authorizations explain no result.** The 50-restart `server-handover` run on the same VPS, made before the

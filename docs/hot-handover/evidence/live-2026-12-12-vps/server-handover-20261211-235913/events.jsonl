@@ -1,0 +1,5 @@
+{"t": 1797026353.333152, "ev": "start", "expect": "hot", "count": 10, "fake": 4, "hooks": "", "interval": 60, "inflight": "url", "upload_mib": 45, "bot": "1000000001", "chat": -1001000000009, "user": 1000000003, "tag": "353a10", "max_key": 5.0, "max_cut": 0.5, "max_route": 5.0, "name": "server-handover", "cloud": "telegram", "backend": "docker", "image": "telegram-bot-api:hh-test", "container": "hh-server-handover-20261211-235913", "volume": "hh-server-handover-20261211-235913-data", "source_commit": "ed9bbbfeacefb99c4c8f2f16bbaabbf8e2ff90b1"}
+{"t": 1797026358.265945, "ev": "abort", "reason": "the server logged: [ 2][t 5][1797026357.263365030][Client.cpp:9210][#1000000001][!Client/<redacted>]\tLogging out due to error 429: Too Many Requests: retry after 1568"}
+{"t": 1797026358.271468, "ev": "metrics", "v": {"tgbotapi_tdlib_restarts_total": 0.0, "tgbotapi_tdlib_failed_restarts_total": 0.0}, "final": 1}
+{"t": 1797026358.266267, "ev": "end"}
+{"t": 1797026358.271599, "ev": "logout", "result": "skipped", "why": "the bot under test wasn't logged in (the server didn't answer getMe)"}

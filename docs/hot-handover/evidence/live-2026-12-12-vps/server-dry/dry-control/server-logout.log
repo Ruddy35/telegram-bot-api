@@ -1,0 +1,4 @@
+[1;33m[ 2][t 3][1797024857.740201712][AuthManager.cpp:948][#4706496042][!AuthManager]	Logging out by user request[0m
+[1;33m[ 2][t 3][1797024857.740247726][Client.cpp:10249][#4706496042][!Client/<redacted>]	Logging out[0m
+[1;33m[ 2][t 3][1797024857.740261078][Client.cpp:10769][#4706496042][!Client/<redacted>]	Closed[0m
+[1;33m[ 2][t 3][1797024857.741008997][ClientManager.cpp:900][!ClientManager]	Stop ClientManager[0m
