@@ -303,7 +303,8 @@ int main(int argc, char *argv[]) {
   options.add_option('\0', "tdlib-restart-hot-handover",
                      "hand a bot over to a new TDLib instance during every graceful restart, so that its requests and "
                      "updates pause for less than a second; a bot, for which the Telegram server allows only 1 main "
-                     "session, uses 2 of them during a handover; see RESTARTS.md",
+                     "session, uses 2 of them during a handover, so Telegram may invalidate its key, and then its data "
+                     "is deleted; see RESTARTS.md",
                      [&] { parameters->tdlib_restart_hot_handover_ = true; });
   options.add_option('\0', "malloc-trim",
                      "return free memory to the OS using malloc_trim 10 seconds after the last restart of a TDLib "

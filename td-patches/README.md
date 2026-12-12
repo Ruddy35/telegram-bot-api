@@ -62,8 +62,10 @@ without it the server compiles, but graceful restarts and webhooks of long-runni
 configuration fails with "TDLib sources don't contain td-patches/0002-container-retired-slots.patch". In the same way
 CMake always requires a changed line of each of the patches `0003` and `0004` in `td/td/telegram/`, because without
 them TDLib ignores the options, which the server sets for hot handovers, and the old and the new instance of a bot
-would open more main sessions than the Telegram server allows, which makes it invalidate the key of the bot; deleting
-one of these patches makes the configuration fail. If changes in `td/` are reverted after
+would open more main sessions than a handover needs: for a bot with `session_count` 2 or more, more than the Telegram
+server allows, which makes it invalidate the key of the bot (a bot with `session_count` 0 or 1 has 2 main sessions
+during a handover even with the patches, see [RESTARTS.md](../RESTARTS.md#when-it-applies)); deleting one of these
+patches makes the configuration fail. If changes in `td/` are reverted after
 the configuration, run CMake again; otherwise the build fails because of the missing `getMemoryObjectCounts`, or, for
 the patch `0002`, the build succeeds, but `container-test` fails; `test/run_all.sh` runs it.
 

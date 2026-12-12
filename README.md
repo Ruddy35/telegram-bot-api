@@ -105,8 +105,11 @@ If the new server doesn't support database slots, for example the original serve
 * **Hot handovers.** With `--tdlib-restart-hot-handover` a restart hands the bot over to a new TDLib instance, while
   the old one answers requests until the new one is connected and finishes its active requests, so requests and
   updates pause for less than a second; every restart is a hot handover then, also of a bot, for which Telegram
-  allows only 1 main session: such a bot uses 2 main sessions during a handover, more than allowed, which the owner of
-  the fork accepted after live tests. See [RESTARTS.md](RESTARTS.md#hot-handover).
+  allows only 1 main session: such a bot uses 2 main sessions during a handover, one more than allowed. If Telegram
+  enforces the limit, it invalidates the key of the bot, and the server deletes the database and files of the bot; the
+  owner of the fork accepted this risk after live tests, in which it wasn't enforced
+  ([RESTARTS.md](RESTARTS.md#when-it-applies)). The option applies to all bots of the server. See
+  [RESTARTS.md](RESTARTS.md#hot-handover).
 * **Metrics.** `GET http://<stat address>:<stat port>/metrics` returns metrics of every bot and of the server in the
   Prometheus text format: requests, updates, webhook deliveries, files, CPU time, memory, disk usage, objects in memory
   of TDLib instances and restarts. See [METRICS.md](METRICS.md).
@@ -130,7 +133,7 @@ If the new server doesn't support database slots, for example the original serve
 | `--tdlib-restart-drain-timeout-seconds=<seconds>` | 30 | Maximum time to wait for active requests of a bot before a restart is cancelled |
 | `--tdlib-restart-cooldown-seconds=<seconds>` | 10 | Minimum delay between starts of restarts |
 | `--malloc-trim` | disabled | Return free memory to the OS after restarts; only for glibc |
-| `--tdlib-restart-hot-handover` | disabled | Hand a bot over to a new TDLib instance during every restart: requests and updates pause for less than a second; a bot with 1 main session uses 2 during a handover; see [RESTARTS.md](RESTARTS.md#hot-handover) |
+| `--tdlib-restart-hot-handover` | disabled | Hand a bot over to a new TDLib instance during every restart: requests and updates pause for less than a second; a bot with 1 main session uses 2 during a handover, so Telegram may invalidate its key, and then its data is deleted; see [RESTARTS.md](RESTARTS.md#hot-handover) |
 | `--message-unload-delay-seconds=<seconds>` | TDLib default | Delay after which unused messages are unloaded from memory of TDLib instances |
 | `--cpu-sampling-rate-hz=<Hz>` | 100 | Samples per second of CPU time of a thread; 0 disables CPU accounting |
 | `--memory-sampling-interval-kib=<KiB>` | 64 | Mean size of allocated memory between samples; 0 disables memory accounting |

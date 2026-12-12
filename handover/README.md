@@ -173,8 +173,12 @@ criteria:
 RESULT: PASS
 ```
 
-**Gate G0**: `session_count >= 2` for T and for the production bot. If it is 1, hot handovers aren't possible for
-that bot (the server allows one main session), stop here; the harness refuses the other modes anyway.
+**Gate G0**: `session_count >= 2` for T and for the production bot. It gates the modes of this harness: for a bot with
+`session_count` 0 or 1 the harness refuses them unless `--ignore-session-limit=1` (`HH_IGNORE_SESSION_LIMIT=1` of
+`run_tests.sh`) makes G0 a warning. The server with `--tdlib-restart-hot-handover` hands such a bot over anyway, with
+2 main sessions on its permanent key during the overlap, one more than Telegram allows (the owner's decision of
+2026-12-12, deviation V16 of `docs/hot-handover/README.md`; RESTARTS.md, "When it applies"; step
+`server-hot-1-session`), so for the production bot G0 tells whether its handovers take that risk.
 
 ## Stage 1
 
@@ -430,7 +434,7 @@ temporary keys, `server-test.Dockerfile` builds the image of
 the repository's `Dockerfile` with `0006-test-only-fake-session-count.patch` of this directory copied into
 `td-patches/` inside the image (the repository's `Dockerfile` and `td-patches/` aren't changed). With the environment
 variable `TDLIB_TEST_SESSION_COUNT=n` TDLib then treats the server's `tmp_sessions` as `max(tmp_sessions, n)`: the
-option `session_count` itself is n, so the server's guard, TDLib's main sessions and PFS all see n, and the warning
+option `session_count` itself is n, so the server's key step, TDLib's main sessions and PFS all see n, and the warning
 `TDLIB_TEST_SESSION_COUNT=<n>: acting as if the server allowed <n> main sessions` is logged once. Without the variable
 the image behaves as the production one. **The image is for tests only: never deploy it.** The bot then opens more
 main sessions than its server allows, so use test bots only; their keys may be invalidated (an `AUTH_KEY_` line aborts
@@ -637,7 +641,7 @@ line of the branch `stage3-v2-server` at f461a74, `telegram-bot-api/ClientManage
 |---|---|
 | L0 | `Start graceful restart of TDLib instance of bot <id> with uptime <s> because of request` |
 | L7 | `Restart TDLib instance of bot <id> without hot handover: <reason>`: the decision of a usual restart, which the server logged before every restart with the option became a hot handover; a run fails with it |
-| L8 | `Skip temporary key for the next TDLib instance of bot <id>: session_count is <0\|1\|unknown>`: the bot has 1 main session and no temporary keys, so the server skips the key step |
+| L8 | `Skip temporary key for the next TDLib instance of bot <id>: session_count is <0\|1\|unknown>`: the bot has 1 main session and no temporary keys (`0` or `1`), or `session_count` wasn't known in 5 s (`unknown`), so the server skips the key step |
 | L1 | `Prepared temporary key for the next TDLib instance of bot <id> in <s> seconds` |
 | L2 | `Failed to prepare temporary key for the next TDLib instance of bot <id> in <s> seconds: <timeout\|disabled\|error>` |
 | L3 | `Hand over bot <id> to a new TDLib instance: cut in <c> seconds, copied <b> bytes of the database` |
