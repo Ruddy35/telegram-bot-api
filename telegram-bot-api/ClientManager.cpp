@@ -206,9 +206,9 @@ void ClientManager::create_client_actor(td::uint64 id) {
     send_closure(client_info->old_client_, &Client::set_successor, client_info->client_.get());
     send_closure(client_info->client_, &Client::wait_connected,
                  td::PromiseCreator::lambda([actor_id = actor_id(this), id,
-                                             restart_count = client_info->restart_count_](td::Result<td::Unit> result) {
+                                             switch_count = client_info->switch_count_](td::Result<td::Unit> result) {
                    if (result.is_ok()) {
-                     send_closure(actor_id, &ClientManager::route_requests_to_new_client, id, restart_count, true);
+                     send_closure(actor_id, &ClientManager::route_requests_to_new_client, id, switch_count, true);
                    }
                  }));
   }
@@ -503,7 +503,7 @@ void ClientManager::cancel_restart(td::uint64 id, const td::Status &error) {
   client_info->failed_restart_count_++;
   client_info->restart_retry_time_ =
       td::Time::now() + RESTART_RETRY_DELAY * td::min(client_info->failed_restart_count_, 12);
-  total_failed_restart_count_++;
+  count_failed_restart(client_info, get_restart_fail_reason(error));
   if (restarting_client_id_ == id) {
     restarting_client_id_ = 0;
   }
@@ -525,10 +525,8 @@ void ClientManager::finish_restart(td::uint64 id) {
                << (now - client_info->restart_start_time_) << " seconds; have " << client_info->restart_queries_.size()
                << " delayed queries";
   client_info->restart_state_ = ClientInfo::RestartState::None;
-  client_info->restart_count_++;
   client_info->failed_restart_count_ = 0;
   client_info->restart_retry_time_ = 0.0;
-  total_restart_count_++;
   if (restarting_client_id_ == id) {
     restarting_client_id_ = 0;
   }
@@ -537,18 +535,22 @@ void ClientManager::finish_restart(td::uint64 id) {
     // the old instance answers requests at once, while the new one connects to Telegram
     client_info->is_old_client_request_target_ = true;
     client_info->switch_time_ = now;
+    client_info->switch_count_++;
+    client_info->is_restart_uncounted_ = true;
     auto timeout = get_test_hook("successor_connect_timeout_seconds", RESTART_SUCCESSOR_CONNECT_TIMEOUT);
     if (timeout <= 0.0) {
-      route_requests_to_new_client(id, client_info->restart_count_, false);
+      route_requests_to_new_client(id, client_info->switch_count_, false);
     } else {
       td::create_actor<td::SleepActor>(
           "SuccessorConnectSleepActor", timeout,
           td::PromiseCreator::lambda(
-              [actor_id = actor_id(this), id, restart_count = client_info->restart_count_](td::Result<td::Unit>) {
-                send_closure(actor_id, &ClientManager::route_requests_to_new_client, id, restart_count, false);
+              [actor_id = actor_id(this), id, switch_count = client_info->switch_count_](td::Result<td::Unit>) {
+                send_closure(actor_id, &ClientManager::route_requests_to_new_client, id, switch_count, false);
               }))
           .release();
     }
+  } else {
+    count_finished_restart(client_info);
   }
 
   create_client_actor(id);
@@ -574,9 +576,9 @@ td::ActorId<Client> ClientManager::get_query_client(const ClientInfo &client_inf
   return client_info.client_.get();
 }
 
-void ClientManager::route_requests_to_new_client(td::uint64 id, td::int32 restart_count, bool is_connected) {
+void ClientManager::route_requests_to_new_client(td::uint64 id, td::int32 switch_count, bool is_connected) {
   auto *client_info = clients_.get(id);
-  if (client_info == nullptr || client_info->restart_count_ != restart_count ||
+  if (client_info == nullptr || client_info->switch_count_ != switch_count ||
       !client_info->is_old_client_request_target_) {
     return;
   }
@@ -585,6 +587,24 @@ void ClientManager::route_requests_to_new_client(td::uint64 id, td::int32 restar
                << (td::Time::now() - client_info->switch_time_)
                << " seconds after the switch: " << (is_connected ? "connected" : "timeout");
   send_closure(client_info->old_client_, &Client::on_requests_routed_to_successor);
+}
+
+// a hot handover is counted when its new instance is authorized, so that a new instance, which fails to start, isn't
+// counted as a finished restart
+void ClientManager::count_finished_restart(ClientInfo *client_info) {
+  client_info->is_restart_uncounted_ = false;
+  client_info->restart_count_++;
+  total_restart_count_++;
+}
+
+void ClientManager::count_failed_restart(ClientInfo *client_info, RestartFailReason reason) {
+  if (reason == RestartFailReason::SuccessorFailed) {
+    LOG(WARNING) << "Failed to restart TDLib instance of bot " << get_bot_label(*client_info)
+                 << ": the new TDLib instance failed to start";
+    client_info->is_restart_uncounted_ = false;
+  }
+  client_info->metrics_->on_restart_failed(reason);
+  total_failed_restart_count_++;
 }
 
 void ClientManager::send_webhook_restore_query(ClientInfo *client_info) {
@@ -800,7 +820,19 @@ td::int64 ClientManager::get_tqueue_id(td::int64 user_id, bool is_test_dc) {
   return user_id + (static_cast<td::int64>(is_test_dc) << 54);
 }
 
+// the first use of some thread-local buffers allocates them for the lifetime of the thread: td::StackAllocator, which is
+// used by PSLICE, logging, td::mkpath and parsing of IP addresses, allocates 1 MiB in every thread except the main one;
+// they are allocated here, outside of actor contexts of bots, so that the memory isn't attributed to the bot, which uses
+// a thread first
+void ClientManager::warm_up_threads() {
+  for (td::int32 scheduler_id = 0; scheduler_id < SharedData::get_thread_count(); scheduler_id++) {
+    td::Scheduler::instance()->run_on_scheduler(scheduler_id, [](td::Unit) { td::StackAllocator::alloc(1); });
+  }
+}
+
 void ClientManager::start_up() {
+  warm_up_threads();
+
   // init tqueue
   {
     auto load_start_time = td::Time::now();
@@ -1029,6 +1061,9 @@ void ClientManager::raw_event(const td::Event::Raw &event) {
     info->was_authorized_ = true;
     if ((link_token & 1) == info->client_bit_) {
       info->is_client_authorized_ = true;
+      if (info->is_restart_uncounted_) {
+        count_finished_restart(info);
+      }
     }
     value++;
   } else {
@@ -1112,6 +1147,9 @@ void ClientManager::hangup_shared() {
                      << ", because the new one was closed";
         info->is_old_client_request_target_ = false;
         send_closure(info->old_client_, &Client::close);
+      } else if (!close_flag_ && info->is_restart_uncounted_) {
+        // the new instance failed to start twice
+        count_failed_restart(info, RestartFailReason::SuccessorFailed);
       }
       // the bot is removed when the old instance is closed too
       return;
@@ -1119,6 +1157,10 @@ void ClientManager::hangup_shared() {
   }
   if (restarting_client_id_ == id) {
     restarting_client_id_ = 0;
+  }
+  if (!close_flag_ && info->is_restart_uncounted_) {
+    // the new instance of a hot handover failed to start after the old instance was closed
+    count_failed_restart(info, RestartFailReason::SuccessorFailed);
   }
   // the server is closing while the TDLib instance is closed for restart
   fail_restart_queries(info, QueryFailReason::Closing);

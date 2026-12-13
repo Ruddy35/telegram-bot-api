@@ -8,6 +8,7 @@
 
 #include "td/utils/common.h"
 #include "td/utils/Slice.h"
+#include "td/utils/Status.h"
 
 #include <array>
 #include <map>
@@ -29,6 +30,27 @@ enum class QueryFailReason : td::int8 {
   Size
 };
 
+// the reason of a cancelled graceful restart of a TDLib instance; the Client classifies the reason where it cancels the
+// restart and passes it to the ClientManager as the code of the error, see create_restart_error
+enum class RestartFailReason : td::int8 {
+  Other,            // an unexpected error, for example, a lost promise
+  DrainTimeout,     // active requests or received updates weren't finished before the drain timeout
+  WebhookChanged,   // the webhook was changed after the start of the restart
+  Closing,          // close, logOut or shutdown of the server
+  NotRestartable,   // the instance was busy or couldn't be restarted when the step of the restart started
+  Cut,              // the cut of a hot handover failed or wasn't finished in time
+  Network,          // network of the instance wasn't disabled
+  HotOptions,       // options of hot handovers weren't set at the start of the instance
+  SuccessorFailed,  // the new instance of a hot handover failed to start; counted by the ClientManager
+  Size
+};
+
+// returns the error, which cancels a restart because of the reason
+td::Status create_restart_error(RestartFailReason reason, td::Slice message);
+
+// returns the reason of an error, which cancelled a restart
+RestartFailReason get_restart_fail_reason(const td::Status &error);
+
 // Cumulative metrics of a bot. Counters are never decreased while the bot has a ClientManager entry, including
 // graceful restarts of its TDLib instance. Must be used only from the client scheduler.
 class BotMetrics {
@@ -45,6 +67,9 @@ class BotMetrics {
 
   // memory is accounted by HeapSampler; Updates is memory of the update queue, which isn't freed by restarts
   enum class MemoryPart : td::int8 { Client, Tdlib, Updates, Size };
+
+  // the result of the step of a hot handover, in which the old instance prepares the temporary key of the new one
+  enum class KeyStepResult : td::int8 { Prepared, Timeout, Error, Disabled, Skipped, Size };
 
   static constexpr std::size_t MAX_UPDATE_TYPES = 64;
 
@@ -77,6 +102,10 @@ class BotMetrics {
   void on_download_finished(DownloadResult result, td::int64 size);
 
   void on_tdlib_update();
+
+  void on_restart_failed(RestartFailReason reason);
+
+  void on_handover_key_step(KeyStepResult result);
 
   void set_storage_statistics(td::int64 files_size, td::int64 file_count, td::int64 database_size);
 
@@ -120,6 +149,8 @@ class BotMetrics {
   static constexpr std::size_t WEBHOOK_RESULT_COUNT = static_cast<std::size_t>(WebhookResult::Size);
   static constexpr std::size_t CPU_PART_COUNT = static_cast<std::size_t>(CpuPart::Size);
   static constexpr std::size_t MEMORY_PART_COUNT = static_cast<std::size_t>(MemoryPart::Size);
+  static constexpr std::size_t RESTART_FAIL_REASON_COUNT = static_cast<std::size_t>(RestartFailReason::Size);
+  static constexpr std::size_t KEY_STEP_RESULT_COUNT = static_cast<std::size_t>(KeyStepResult::Size);
 
   struct MethodStats {
     std::map<std::pair<td::int32, QueryFailReason>, td::int64> responses;  // (HTTP status code, fail reason) -> count
@@ -149,6 +180,9 @@ class BotMetrics {
   td::int64 downloaded_bytes_ = 0;
 
   td::int64 tdlib_updates_ = 0;
+
+  std::array<td::int64, RESTART_FAIL_REASON_COUNT> failed_restarts_{};
+  std::array<td::int64, KEY_STEP_RESULT_COUNT> key_steps_{};
 
   std::array<td::int64, CPU_PART_COUNT> cpu_samples_{};
 

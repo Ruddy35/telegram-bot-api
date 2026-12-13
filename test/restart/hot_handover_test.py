@@ -38,7 +38,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'
 import restart_test  # noqa: E402
 import testlib  # noqa: E402
 from restart_test import Hook, Load, call_in_thread, log, start_hanging_request  # noqa: E402
-from testlib import BOT2_ID, BOT_ID, TOKEN, TOKEN2, metric_sum, wait_for  # noqa: E402
+from testlib import BOT2_ID, BOT_ID, TOKEN, TOKEN2, metric_by_label, metric_sum, wait_for  # noqa: E402
 
 # log lines of a hot handover (RESTARTS.md, "Hot handover")
 L0 = 'Start graceful restart of TDLib instance of bot'
@@ -56,6 +56,7 @@ COLD = 'Closed TDLib instance of bot'
 OPTION_ERROR = 'Failed to set an option of hot handovers'
 RECREATED = 'Create the new TDLib instance of bot'
 CLOSED_OLD = 'Close the old TDLib instance of bot'
+SUCCESSOR_FAILED = 'Failed to restart TDLib instance of bot %d: the new TDLib instance failed to start' % BOT_ID
 
 KEY_TIMEOUT_HOOK = 'successor_key_timeout_seconds=0.5'
 # the new instance never connects offline, so requests go to the old instance until this timeout after the switch
@@ -69,6 +70,27 @@ def line_time(line):
 def route_seconds(line):
     """Returns the time from the switch to the routing of requests to the new instance."""
     return float(re.search(r' ([0-9.e-]+) seconds after the switch: (connected|timeout)$', line).group(1))
+
+
+def failed_reasons(values, bot_id=BOT_ID):
+    """Returns {reason: count} of the cancelled restarts of the bot."""
+    return metric_by_label(values, 'tgbotapi_bot_tdlib_failed_restarts_total', 'reason', bot=bot_id)
+
+
+def key_steps(values, bot_id=BOT_ID):
+    """Returns {result: count} of the key steps of hot handovers of the bot."""
+    return metric_by_label(values, 'tgbotapi_bot_handover_key_steps_total', 'result', bot=bot_id)
+
+
+def retired_age(values, bot_id=BOT_ID):
+    """Returns the age of the old instance of the bot, or None if the bot has no old instance."""
+    return values.get(('tgbotapi_bot_retired_instance_age_seconds', frozenset({('bot', str(bot_id))})))
+
+
+def check_no_retired(values):
+    """Checks that no old instance is alive."""
+    assert metric_sum(values, 'tgbotapi_tdlib_retired_instances') == 0
+    assert not [key for key in values if key[0] == 'tgbotapi_bot_retired_instance_age_seconds'], values
 
 
 def saved_options(binlog):
@@ -174,12 +196,17 @@ def scenario_hot_key_timeout():
         assert result['ok'] and result['result'] == [] and 2.5 < latency < 4.5, (result, latency)
         assert max(latencies) < 0.5, max(latencies)
         server.wait_handovers(1, 30)
+        # the old instance is alive until requests are routed to the new one 5 seconds after the switch
+        values = server.metrics()
+        assert metric_sum(values, 'tgbotapi_tdlib_retired_instances') == 1
+        assert 0 <= retired_age(values) < 4.9, retired_age(values)
         line = server.lines(L2)[0]
         key_time = float(re.search(r' in ([0-9.e-]+) seconds: timeout$', line).group(1))
         log('the key step timed out in %.2f seconds' % key_time)
         assert 9.9 < key_time < 11, line
         assert server.count(L1) == 0 and server.count(L7) == 0 and server.count(L8) == 0
         server.wait_retired_closed(1)
+        check_no_retired(server.metrics())
         route = server.lines(ROUTE)[0]
         log('requests were routed to the new instance %.2f seconds after the switch' % route_seconds(route))
         assert 4.9 < route_seconds(route) < 6 and line_time(server.lines(L5)[0]) >= line_time(route), route
@@ -189,6 +216,7 @@ def scenario_hot_key_timeout():
         assert metric_sum(values, 'tgbotapi_bot_tdlib_restarts_total') == 1
         assert metric_sum(values, 'tgbotapi_tdlib_failed_restarts_total') == 0
         assert metric_sum(values, 'tgbotapi_bot_tdlib_restart_in_progress') == 0
+        assert key_steps(values) == {'timeout': 1} and failed_reasons(values) == {}, values
 
 
 def scenario_hot_key_cancel():
@@ -203,6 +231,11 @@ def scenario_hot_key_cancel():
         assert server.count('Failed to restart TDLib instance of bot %d: closing' % BOT_ID) == 1
         assert server.restart_count() == 0 and server.count(L3) == 0
         wait_for(lambda: server.api('getMe')[0]['ok'], 30, 'getMe after close')
+        # the failure is counted for the bot with the reason closing, but the closed bot is removed with its metrics
+        # milliseconds later, so the failure stays only in the metric of the server
+        values = server.metrics()
+        assert metric_sum(values, 'tgbotapi_tdlib_failed_restarts_total') == 1
+        assert failed_reasons(values) == {} and key_steps(values) == {}, values
 
     hook = Hook()
     try:
@@ -218,6 +251,8 @@ def scenario_hot_key_cancel():
             assert info['url'] == hook.url and info['pending_update_count'] == 0, info
             assert hook.secret_tokens == {'secret'}, hook.secret_tokens
             assert server.failed_restart_count() == 0
+            values = server.metrics()
+            assert key_steps(values) == {'timeout': 1} and failed_reasons(values) == {}, values
     finally:
         hook.close()
 
@@ -490,6 +525,9 @@ def scenario_hot_cut_failures():
             wait_for(lambda: server.failed_restart_count() >= 1, 30, 'cancelled handover')
             assert server.count('Cancel graceful restart of TDLib instance: ' + reason) == 1, server.lines('Cancel')
             assert server.restart_count() == 0 and server.count(L4) == 0
+            values = server.metrics()
+            assert failed_reasons(values) == {'cut': 1} and key_steps(values) == {'timeout': 1}, values
+            check_no_retired(values)
             assert server.api('getMe')[0]['ok']
             received = get_updates_once(server, first, 10)
             server.check_request_metrics()
@@ -519,6 +557,7 @@ def scenario_hot_cut_failures():
         wait_for(lambda: server.failed_restart_count() >= 1, 30, 'cancelled handover')
         assert server.count('Cancel graceful restart of TDLib instance: the cut wasn\'t finished in time') == 1
         assert server.restart_count() == 0 and server.pointer() is None
+        assert failed_reasons(server.metrics()) == {'cut': 1}
         assert server.api('getMe')[0]['ok']
 
 
@@ -661,6 +700,11 @@ def scenario_hot_successor_failure():
             assert server.api('getWebhookInfo')[0]['result']['url'] == hook.url
             server.wait_retired_closed(1)
             assert server.count(RECREATED) == 1
+            # the handover is counted when the instance created once more is authorized
+            values = server.metrics()
+            assert metric_sum(values, 'tgbotapi_bot_tdlib_restarts_total') == 1
+            assert metric_sum(values, 'tgbotapi_tdlib_failed_restarts_total') == 0 and failed_reasons(values) == {}
+            assert server.count(SUCCESSOR_FAILED) == 0
     finally:
         hook.close()
 
@@ -668,15 +712,28 @@ def scenario_hot_successor_failure():
     with HotServer('hot_successor_failure_twice', hooks=hooks) as server:
         assert server.api('getMe')[0]['ok']
         server.request_restart()
-        server.wait_handovers(1)
+        # the handover isn't counted as a restart, because the new instance is never authorized
+        wait_for(lambda: server.count(L4) >= 1, 30, 'the switch')
         wait_for(lambda: server.count('Close the new TDLib instance because of a test hook') >= 2, 30, 'failures')
+        wait_for(lambda: failed_reasons(server.metrics()) == {'successor_failed': 1}, 10, 'the counted failure')
         # the old instance answers requests until the timeout
         assert server.api('getMe')[0]['ok'] and server.count(ROUTE) == 0
+        values = server.metrics()
+        assert metric_sum(values, 'tgbotapi_bot_tdlib_restarts_total') == 0
+        assert metric_sum(values, 'tgbotapi_tdlib_restarts_total') == 0
+        assert metric_sum(values, 'tgbotapi_tdlib_failed_restarts_total') == 1
+        assert metric_sum(values, 'tgbotapi_tdlib_retired_instances') == 1 and retired_age(values) < 3, values
+        assert server.count(SUCCESSOR_FAILED) == 1, server.lines('Failed to restart')
         time.sleep(1)
         assert server.count(RECREATED) == 1
         wait_for(lambda: server.count(L5) >= 1, 30, 'the old instance closed after the timeout')
         assert route_seconds(server.lines(ROUTE)[0]) > 2.9, server.lines(ROUTE)
         wait_for(lambda: server.api('getMe')[0]['ok'], 30, 'getMe after the failures')
+        # the bot was removed with its metrics and works with a new entry; the server keeps the failure
+        values = server.metrics()
+        check_no_retired(values)
+        assert metric_sum(values, 'tgbotapi_tdlib_restarts_total') == 0 and server.restart_count() == 0
+        assert metric_sum(values, 'tgbotapi_tdlib_failed_restarts_total') == 1 and failed_reasons(values) == {}
 
 
 def scenario_hot_close_during_drain():
@@ -719,6 +776,7 @@ def scenario_hot_metrics_stats_shutdown():
         assert metric_sum(values, 'tgbotapi_bots', state='authorized') == 1
         assert metric_sum(values, 'tgbotapi_bot_tdlib_restart_in_progress') == 0
         assert metric_sum(values, 'tgbotapi_bot_instance_uptime_seconds') < 5
+        assert metric_sum(values, 'tgbotapi_tdlib_retired_instances') == 1 and 0 <= retired_age(values) < 5, values
         _, _, text = server.stat_request('')
         assert text.count('\nid\t') == 1, text
         bot_uptime = float(text.split('\nid\t', 1)[1].split('\nuptime\t', 1)[1].split('\n', 1)[0])
@@ -779,6 +837,7 @@ def scenario_hot_one_session():
             values = server.metrics()
             assert metric_sum(values, 'tgbotapi_bot_tdlib_restarts_total') == 2
             assert metric_sum(values, 'tgbotapi_tdlib_failed_restarts_total') == 0
+            assert key_steps(values) == {'skipped': 2}, key_steps(values)
             log('the key step was skipped in %s seconds' % ', '.join(
                 '%.3f' % (line_time(skip) - line_time(start)) for start, skip in zip(server.lines(L0), skips)))
         options = saved_options(os.path.join(server.bot_dir(), 'td.binlog'))
@@ -804,6 +863,7 @@ def scenario_hot_unknown_session_count():
         log('session_count was unknown after %.2f seconds' % waited)
         assert 4.9 < waited < 6, waited
         assert server.pointer() == '1' and server.failed_restart_count() == 0
+        assert key_steps(server.metrics()) == {'skipped': 1}
         result, _ = server.api('getUpdates')
         assert result['ok'] and len(result['result']) == 5, result
 
@@ -836,6 +896,7 @@ def scenario_hot_option_failure():
         assert server.api('getMe')[0]['ok']
         values = server.check_request_metrics()
         assert metric_sum(values, 'tgbotapi_tdlib_failed_restarts_total') == 2
+        assert failed_reasons(values) == {'hot_options': 2} and key_steps(values) == {}, values
 
 
 def scenario_hot_cold_without_flag():
@@ -902,6 +963,13 @@ def scenario_hot_policy():
                                                    '--tdlib-restart-bot-memory-limit-mib=1'] + common,
                    hooks=hooks, session_count=None, second_bot=True) as server:
         assert server.api('getMe')[0]['ok'] and server.api('getMe', token=TOKEN2)[0]['ok']
+        # 100 messages of each bot to itself, which can't be sent offline, keep about 1 MB in its TDLib instance, so
+        # that both bots exceed the limit; an idle offline bot uses less than 1 MiB, unless it is the first one, whose
+        # TDLib instance created the SSL context of the process (scenario hot_first_use_memory)
+        for token, bot_id in testlib.BOTS:
+            for i in range(100):
+                call_in_thread(server.api, 'sendMessage', token=token, http_timeout=300, chat_id=bot_id,
+                               text='%d %s' % (i, 'x' * 4000))
         stop = False
         errors = []
         threads = [threading.Thread(target=load, args=(server, token, ['getMe', 'getWebhookInfo']), daemon=True)
@@ -924,6 +992,72 @@ def scenario_hot_policy():
         starts = server.lines(L0)
         assert all('because of bot memory limit' in line for line in starts), starts
         assert server.failed_restart_count() == 0
+
+
+def scenario_hot_handover_metrics():
+    """The metrics of hot handovers: the number of old instances and the age of the old instance of a bot while it is
+    alive, and the results of the key step disabled by the test hook successor_key_timeout_seconds=0 and prepared,
+    which offline only the test hook successor_key_ready emulates."""
+    hooks = 'successor_key_timeout_seconds=0,successor_connect_timeout_seconds=1,retired_lifetime_seconds=4'
+    with HotServer('hot_handover_metrics', hooks=hooks, second_bot=True) as server:
+        assert server.api('getMe')[0]['ok'] and server.api('getMe', token=TOKEN2)[0]['ok']
+        check_no_retired(server.metrics())
+        start_hanging_request(server)  # keeps the old instance until its lifetime limit
+        server.request_restart()
+        server.wait_handovers(1)
+        values = server.metrics()
+        assert metric_sum(values, 'tgbotapi_tdlib_retired_instances') == 1, values
+        first_age = retired_age(values)
+        assert 0 <= first_age < 2 and retired_age(values, BOT2_ID) is None, values
+        assert metric_sum(server.metrics('?bot=%d' % BOT_ID), 'tgbotapi_bot_retired_instance_age_seconds') > 0
+        time.sleep(1)
+        second_age = retired_age(server.metrics())
+        log('the age of the old instance grew from %.3f to %.3f seconds' % (first_age, second_age))
+        assert first_age + 0.9 < second_age < 4.5, (first_age, second_age)
+        server.wait_retired_closed(1)
+        values = server.metrics()
+        check_no_retired(values)
+        assert key_steps(values) == {'disabled': 1} and key_steps(values, BOT2_ID) == {}, values
+        assert failed_reasons(values) == {} and metric_sum(values, 'tgbotapi_bot_tdlib_restarts_total') == 1
+        assert server.count(L2) == 1 and server.lines(L2)[0].endswith(': disabled'), server.lines(L2)
+
+    with HotServer('hot_handover_metrics_prepared', hooks=HOOKS + ',successor_key_ready=1') as server:
+        assert server.api('getMe')[0]['ok']
+        server.request_restart()
+        server.wait_handovers(1)
+        assert server.count(L1) == 1 and server.count(L2) == 0, (server.lines(L1), server.lines(L2))
+        assert key_steps(server.metrics()) == {'prepared': 1}
+
+
+def scenario_hot_first_use_memory():
+    """The first use of td::StackAllocator in a thread allocates 1 MiB for the lifetime of the thread. The server does it
+    in every scheduler thread at its start, outside of bots (ClientManager::warm_up_threads), so in the audit mode the
+    part client of a bot doesn't grow by 1 MiB at its first hot handover, whose database copy runs in the thread of
+    webhook certificates, and the first bot started doesn't carry megabytes more in the part tdlib than an identical
+    second one, because of the threads of TDLib it used first."""
+    hooks = HOOKS + ',retired_lifetime_seconds=30'
+    with HotServer('hot_first_use_memory', ['--memory-sampling-interval-kib=4'], hooks=hooks, second_bot=True,
+                   env={'TELEGRAM_BOT_API_MEMORY_AUDIT': '1'}) as server:
+        def exact(values, bot_id, part):
+            return metric_sum(values, 'tgbotapi_bot_memory_exact_bytes', bot=bot_id, part=part)
+
+        assert server.api('getMe')[0]['ok']
+        time.sleep(1)
+        assert server.api('getMe', token=TOKEN2)[0]['ok']
+        time.sleep(2)
+        values = server.metrics()
+        tdlib = (exact(values, BOT_ID, 'tdlib'), exact(values, BOT2_ID, 'tdlib'))
+        client_before = exact(values, BOT_ID, 'client')
+        start_hanging_request(server)  # keeps the old instance, so its memory is still counted after the switch
+        server.request_restart()
+        server.wait_handovers(1)
+        client_after = exact(server.metrics(), BOT_ID, 'client')
+        log('exact memory: part tdlib of the first bot %.0f KiB, of the second bot %.0f KiB; part client of the first bot '
+            '%.0f KiB before and %.0f KiB after the first handover' %
+            (tdlib[0] / 1024, tdlib[1] / 1024, client_before / 1024, client_after / 1024))
+        # without the warm-up: 2895 and 449 KiB, client 8 and 1044 KiB (VERIFICATION.md, "Hot handovers")
+        assert tdlib[0] - tdlib[1] < 1 << 20, tdlib
+        assert client_after - client_before < 256 << 10, (client_before, client_after)
 
 
 def scenario_hot_test_dc():
@@ -951,7 +1085,8 @@ SCENARIOS = ['hot_key_timeout', 'hot_key_cancel', 'hot_inflight', 'hot_routing',
              'hot_polling_pending', 'hot_long_poll', 'hot_webhook', 'hot_cut_failures', 'hot_kill',
              'hot_without_flag_after_handover', 'hot_bad_pointer', 'hot_restart_all', 'hot_successor_failure',
              'hot_close_during_drain', 'hot_metrics_stats_shutdown', 'hot_malloc_trim', 'hot_one_session',
-             'hot_unknown_session_count', 'hot_option_failure', 'hot_cold_without_flag', 'hot_policy', 'hot_test_dc']
+             'hot_unknown_session_count', 'hot_option_failure', 'hot_cold_without_flag', 'hot_policy',
+             'hot_handover_metrics', 'hot_first_use_memory', 'hot_test_dc']
 
 
 def main():

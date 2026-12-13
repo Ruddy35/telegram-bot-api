@@ -150,6 +150,8 @@ void ClientManager::declare_metrics(MetricsWriter &writer) {
   writer.declare("tgbotapi_tdlib_restarts_total", Type::Counter, "Number of graceful restarts of TDLib instances");
   writer.declare("tgbotapi_tdlib_failed_restarts_total", Type::Counter,
                  "Number of cancelled graceful restarts of TDLib instances");
+  writer.declare("tgbotapi_tdlib_retired_instances", Type::Gauge,
+                 "Number of old TDLib instances of hot handovers, which aren't closed yet");
   writer.declare("tgbotapi_rejected_requests_total", Type::Counter,
                  "Number of requests, which weren't sent to a bot, by reason");
   writer.declare("tgbotapi_bots", Type::Gauge, "Number of bots by state: authorized or unauthorized");
@@ -167,6 +169,8 @@ void ClientManager::declare_metrics(MetricsWriter &writer) {
                  "1 if the TDLib instance is being restarted, otherwise 0");
   writer.declare("tgbotapi_bot_tdlib_restart_delayed_requests", Type::Gauge,
                  "Number of requests delayed by the restart");
+  writer.declare("tgbotapi_bot_retired_instance_age_seconds", Type::Gauge,
+                 "Time since the switch of a hot handover, while the old TDLib instance isn't closed yet");
   writer.declare("tgbotapi_bot_active_requests", Type::Gauge, "Number of requests being processed");
   writer.declare("tgbotapi_bot_active_file_uploads", Type::Gauge, "Number of files being uploaded in requests");
   writer.declare("tgbotapi_bot_active_file_upload_bytes", Type::Gauge,
@@ -272,6 +276,7 @@ void ClientManager::add_server_metrics(MetricsWriter &writer, double now, td::in
   writer.add("tgbotapi_tqueue_expired_updates_total", td::Slice(), tqueue_deleted_events_);
   writer.add("tgbotapi_tdlib_restarts_total", td::Slice(), total_restart_count_);
   writer.add("tgbotapi_tdlib_failed_restarts_total", td::Slice(), total_failed_restart_count_);
+  writer.add("tgbotapi_tdlib_retired_instances", td::Slice(), static_cast<td::int64>(retired_instance_count_));
   static_assert(
       sizeof(REJECT_REASON_NAMES) / sizeof(REJECT_REASON_NAMES[0]) == static_cast<std::size_t>(RejectReason::Size), "");
   for (std::size_t reason = 0; reason < rejected_queries_.size(); reason++) {
@@ -301,6 +306,9 @@ void ClientManager::add_bot_metrics(MetricsWriter &writer, const ClientInfo &cli
              static_cast<td::int64>(client_info.restart_state_ != ClientInfo::RestartState::None));
   writer.add("tgbotapi_bot_tdlib_restart_delayed_requests", bot_label,
              static_cast<td::int64>(client_info.restart_queries_.size()));
+  if (!client_info.old_client_.empty()) {
+    writer.add("tgbotapi_bot_retired_instance_age_seconds", bot_label, now - client_info.switch_time_);
+  }
   writer.add("tgbotapi_bot_active_requests", bot_label, client_info.stat_.get_active_request_count());
   writer.add("tgbotapi_bot_active_file_uploads", bot_label, client_info.stat_.get_active_file_upload_count());
   writer.add("tgbotapi_bot_active_file_upload_bytes", bot_label, client_info.stat_.get_active_file_upload_bytes());

@@ -36,7 +36,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 import testlib  # noqa: E402
-from testlib import BOT2_ID, BOT_ID, TOKEN, TOKEN2, metric_sum, wait_for  # noqa: E402
+from testlib import BOT2_ID, BOT_ID, TOKEN, TOKEN2, metric_by_label, metric_sum, wait_for  # noqa: E402
 
 BUILD_DIR = None
 WORK_ROOT = None
@@ -52,6 +52,11 @@ COLD_ONLY = ['drain_timeout', 'cancel_with_getupdates', 'close_during_restart']
 
 def log(*args):
     print('[%.3f]' % (time.time() % 1000), *args, flush=True)
+
+
+def failed_reasons(values, bot_id=BOT_ID):
+    """Returns {reason: count} of the cancelled restarts of the bot."""
+    return metric_by_label(values, 'tgbotapi_bot_tdlib_failed_restarts_total', 'reason', bot=bot_id)
 
 
 def policy_env():
@@ -374,7 +379,9 @@ def scenario_drain_timeout():
         assert server.restart_count() == 0
         assert max(load.latencies) < 6, max(load.latencies)
         time.sleep(0.5)  # wait for the last answers to be counted
-        assert metric_sum(server.check_request_metrics(), 'tgbotapi_tdlib_failed_restarts_total') == 1
+        values = server.check_request_metrics()
+        assert metric_sum(values, 'tgbotapi_tdlib_failed_restarts_total') == 1
+        assert failed_reasons(values) == {'drain_timeout': 1}, failed_reasons(values)
         assert 'active requests weren\'t finished in time' in '\n'.join(server.log_lines())
 
 
@@ -411,6 +418,11 @@ def scenario_webhook_change():
             wait_for(lambda: server.failed_restart_count() >= 1, 30, 'failed restart')
             assert server.restart_count() == 0
             assert 'the webhook was changed' in '\n'.join(server.log_lines())
+            values = server.metrics()
+            assert failed_reasons(values) == {'webhook_changed': 1}, failed_reasons(values)
+            if '--tdlib-restart-hot-handover' in SERVER_ARGS:
+                # the test bots have no session_count, so the key step is skipped
+                assert metric_by_label(values, 'tgbotapi_bot_handover_key_steps_total', 'result') == {'skipped': 1}
             time.sleep(3.5)
             assert all(count == 1 for count in hook.received.values()), hook.received
             # the updates, which weren't delivered, are returned by getUpdates
@@ -439,6 +451,11 @@ def scenario_close_during_restart():
         assert server.restart_count() == 0
         # the bot can be used again
         wait_for(lambda: server.api('getMe')[0]['ok'], 30, 'getMe after close')
+        # the failure was counted with the reason closing for the bot, which was removed with its metrics
+        failure = 'Failed to restart TDLib instance of bot %d: closing' % BOT_ID
+        assert sum(failure in line for line in server.log_lines()) == 1
+        values = server.metrics()
+        assert metric_sum(values, 'tgbotapi_tdlib_failed_restarts_total') == 1 and failed_reasons(values) == {}
 
 
 def scenario_shutdown_during_restart():
@@ -471,6 +488,7 @@ def scenario_restart_all():
         values = server.metrics()
         for bot_id in [BOT_ID, BOT2_ID]:
             assert metric_sum(values, 'tgbotapi_bot_tdlib_restarts_total', bot=bot_id) == 1
+            assert failed_reasons(values, bot_id) == {}
         events = [line for line in server.log_lines()
                   if 'Start graceful restart of TDLib instance of bot' in line or 'for restart in' in line]
         assert len(events) == 4 and ['Start' in line for line in events] == [True, False, True, False], events
@@ -734,6 +752,12 @@ def scenario_metrics():
             assert bot_value('tgbotapi_bot_info', username=me['username'], webhook=1) == 1
             assert 0 < bot_value('tgbotapi_bot_instance_uptime_seconds') < metric_sum(values, 'tgbotapi_uptime_seconds')
             assert metric_sum(values, 'tgbotapi_bots', state='authorized') == 1  # the second bot wasn't used yet
+            # without restarts the counters of failures and key steps have no series, and no old instance is alive
+            assert ('tgbotapi_tdlib_retired_instances', frozenset()) in values
+            assert metric_sum(values, 'tgbotapi_tdlib_retired_instances') == 0
+            for name in ['tgbotapi_bot_tdlib_failed_restarts_total', 'tgbotapi_bot_handover_key_steps_total',
+                         'tgbotapi_bot_retired_instance_age_seconds']:
+                assert not [key for key in values if key[0] == name], name
 
             # the page filtered by bot contains the same series of the bot
             filtered = server.metrics('?bot=%d' % BOT_ID)

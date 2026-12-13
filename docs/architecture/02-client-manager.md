@@ -38,6 +38,10 @@ Out of scope here (other sections): `Client` internals (method handlers, update 
 
 #### Startup (`ClientManager::start_up`, ~L699)
 
+0. **Thread warm-up** (fork, `warm_up_threads`): `run_on_scheduler` on each of the 12 schedulers calls
+   `td::StackAllocator::alloc(1)`, so the 1 MiB thread-local buffer of every non-main thread is allocated in the
+   unregistered context of `ClientManager` instead of in the context of the first bot, which uses the thread
+   (`METRICS.md`, "Memory accounting").
 1. **TQueue.** Opens `<dir>/tqueue.binlog` with a plain blocking `td::Binlog` and replays every event into a fresh
    `td::TQueue::create()` via `TQueueBinlog<Binlog>::replay` synchronously on the client thread (nothing else on
    scheduler 4, including HTTP request handling, runs until the replay is done). Events that fail to replay are erased
@@ -189,6 +193,7 @@ check_restarts (1 s tick)            ClientInfo state   routing in send()       
      None; create_client_actor(id); send webhook restore query; send_delayed(all queued, FIFO);
      schedule malloc_trim in 10 s
  P1/P2 error -> cancel_restart ────► None; failed_restart_count_++; restart_retry_time_ = now + 300 s * min(failed,12);
+     count_failed_restart(reason): BotMetrics::on_restart_failed + total_failed_restart_count_++;
      queued queries -> old Client via send_delayed (or failed with Closing if close_flag_)
 ```
 
@@ -225,16 +230,27 @@ start_restart (flag on) ──────────►  Preparing          ev
  P2 ok, Client::is_retired() ──────► finish_restart     -                          old: Closing (retired);
      old_client_ = client_; client_bit_ ^= 1;                                       new Client: successor
      retired_instance_count_++; new Client created with is_successor and set_successor() on the old one;
-     log "Handed over bot ..."; no malloc_trim yet
+     log "Handed over bot ..."; no malloc_trim yet; switch_count_++, is_restart_uncounted_ = true
  P0 error -> cancel_restart ───────► None (as a cancelled restart)
 ```
+
+* The reason of a cancel (`RestartFailReason`, `BotMetrics.h`) is classified by `Client` where it cancels the restart
+  and travels as the code of the error status of P0/P1/P2 (`create_restart_error`, `get_restart_fail_reason`); a
+  `continue_restart` after a cancel in the state `Paused` returns the reason saved by `Client::cancel_restart`.
+  `cancel_restart` counts it per bot (`tgbotapi_bot_tdlib_failed_restarts_total`) and in the server total.
+* A hot handover is counted as a finished restart (`restart_count_`, `total_restart_count_`; `count_finished_restart`)
+  in `raw_event`, when the new instance is authorized, not at the switch; `switch_count_` identifies the switch for
+  `route_requests_to_new_client` instead. A new instance, which fails to start twice while the old one is open, or
+  once after it was closed, is counted as a failed restart with the reason `successor_failed`
+  (`count_failed_restart` in `hangup_shared`).
 
 * `ClientInfo` gains `old_client_` (the retired instance while it finishes its requests), `client_bit_`,
   `is_client_authorized_`, `is_successor_recreated_` and `dedup_` (`HandoverDedup`, created for every bot only with
   the flag). The link token of a `Client` is `id | client_bit_`: Container ids keep the 8 low bits for the type, which
   is 0 here, so bit 0 is free; `raw_event` and `hangup_shared` mask it and compare it with `client_bit_` to tell the
   old instance from the current one.
-* `hangup_shared` of the old instance: `old_client_.release()`, `retired_instance_count_--`; if `client_` exists,
+* `hangup_shared` of the old instance: `old_client_.release()`, `retired_instance_count_--` (exported as
+  `tgbotapi_tdlib_retired_instances`, and `switch_time_` as the per-bot age while `old_client_` exists); if `client_` exists,
   `Client::on_predecessor_closed` (the new instance grows to all its main sessions) and `malloc_trim` in 10 s; otherwise
   the record is erased as usual.
 * `hangup_shared` of the current instance while `old_client_` is alive: a new instance, which was never authorized, is
