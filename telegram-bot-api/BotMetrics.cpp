@@ -26,6 +26,10 @@ const char *const UPDATE_RESULT_NAMES[] = {"queued", "filtered", "failed"};
 const char *const DOWNLOAD_RESULT_NAMES[] = {"completed", "cached", "too_big", "error", "closing"};
 const char *const WEBHOOK_RESULT_NAMES[] = {"ok", "http_error", "connection_closed"};
 const char *const PART_NAMES[] = {"client", "tdlib", "updates"};
+const char *const RESTART_FAIL_REASON_NAMES[] = {"other",   "drain_timeout",   "webhook_changed",
+                                                 "closing", "not_restartable", "cut",
+                                                 "network", "hot_options",     "successor_failed"};
+const char *const KEY_STEP_RESULT_NAMES[] = {"prepared", "timeout", "error", "disabled", "skipped"};
 
 template <class Enum, std::size_t N>
 constexpr bool has_all_names(const char *const (&)[N]) {
@@ -37,6 +41,8 @@ static_assert(has_all_names<BotMetrics::UpdateResult>(UPDATE_RESULT_NAMES), "");
 static_assert(has_all_names<BotMetrics::DownloadResult>(DOWNLOAD_RESULT_NAMES), "");
 static_assert(has_all_names<BotMetrics::WebhookResult>(WEBHOOK_RESULT_NAMES), "");
 static_assert(has_all_names<BotMetrics::MemoryPart>(PART_NAMES), "");
+static_assert(has_all_names<RestartFailReason>(RESTART_FAIL_REASON_NAMES), "");
+static_assert(has_all_names<BotMetrics::KeyStepResult>(KEY_STEP_RESULT_NAMES), "");
 static_assert(static_cast<int>(BotMetrics::MemoryPart::Size) == HeapSampler::PART_COUNT, "");
 static_assert(static_cast<int>(BotMetrics::CpuPart::Client) == static_cast<int>(BotMetrics::MemoryPart::Client), "");
 static_assert(static_cast<int>(BotMetrics::CpuPart::Tdlib) == static_cast<int>(BotMetrics::MemoryPart::Tdlib), "");
@@ -53,6 +59,12 @@ td::FlatHashMap<td::uint64, CpuContextInfo> &get_cpu_contexts() {
   return *cpu_contexts;
 }
 }  // namespace
+
+td::Slice get_restart_fail_reason_name(RestartFailReason reason) {
+  auto index = static_cast<std::size_t>(reason);
+  CHECK(index < static_cast<std::size_t>(RestartFailReason::Size));
+  return td::Slice(RESTART_FAIL_REASON_NAMES[index]);
+}
 
 BotMetrics::BotMetrics() : heap_owner_(HeapSampler::create_owner()) {
 }
@@ -117,6 +129,16 @@ void BotMetrics::on_download_finished(DownloadResult result, td::int64 size) {
 
 void BotMetrics::on_tdlib_update() {
   tdlib_updates_++;
+}
+
+void BotMetrics::on_restart_failed(RestartFailReason reason) {
+  CHECK(reason < RestartFailReason::Size);
+  failed_restarts_[static_cast<std::size_t>(reason)]++;
+}
+
+void BotMetrics::on_handover_key_step(KeyStepResult result) {
+  CHECK(result < KeyStepResult::Size);
+  key_steps_[static_cast<std::size_t>(result)]++;
 }
 
 void BotMetrics::set_storage_statistics(td::int64 files_size, td::int64 file_count, td::int64 database_size) {
@@ -242,6 +264,12 @@ void BotMetrics::declare_metrics(MetricsWriter &writer) {
   writer.declare("tgbotapi_bot_tdlib_objects", Type::Gauge,
                  "Number of objects of different types in memory of the TDLib instance, which are never deleted or "
                  "deleted only after some time; updated once a minute");
+  writer.declare("tgbotapi_bot_tdlib_failed_restarts_total", Type::Counter,
+                 "Number of failed graceful restarts of the TDLib instance by reason: cancelled restarts and new "
+                 "instances of hot handovers, which failed to start");
+  writer.declare("tgbotapi_bot_handover_key_steps_total", Type::Counter,
+                 "Number of steps of hot handovers, in which the old instance prepares the temporary key of the new "
+                 "one, by result: prepared, timeout, error, disabled or skipped");
 
   // resources
   writer.declare("tgbotapi_bot_cpu_seconds_total", Type::Counter,
@@ -324,6 +352,19 @@ void BotMetrics::write_metrics(MetricsWriter &writer, td::Slice bot_label, doubl
     writer.add("tgbotapi_bot_tdlib_objects",
                PSLICE() << bot_label << ",type=\"" << MetricsWriter::escape_label_value(object_count.first) << '"',
                object_count.second);
+  }
+  for (std::size_t reason = 0; reason < RESTART_FAIL_REASON_COUNT; reason++) {
+    if (failed_restarts_[reason] != 0) {
+      writer.add("tgbotapi_bot_tdlib_failed_restarts_total",
+                 PSLICE() << bot_label << ",reason=\"" << RESTART_FAIL_REASON_NAMES[reason] << '"',
+                 failed_restarts_[reason]);
+    }
+  }
+  for (std::size_t result = 0; result < KEY_STEP_RESULT_COUNT; result++) {
+    if (key_steps_[result] != 0) {
+      writer.add("tgbotapi_bot_handover_key_steps_total",
+                 PSLICE() << bot_label << ",result=\"" << KEY_STEP_RESULT_NAMES[result] << '"', key_steps_[result]);
+    }
   }
 
   // resources

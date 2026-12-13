@@ -651,13 +651,13 @@ line of the branch `stage3-v2-server` at f461a74, `telegram-bot-api/ClientManage
 | L6 | `Previous TDLib instance of bot <id> was closed` |
 | cold | `Closed TDLib instance of bot <id> for restart in <s> seconds; have <n> delayed queries` |
 | sessions | `Change session_count from <a> to <b>` (td-patch 0003, `[!SessionMultiProxy:<dc>:main]`), `[session_count:<n>]` |
-| cancel | `Cancel graceful restart of TDLib instance: <reason>`, `Failed to restart TDLib instance of bot <id>: <reason>` |
+| cancel | `Cancel graceful restart of TDLib instance: <reason>`, `Failed to restart TDLib instance of bot <id>: <message> (reason <reason>)`, where `<reason>` is the label `reason` of `tgbotapi_bot_tdlib_failed_restarts_total` |
 | unexpected | `Close the old TDLib instance of bot <id>, because the new one was closed` (the new instance was closed after it was authorized, so the server closes the old one, which then logs no L5; `ClientManager.cpp:1061`), `Failed to read the database slot of bot <id>: <error>` (`Client.cpp:9301`), `Create the new TDLib instance of bot <id> again` (the new instance failed to start; `ClientManager.cpp:1053`), `Restart of TDLib instance of bot <id> lasts for <s> seconds in state <state>` (`ClientManager.cpp:316`), `Failed to set an option of hot handovers: <error>` (`Client.cpp:9027`) |
 
 The criteria (plan 11.6), each for every restart unless stated:
 
 * every restart request was accepted and started (L0); the bot's `tgbotapi_bot_tdlib_restarts_total` grew by the
-  number of restarts and `tgbotapi_tdlib_failed_restarts_total` is 0; no cancelled or failed restart; no unexpected
+  number of restarts and `tgbotapi_tdlib_failed_restarts_total` is 0 for every `reason`; no cancelled or failed restart; no unexpected
   line (above); after `Close the old TDLib instance ...` the run stops at once instead of waiting for L5;
 * `server-handover`: L1 with a key time of at most 5 s (an L2 is a failure unless it falls into a network outage of
   the test machine, which the summary lists: P got no HTTP answer), no L8; `server-control`: L2 `disabled`, no L1 and

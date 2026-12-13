@@ -74,7 +74,7 @@ not later than in an hour.
 | `--tdlib-restart-interval-seconds=<seconds>` | disabled | Restart each instance after it works for the specified time plus a random delay of up to 10% |
 | `--tdlib-restart-drain-timeout-seconds=<seconds>` | 30 | Maximum duration of the first two phases, 1-3600 |
 | `--tdlib-restart-cooldown-seconds=<seconds>` | 10 | Minimum delay between starts of restarts, including requested ones |
-| `--malloc-trim` | disabled | Call `malloc_trim(0)` 10 seconds after the last restart to return free memory to the OS; only for the glibc allocator |
+| `--malloc-trim` | disabled | Call `malloc_trim(0)` 10 seconds after the last restart to return free memory to the OS; only for the glibc allocator. Recommended with `--tdlib-restart-hot-handover`, see [Memory and metrics](#memory-and-metrics) |
 | `--tdlib-restart-hot-handover` | disabled | Hand a bot over to a new TDLib instance during a restart, so that its requests and updates pause for less than a second; see [Hot handover](#hot-handover) |
 | `--message-unload-delay-seconds=<seconds>` | TDLib default | Delay after which unused messages are unloaded from memory of TDLib instances, 60-86400 |
 
@@ -118,7 +118,10 @@ The statistics page has new lines `tdlib_restart_count` and `tdlib_failed_restar
 `tdlib_restart_state` (`preparing` during the preparation of a hot handover, `pausing`, `draining` or `closing`),
 `tdlib_restart_duration_seconds` and
 `tdlib_restart_delayed_query_count`. `uptime` of a bot is the uptime of its current instance. Metrics of restarts are
-described in [METRICS.md](METRICS.md).
+described in [METRICS.md](METRICS.md): `tgbotapi_bot_tdlib_failed_restarts_total` counts the cancelled restarts of each
+bot by reason, for example `drain_timeout` for a restart, whose requests weren't finished in time, and
+`tgbotapi_tdlib_failed_restarts_total` counts them by the same reasons for the whole server, including bots, which were
+removed since.
 
 Log messages with the verbosity level 2 (WARNING):
 
@@ -126,11 +129,14 @@ Log messages with the verbosity level 2 (WARNING):
 Start graceful restart of TDLib instance of bot <id> with uptime <seconds> because of <request|memory limit|bot memory limit|uptime>
 Close TDLib instance for restart
 Closed TDLib instance of bot <id> for restart in <seconds> seconds; have <N> delayed queries
-Failed to restart TDLib instance of bot <id>: <reason>
+Failed to restart TDLib instance of bot <id>: <message> (reason <reason>)
 Released free memory to the OS in <seconds> seconds
 ```
 
-The log messages of hot handovers are listed in [Hot handover](#hot-handover).
+`<reason>` of `Failed to restart` is the value of the label `reason` of `tgbotapi_bot_tdlib_failed_restarts_total` and
+`tgbotapi_tdlib_failed_restarts_total`, under which the failure is counted, and `<message>` says what happened, for
+example `active requests weren't finished in time (reason drain_timeout)`. The log messages of hot handovers are listed
+in [Hot handover](#hot-handover).
 
 ## Hot handover
 
@@ -254,9 +260,37 @@ copy `<bot dir>/1/<binlog>` over `<bot dir>/<binlog>` and delete `<bot dir>/db`.
 | An option of the TDLib patches wasn't set at the start of the instance | The restart is cancelled in Preparing, before requests are delayed, and retried later; it is never made as a usual restart |
 | `close`, `logOut` or server shutdown before the switch, or a change of the webhook after the key step | The restart is cancelled, and nothing is restarted: the instance is closed as requested, or after a change of the webhook it works as before, and an automatic restart is retried later, again as a hot handover; a change of the webhook during the key step doesn't cancel it |
 | An error or the 2-second deadline in the cut | The handover is cancelled; the old instance works as before |
-| The new instance fails to start | It is created once more, while requests go to the old instance; if it fails again, requests go to the old instance until the 5-second timeout, and the bot is removed after the old instance is closed and is created again on its next request |
+| The new instance fails to start | It is created once more, while requests go to the old instance; if it fails again, the restart is counted as a failed one with the reason `successor_failed` instead of a finished one, requests go to the old instance until the 5-second timeout, and the bot is removed after the old instance is closed and is created again on its next request. If the new instance fails after the old one was already closed, which happens when it isn't authorized and is kept open like any bot, which failed its authorization (up to 1800 seconds, for example after `401` or `429` from Telegram), the failure is counted after this one attempt: the new instance isn't created again, and the bot is removed at once and is created again on its next request |
 | `close`, `logOut` or a lost authorization after the switch | They go to the new instance at once; when it is closed, the old instance is closed too, and its remaining requests fail |
 | The server is killed | After a start the bot works from the slot of the pointer: before the commit it is the old database, after it the copy; persistent options of TDLib are reset at every start |
+
+### Memory and metrics
+
+During a handover memory of the bot is that of both instances until the old one is closed, which happens when requests
+go to the new instance and the old one has no work left, or after 3600 seconds. Meanwhile the memory accounting
+attributes the memory of both instances to the bot, and `--tdlib-restart-memory-limit-mib` doesn't restart any bot,
+because resident memory falls only when the old instance is closed; `tgbotapi_tdlib_retired_instances` shows the number
+of old instances, which aren't closed yet, and `tgbotapi_bot_retired_instance_age_seconds` the time since the switch
+of each of them ([METRICS.md](METRICS.md)). The bot memory limit `--tdlib-restart-bot-memory-limit-mib` isn't paused,
+but a bot is handed over again only after its old instance is closed.
+
+With glibc resident memory falls only partially, when the old instance is closed, because of heap fragmentation (see
+[Limitations](#limitations)), so use `--malloc-trim` together with `--tdlib-restart-hot-handover`; it calls
+`malloc_trim(0)` 10 seconds after an old instance is closed (`ClientManager::hangup_shared`). Otherwise the rest of the
+freed memory is only reused, and `--tdlib-restart-memory-limit-mib`, which compares resident memory with the limit
+(`ClientManager::check_restarts`), can restart more bots than needed.
+
+The metrics of a bot count each handover once: in `tgbotapi_bot_tdlib_restarts_total` when the new instance is
+authorized, or in `tgbotapi_bot_tdlib_failed_restarts_total` with the reason `successor_failed` if it fails to start
+twice, or once if the old instance was already closed (the new instance is then not created again and the bot is removed
+at once). A handover, which is cancelled before the switch, is counted with the reason of the cancel: `cut`, `network`,
+`webhook_changed`, `closing`, `hot_options`, `drain_timeout` if the webhook didn't answer the updates being sent in
+`--tdlib-restart-drain-timeout-seconds`, or `not_restartable`. `tgbotapi_bot_handover_key_steps_total` counts the
+results of step 1 of the phases: `prepared`, `timeout`, `error`, `skipped` for `session_count` 0, 1 or unknown, and
+`disabled` only with a test hook. The server-level counters `tgbotapi_tdlib_restarts_total` and
+`tgbotapi_tdlib_failed_restarts_total`, which has the same label `reason` and exports every reason, also keep the
+restarts of bots, which were removed with their metrics, for example a restart cancelled by `close` or a new instance,
+which failed to start.
 
 ### TDLib patches
 
@@ -290,12 +324,18 @@ new instance is closed before, for example by `close`. The numbers of `Close ret
 handover only. A cancelled handover logs
 `Cancel graceful restart of TDLib instance: <reason>` with one of the reasons `the cut wasn't finished in time`,
 `failed to retire TDLib instance: ...`, `failed to save the database: ...`, `failed to copy the database: ...` and
-`failed to switch the database: ...`, and then `Failed to restart TDLib instance of bot <id>: <reason>`. A restart,
-which is cancelled because an option of the TDLib patches wasn't set at the start of the instance, logs these two lines
-with the reason `options of hot handovers weren't set at the start of the TDLib instance`; the instance logged
-`Failed to set an option of hot handovers: <error>` at its start. If the new
-instance is closed while the old one is still open, the server logs
-`Close the old TDLib instance of bot <id>, because the new one was closed`.
+`failed to switch the database: ...`, and then `Failed to restart TDLib instance of bot <id>: <message> (reason cut)`.
+A cancel, which comes during the copy of the database, for example by the server shutdown, is made after the copy with
+its own reason, for example `closing`; if the copy failed meanwhile, its error is logged as
+`Failed to copy the database during a deferred cancel of the restart of bot <id>: failed to copy the database: ...`.
+A restart, which is cancelled because an option of the TDLib patches wasn't set at the start of the instance, logs
+these two lines with the reason `options of hot handovers weren't set at the start of the TDLib instance`, the second
+one with `(reason hot_options)`; the instance logged `Failed to set an option of hot handovers: <error>` at its start.
+If the new instance is closed while the old one is still open, the server logs
+`Close the old TDLib instance of bot <id>, because the new one was closed`; if the new instance fails to start twice,
+it logs `Create the new TDLib instance of bot <id> again` after the first failure and
+`Failed to restart TDLib instance of bot <id>: the new TDLib instance failed to start (reason successor_failed)` after
+the second one, or after the first one if the old instance was already closed.
 
 Lines, which must never appear, because they mean that the bot loses or may lose its authorization or updates:
 `AUTH_KEY_`, `Logging out`, `Destroy auth key`, `Invalidate main key`, `Truncate`, `CRC`,
@@ -308,8 +348,9 @@ Lines, which must never appear, because they mean that the bot loses or may lose
 * Two edits of a message of a channel or a supergroup with the same type of content in the same second, one delivered by
   each instance, are delivered as one.
 * Both instances use the files directory of the bot during the drain.
-* The metrics of restarts count hot handovers as restarts; updates, which the old instance doesn't deliver, aren't
-  counted, because the new instance delivers them.
+* The metrics of restarts count a hot handover as a restart when its new instance is authorized (see
+  [Memory and metrics](#memory-and-metrics)); updates, which the old instance doesn't deliver, aren't counted, because
+  the new instance delivers them.
 
 ## Limitations
 

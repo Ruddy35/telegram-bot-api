@@ -89,10 +89,13 @@ class ClientManager final : public td::Actor {
     td::uint64 client_bit_ = 0;             // the bit of client_
     bool is_client_authorized_ = false;     // client_ was authorized
     bool is_successor_recreated_ = false;   // the new instance failed to start and was created again
+    // the restart is counted when the new instance is authorized, or as a failed one if it fails to start
+    bool is_restart_uncounted_ = false;
     std::shared_ptr<HandoverDedup> dedup_;  // nullptr without --tdlib-restart-hot-handover
     // requests are sent to old_client_ after the switch until client_ is connected or the timeout expires
     bool is_old_client_request_target_ = false;
     double switch_time_ = 0.0;
+    td::int32 switch_count_ = 0;  // identifies the last switch
 
     td::string bot_token_;
     bool is_test_dc_ = false;
@@ -113,8 +116,8 @@ class ClientManager final : public td::Actor {
     double restart_start_time_ = 0.0;
     double scheduled_restart_time_ = 0.0;  // time of the next periodic restart; 0 if none
     double restart_retry_time_ = 0.0;      // the restart can't be automatically retried before the time
-    td::int32 restart_count_ = 0;
-    td::int32 failed_restart_count_ = 0;
+    td::int32 restart_count_ = 0;          // finished restarts
+    td::int32 failed_restart_count_ = 0;   // cancelled restarts in a row
     bool is_restart_requested_ = false;
   };
   td::Container<ClientInfo> clients_;
@@ -143,7 +146,8 @@ class ClientManager final : public td::Actor {
   double next_memory_check_time_ = 0.0;
   double malloc_trim_time_ = 0.0;
   td::int64 total_restart_count_ = 0;
-  td::int64 total_failed_restart_count_ = 0;
+  // failed restarts by reason; they are kept after the bot is removed with its BotMetrics
+  std::array<td::int64, static_cast<std::size_t>(RestartFailReason::Size)> total_failed_restarts_{};
 
   td::uint64 periodic_task_count_ = 0;
   static constexpr td::uint64 TDLIB_STATISTICS_PERIOD = 60;  // in PERIODIC_TASK_PERIOD
@@ -229,6 +233,8 @@ class ClientManager final : public td::Actor {
 
   void on_restart_paused(td::uint64 id, td::Result<td::Unit> result);
 
+  void continue_paused_restart(td::uint64 id, double restart_start_time);
+
   void on_restart_closing(td::uint64 id, td::Result<td::Unit> result);
 
   void cancel_restart(td::uint64 id, const td::Status &error);
@@ -237,7 +243,15 @@ class ClientManager final : public td::Actor {
 
   static td::ActorId<Client> get_query_client(const ClientInfo &client_info, td::Slice method);
 
-  void route_requests_to_new_client(td::uint64 id, td::int32 restart_count, bool is_connected);
+  void route_requests_to_new_client(td::uint64 id, td::int32 switch_count, bool is_connected);
+
+  void count_finished_restart(ClientInfo *client_info);
+
+  void count_failed_restart(ClientInfo *client_info, RestartFailReason reason);
+
+  td::int64 get_total_failed_restart_count() const;
+
+  void warm_up_threads();
 
   void send_webhook_restore_query(ClientInfo *client_info);
 

@@ -76,6 +76,14 @@ class MetricsTest(unittest.TestCase):
         self.assertEqual(testlib.metric_sum(values, 'm', part='a'), 5)
         self.assertEqual(testlib.metric_sum(values, 'x'), 0)
 
+    def test_by_label(self):
+        values = testlib.parse_metrics('m{bot="1",part="a"} 1\nm{bot="1",part="b"} 2\nm{bot="2",part="a"} 4\nn 8\n')
+        self.assertEqual(testlib.metric_by_label(values, 'm', 'part'), {'a': 5, 'b': 2})
+        self.assertEqual(testlib.metric_by_label(values, 'm', 'part', bot=1), {'a': 1, 'b': 2})
+        self.assertEqual(testlib.metric_by_label(values, 'm', 'bot', part='a'), {'1': 1, '2': 4})
+        self.assertEqual(testlib.metric_by_label(values, 'n', 'part'), {})
+        self.assertEqual(testlib.metric_by_label(values, 'x', 'part'), {})
+
     def test_percentile_and_median(self):
         self.assertEqual(testlib.percentile(list(range(100)), 0.99), 99)
         self.assertEqual(testlib.percentile(list(range(1000)), 0.5), 500)

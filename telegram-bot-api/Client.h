@@ -612,7 +612,7 @@ class Client final : public WebhookActor::Callback {
 
   void on_webhook_paused(td::uint64 restart_generation, bool is_ok);
 
-  void cancel_restart(td::Slice reason);
+  void cancel_restart(RestartFailReason reason, td::Slice message);
 
   td::string get_bot_label() const;
 
@@ -624,7 +624,8 @@ class Client final : public WebhookActor::Callback {
 
   void on_successor_key_requested(td::uint64 restart_generation, object_ptr<td_api::Object> result);
 
-  void finish_restart_preparation(td::Slice error);
+  // error is the reason of a failed key step for the log
+  void finish_restart_preparation(BotMetrics::KeyStepResult result, td::Slice error = td::Slice());
 
   void on_restart_retired(td::uint64 restart_generation, object_ptr<td_api::Object> result);
 
@@ -1759,6 +1760,7 @@ class Client final : public WebhookActor::Callback {
   double restart_deadline_ = 0.0;  // the restart is cancelled if it isn't ready to close the instance at the time
   double restart_offline_check_time_ = 0.0;  // GoingOffline: deadline for the answer; Offline: end of the delay
   bool is_webhook_paused_ = false;
+  RestartFailReason restart_fail_reason_ = RestartFailReason::Other;  // the reason of the last cancel of a restart
   static constexpr double RESTART_CHECK_INTERVAL = 0.05;
   static constexpr double RESTART_OFFLINE_DELAY = 0.5;
   static constexpr double RESTART_NETWORK_TIMEOUT = 5.0;
@@ -1773,6 +1775,7 @@ class Client final : public WebhookActor::Callback {
   bool is_copy_retried_ = false;
   bool is_retired_ = false;            // the bot was handed over to the next Client
   td::string deferred_cancel_reason_;  // a cancel requested while the database is being copied
+  RestartFailReason deferred_cancel_fail_reason_ = RestartFailReason::Other;
   double restart_start_time_ = 0.0;
   double restart_cut_start_time_ = 0.0;
   double last_tdlib_update_time_ = 0.0;

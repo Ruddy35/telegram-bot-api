@@ -4,12 +4,14 @@
 //
 // Unit tests of the parts of hot handovers in telegram-bot-api/Handover.cpp: the action of the old instance for each
 // TDLib update after the switch, the deduplication of updates delivered by both instances, the methods, which are sent
-// to the new instance right after the switch, the parsing of test hooks, and the copy of the database with the switch of
-// the slot pointer.
+// to the new instance right after the switch, the parsing of test hooks, the copy of the database with the switch of
+// the slot pointer, and the codes of the errors of restarts (telegram-bot-api/BotMetrics.h), which carry the failure
+// reason and must never be confused with errno codes or with the code of a changed database.
 //
 // Usage: handover-test <path to telegram-bot-api/Client.cpp>
 // The source of Client::on_update is read to check that every TDLib update handled by it is classified here.
 //
+#include "telegram-bot-api/BotMetrics.h"
 #include "telegram-bot-api/Handover.h"
 
 #include "td/telegram/td_api.h"
@@ -24,6 +26,7 @@
 #include "td/utils/Time.h"
 
 #include <atomic>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <set>
@@ -243,6 +246,39 @@ void test_hooks() {
              "values of hooks and the default value");
 }
 
+void test_restart_errors() {
+  using telegram_bot_api::create_restart_error;
+  using telegram_bot_api::get_restart_fail_reason;
+  using telegram_bot_api::RestartFailReason;
+  constexpr int REASON_COUNT = static_cast<int>(RestartFailReason::Size);
+  for (int i = 0; i < REASON_COUNT; i++) {
+    auto reason = static_cast<RestartFailReason>(i);
+    auto error = create_restart_error(reason, "message");
+    CHECK_TEST(get_restart_fail_reason(error) == reason && error.message() == "message", "reason %d", i);
+    // the code isn't altered by td::Status, whose codes are limited
+    CHECK_TEST(error.code() == telegram_bot_api::RESTART_ERROR_CODE_BASE + i, "code of reason %d: %d", i, error.code());
+  }
+  // an error, which create_restart_error didn't create, is never taken for a reason: errno codes of OS errors and of
+  // errors, which keep an errno code, for example EIO, which once would have been "cut", and ENOENT "webhook_changed"
+  for (int code :
+       {0, EPERM, ENOENT, EIO, ENOSPC, 400, 500, 4095, telegram_bot_api::DATABASE_CHANGED_ERROR_CODE,
+        telegram_bot_api::RESTART_ERROR_CODE_BASE + REASON_COUNT, -telegram_bot_api::RESTART_ERROR_CODE_BASE}) {
+    CHECK_TEST(get_restart_fail_reason(td::Status::Error(code, "error")) == RestartFailReason::Other, "code %d", code);
+    if (code > 0 && code < 4096) {
+      CHECK_TEST(get_restart_fail_reason(td::Status::PosixError(code, "error")) == RestartFailReason::Other, "errno %d",
+                 code);
+    }
+  }
+  CHECK_TEST(get_restart_fail_reason(td::Status::Error("Lost promise")) == RestartFailReason::Other, "lost promise");
+  // the codes of a changed database and of restart errors are outside of the range of errno codes and of each other
+  static_assert(telegram_bot_api::DATABASE_CHANGED_ERROR_CODE >= 4096 &&
+                    telegram_bot_api::RESTART_ERROR_CODE_BASE >= 4096 &&
+                    (telegram_bot_api::DATABASE_CHANGED_ERROR_CODE < telegram_bot_api::RESTART_ERROR_CODE_BASE ||
+                     telegram_bot_api::DATABASE_CHANGED_ERROR_CODE >=
+                         telegram_bot_api::RESTART_ERROR_CODE_BASE + static_cast<int>(RestartFailReason::Size)),
+                "error codes");
+}
+
 std::string read(const std::string &path) {
   auto r = td::read_file_str(path);
   return r.is_ok() ? r.move_as_ok() : std::string("<missing>");
@@ -299,6 +335,12 @@ void test_copy(const std::string &work) {
   CHECK_TEST(r_size.is_error() && td::begins_with(r_size.error().message(), "failed to copy the database: "),
              "copy error: %s", r_size.is_ok() ? "ok" : r_size.error().message().c_str());
   CHECK_TEST(td::stat(file_dir + "db").is_error(), "pointer after a copy error");
+  // an error of the file system has the code 0, so that its errno code, for example 1 of EPERM, can't be taken for a
+  // changed database, which is copied again, or for the reason of a restart; its message keeps the description
+  CHECK_TEST(r_size.is_error() && r_size.error().code() == 0 &&
+                 r_size.error().message().str().find("PosixError") != std::string::npos,
+             "code of a copy error: %d %s", r_size.is_ok() ? 0 : r_size.error().code(),
+             r_size.is_ok() ? "ok" : r_size.error().message().c_str());
 
   // a database, which is changed during the copy, is detected
   auto big = std::string(20 << 20, 'y');
@@ -337,6 +379,7 @@ int main(int argc, char **argv) {
   test_dedup();
   test_successor_methods();
   test_hooks();
+  test_restart_errors();
 
   auto r_work = td::mkdtemp(td::get_temporary_dir(), "handover-test");
   if (r_work.is_error()) {

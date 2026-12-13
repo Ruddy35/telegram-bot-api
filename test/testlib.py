@@ -104,6 +104,17 @@ def metric_sum(values, name, **labels):
                if metric_name == name and all((k, str(v)) in metric_labels for k, v in labels.items()))
 
 
+def metric_by_label(values, name, label, **labels):
+    """Returns {value of the label: sum of values} of the metric over all series, which have the given labels."""
+    result = {}
+    for (metric_name, metric_labels), value in values.items():
+        label_values = dict(metric_labels)
+        if metric_name == name and label in label_values and all((k, str(v)) in metric_labels
+                                                                   for k, v in labels.items()):
+            result[label_values[label]] = result.get(label_values[label], 0) + value
+    return result
+
+
 def percentile(sorted_values, q):
     if not sorted_values:
         return float('nan')
