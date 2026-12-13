@@ -247,15 +247,24 @@ volumes:
   telegram-bot-api:
 ```
 
-* The workflow `.github/workflows/docker.yml` builds the image on every push and publishes it to the GitHub Container
-  Registry for the branch `master` as `ghcr.io/ruddy35/telegram-bot-api:master` and for version tags (`v` and a digit,
-  such as `v10.3.1`) with the tag name; every published image is also tagged `sha-<commit>`. A version tag without
-  `-` also becomes `latest`, so `latest` is the most recently built release, not the latest merge; a pre-release
-  tag, such as `v10.4-rc1`, doesn't move it. GitHub runs the workflow of the tagged commit, so only a tag on a commit
-  that contains this rule (added in December 2026) moves `latest`; until the first such tag, `latest` is the last
-  build of `master` made before the rule. Use `image: ghcr.io/ruddy35/telegram-bot-api:<version tag>` instead of
-  `build: .` to run the published image; for an image that never changes, pin its digest (`@sha256:...`), because a
-  re-run of the workflow rebuilds and replaces the tags of the commit.
+* Images are published only by releases. A release is made by "Run workflow" of the workflow
+  `.github/workflows/docker.yml` ("Release") on the branch `master`: it builds the image, publishes it to the GitHub
+  Container Registry as `ghcr.io/ruddy35/telegram-bot-api:<tag>`, then creates the tag and the GitHub Release, whose
+  notes name the upstream commit the release contains. The tag is `v<Bot API version>.<N>`, where the Bot API version
+  is `project(VERSION)` of `CMakeLists.txt` and `<N>` counts the releases of the fork on that version from 1: `v10.3.2`
+  is the second release of the fork on Bot API 10.3, and the first release after a merge of upstream Bot API 10.4 is
+  `v10.4.1`. A final release also becomes `latest`, so `latest` is the newest final release; a pre-release (the input
+  `prerelease` of the workflow), such as `v10.3.2-rc1`, doesn't move it, and its final release gets the same number,
+  `v10.3.2`. Nothing is built on push, and the tags `master` and `sha-<commit>` are no longer published: their
+  images, and `latest` until the first release, are old builds of `master`; they can be deleted in the settings of the
+  package. Run the workflow on another branch to only build its image, as a check. Use
+  `image: ghcr.io/ruddy35/telegram-bot-api:<version tag>` instead of `build: .` to run the published image; for an
+  image that never changes, pin its digest (`@sha256:...`), because `latest` moves with every release, and a release
+  that failed after publishing its image replaces that image when you re-run it, or run the workflow on `master` again
+  if `master` has moved (a run refuses a commit that is no longer the head of `master`). GitHub refuses to create the
+  release of a commit that changes `.github/workflows` once the commit is no longer a branch head, so don't merge into
+  `master` while such a release runs (the first release is one); if it fails that way, run the workflow on `master`
+  again.
 * The image sets `TELEGRAM_DIR=/var/lib/telegram-bot-api`, `TELEGRAM_TEMP_DIR=/tmp/telegram-bot-api`,
   `TELEGRAM_HTTP_PORT=8081` and `TELEGRAM_HTTP_STAT_PORT=8082`. Data of bots is kept in the volume.
 * The port 8082 serves statistics and `/metrics` and allows to restart TDLib instances and to change the verbosity

@@ -511,9 +511,10 @@ paths complete; network-bound requests hang until the client times out. `testlib
    `td-patches/0001-memory-object-counts.patch` with default-fuzz `patch` and fix `AudiosManager.h` by hand (never
    `-F3`). Regenerate the patch as described in td-patches/README.md, revert, and re-run cmake ("Applied ...").
    `td-patches/0002-container-retired-slots.patch` applies unchanged (`Container.h` is the same in 1.8.71).
-5. Bump `version_` and the CMake `project(VERSION)`. Build all five targets, then run `test/run_all.sh`, `docker
-   build` and `test/test_docker.py --image`. CI runs no tests and pushes `:master` on every `master` push
-   (`:latest` only for version tags such as `v10.3.1`).
+5. `version_` and the CMake `project(VERSION)` come with the upstream merge: check that both changed and agree (the
+   Release workflow refuses a mismatch). Build all five targets, then run `test/run_all.sh`, `docker build` and
+   `test/test_docker.py --image`. CI runs no tests and builds nothing on push; after the merge, "Run workflow" of
+   `.github/workflows/docker.yml` on `master` releases it (`v10.5.1` after a merge of Bot API 10.5).
 
 ## Fork vs upstream: boundaries and merge hotspots
 
@@ -629,7 +630,6 @@ Fork, build and sync
 * `EINTR` behaviour of TDLib syscalls under `SIGPROF` load beyond `epoll_wait`, and HeapSampler with
   ASan/TSan/valgrind: untested.
 * No counter for exhausted HeapSampler owners (65535) or the context table (about 24k bots).
-* CI runs no tests (intended?).
 * METRICS.md mentions "closing of an inactive bot", but no idle eviction exists. Purpose of `active_client_count_`
   (its only consumer is commented out). Why global new-bot flood control waits 600 s (inferred: reconnect storm
   after a restart). Whether `?restart=<bot_id>` should mark both the test-DC and the production instance.
