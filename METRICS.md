@@ -239,7 +239,10 @@ use a thread first. Before, the part `tdlib` of the first started bot had 2.4 Mi
 bot, and the part `client` of the first bot handed over grew by 1 MiB forever; now the difference is 0.4 MiB, and the
 part `client` grows by 7 KiB ([VERIFICATION.md](VERIFICATION.md#hot-handovers), `hot_first_use_memory`). This costs up
 to 11 MiB: 1 MiB in each thread except the main one (`td/tdutils/td/utils/StackAllocator.cpp`), which most threads
-allocate anyway when they work for bots.
+allocate anyway when they work for bots. Objects, which TDLib creates once per process, still belong to the bot, which
+created them first, for example the SSL context with the system certificates (`get_default_ssl_ctx` in
+`td/tdnet/td/net/SslCtx.cpp`), which the first HTTPS webhook without its own certificate or the first HTTPS request of a
+TDLib instance creates.
 
 The server reports the standard deviation of the estimate of each bot in `tgbotapi_bot_memory_error_bytes`. It is
 about `sqrt(T * memory)`: 2.6% for 100 MB and 0.6% for 2 GB with the default interval. The real value is within 3

@@ -1034,17 +1034,17 @@ def scenario_hot_first_use_memory():
     in every scheduler thread at its start, outside of bots (ClientManager::warm_up_threads), so in the audit mode the
     part client of a bot doesn't grow by 1 MiB at its first hot handover, whose database copy runs in the thread of
     webhook certificates, and the first bot started doesn't carry megabytes more in the part tdlib than an identical
-    second one, because of the threads of TDLib it used first."""
+    second one, because of the threads of TDLib it used first. The parts are compared before the TDLib instance of the
+    first bot creates the SSL context of the process, about 5 seconds after its start offline (METRICS.md, "Memory
+    accounting")."""
     hooks = HOOKS + ',retired_lifetime_seconds=30'
     with HotServer('hot_first_use_memory', ['--memory-sampling-interval-kib=4'], hooks=hooks, second_bot=True,
                    env={'TELEGRAM_BOT_API_MEMORY_AUDIT': '1'}) as server:
         def exact(values, bot_id, part):
             return metric_sum(values, 'tgbotapi_bot_memory_exact_bytes', bot=bot_id, part=part)
 
-        assert server.api('getMe')[0]['ok']
+        assert server.api('getMe')[0]['ok'] and server.api('getMe', token=TOKEN2)[0]['ok']
         time.sleep(1)
-        assert server.api('getMe', token=TOKEN2)[0]['ok']
-        time.sleep(2)
         values = server.metrics()
         tdlib = (exact(values, BOT_ID, 'tdlib'), exact(values, BOT2_ID, 'tdlib'))
         client_before = exact(values, BOT_ID, 'client')
@@ -1055,7 +1055,7 @@ def scenario_hot_first_use_memory():
         log('exact memory: part tdlib of the first bot %.0f KiB, of the second bot %.0f KiB; part client of the first bot '
             '%.0f KiB before and %.0f KiB after the first handover' %
             (tdlib[0] / 1024, tdlib[1] / 1024, client_before / 1024, client_after / 1024))
-        # without the warm-up: 2895 and 449 KiB, client 8 and 1044 KiB (VERIFICATION.md, "Hot handovers")
+        # without the warm-up: 2897-2908 and 456-459 KiB, client 8 and 1043-1044 KiB (VERIFICATION.md, "Hot handovers")
         assert tdlib[0] - tdlib[1] < 1 << 20, tdlib
         assert client_after - client_before < 256 << 10, (client_before, client_after)
 
