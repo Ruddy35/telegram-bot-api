@@ -93,8 +93,10 @@ class HandoverDedup {
   double next_gc_time_ = 0.0;
 };
 
-// the error code of copy_database_and_switch, if the database was changed during the copy
-constexpr int DATABASE_CHANGED_ERROR_CODE = 1;
+// the error code of copy_database_and_switch, if the database was changed during the copy; other errors have the code
+// 0, so an errno code of the file system, for example 1 of EPERM, isn't taken for it; outside of the range of errno
+// codes and of the codes of restart errors (RESTART_ERROR_CODE_BASE in BotMetrics.h)
+constexpr int DATABASE_CHANGED_ERROR_CODE = 1 << 21;
 
 // copies the database of the old instance to the other slot of the bot, then writes the slot to the pointer file,
 // which commits the handover; returns the size of the copied database

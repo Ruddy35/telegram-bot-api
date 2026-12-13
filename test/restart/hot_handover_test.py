@@ -37,7 +37,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 import restart_test  # noqa: E402
 import testlib  # noqa: E402
-from restart_test import Hook, Load, call_in_thread, log, start_hanging_request  # noqa: E402
+from restart_test import Hook, Load, call_in_thread, log, server_failed_reasons, start_hanging_request  # noqa: E402
 from testlib import BOT2_ID, BOT_ID, TOKEN, TOKEN2, metric_by_label, metric_sum, wait_for  # noqa: E402
 
 # log lines of a hot handover (RESTARTS.md, "Hot handover")
@@ -238,6 +238,7 @@ def scenario_hot_key_cancel():
         values = server.metrics()
         assert metric_sum(values, 'tgbotapi_tdlib_failed_restarts_total') == 1
         assert failed_reasons(values) == {} and key_steps(values) == {}, values
+        assert server_failed_reasons(values) == {'closing': 1}, server_failed_reasons(values)
 
     with HotServer('hot_key_cancel_logout', hooks='successor_key_timeout_seconds=5') as server:
         assert server.api('getMe')[0]['ok']
@@ -254,6 +255,7 @@ def scenario_hot_key_cancel():
         assert server.restart_count() == 0 and server.count(L3) == 0 and server.count(L2) == 0
         assert metric_sum(values, 'tgbotapi_tdlib_failed_restarts_total') == 1
         assert failed_reasons(values) == {'closing': 1} and key_steps(values) == {}, values
+        assert server_failed_reasons(values) == {'closing': 1}, server_failed_reasons(values)
 
     hook = Hook()
     try:
@@ -545,6 +547,7 @@ def scenario_hot_cut_failures():
             assert server.restart_count() == 0 and server.count(L4) == 0
             values = server.metrics()
             assert failed_reasons(values) == {'cut': 1} and key_steps(values) == {'timeout': 1}, values
+            assert server_failed_reasons(values) == {'cut': 1}, server_failed_reasons(values)
             check_no_retired(values)
             assert server.api('getMe')[0]['ok']
             received = get_updates_once(server, first, 10)
@@ -740,6 +743,7 @@ def scenario_hot_successor_failure():
         assert metric_sum(values, 'tgbotapi_bot_tdlib_restarts_total') == 0
         assert metric_sum(values, 'tgbotapi_tdlib_restarts_total') == 0
         assert metric_sum(values, 'tgbotapi_tdlib_failed_restarts_total') == 1
+        assert server_failed_reasons(values) == {'successor_failed': 1}, server_failed_reasons(values)
         assert metric_sum(values, 'tgbotapi_tdlib_retired_instances') == 1 and retired_age(values) < 3, values
         assert server.count(SUCCESSOR_FAILED) == 1, server.lines('Failed to restart')
         time.sleep(1)
@@ -752,6 +756,7 @@ def scenario_hot_successor_failure():
         check_no_retired(values)
         assert metric_sum(values, 'tgbotapi_tdlib_restarts_total') == 0 and server.restart_count() == 0
         assert metric_sum(values, 'tgbotapi_tdlib_failed_restarts_total') == 1 and failed_reasons(values) == {}
+        assert server_failed_reasons(values) == {'successor_failed': 1}, server_failed_reasons(values)
 
 
 def scenario_hot_close_during_drain():
@@ -916,6 +921,7 @@ def scenario_hot_option_failure():
         values = server.check_request_metrics()
         assert metric_sum(values, 'tgbotapi_tdlib_failed_restarts_total') == 2
         assert failed_reasons(values) == {'hot_options': 2} and key_steps(values) == {}, values
+        assert server_failed_reasons(values) == {'hot_options': 2}, server_failed_reasons(values)
 
 
 def scenario_hot_cold_without_flag():

@@ -119,7 +119,9 @@ The statistics page has new lines `tdlib_restart_count` and `tdlib_failed_restar
 `tdlib_restart_duration_seconds` and
 `tdlib_restart_delayed_query_count`. `uptime` of a bot is the uptime of its current instance. Metrics of restarts are
 described in [METRICS.md](METRICS.md): `tgbotapi_bot_tdlib_failed_restarts_total` counts the cancelled restarts of each
-bot by reason, for example `drain_timeout` for a restart, whose requests weren't finished in time.
+bot by reason, for example `drain_timeout` for a restart, whose requests weren't finished in time, and
+`tgbotapi_tdlib_failed_restarts_total` counts them by the same reasons for the whole server, including bots, which were
+removed since.
 
 Log messages with the verbosity level 2 (WARNING):
 
@@ -131,10 +133,10 @@ Failed to restart TDLib instance of bot <id>: <message> (reason <reason>)
 Released free memory to the OS in <seconds> seconds
 ```
 
-`<reason>` of `Failed to restart` is the value of the label `reason` of `tgbotapi_bot_tdlib_failed_restarts_total`, under
-which the failure is counted, and `<message>` says what happened, for example
-`active requests weren't finished in time (reason drain_timeout)`. The log messages of hot handovers are listed in
-[Hot handover](#hot-handover).
+`<reason>` of `Failed to restart` is the value of the label `reason` of `tgbotapi_bot_tdlib_failed_restarts_total` and
+`tgbotapi_tdlib_failed_restarts_total`, under which the failure is counted, and `<message>` says what happened, for
+example `active requests weren't finished in time (reason drain_timeout)`. The log messages of hot handovers are listed
+in [Hot handover](#hot-handover).
 
 ## Hot handover
 
@@ -254,7 +256,7 @@ copy `<bot dir>/1/<binlog>` over `<bot dir>/<binlog>` and delete `<bot dir>/db`.
 | An option of the TDLib patches wasn't set at the start of the instance | The restart is cancelled in Preparing, before requests are delayed, and retried later; it is never made as a usual restart |
 | `close`, `logOut` or server shutdown before the switch, or a change of the webhook after the key step | The restart is cancelled, and nothing is restarted: the instance is closed as requested, or after a change of the webhook it works as before, and an automatic restart is retried later, again as a hot handover; a change of the webhook during the key step doesn't cancel it |
 | An error or the 2-second deadline in the cut | The handover is cancelled; the old instance works as before |
-| The new instance fails to start | It is created once more, while requests go to the old instance; if it fails again, the restart is counted as a failed one with the reason `successor_failed` instead of a finished one, requests go to the old instance until the 5-second timeout, and the bot is removed after the old instance is closed and is created again on its next request |
+| The new instance fails to start | It is created once more, while requests go to the old instance; if it fails again, the restart is counted as a failed one with the reason `successor_failed` instead of a finished one, requests go to the old instance until the 5-second timeout, and the bot is removed after the old instance is closed and is created again on its next request. If the new instance fails after the old one was already closed, which happens when it isn't authorized and is kept open like any bot, which failed its authorization (up to 1800 seconds, for example after `401` or `429` from Telegram), the failure is counted after this one attempt: the new instance isn't created again, and the bot is removed at once and is created again on its next request |
 | `close`, `logOut` or a lost authorization after the switch | They go to the new instance at once; when it is closed, the old instance is closed too, and its remaining requests fail |
 | The server is killed | After a start the bot works from the slot of the pointer: before the commit it is the old database, after it the copy; persistent options of TDLib are reset at every start |
 
@@ -276,13 +278,15 @@ freed memory is only reused, and `--tdlib-restart-memory-limit-mib`, which compa
 
 The metrics of a bot count each handover once: in `tgbotapi_bot_tdlib_restarts_total` when the new instance is
 authorized, or in `tgbotapi_bot_tdlib_failed_restarts_total` with the reason `successor_failed` if it fails to start
-twice. A handover, which is cancelled before the switch, is counted with the reason of the cancel: `cut`, `network`,
+twice, or once if the old instance was already closed (the new instance is then not created again and the bot is removed
+at once). A handover, which is cancelled before the switch, is counted with the reason of the cancel: `cut`, `network`,
 `webhook_changed`, `closing`, `hot_options`, `drain_timeout` if the webhook didn't answer the updates being sent in
-`--tdlib-restart-drain-timeout-seconds`, or `not_restartable`. `tgbotapi_bot_handover_key_steps_total` counts
-the results of step 1 of the phases: `prepared`, `timeout`, `error`, `skipped` for `session_count` 0, 1 or unknown,
-and `disabled` only with a test hook. The server-level counters `tgbotapi_tdlib_restarts_total` and
-`tgbotapi_tdlib_failed_restarts_total` also keep the restarts of bots, which were removed with their metrics, for
-example a restart cancelled by `close`.
+`--tdlib-restart-drain-timeout-seconds`, or `not_restartable`. `tgbotapi_bot_handover_key_steps_total` counts the
+results of step 1 of the phases: `prepared`, `timeout`, `error`, `skipped` for `session_count` 0, 1 or unknown, and
+`disabled` only with a test hook. The server-level counters `tgbotapi_tdlib_restarts_total` and
+`tgbotapi_tdlib_failed_restarts_total`, which has the same label `reason` and exports every reason, also keep the
+restarts of bots, which were removed with their metrics, for example a restart cancelled by `close` or a new instance,
+which failed to start.
 
 ### TDLib patches
 
@@ -317,6 +321,9 @@ handover only. A cancelled handover logs
 `Cancel graceful restart of TDLib instance: <reason>` with one of the reasons `the cut wasn't finished in time`,
 `failed to retire TDLib instance: ...`, `failed to save the database: ...`, `failed to copy the database: ...` and
 `failed to switch the database: ...`, and then `Failed to restart TDLib instance of bot <id>: <message> (reason cut)`.
+A cancel, which comes during the copy of the database, for example by the server shutdown, is made after the copy with
+its own reason, for example `closing`; if the copy failed meanwhile, its error is logged as
+`Failed to copy the database during a deferred cancel of the restart of bot <id>: failed to copy the database: ...`.
 A restart, which is cancelled because an option of the TDLib patches wasn't set at the start of the instance, logs
 these two lines with the reason `options of hot handovers weren't set at the start of the TDLib instance`, the second
 one with `(reason hot_options)`; the instance logged `Failed to set an option of hot handovers: <error>` at its start.

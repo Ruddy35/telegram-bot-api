@@ -36,7 +36,8 @@ scrape_configs:
   no earlier sample
   ([Prometheus: avoid missing metrics](https://prometheus.io/docs/practices/instrumentation/#avoid-missing-metrics)).
   Rare events are therefore counted better by the server totals, which are always exported, for example
-  `tgbotapi_tdlib_failed_restarts_total`, while the current values of the series show their breakdown.
+  `tgbotapi_tdlib_failed_restarts_total`, which exports every `reason` from the start, while the current values of the
+  series of bots show their breakdown by bot.
 * Metrics of a bot are kept by `ClientManager`, so they aren't reset by graceful restarts of the TDLib instance of the
   bot ([RESTARTS.md](RESTARTS.md)). They are removed together with the bot after `logOut`, `close` or closing of an
   inactive bot; counters start from zero if the bot returns, which `increase()` handles as any counter reset. During
@@ -112,7 +113,7 @@ Values of `reason`:
 | `tgbotapi_bot_instance_uptime_seconds` | | Time since the start of the current TDLib instance |
 | `tgbotapi_bot_tdlib_updates_total` | | Updates received from TDLib |
 | `tgbotapi_bot_tdlib_restarts_total` | | Graceful restarts of the TDLib instance, including hot handovers; a hot handover is counted when its new instance is authorized |
-| `tgbotapi_bot_tdlib_failed_restarts_total` | `reason` | Cancelled restarts by reason, see below; a reason has a series from its first failure |
+| `tgbotapi_bot_tdlib_failed_restarts_total` | `reason` | Failed restarts by reason, see below: cancelled restarts and new instances of hot handovers, which failed to start; a reason has a series from its first failure |
 | `tgbotapi_bot_tdlib_restart_in_progress` | | 1 during a restart, including the preparation of a hot handover, otherwise 0 |
 | `tgbotapi_bot_tdlib_restart_delayed_requests` | | Requests delayed by the current restart |
 | `tgbotapi_bot_handover_key_steps_total` | `result` | Steps of hot handovers, in which the old instance prepares the temporary key of the new one ([RESTARTS.md](RESTARTS.md#phases), step 1): `prepared`, `timeout` after 10 seconds, `error` of TDLib, `disabled` by a test hook, `skipped` because `session_count` is 0, 1 or unknown; a result has a series from its first step |
@@ -132,12 +133,12 @@ Values of `reason` of `tgbotapi_bot_tdlib_failed_restarts_total`, classified whe
 |---|---|
 | `drain_timeout` | active requests or received updates weren't finished in `--tdlib-restart-drain-timeout-seconds` |
 | `webhook_changed` | the webhook was changed during the restart |
-| `closing` | of `close`, `logOut` or the server shutdown; the bot is removed together with its metrics when its instance is closed, milliseconds after `close` and after `logOut` is finished, so such a failure usually stays only in `tgbotapi_tdlib_failed_restarts_total` and the log |
+| `closing` | of `close`, `logOut` or the server shutdown; the bot is removed together with its metrics when its instance is closed, milliseconds after `close` and after `logOut` is finished, so such a failure usually stays only in `tgbotapi_tdlib_failed_restarts_total{reason="closing"}` and the log |
 | `not_restartable` | the instance was busy, for example with `setWebhook`, or couldn't be restarted, when a step of the restart started |
 | `cut` | the cut of a hot handover failed or wasn't finished in 2 seconds |
 | `network` | network of the instance wasn't disabled |
 | `hot_options` | options of hot handovers weren't set at the start of the instance |
-| `successor_failed` | the new instance of a hot handover failed to start twice, or once after the old instance was closed; the switch is counted here instead of in `tgbotapi_bot_tdlib_restarts_total`, and the bot is removed with its metrics when the old instance is closed, a few seconds later, so such a failure is rarely scraped and stays in `tgbotapi_tdlib_failed_restarts_total` and the log |
+| `successor_failed` | the new instance of a hot handover failed to start twice, or once after the old instance was closed; the switch is counted here instead of in `tgbotapi_bot_tdlib_restarts_total`, and the bot is removed with its metrics when the old instance is closed, a few seconds later, or at once if the old instance was already closed, so such a failure is rarely scraped and stays in `tgbotapi_tdlib_failed_restarts_total{reason="successor_failed"}` and the log |
 | `other` | an unexpected error |
 
 Values of `type` of `tgbotapi_bot_tdlib_objects`:
@@ -180,7 +181,8 @@ The numbers are sizes of containers of TDLib, so they are cheap to get. They nee
 | `tgbotapi_active_network_queries` | | Queries to Telegram servers being processed |
 | `tgbotapi_webhook_connections` | | Open webhook connections |
 | `tgbotapi_tqueue_expired_updates_total` | | Updates deleted from the update queue, because they expired before they were received |
-| `tgbotapi_tdlib_restarts_total`, `tgbotapi_tdlib_failed_restarts_total` | | Finished and cancelled graceful restarts of TDLib instances; they count the restarts of bots, which were removed, too |
+| `tgbotapi_tdlib_restarts_total` | | Finished graceful restarts of TDLib instances, including those of bots, which were removed |
+| `tgbotapi_tdlib_failed_restarts_total` | `reason` | Failed graceful restarts of TDLib instances by the reasons of `tgbotapi_bot_tdlib_failed_restarts_total`, including those of bots, which were removed with their metrics, for example by `close`; every reason is exported, also with 0; `sum without (reason)` is the total |
 | `tgbotapi_tdlib_retired_instances` | | Old instances of hot handovers, which aren't closed yet; while it is above 0, `--tdlib-restart-memory-limit-mib` doesn't restart bots ([RESTARTS.md](RESTARTS.md#hot-handover)) |
 | `tgbotapi_rejected_requests_total` | `reason` | Requests, which weren't passed to a bot: `invalid_token`, `misdirected_token` (the token doesn't belong to the server), `closed_bot` (`close` of a bot, which isn't running), `ip_flood_limit` and `global_flood_limit` (too many new bots), `closing` (the server is closing) |
 | `tgbotapi_bots` | `state` | Bot tokens in use: `authorized` or `unauthorized` |
@@ -246,9 +248,14 @@ Some buffers of TDLib are allocated by their first use in a thread and kept for 
 start outside of bots (`ClientManager::warm_up_threads`), so that they aren't attributed to the bot, which happens to
 use a thread first. Before, the part `tdlib` of the first started bot had 2.4 MiB more than that of an identical second
 bot, and the part `client` of the first bot handed over grew by 1 MiB forever; now the difference is 0.4 MiB, and the
-part `client` grows by 7 KiB ([VERIFICATION.md](VERIFICATION.md#hot-handovers), `hot_first_use_memory`). This costs up
-to 11 MiB: 1 MiB in each thread except the main one (`td/tdutils/td/utils/StackAllocator.cpp`), which most threads
-allocate anyway when they work for bots. Objects, which TDLib creates once per process, still belong to the bot, which
+part `client` grows by 7 KiB ([VERIFICATION.md](VERIFICATION.md#hot-handovers), `hot_first_use_memory`). The buffers are
+1 MiB in each of the 11 threads except the main one (`td/tdutils/td/utils/StackAllocator.cpp`), zeroed and so resident
+at once. A thread allocates its buffer anyway at its first log message, formatted string or JSON answer, but some
+threads rarely or never do that, so they keep the memory of the warm-up for good. Measured offline with the same build
+without the call (3 runs each): an idle server has 25.6-25.9 MiB of resident memory and 12.8 MiB of heap instead of
+16.8-17.0 and 3.8 MiB, about 9 MiB more; with 2 working bots 46.1-46.7 MiB and 14.8 MiB instead of 42.4-42.8 and 8.7
+MiB, about 3.8 MiB of resident memory and 6.1 MiB of heap more, so after the work of 2 bots 6 of the 11 buffers still
+hadn't been allocated without the warm-up. Objects, which TDLib creates once per process, still belong to the bot, which
 created them first, for example the SSL context with the system certificates (`get_default_ssl_ctx` in
 `td/tdnet/td/net/SslCtx.cpp`), which the first HTTPS webhook without its own certificate or the first HTTPS request of a
 TDLib instance creates.
@@ -304,12 +311,14 @@ tgbotapi_scheduler_max_lag_seconds > 0.1
 # bots, whose old instance of a hot handover has been finishing its requests for more than 10 minutes
 tgbotapi_bot_retired_instance_age_seconds > 600
 
-# cancelled restarts in the last day; the server total is always exported, so its first failure is counted too
-increase(tgbotapi_tdlib_failed_restarts_total[1d])
+# failed restarts in the last day, in total and by reason; the server metric exports every reason from the start, so
+# the first failure of a reason is counted too, also of bots, which were removed since
+sum without (reason) (increase(tgbotapi_tdlib_failed_restarts_total[1d]))
+increase(tgbotapi_tdlib_failed_restarts_total{reason=~"successor_failed|cut|network|other"}[1d]) > 0
 
-# cancelled restarts and key steps of hot handovers without a prepared key by reason and result since the start of the
-# bots; increase() isn't used, because a series appears with its first event, which it doesn't count (see "Semantics")
-sum by (reason) (tgbotapi_bot_tdlib_failed_restarts_total)
+# failed restarts by bot and key steps of hot handovers without a prepared key by result since the start of the bots;
+# increase() isn't used, because a series appears with its first event, which it doesn't count (see "Semantics")
+sum by (bot, reason) (tgbotapi_bot_tdlib_failed_restarts_total)
 sum by (result) (tgbotapi_bot_handover_key_steps_total{result!="prepared"})
 ```
 

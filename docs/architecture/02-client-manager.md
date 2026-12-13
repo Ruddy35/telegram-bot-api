@@ -235,9 +235,12 @@ start_restart (flag on) ──────────►  Preparing          ev
 ```
 
 * The reason of a cancel (`RestartFailReason`, `BotMetrics.h`) is classified by `Client` where it cancels the restart
-  and travels as the code of the error status of P0/P1/P2 (`create_restart_error`, `get_restart_fail_reason`); a
-  `continue_restart` after a cancel in the state `Paused` returns the reason saved by `Client::cancel_restart`.
-  `cancel_restart` counts it per bot (`tgbotapi_bot_tdlib_failed_restarts_total`) and in the server total.
+  and travels in the code of the error status of P0/P1/P2 (`create_restart_error`, `get_restart_fail_reason`), as
+  `RESTART_ERROR_CODE_BASE` (2^20) plus the reason, so that no other error, for example one with an errno code, is
+  taken for a reason; a `continue_restart` after a cancel in the state `Paused` returns the reason saved by
+  `Client::cancel_restart`. `cancel_restart` counts it per bot (`tgbotapi_bot_tdlib_failed_restarts_total`) and in the
+  server total by reason (`total_failed_restarts_`, `tgbotapi_tdlib_failed_restarts_total{reason}`), which is kept
+  after the bot is removed. The test hook `restart_continue_delay_seconds` delays P1's `continue_paused_restart`.
 * A hot handover is counted as a finished restart (`restart_count_`, `total_restart_count_`; `count_finished_restart`)
   in `raw_event`, when the new instance is authorized, not at the switch; `switch_count_` identifies the switch for
   `route_requests_to_new_client` instead. A new instance, which fails to start twice while the old one is open, or

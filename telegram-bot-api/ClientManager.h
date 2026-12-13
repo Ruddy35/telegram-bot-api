@@ -146,7 +146,8 @@ class ClientManager final : public td::Actor {
   double next_memory_check_time_ = 0.0;
   double malloc_trim_time_ = 0.0;
   td::int64 total_restart_count_ = 0;
-  td::int64 total_failed_restart_count_ = 0;
+  // failed restarts by reason; they are kept after the bot is removed with its BotMetrics
+  std::array<td::int64, static_cast<std::size_t>(RestartFailReason::Size)> total_failed_restarts_{};
 
   td::uint64 periodic_task_count_ = 0;
   static constexpr td::uint64 TDLIB_STATISTICS_PERIOD = 60;  // in PERIODIC_TASK_PERIOD
@@ -232,6 +233,8 @@ class ClientManager final : public td::Actor {
 
   void on_restart_paused(td::uint64 id, td::Result<td::Unit> result);
 
+  void continue_paused_restart(td::uint64 id, double restart_start_time);
+
   void on_restart_closing(td::uint64 id, td::Result<td::Unit> result);
 
   void cancel_restart(td::uint64 id, const td::Status &error);
@@ -245,6 +248,8 @@ class ClientManager final : public td::Actor {
   void count_finished_restart(ClientInfo *client_info);
 
   void count_failed_restart(ClientInfo *client_info, RestartFailReason reason);
+
+  td::int64 get_total_failed_restart_count() const;
 
   void warm_up_threads();
 

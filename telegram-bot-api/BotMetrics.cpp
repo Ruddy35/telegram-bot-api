@@ -60,18 +60,6 @@ td::FlatHashMap<td::uint64, CpuContextInfo> &get_cpu_contexts() {
 }
 }  // namespace
 
-td::Status create_restart_error(RestartFailReason reason, td::Slice message) {
-  return td::Status::Error(static_cast<int>(reason), message);
-}
-
-RestartFailReason get_restart_fail_reason(const td::Status &error) {
-  auto code = error.code();
-  if (code <= 0 || code >= static_cast<int>(RestartFailReason::Size)) {
-    return RestartFailReason::Other;
-  }
-  return static_cast<RestartFailReason>(code);
-}
-
 td::Slice get_restart_fail_reason_name(RestartFailReason reason) {
   auto index = static_cast<std::size_t>(reason);
   CHECK(index < static_cast<std::size_t>(RestartFailReason::Size));
@@ -277,7 +265,8 @@ void BotMetrics::declare_metrics(MetricsWriter &writer) {
                  "Number of objects of different types in memory of the TDLib instance, which are never deleted or "
                  "deleted only after some time; updated once a minute");
   writer.declare("tgbotapi_bot_tdlib_failed_restarts_total", Type::Counter,
-                 "Number of cancelled graceful restarts of the TDLib instance by reason");
+                 "Number of failed graceful restarts of the TDLib instance by reason: cancelled restarts and new "
+                 "instances of hot handovers, which failed to start");
   writer.declare("tgbotapi_bot_handover_key_steps_total", Type::Counter,
                  "Number of steps of hot handovers, in which the old instance prepares the temporary key of the new "
                  "one, by result: prepared, timeout, error, disabled or skipped");

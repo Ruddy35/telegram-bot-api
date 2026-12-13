@@ -8983,6 +8983,11 @@ void Client::on_restart_network_disabled(td::uint64 restart_generation, bool is_
   if (restart_generation != restart_generation_ || restart_state_ != RestartState::GoingOffline) {
     return;
   }
+  if (is_ok && get_test_hook("fail_disable_network", 0) > 0) {
+    // test only: as if TDLib failed to disable network
+    LOG(WARNING) << "Fail to disable network because of a test hook";
+    is_ok = false;
+  }
   if (!is_ok) {
     restart_state_ = RestartState::Offline;  // the network could be disabled anyway
     return cancel_restart(RestartFailReason::Network, "failed to disable network");
@@ -9119,6 +9124,10 @@ void Client::on_restart_database_copied(td::uint64 restart_generation, td::Resul
     if (deferred_cancel_reason_.empty()) {
       return cancel_restart(RestartFailReason::Cut, r_size.error().message());
     }
+    // the restart is cancelled for the reason, which came first, but the error of the copy, for example of a full disk,
+    // must be logged too
+    LOG(WARNING) << "Failed to copy the database during a deferred cancel of the restart of bot " << get_bot_label()
+                 << ": " << r_size.error().message();
     auto message = deferred_cancel_reason_;
     return cancel_restart(deferred_cancel_fail_reason_, message);
   }

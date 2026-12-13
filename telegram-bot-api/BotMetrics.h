@@ -30,8 +30,8 @@ enum class QueryFailReason : td::int8 {
   Size
 };
 
-// the reason of a cancelled graceful restart of a TDLib instance; the Client classifies the reason where it cancels the
-// restart and passes it to the ClientManager as the code of the error, see create_restart_error
+// the reason of a failed graceful restart of a TDLib instance; the Client classifies the reason where it cancels the
+// restart and passes it to the ClientManager in the code of the error, see create_restart_error
 enum class RestartFailReason : td::int8 {
   Other,            // an unexpected error, for example, a lost promise
   DrainTimeout,     // active requests or received updates weren't finished before the drain timeout
@@ -45,11 +45,25 @@ enum class RestartFailReason : td::int8 {
   Size
 };
 
-// returns the error, which cancels a restart because of the reason
-td::Status create_restart_error(RestartFailReason reason, td::Slice message);
+// errors of restarts have codes of their own range, so that an error with an errno code or another code of the
+// server, which reaches a promise of a restart, is never taken for a reason; the range is far above errno codes, which
+// are below 4096, and inside the range of codes of td::Status
+constexpr int RESTART_ERROR_CODE_BASE = 1 << 20;
 
-// returns the reason of an error, which cancelled a restart
-RestartFailReason get_restart_fail_reason(const td::Status &error);
+// returns the error, which cancels a restart because of the reason
+inline td::Status create_restart_error(RestartFailReason reason, td::Slice message) {
+  return td::Status::Error(RESTART_ERROR_CODE_BASE + static_cast<int>(reason), message);
+}
+
+// returns the reason of an error, which cancelled a restart; Other for an error, which create_restart_error didn't
+// create, for example the error of a lost promise
+inline RestartFailReason get_restart_fail_reason(const td::Status &error) {
+  auto offset = error.code() - RESTART_ERROR_CODE_BASE;
+  if (offset <= 0 || offset >= static_cast<int>(RestartFailReason::Size)) {
+    return RestartFailReason::Other;
+  }
+  return static_cast<RestartFailReason>(offset);
+}
 
 // returns the value of the label reason of the reason
 td::Slice get_restart_fail_reason_name(RestartFailReason reason);

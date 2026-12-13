@@ -160,8 +160,13 @@ td::Result<td::int64> copy_database_and_switch(td::CSlice from_binlog, td::CSlic
   }
   auto r_size = copy_database(from_binlog, to_dir, to_binlog);
   if (r_size.is_error()) {
-    return td::Status::Error(r_size.error().code(), PSLICE()
-                                                        << "failed to copy the database: " << r_size.error().message());
+    auto error = r_size.move_as_error();
+    if (error.code() == DATABASE_CHANGED_ERROR_CODE) {
+      return error.move_as_error_prefix("failed to copy the database: ");
+    }
+    // an error of the file system keeps its errno code and its description only in the message, so that the code isn't
+    // taken for another one
+    return td::Status::Error(PSLICE() << "failed to copy the database: " << error);
   }
   if (td::Time::now() >= deadline) {
     return td::Status::Error("the cut wasn't finished in time");

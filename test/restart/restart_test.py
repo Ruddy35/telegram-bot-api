@@ -59,6 +59,18 @@ def failed_reasons(values, bot_id=BOT_ID):
     return metric_by_label(values, 'tgbotapi_bot_tdlib_failed_restarts_total', 'reason', bot=bot_id)
 
 
+RESTART_FAIL_REASONS = {'other', 'drain_timeout', 'webhook_changed', 'closing', 'not_restartable', 'cut', 'network',
+                        'hot_options', 'successor_failed'}
+
+
+def server_failed_reasons(values):
+    """Returns {reason: count} of the failed restarts counted by the server, which keeps them after the bot is removed,
+    without the reasons with 0; checks that every reason is exported, so that increase() counts its first failure."""
+    result = metric_by_label(values, 'tgbotapi_tdlib_failed_restarts_total', 'reason')
+    assert set(result) == RESTART_FAIL_REASONS, result
+    return {reason: count for reason, count in result.items() if count != 0}
+
+
 def policy_env():
     """Returns the environment of the servers of the restart policies. After the switch of a hot handover the old
     instance answers requests until the new one is connected to Telegram, which offline happens only after the timeout
@@ -382,6 +394,7 @@ def scenario_drain_timeout():
         values = server.check_request_metrics()
         assert metric_sum(values, 'tgbotapi_tdlib_failed_restarts_total') == 1
         assert failed_reasons(values) == {'drain_timeout': 1}, failed_reasons(values)
+        assert server_failed_reasons(values) == {'drain_timeout': 1}, server_failed_reasons(values)
         failure = 'Failed to restart TDLib instance of bot %d: active requests weren\'t finished in time ' \
                   '(reason drain_timeout)' % BOT_ID
         assert sum(line.endswith(failure) for line in server.log_lines()) == 1
@@ -423,6 +436,7 @@ def scenario_webhook_change():
             assert sum(line.endswith(failure % BOT_ID) for line in server.log_lines()) == 1
             values = server.metrics()
             assert failed_reasons(values) == {'webhook_changed': 1}, failed_reasons(values)
+            assert server_failed_reasons(values) == {'webhook_changed': 1}, server_failed_reasons(values)
             if '--tdlib-restart-hot-handover' in SERVER_ARGS:
                 # the test bots have no session_count, so the key step is skipped
                 assert metric_by_label(values, 'tgbotapi_bot_handover_key_steps_total', 'result') == {'skipped': 1}
@@ -461,6 +475,7 @@ def scenario_close_during_restart():
         assert sum(line.endswith(failure) for line in server.log_lines()) == 1, server.log_lines()[-20:]
         values = server.metrics()
         assert metric_sum(values, 'tgbotapi_tdlib_failed_restarts_total') == 1 and failed_reasons(values) == {}
+        assert server_failed_reasons(values) == {'closing': 1}, server_failed_reasons(values)
 
     with TestServer('logout_during_restart', ['--tdlib-restart-drain-timeout-seconds=20',
                                               '--tdlib-restart-cooldown-seconds=1'], 3) as server:
@@ -477,7 +492,56 @@ def scenario_close_during_restart():
         values = server.metrics()
         assert metric_sum(values, 'tgbotapi_tdlib_failed_restarts_total') == 1
         assert failed_reasons(values) == {'closing': 1}, failed_reasons(values)
+        assert server_failed_reasons(values) == {'closing': 1}, server_failed_reasons(values)
         assert server.restart_count() == 0
+
+    # a cancel after the Client paused requests, but before ClientManager continues the restart: the Client answers
+    # continue_restart with "Restart was cancelled" and the reason of the cancel, which it saved; the test hook keeps
+    # ClientManager in the state, in which requests still go to the Client, for 2 seconds
+    with TestServer('logout_while_paused', ['--tdlib-restart-drain-timeout-seconds=20',
+                                            '--tdlib-restart-cooldown-seconds=1'],
+                    env={'TELEGRAM_BOT_API_TEST_HOOKS': 'restart_continue_delay_seconds=2'}) as server:
+        assert server.api('getMe')[0]['ok']
+        server.request_restart()
+        delay_line = 'Continue the restart of bot %d in ' % BOT_ID
+        wait_for(lambda: any(delay_line in line for line in server.log_lines()), 30, 'the paused restart')
+        call_in_thread(server.api, 'logOut', http_timeout=120)
+        wait_for(lambda: server.failed_restart_count() >= 1, 30, 'failed restart')
+        lines = server.log_lines()
+        cancel = 'Cancel graceful restart of TDLib instance: logging out'
+        failure = 'Failed to restart TDLib instance of bot %d: Restart was cancelled (reason closing)' % BOT_ID
+        assert sum(line.endswith(cancel) for line in lines) == 1, lines[-20:]
+        assert sum(line.endswith(failure) for line in lines) == 1, lines[-20:]
+        # the log line of the cancel is written before ClientManager continues the restart
+        assert [i for i, line in enumerate(lines) if line.endswith(cancel)][0] < \
+            [i for i, line in enumerate(lines) if line.endswith(failure)][0]
+        values = server.metrics()
+        assert failed_reasons(values) == {'closing': 1}, failed_reasons(values)
+        assert server_failed_reasons(values) == {'closing': 1}, server_failed_reasons(values)
+        assert server.restart_count() == 0
+
+
+def scenario_network_failure():
+    """A failure to disable network of the instance in the restart (test hook) cancels the restart with the reason
+    network: the instance enables network again, nothing is restarted, and the pending updates are served."""
+    with TestServer('network_failure', ['--tdlib-restart-drain-timeout-seconds=10', '--tdlib-restart-cooldown-seconds=1'],
+                    3, env={'TELEGRAM_BOT_API_TEST_HOOKS': 'fail_disable_network=1'}) as server:
+        assert server.api('getMe')[0]['ok']
+        server.request_restart()
+        wait_for(lambda: server.failed_restart_count() >= 1, 30, 'failed restart')
+        lines = server.log_lines()
+        cancel = 'Cancel graceful restart of TDLib instance: failed to disable network'
+        failure = 'Failed to restart TDLib instance of bot %d: failed to disable network (reason network)' % BOT_ID
+        assert sum(line.endswith(cancel) for line in lines) == 1, lines[-20:]
+        assert sum(line.endswith(failure) for line in lines) == 1, lines[-20:]
+        values = server.metrics()
+        assert failed_reasons(values) == {'network': 1}, failed_reasons(values)
+        assert server_failed_reasons(values) == {'network': 1}, server_failed_reasons(values)
+        assert server.restart_count() == 0
+        assert metric_sum(values, 'tgbotapi_bot_tdlib_restart_in_progress') == 0
+        result, _ = server.api('getUpdates', timeout=0)
+        assert result['ok'] and len(result['result']) == 3, result
+        server.check_request_metrics()
 
 
 def scenario_shutdown_during_restart():
@@ -776,6 +840,7 @@ def scenario_metrics():
             assert metric_sum(values, 'tgbotapi_bots', state='authorized') == 1  # the second bot wasn't used yet
             # without restarts the counters of failures and key steps have no series, and no old instance is alive
             assert ('tgbotapi_tdlib_retired_instances', frozenset()) in values
+            assert server_failed_reasons(values) == {}  # every reason is exported with 0
             assert metric_sum(values, 'tgbotapi_tdlib_retired_instances') == 0
             for name in ['tgbotapi_bot_tdlib_failed_restarts_total', 'tgbotapi_bot_handover_key_steps_total',
                          'tgbotapi_bot_retired_instance_age_seconds']:
@@ -967,8 +1032,9 @@ def scenario_memory():
 
 
 SCENARIOS = ['webhook', 'polling', 'polling_pending', 'drain_timeout', 'cancel_with_getupdates', 'webhook_change',
-             'close_during_restart', 'shutdown_during_restart', 'restart_all', 'policy', 'policy_limits',
-             'malloc_trim', 'options', 'stat_access', 'metrics', 'metrics_disabled', 'resources', 'memory']
+             'close_during_restart', 'network_failure', 'shutdown_during_restart', 'restart_all', 'policy',
+             'policy_limits', 'malloc_trim', 'options', 'stat_access', 'metrics', 'metrics_disabled', 'resources',
+             'memory']
 
 
 def main():

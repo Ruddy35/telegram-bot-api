@@ -149,7 +149,8 @@ void ClientManager::declare_metrics(MetricsWriter &writer) {
                  "Number of updates deleted from the update queue after expiration");
   writer.declare("tgbotapi_tdlib_restarts_total", Type::Counter, "Number of graceful restarts of TDLib instances");
   writer.declare("tgbotapi_tdlib_failed_restarts_total", Type::Counter,
-                 "Number of cancelled graceful restarts of TDLib instances");
+                 "Number of failed graceful restarts of TDLib instances by reason: cancelled restarts and new "
+                 "instances of hot handovers, which failed to start; including bots, which were removed");
   writer.declare("tgbotapi_tdlib_retired_instances", Type::Gauge,
                  "Number of old TDLib instances of hot handovers, which aren't closed yet");
   writer.declare("tgbotapi_rejected_requests_total", Type::Counter,
@@ -275,7 +276,12 @@ void ClientManager::add_server_metrics(MetricsWriter &writer, double now, td::in
              static_cast<td::int64>(WebhookActor::get_total_connection_count()));
   writer.add("tgbotapi_tqueue_expired_updates_total", td::Slice(), tqueue_deleted_events_);
   writer.add("tgbotapi_tdlib_restarts_total", td::Slice(), total_restart_count_);
-  writer.add("tgbotapi_tdlib_failed_restarts_total", td::Slice(), total_failed_restart_count_);
+  for (std::size_t reason = 0; reason < total_failed_restarts_.size(); reason++) {
+    // every reason is exported, so that increase() counts the first failure of a rare reason too
+    writer.add("tgbotapi_tdlib_failed_restarts_total",
+               PSLICE() << "reason=\"" << get_restart_fail_reason_name(static_cast<RestartFailReason>(reason)) << '"',
+               total_failed_restarts_[reason]);
+  }
   writer.add("tgbotapi_tdlib_retired_instances", td::Slice(), static_cast<td::int64>(retired_instance_count_));
   static_assert(
       sizeof(REJECT_REASON_NAMES) / sizeof(REJECT_REASON_NAMES[0]) == static_cast<std::size_t>(RejectReason::Size), "");

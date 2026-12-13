@@ -468,6 +468,31 @@ void ClientManager::on_restart_paused(td::uint64 id, td::Result<td::Unit> result
     return cancel_restart(id, result.error());
   }
 
+  auto delay = get_test_hook("restart_continue_delay_seconds", 0.0);
+  if (delay > 0.0) {
+    // test only: widens the window, in which the Client is paused, but requests still go to it; a request, which
+    // cancels the restart meanwhile, for example logOut, makes the Client answer continue_restart with the saved reason
+    LOG(WARNING) << "Continue the restart of bot " << get_bot_label(*client_info) << " in " << delay
+                 << " seconds because of a test hook";
+    td::create_actor<td::SleepActor>(
+        "RestartContinueSleepActor", delay,
+        td::PromiseCreator::lambda([actor_id = actor_id(this), id,
+                                    restart_start_time = client_info->restart_start_time_](td::Result<td::Unit>) {
+          send_closure(actor_id, &ClientManager::continue_paused_restart, id, restart_start_time);
+        }))
+        .release();
+    return;
+  }
+  continue_paused_restart(id, client_info->restart_start_time_);
+}
+
+void ClientManager::continue_paused_restart(td::uint64 id, double restart_start_time) {
+  auto *client_info = clients_.get(id);
+  if (client_info == nullptr || client_info->restart_state_ != ClientInfo::RestartState::Pausing ||
+      client_info->restart_start_time_ != restart_start_time) {
+    return;
+  }
+
   // the bot has no active requests; delay all new requests till the end of the restart
   client_info->restart_state_ = ClientInfo::RestartState::Draining;
   send_closure(client_info->client_, &Client::continue_restart,
@@ -606,7 +631,15 @@ void ClientManager::count_failed_restart(ClientInfo *client_info, RestartFailRea
     client_info->is_restart_uncounted_ = false;
   }
   client_info->metrics_->on_restart_failed(reason);
-  total_failed_restart_count_++;
+  total_failed_restarts_[static_cast<std::size_t>(reason)]++;
+}
+
+td::int64 ClientManager::get_total_failed_restart_count() const {
+  td::int64 result = 0;
+  for (auto count : total_failed_restarts_) {
+    result += count;
+  }
+  return result;
 }
 
 void ClientManager::send_webhook_restore_query(ClientInfo *client_info) {
@@ -741,7 +774,7 @@ void ClientManager::get_stats(td::Promise<td::BufferSlice> promise,
 
     sb << "buffer_memory\t" << td::format::as_size(td::BufferAllocator::get_buffer_mem()) << '\n';
     sb << "tdlib_restart_count\t" << total_restart_count_ << '\n';
-    sb << "tdlib_failed_restart_count\t" << total_failed_restart_count_ << '\n';
+    sb << "tdlib_failed_restart_count\t" << get_total_failed_restart_count() << '\n';
     sb << "active_webhook_connections\t" << WebhookActor::get_total_connection_count() << '\n';
     sb << "active_requests\t" << parameters_->shared_data_->query_count_.load(std::memory_order_relaxed) << '\n';
     sb << "active_network_queries\t" << td::get_pending_network_query_count(*parameters_->net_query_stats_) << '\n';

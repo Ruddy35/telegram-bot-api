@@ -657,7 +657,7 @@ line of the branch `stage3-v2-server` at f461a74, `telegram-bot-api/ClientManage
 The criteria (plan 11.6), each for every restart unless stated:
 
 * every restart request was accepted and started (L0); the bot's `tgbotapi_bot_tdlib_restarts_total` grew by the
-  number of restarts and `tgbotapi_tdlib_failed_restarts_total` is 0; no cancelled or failed restart; no unexpected
+  number of restarts and `tgbotapi_tdlib_failed_restarts_total` is 0 for every `reason`; no cancelled or failed restart; no unexpected
   line (above); after `Close the old TDLib instance ...` the run stops at once instead of waiting for L5;
 * `server-handover`: L1 with a key time of at most 5 s (an L2 is a failure unless it falls into a network outage of
   the test machine, which the summary lists: P got no HTTP answer), no L8; `server-control`: L2 `disabled`, no L1 and
