@@ -72,6 +72,12 @@ RestartFailReason get_restart_fail_reason(const td::Status &error) {
   return static_cast<RestartFailReason>(code);
 }
 
+td::Slice get_restart_fail_reason_name(RestartFailReason reason) {
+  auto index = static_cast<std::size_t>(reason);
+  CHECK(index < static_cast<std::size_t>(RestartFailReason::Size));
+  return td::Slice(RESTART_FAIL_REASON_NAMES[index]);
+}
+
 BotMetrics::BotMetrics() : heap_owner_(HeapSampler::create_owner()) {
 }
 

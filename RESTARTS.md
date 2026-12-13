@@ -127,11 +127,14 @@ Log messages with the verbosity level 2 (WARNING):
 Start graceful restart of TDLib instance of bot <id> with uptime <seconds> because of <request|memory limit|bot memory limit|uptime>
 Close TDLib instance for restart
 Closed TDLib instance of bot <id> for restart in <seconds> seconds; have <N> delayed queries
-Failed to restart TDLib instance of bot <id>: <reason>
+Failed to restart TDLib instance of bot <id>: <message> (reason <reason>)
 Released free memory to the OS in <seconds> seconds
 ```
 
-The log messages of hot handovers are listed in [Hot handover](#hot-handover).
+`<reason>` of `Failed to restart` is the value of the label `reason` of `tgbotapi_bot_tdlib_failed_restarts_total`, under
+which the failure is counted, and `<message>` says what happened, for example
+`active requests weren't finished in time (reason drain_timeout)`. The log messages of hot handovers are listed in
+[Hot handover](#hot-handover).
 
 ## Hot handover
 
@@ -265,10 +268,10 @@ of old instances, which aren't closed yet, and `tgbotapi_bot_retired_instance_ag
 of each of them ([METRICS.md](METRICS.md)). The bot memory limit `--tdlib-restart-bot-memory-limit-mib` isn't paused,
 but a bot is handed over again only after its old instance is closed.
 
-With glibc resident memory doesn't fall, when the old instance is closed, unless free memory is returned to the OS (see
+With glibc resident memory falls only partially, when the old instance is closed, because of heap fragmentation (see
 [Limitations](#limitations)), so use `--malloc-trim` together with `--tdlib-restart-hot-handover`; it calls
-`malloc_trim(0)` 10 seconds after an old instance is closed (`ClientManager::hangup_shared`). Otherwise the freed memory
-is only reused, and `--tdlib-restart-memory-limit-mib`, which compares resident memory with the limit
+`malloc_trim(0)` 10 seconds after an old instance is closed (`ClientManager::hangup_shared`). Otherwise the rest of the
+freed memory is only reused, and `--tdlib-restart-memory-limit-mib`, which compares resident memory with the limit
 (`ClientManager::check_restarts`), can restart more bots than needed.
 
 The metrics of a bot count each handover once: in `tgbotapi_bot_tdlib_restarts_total` when the new instance is
@@ -313,14 +316,15 @@ new instance is closed before, for example by `close`. The numbers of `Close ret
 handover only. A cancelled handover logs
 `Cancel graceful restart of TDLib instance: <reason>` with one of the reasons `the cut wasn't finished in time`,
 `failed to retire TDLib instance: ...`, `failed to save the database: ...`, `failed to copy the database: ...` and
-`failed to switch the database: ...`, and then `Failed to restart TDLib instance of bot <id>: <reason>`. A restart,
-which is cancelled because an option of the TDLib patches wasn't set at the start of the instance, logs these two lines
-with the reason `options of hot handovers weren't set at the start of the TDLib instance`; the instance logged
-`Failed to set an option of hot handovers: <error>` at its start. If the new
-instance is closed while the old one is still open, the server logs
+`failed to switch the database: ...`, and then `Failed to restart TDLib instance of bot <id>: <message> (reason cut)`.
+A restart, which is cancelled because an option of the TDLib patches wasn't set at the start of the instance, logs
+these two lines with the reason `options of hot handovers weren't set at the start of the TDLib instance`, the second
+one with `(reason hot_options)`; the instance logged `Failed to set an option of hot handovers: <error>` at its start.
+If the new instance is closed while the old one is still open, the server logs
 `Close the old TDLib instance of bot <id>, because the new one was closed`; if the new instance fails to start twice,
 it logs `Create the new TDLib instance of bot <id> again` after the first failure and
-`Failed to restart TDLib instance of bot <id>: the new TDLib instance failed to start` after the second one.
+`Failed to restart TDLib instance of bot <id>: the new TDLib instance failed to start (reason successor_failed)` after
+the second one, or after the first one if the old instance was already closed.
 
 Lines, which must never appear, because they mean that the bot loses or may lose its authorization or updates:
 `AUTH_KEY_`, `Logging out`, `Destroy auth key`, `Invalidate main key`, `Truncate`, `CRC`,

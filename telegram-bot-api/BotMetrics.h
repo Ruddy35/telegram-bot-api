@@ -51,6 +51,9 @@ td::Status create_restart_error(RestartFailReason reason, td::Slice message);
 // returns the reason of an error, which cancelled a restart
 RestartFailReason get_restart_fail_reason(const td::Status &error);
 
+// returns the value of the label reason of the reason
+td::Slice get_restart_fail_reason_name(RestartFailReason reason);
+
 // Cumulative metrics of a bot. Counters are never decreased while the bot has a ClientManager entry, including
 // graceful restarts of its TDLib instance. Must be used only from the client scheduler.
 class BotMetrics {

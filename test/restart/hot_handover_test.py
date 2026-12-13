@@ -56,7 +56,8 @@ COLD = 'Closed TDLib instance of bot'
 OPTION_ERROR = 'Failed to set an option of hot handovers'
 RECREATED = 'Create the new TDLib instance of bot'
 CLOSED_OLD = 'Close the old TDLib instance of bot'
-SUCCESSOR_FAILED = 'Failed to restart TDLib instance of bot %d: the new TDLib instance failed to start' % BOT_ID
+SUCCESSOR_FAILED = ('Failed to restart TDLib instance of bot %d: the new TDLib instance failed to start '
+                    '(reason successor_failed)' % BOT_ID)
 
 KEY_TIMEOUT_HOOK = 'successor_key_timeout_seconds=0.5'
 # the new instance never connects offline, so requests go to the old instance until this timeout after the switch
@@ -220,7 +221,8 @@ def scenario_hot_key_timeout():
 
 
 def scenario_hot_key_cancel():
-    """close and the server shutdown cancel the key step; setWebhook during it doesn't."""
+    """close, logOut and the server shutdown cancel the key step with the reason closing; setWebhook during it
+    doesn't."""
     with HotServer('hot_key_cancel_close', hooks='successor_key_timeout_seconds=5') as server:
         assert server.api('getMe')[0]['ok']
         server.request_restart()
@@ -228,7 +230,7 @@ def scenario_hot_key_cancel():
         result, _ = server.api('close')
         assert result['ok'], result
         wait_for(lambda: server.failed_restart_count() >= 1, 30, 'cancelled restart')
-        assert server.count('Failed to restart TDLib instance of bot %d: closing' % BOT_ID) == 1
+        assert server.count('Failed to restart TDLib instance of bot %d: closing (reason closing)' % BOT_ID) == 1
         assert server.restart_count() == 0 and server.count(L3) == 0
         wait_for(lambda: server.api('getMe')[0]['ok'], 30, 'getMe after close')
         # the failure is counted for the bot with the reason closing, but the closed bot is removed with its metrics
@@ -236,6 +238,22 @@ def scenario_hot_key_cancel():
         values = server.metrics()
         assert metric_sum(values, 'tgbotapi_tdlib_failed_restarts_total') == 1
         assert failed_reasons(values) == {} and key_steps(values) == {}, values
+
+    with HotServer('hot_key_cancel_logout', hooks='successor_key_timeout_seconds=5') as server:
+        assert server.api('getMe')[0]['ok']
+        server.request_restart()
+        server.wait_preparing()
+        # offline TDLib can't send auth.logOut, so the request isn't answered and the bot keeps its metrics until the
+        # server is stopped
+        call_in_thread(server.api, 'logOut', http_timeout=120)
+        wait_for(lambda: server.failed_restart_count() >= 1, 30, 'cancelled restart')
+        assert server.count('Failed to restart TDLib instance of bot %d: logging out (reason closing)' % BOT_ID) == 1
+        # a cancelled key step has no result
+        time.sleep(5.5)
+        values = server.metrics()
+        assert server.restart_count() == 0 and server.count(L3) == 0 and server.count(L2) == 0
+        assert metric_sum(values, 'tgbotapi_tdlib_failed_restarts_total') == 1
+        assert failed_reasons(values) == {'closing': 1} and key_steps(values) == {}, values
 
     hook = Hook()
     try:
@@ -879,7 +897,8 @@ def scenario_hot_option_failure():
         assert 'Option name is too long' in server.lines(OPTION_ERROR)[0], server.lines(OPTION_ERROR)
         wait_for(lambda: server.failed_restart_count() >= 1, 30, 'cancelled restart')
         assert server.count('Cancel graceful restart of TDLib instance: ' + reason) == 1, server.lines('Cancel')
-        assert server.count('Failed to restart TDLib instance of bot %d: %s' % (BOT_ID, reason)) == 1
+        failure = 'Failed to restart TDLib instance of bot %d: %s (reason hot_options)' % (BOT_ID, reason)
+        assert server.count(failure) == 1, server.lines('Failed to restart')
         assert 'because of uptime' in server.lines(L0)[0], server.lines(L0)
         # the restart was cancelled in its first step: requests weren't paused, and the bot works as before
         assert server.count('Start graceful restart of TDLib instance after') == 0
@@ -1035,29 +1054,40 @@ def scenario_hot_first_use_memory():
     part client of a bot doesn't grow by 1 MiB at its first hot handover, whose database copy runs in the thread of
     webhook certificates, and the first bot started doesn't carry megabytes more in the part tdlib than an identical
     second one, because of the threads of TDLib it used first. The parts are compared before the TDLib instance of the
-    first bot creates the SSL context of the process, about 5 seconds after its start offline (METRICS.md, "Memory
-    accounting")."""
+    first bot creates the SSL context of the process, which adds about 0.8 MiB to the bot 5 seconds after its start
+    offline (METRICS.md, "Memory accounting"); the uptime of the instance from the same page tells whether the memory was
+    read in time, and a server, which was too slow for that, is started again."""
     hooks = HOOKS + ',retired_lifetime_seconds=30'
-    with HotServer('hot_first_use_memory', ['--memory-sampling-interval-kib=4'], hooks=hooks, second_bot=True,
-                   env={'TELEGRAM_BOT_API_MEMORY_AUDIT': '1'}) as server:
-        def exact(values, bot_id, part):
-            return metric_sum(values, 'tgbotapi_bot_memory_exact_bytes', bot=bot_id, part=part)
+    late = []
+    for attempt in range(3):
+        with HotServer('hot_first_use_memory_%d' % attempt, ['--memory-sampling-interval-kib=4'], hooks=hooks,
+                       second_bot=True, env={'TELEGRAM_BOT_API_MEMORY_AUDIT': '1'}) as server:
+            def exact(values, bot_id, part):
+                return metric_sum(values, 'tgbotapi_bot_memory_exact_bytes', bot=bot_id, part=part)
 
-        assert server.api('getMe')[0]['ok'] and server.api('getMe', token=TOKEN2)[0]['ok']
-        time.sleep(1)
-        values = server.metrics()
-        tdlib = (exact(values, BOT_ID, 'tdlib'), exact(values, BOT2_ID, 'tdlib'))
-        client_before = exact(values, BOT_ID, 'client')
-        start_hanging_request(server)  # keeps the old instance, so its memory is still counted after the switch
-        server.request_restart()
-        server.wait_handovers(1)
-        client_after = exact(server.metrics(), BOT_ID, 'client')
-        log('exact memory: part tdlib of the first bot %.0f KiB, of the second bot %.0f KiB; part client of the first bot '
-            '%.0f KiB before and %.0f KiB after the first handover' %
-            (tdlib[0] / 1024, tdlib[1] / 1024, client_before / 1024, client_after / 1024))
-        # without the warm-up: 2897-2908 and 456-459 KiB, client 8 and 1043-1044 KiB (VERIFICATION.md, "Hot handovers")
-        assert tdlib[0] - tdlib[1] < 1 << 20, tdlib
-        assert client_after - client_before < 256 << 10, (client_before, client_after)
+            assert server.api('getMe')[0]['ok'] and server.api('getMe', token=TOKEN2)[0]['ok']
+            time.sleep(1)
+            values = server.metrics()
+            uptime = metric_sum(values, 'tgbotapi_bot_instance_uptime_seconds', bot=BOT_ID)
+            if uptime >= 4.5:
+                log('the memory was read %.2f seconds after the start of the first bot, too late' % uptime)
+                late.append(uptime)
+                continue
+            tdlib = (exact(values, BOT_ID, 'tdlib'), exact(values, BOT2_ID, 'tdlib'))
+            client_before = exact(values, BOT_ID, 'client')
+            start_hanging_request(server)  # keeps the old instance, so its memory is still counted after the switch
+            server.request_restart()
+            server.wait_handovers(1)
+            client_after = exact(server.metrics(), BOT_ID, 'client')
+            log('exact memory %.2f seconds after the start of the first bot: part tdlib of the first bot %.0f KiB, of '
+                'the second bot %.0f KiB; part client of the first bot %.0f KiB before and %.0f KiB after the first '
+                'handover' % (uptime, tdlib[0] / 1024, tdlib[1] / 1024, client_before / 1024, client_after / 1024))
+            # without the warm-up: 2897-2908 and 456-459 KiB, client 8 and 1043-1044 KiB (VERIFICATION.md,
+            # "Hot handovers")
+            assert tdlib[0] - tdlib[1] < 1 << 20, tdlib
+            assert client_after - client_before < 256 << 10, (client_before, client_after)
+            return
+    raise AssertionError('the memory was read too late, at the uptime of the first bot %s seconds' % late)
 
 
 def scenario_hot_test_dc():

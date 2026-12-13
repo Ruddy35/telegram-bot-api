@@ -498,12 +498,14 @@ void ClientManager::on_restart_closing(td::uint64 id, td::Result<td::Unit> resul
 void ClientManager::cancel_restart(td::uint64 id, const td::Status &error) {
   auto *client_info = clients_.get(id);
   CHECK(client_info != nullptr);
-  LOG(WARNING) << "Failed to restart TDLib instance of bot " << get_bot_label(*client_info) << ": " << error.message();
+  auto reason = get_restart_fail_reason(error);
+  LOG(WARNING) << "Failed to restart TDLib instance of bot " << get_bot_label(*client_info) << ": " << error.message()
+               << " (reason " << get_restart_fail_reason_name(reason) << ')';
   client_info->restart_state_ = ClientInfo::RestartState::None;
   client_info->failed_restart_count_++;
   client_info->restart_retry_time_ =
       td::Time::now() + RESTART_RETRY_DELAY * td::min(client_info->failed_restart_count_, 12);
-  count_failed_restart(client_info, get_restart_fail_reason(error));
+  count_failed_restart(client_info, reason);
   if (restarting_client_id_ == id) {
     restarting_client_id_ = 0;
   }
@@ -600,7 +602,7 @@ void ClientManager::count_finished_restart(ClientInfo *client_info) {
 void ClientManager::count_failed_restart(ClientInfo *client_info, RestartFailReason reason) {
   if (reason == RestartFailReason::SuccessorFailed) {
     LOG(WARNING) << "Failed to restart TDLib instance of bot " << get_bot_label(*client_info)
-                 << ": the new TDLib instance failed to start";
+                 << ": the new TDLib instance failed to start (reason " << get_restart_fail_reason_name(reason) << ')';
     client_info->is_restart_uncounted_ = false;
   }
   client_info->metrics_->on_restart_failed(reason);

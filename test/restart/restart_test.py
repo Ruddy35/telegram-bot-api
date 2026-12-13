@@ -382,7 +382,9 @@ def scenario_drain_timeout():
         values = server.check_request_metrics()
         assert metric_sum(values, 'tgbotapi_tdlib_failed_restarts_total') == 1
         assert failed_reasons(values) == {'drain_timeout': 1}, failed_reasons(values)
-        assert 'active requests weren\'t finished in time' in '\n'.join(server.log_lines())
+        failure = 'Failed to restart TDLib instance of bot %d: active requests weren\'t finished in time ' \
+                  '(reason drain_timeout)' % BOT_ID
+        assert sum(line.endswith(failure) for line in server.log_lines()) == 1
 
 
 def scenario_cancel_with_getupdates():
@@ -417,7 +419,8 @@ def scenario_webhook_change():
             assert result['ok'], result
             wait_for(lambda: server.failed_restart_count() >= 1, 30, 'failed restart')
             assert server.restart_count() == 0
-            assert 'the webhook was changed' in '\n'.join(server.log_lines())
+            failure = 'Failed to restart TDLib instance of bot %d: the webhook was changed (reason webhook_changed)'
+            assert sum(line.endswith(failure % BOT_ID) for line in server.log_lines()) == 1
             values = server.metrics()
             assert failed_reasons(values) == {'webhook_changed': 1}, failed_reasons(values)
             if '--tdlib-restart-hot-handover' in SERVER_ARGS:
@@ -434,7 +437,8 @@ def scenario_webhook_change():
 
 
 def scenario_close_during_restart():
-    """The method close during a restart cancels the restart; delayed requests are answered."""
+    """The methods close and logOut during a restart cancel the restart with the reason closing; delayed requests are
+    answered."""
     with TestServer('close_during_restart', ['--tdlib-restart-drain-timeout-seconds=20', '--tdlib-restart-cooldown-seconds=1'],
                     3) as server:
         assert server.api('getMe')[0]['ok']
@@ -451,11 +455,29 @@ def scenario_close_during_restart():
         assert server.restart_count() == 0
         # the bot can be used again
         wait_for(lambda: server.api('getMe')[0]['ok'], 30, 'getMe after close')
-        # the failure was counted with the reason closing for the bot, which was removed with its metrics
-        failure = 'Failed to restart TDLib instance of bot %d: closing' % BOT_ID
-        assert sum(failure in line for line in server.log_lines()) == 1
+        # the failure was counted with the reason closing, which the log line names, for the bot, which was removed
+        # with its metrics
+        failure = 'Failed to restart TDLib instance of bot %d: closing (reason closing)' % BOT_ID
+        assert sum(line.endswith(failure) for line in server.log_lines()) == 1, server.log_lines()[-20:]
         values = server.metrics()
         assert metric_sum(values, 'tgbotapi_tdlib_failed_restarts_total') == 1 and failed_reasons(values) == {}
+
+    with TestServer('logout_during_restart', ['--tdlib-restart-drain-timeout-seconds=20',
+                                              '--tdlib-restart-cooldown-seconds=1'], 3) as server:
+        assert server.api('getMe')[0]['ok']
+        start_hanging_request(server)
+        server.request_restart()
+        server.wait_restart_start()
+        # offline TDLib can't send auth.logOut, so the request isn't answered and the bot isn't removed before the
+        # server is stopped, and the failure stays in the metrics of the bot
+        call_in_thread(server.api, 'logOut', http_timeout=120)
+        wait_for(lambda: server.failed_restart_count() >= 1, 30, 'failed restart')
+        failure = 'Failed to restart TDLib instance of bot %d: logging out (reason closing)' % BOT_ID
+        assert sum(line.endswith(failure) for line in server.log_lines()) == 1, server.log_lines()[-20:]
+        values = server.metrics()
+        assert metric_sum(values, 'tgbotapi_tdlib_failed_restarts_total') == 1
+        assert failed_reasons(values) == {'closing': 1}, failed_reasons(values)
+        assert server.restart_count() == 0
 
 
 def scenario_shutdown_during_restart():

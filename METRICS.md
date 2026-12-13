@@ -29,7 +29,14 @@ scrape_configs:
 ## Semantics
 
 * Events are counted by cumulative counters at the time of the event, so `increase()` and `rate()` return exact
-  numbers of events for any interval regardless of the scrape interval.
+  numbers of events for any interval regardless of the scrape interval, once the series exists. Some series with labels
+  are exported only after their first event, for example a `reason` of `tgbotapi_bot_tdlib_failed_restarts_total`, a
+  `result` of `tgbotapi_bot_handover_key_steps_total` or a `method` of `tgbotapi_bot_requests_total`. Such a series
+  appears with the value of its first event, which Prometheus `increase()` and `rate()` don't count, because they have
+  no earlier sample
+  ([Prometheus: avoid missing metrics](https://prometheus.io/docs/practices/instrumentation/#avoid-missing-metrics)).
+  Rare events are therefore counted better by the server totals, which are always exported, for example
+  `tgbotapi_tdlib_failed_restarts_total`, while the current values of the series show their breakdown.
 * Metrics of a bot are kept by `ClientManager`, so they aren't reset by graceful restarts of the TDLib instance of the
   bot ([RESTARTS.md](RESTARTS.md)). They are removed together with the bot after `logOut`, `close` or closing of an
   inactive bot; counters start from zero if the bot returns, which `increase()` handles as any counter reset. During
@@ -117,18 +124,20 @@ Values of `reason`:
 | `tgbotapi_bot_pending_update_chats` | | Chats with partially handled updates; during a hot handover in both TDLib instances |
 | `tgbotapi_bot_pending_sent_messages` | | Requests waiting for messages to be sent; during a hot handover in both TDLib instances |
 
-Values of `reason` of `tgbotapi_bot_tdlib_failed_restarts_total`, classified where the restart is cancelled:
+Values of `reason` of `tgbotapi_bot_tdlib_failed_restarts_total`, classified where the restart is cancelled; the log line
+`Failed to restart TDLib instance of bot <id>: <message> (reason <reason>)` names the same value
+([RESTARTS.md](RESTARTS.md#manual-restarts-and-monitoring)):
 
 | `reason` | The restart was cancelled, because |
 |---|---|
 | `drain_timeout` | active requests or received updates weren't finished in `--tdlib-restart-drain-timeout-seconds` |
 | `webhook_changed` | the webhook was changed during the restart |
-| `closing` | of `close`, `logOut` or the server shutdown; the bot is removed together with its metrics milliseconds later, so such a failure stays only in `tgbotapi_tdlib_failed_restarts_total` |
+| `closing` | of `close`, `logOut` or the server shutdown; the bot is removed together with its metrics when its instance is closed, milliseconds after `close` and after `logOut` is finished, so such a failure usually stays only in `tgbotapi_tdlib_failed_restarts_total` and the log |
 | `not_restartable` | the instance was busy, for example with `setWebhook`, or couldn't be restarted, when a step of the restart started |
 | `cut` | the cut of a hot handover failed or wasn't finished in 2 seconds |
 | `network` | network of the instance wasn't disabled |
 | `hot_options` | options of hot handovers weren't set at the start of the instance |
-| `successor_failed` | the new instance of a hot handover failed to start twice, or once after the old instance was closed; the switch is counted here instead of in `tgbotapi_bot_tdlib_restarts_total`, and the bot is removed after the old instance is closed |
+| `successor_failed` | the new instance of a hot handover failed to start twice, or once after the old instance was closed; the switch is counted here instead of in `tgbotapi_bot_tdlib_restarts_total`, and the bot is removed with its metrics when the old instance is closed, a few seconds later, so such a failure is rarely scraped and stays in `tgbotapi_tdlib_failed_restarts_total` and the log |
 | `other` | an unexpected error |
 
 Values of `type` of `tgbotapi_bot_tdlib_objects`:
@@ -295,9 +304,13 @@ tgbotapi_scheduler_max_lag_seconds > 0.1
 # bots, whose old instance of a hot handover has been finishing its requests for more than 10 minutes
 tgbotapi_bot_retired_instance_age_seconds > 600
 
-# cancelled restarts and key steps of hot handovers without a prepared key in the last day, by reason and result
-sum by (reason) (increase(tgbotapi_bot_tdlib_failed_restarts_total[1d]))
-sum by (result) (increase(tgbotapi_bot_handover_key_steps_total{result!="prepared"}[1d]))
+# cancelled restarts in the last day; the server total is always exported, so its first failure is counted too
+increase(tgbotapi_tdlib_failed_restarts_total[1d])
+
+# cancelled restarts and key steps of hot handovers without a prepared key by reason and result since the start of the
+# bots; increase() isn't used, because a series appears with its first event, which it doesn't count (see "Semantics")
+sum by (reason) (tgbotapi_bot_tdlib_failed_restarts_total)
+sum by (result) (tgbotapi_bot_handover_key_steps_total{result!="prepared"})
 ```
 
 ## Limitations
