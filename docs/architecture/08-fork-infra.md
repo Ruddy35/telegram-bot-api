@@ -265,16 +265,26 @@ cmake configure
   nothing runs on push or pull requests. `concurrency: release-<ref>`, permissions `contents: write` and
   `packages: write`. `actions/checkout@v4` with `submodules: recursive` (shallow). The step "Choose the tag" reads V
   from `project(TelegramBotApi VERSION V ...)` as written and fails unless `version_ = "V";` is in
-  `telegram-bot-api.cpp`. On `refs/heads/master` it reads the tags with `git ls-remote --tags origin`, fails if the
-  commit already has a final tag `vV.<n>`, and picks `vV.<N>`, N = 1 + the highest n of the tags matching
+  `telegram-bot-api.cpp`. On `refs/heads/master` it fails unless the commit is still the head of `master`
+  (`git ls-remote origin refs/heads/master`), because a re-run keeps "the same `GITHUB_SHA` (commit SHA) and
+  `GITHUB_REF` (git ref) of the original event"
+  (https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs), so an old run would
+  release an old commit under a new number and move `:latest` back. It reads the tags (`git ls-remote --tags origin`),
+  fails if the commit already has a final tag `vV.<n>`, and picks `vV.<N>`, N = 1 + the highest n of the tags matching
   `^vV\.[0-9]+$` (numeric sort; rc, 4-part and other tags don't count), or `vV.<N>-rc<K>` for a pre-release, K = 1 +
   the highest K of the tags `vV.<N>-rc<K>`. Then Buildx, `docker/login-action@v3` (only with a tag, `GITHUB_TOKEN`),
   `build-push-action@v6` (no build cache configured), which pushes `ghcr.io/<owner/repo lower-cased>:<tag>` plus
   `:latest` if the tag has no `-`. The last step (only with a tag) unshallows the clone, fetches
   `tdlib/telegram-bot-api` `master` and runs `gh release create <tag> --target <commit> --generate-notes` with the
   notes "Bot API V, upstream tdlib/telegram-bot-api@<merge base>"; the API creates the tag, so a failed build leaves
-  none. One run builds and tags because a tag created with `GITHUB_TOKEN` starts no workflow ("events triggered by
-  the GITHUB_TOKEN will not create a new workflow run",
+  none. The permissions of `GITHUB_TOKEN` have no `workflows` key, so this step fails, after the image is pushed, for
+  a commit that changes `.github/workflows` and stopped being the head of `master` during the build ("The `workflow`
+  scope or `workflows:write` will be required when creating a release that targets a commit SHA that modifies an
+  Actions workflow file and that SHA does not have an existing `ref` (branch head or tag)",
+  https://github.blog/changelog/2023-11-02-github-actions-enforcing-workflow-scope-when-creating-a-release/); a
+  re-run is then refused by the head check, and a run on the new `master` takes the same tag. The first release is
+  such a commit. One run builds and tags because a tag created with `GITHUB_TOKEN` starts no workflow ("events
+  triggered by the GITHUB_TOKEN will not create a new workflow run",
   https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow). On other
   branches the run only builds. Timeout 120 min.
   **No tests run in CI.**
@@ -609,6 +619,5 @@ mention it in `VERIFICATION.md` if it backs a claim. Run with glibc, audit mode 
   other transitive-include losses are possible (unverified).
 * `epoll_wait` `EINTR` is handled by TDLib; other `EINTR`-sensitive calls under heavy `SIGPROF` load are not audited.
 * Compatibility of the malloc interposition with ASan/TSan/valgrind is not tested.
-* Is the absence of tests in `.github/workflows/docker.yml` intentional (tests need about 5 minutes plus build)?
 * Limits (65535 heap owners, ~24k bots by the context table) are far above current use, but nothing reports when they
   are hit; a counter of dropped contexts/owners would make it visible.

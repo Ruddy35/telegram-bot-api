@@ -630,7 +630,6 @@ Fork, build and sync
 * `EINTR` behaviour of TDLib syscalls under `SIGPROF` load beyond `epoll_wait`, and HeapSampler with
   ASan/TSan/valgrind: untested.
 * No counter for exhausted HeapSampler owners (65535) or the context table (about 24k bots).
-* CI runs no tests (intended?).
 * METRICS.md mentions "closing of an inactive bot", but no idle eviction exists. Purpose of `active_client_count_`
   (its only consumer is commented out). Why global new-bot flood control waits 600 s (inferred: reconnect storm
   after a restart). Whether `?restart=<bot_id>` should mark both the test-DC and the production instance.

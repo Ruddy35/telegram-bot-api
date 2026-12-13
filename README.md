@@ -259,8 +259,12 @@ volumes:
   images, and `latest` until the first release, are old builds of `master`; they can be deleted in the settings of the
   package. Run the workflow on another branch to only build its image, as a check. Use
   `image: ghcr.io/ruddy35/telegram-bot-api:<version tag>` instead of `build: .` to run the published image; for an
-  image that never changes, pin its digest (`@sha256:...`), because `latest` moves with every release, and re-running
-  a release that failed after publishing its image replaces that image.
+  image that never changes, pin its digest (`@sha256:...`), because `latest` moves with every release, and a release
+  that failed after publishing its image replaces that image when you re-run it, or run the workflow on `master` again
+  if `master` has moved (a run refuses a commit that is no longer the head of `master`). GitHub refuses to create the
+  release of a commit that changes `.github/workflows` once the commit is no longer a branch head, so don't merge into
+  `master` while such a release runs (the first release is one); if it fails that way, run the workflow on `master`
+  again.
 * The image sets `TELEGRAM_DIR=/var/lib/telegram-bot-api`, `TELEGRAM_TEMP_DIR=/tmp/telegram-bot-api`,
   `TELEGRAM_HTTP_PORT=8081` and `TELEGRAM_HTTP_STAT_PORT=8082`. Data of bots is kept in the volume.
 * The port 8082 serves statistics and `/metrics` and allows to restart TDLib instances and to change the verbosity

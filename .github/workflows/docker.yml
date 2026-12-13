@@ -41,6 +41,9 @@ jobs:
           tag=
           if [ "$GITHUB_REF" = refs/heads/master ]; then
             v=${version//./\\.}
+            [ "$(git ls-remote origin refs/heads/master | cut -f1)" = "$GITHUB_SHA" ] || {
+              echo "::error::master is no longer $GITHUB_SHA: run the workflow on master again"; exit 1
+            }
             refs=$(git ls-remote --tags origin)
             if grep -qE "^${GITHUB_SHA}[[:space:]]refs/tags/v$v\.[0-9]+(\^\{\})?$" <<< "$refs"; then
               echo "::error::$GITHUB_SHA is already released"; exit 1
@@ -76,7 +79,8 @@ jobs:
           tags: ${{ steps.tag.outputs.images }}
 
       # The tag is created last, on the built commit, so a failed build leaves no tag. The same run builds and tags
-      # because a tag created with GITHUB_TOKEN starts no workflow.
+      # because a tag created with GITHUB_TOKEN starts no workflow. GitHub refuses the release if the commit changes
+      # .github/workflows and is no longer a branch head; then run the workflow on master again.
       - if: steps.tag.outputs.tag
         name: Create the tag and the GitHub Release
         env:
