@@ -1,0 +1,20 @@
+[1;33m[ 2][t 1][1797108159.583510398][AuthManager.cpp:948][#1000000001][!AuthManager]	Logging out by user request[0m
+[1;33m[ 2][t 5][1797108159.583945751][Client.cpp:10263][#1000000001][!Client/<redacted>]	Logging out[0m
+[1;33m[ 2][t 2][1797108159.740784406][SessionMultiProxy.cpp:117][#1000000001][!SessionMultiProxy:1:main]	Destroy auth key[0m
+[1;33m[ 2][t 2][1797108159.740943670][Session.cpp:268][#1000000001][!SessionProxy:1:main]	Generate new session_id 11434684760350231493 for auth key 9747138843464861635 for main DC1[0m
+[1;33m[ 2][t 1][1797108159.826913118][telegram-bot-api.cpp:705]	Stopping engine with uptime 680.756471 seconds by a signal[0m
+[1;33m[ 2][t 5][1797108159.827164411][ClientManager.cpp:957][!ClientManager]	[rss:50196KB][0m
+[1;33m[ 2][t 5][1797108159.827173471][ClientManager.cpp:958][!ClientManager]	[vm:260GB][0m
+[1;33m[ 2][t 5][1797108159.827177286][ClientManager.cpp:959][!ClientManager]	[rss_peak:50196KB][0m
+[1;33m[ 2][t 5][1797108159.827180862][ClientManager.cpp:960][!ClientManager]	[vm_peak:260GB][0m
+[1;33m[ 2][t 5][1797108159.827184200][ClientManager.cpp:962][!ClientManager]	[buffer_mem:101KB][0m
+[1;33m[ 2][t 5][1797108159.827188014][ClientManager.cpp:963][!ClientManager]	[buffer_slice_size:0B][0m
+[1;33m[ 2][t 5][1797108159.827192544][ClientManager.cpp:968][!ClientManager]	[pending queries:0][pending requests:0][0m
+[1;33m[ 2][t 5][1797108159.827197551][NetQueryStats.cpp:25][!ClientManager]	[pending net queries:0][0m
+[1;33m[ 2][t 5][1797108159.827277183][ClientManager.cpp:1016][!ClientManager]	[id:1000000001][update_count:0.314341 0.000000 0.253179 0.314341][request_count:4.105528 0.188727 3.506530 4.105528][0m
+[1;33m[ 2][t 1][1797108159.827342510][Td.cpp:782][#1000000001][!Td]	Close Td in state 1[0m
+[1;33m[ 2][t 5][1797108159.827457427][Client.cpp:10276][#1000000001][!Client/<redacted>]	Closing[0m
+[1;33m[ 2][t 5][1797108159.835529327][Client.cpp:10783][#1000000001][!Client/<redacted>]	Closed[0m
+[1;33m[ 2][t 5][1797108159.836387872][ClientManager.cpp:1141][!ClientManager]	Closing databases[0m
+[1;33m[ 2][t 5][1797108159.843979358][ClientManager.cpp:1154][!ClientManager]	Stop ClientManager[0m
+[1;33m[ 2][t 1][1797108159.844078779][telegram-bot-api.cpp:762]	--------------------FINISH ENGINE--------------------[0m

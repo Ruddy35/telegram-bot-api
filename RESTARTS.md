@@ -172,8 +172,12 @@ database and files.
   during every handover. On a VPS on 2026-12-11 that made 60 hot handovers in about 63 minutes, and on 2026-12-11/12
   15 more in about 19 minutes, with no `AUTH_KEY_` line in any server log and every update delivered exactly once
   ([live-2026-12-11-vps](docs/hot-handover/evidence/live-2026-12-11-vps/README.md),
-  [live-2026-12-12-vps](docs/hot-handover/evidence/live-2026-12-12-vps/README.md)). Telegram can start to enforce
-  the limit at any time. The option applies to every bot of the server, so enable it only if the risk
+  [live-2026-12-12-vps](docs/hot-handover/evidence/live-2026-12-12-vps/README.md)). With `--tdlib-restart-hot-handover`
+  and the same bot without `TDLIB_TEST_SESSION_COUNT` (`session_count = 0`, no temporary keys), a server-level run on
+  the VPS on 2026-12-12 made 10 hot handovers with 2 main sessions on the permanent key during each: request pause
+  p50 0.116 s and max 0.175 s, update pause p50 0.155 s and max 0.421 s, every update exactly once, no `AUTH_KEY_` line
+  ([live-2026-12-12-vps-1-session](docs/hot-handover/evidence/live-2026-12-12-vps-1-session/README.md)). Telegram can
+  start to enforce the limit at any time. The option applies to every bot of the server, so enable it only if the risk
   is acceptable for every bot of the server with `session_count` 0 or 1. The step of the temporary key is skipped.
 * If `session_count` isn't known in 5 seconds, the step of the temporary key is skipped too; then the new instance of a
   bot, which uses temporary keys, creates its own key when it connects.

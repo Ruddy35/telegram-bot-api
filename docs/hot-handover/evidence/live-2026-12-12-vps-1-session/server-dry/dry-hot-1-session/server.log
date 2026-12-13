@@ -1,0 +1,29 @@
+[1;33m[ 2][t 3][1797107114.954056978][telegram-bot-api.cpp:520]	Bot API mock started, hot handover True[0m
+[1;33m[ 2][t 3][1797107114.955629587][SessionMultiProxy.cpp:157][#3632810033][!SessionMultiProxy:2:main]	[session_count:1][0m
+[1;33m[ 2][t 3][1797107133.748363495][ClientManager.cpp:298][!ClientManager]	Graceful restart of TDLib instance of bot 3632810033 was requested[0m
+[1;33m[ 2][t 3][1797107133.748816013][ClientManager.cpp:421][!ClientManager]	Start graceful restart of TDLib instance of bot 3632810033 with uptime 18.795696 because of request[0m
+[1;33m[ 2][t 3][1797107133.748857975][Client.cpp:8729][#3632810033][!Client/<redacted>]	Skip temporary key for the next TDLib instance of bot 3632810033: session_count is 0[0m
+[1;33m[ 2][t 3][1797107133.748869419][Client.cpp:8764][#3632810033][!Client/<redacted>]	Start graceful restart of TDLib instance after 100 updates received in 18.795754 seconds[0m
+[1;33m[ 2][t 3][1797107133.848979712][Client.cpp:9110][#3632810033][!Client/<redacted>]	Hand over bot 3632810033 to a new TDLib instance: cut in 0.100091 seconds, copied 12412 bytes of the database[0m
+[1;33m[ 2][t 3][1797107133.849013567][ClientManager.cpp:521][!ClientManager]	Handed over bot 3632810033 to a new TDLib instance for restart in 0.100201 seconds; have 3 delayed queries[0m
+[1;33m[ 2][t 3][1797107134.049178362][ClientManager.cpp:584][!ClientManager]	Route requests of bot 3632810033 to the new TDLib instance 0.200140 seconds after the switch: connected[0m
+[1;33m[ 2][t 3][1797107135.760862112][Client.cpp:9137][#3632810033][!Client/<redacted>]	Close retired TDLib instance of bot 3632810033 after 1.911831 seconds: 0 updates dropped, 0 forwarded, 0 duplicates skipped[0m
+[1;33m[ 2][t 3][1797107135.770987988][Client.cpp:9156][#3632810033][!Client/<redacted>]	Previous TDLib instance of bot 3632810033 was closed[0m
+[1;33m[ 2][t 3][1797107141.748518467][ClientManager.cpp:298][!ClientManager]	Graceful restart of TDLib instance of bot 3632810033 was requested[0m
+[1;33m[ 2][t 3][1797107141.748737574][ClientManager.cpp:421][!ClientManager]	Start graceful restart of TDLib instance of bot 3632810033 with uptime 7.899710 because of request[0m
+[1;33m[ 2][t 3][1797107141.750195503][Client.cpp:8729][#3632810033][!Client/<redacted>]	Skip temporary key for the next TDLib instance of bot 3632810033: session_count is 0[0m
+[1;33m[ 2][t 3][1797107141.750223398][Client.cpp:8764][#3632810033][!Client/<redacted>]	Start graceful restart of TDLib instance after 100 updates received in 7.901199 seconds[0m
+[1;33m[ 2][t 3][1797107141.850400209][Client.cpp:9110][#3632810033][!Client/<redacted>]	Hand over bot 3632810033 to a new TDLib instance: cut in 0.100143 seconds, copied 12412 bytes of the database[0m
+[1;33m[ 2][t 3][1797107141.850455284][ClientManager.cpp:521][!ClientManager]	Handed over bot 3632810033 to a new TDLib instance for restart in 0.101721 seconds; have 4 delayed queries[0m
+[1;33m[ 2][t 3][1797107142.050659418][ClientManager.cpp:584][!ClientManager]	Route requests of bot 3632810033 to the new TDLib instance 0.200170 seconds after the switch: connected[0m
+[1;33m[ 2][t 3][1797107143.762020350][Client.cpp:9137][#3632810033][!Client/<redacted>]	Close retired TDLib instance of bot 3632810033 after 1.911547 seconds: 0 updates dropped, 0 forwarded, 0 duplicates skipped[0m
+[1;33m[ 2][t 3][1797107143.772158146][Client.cpp:9156][#3632810033][!Client/<redacted>]	Previous TDLib instance of bot 3632810033 was closed[0m
+[1;33m[ 2][t 3][1797107149.748050451][ClientManager.cpp:298][!ClientManager]	Graceful restart of TDLib instance of bot 3632810033 was requested[0m
+[1;33m[ 2][t 3][1797107149.748307467][ClientManager.cpp:421][!ClientManager]	Start graceful restart of TDLib instance of bot 3632810033 with uptime 7.897837 because of request[0m
+[1;33m[ 2][t 3][1797107149.748327732][Client.cpp:8729][#3632810033][!Client/<redacted>]	Skip temporary key for the next TDLib instance of bot 3632810033: session_count is 0[0m
+[1;33m[ 2][t 3][1797107149.748337269][Client.cpp:8764][#3632810033][!Client/<redacted>]	Start graceful restart of TDLib instance after 100 updates received in 7.897871 seconds[0m
+[1;33m[ 2][t 3][1797107149.848456621][Client.cpp:9110][#3632810033][!Client/<redacted>]	Hand over bot 3632810033 to a new TDLib instance: cut in 0.100100 seconds, copied 12412 bytes of the database[0m
+[1;33m[ 2][t 3][1797107149.848503113][ClientManager.cpp:521][!ClientManager]	Handed over bot 3632810033 to a new TDLib instance for restart in 0.100193 seconds; have 3 delayed queries[0m
+[1;33m[ 2][t 3][1797107150.048725367][ClientManager.cpp:584][!ClientManager]	Route requests of bot 3632810033 to the new TDLib instance 0.200157 seconds after the switch: connected[0m
+[1;33m[ 2][t 3][1797107151.761357069][Client.cpp:9137][#3632810033][!Client/<redacted>]	Close retired TDLib instance of bot 3632810033 after 1.912831 seconds: 0 updates dropped, 0 forwarded, 0 duplicates skipped[0m
+[1;33m[ 2][t 3][1797107151.771481037][Client.cpp:9156][#3632810033][!Client/<redacted>]	Previous TDLib instance of bot 3632810033 was closed[0m

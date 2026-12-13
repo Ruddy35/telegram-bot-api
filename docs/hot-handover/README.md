@@ -649,6 +649,7 @@ See appendix A.
 - `evidence/live-2026-12-07/`: the anonymized results of the first live runs on test bots, with their analysis: no key invalidation, subscription per connection, exactly once, in-flight requests completed, reserve 1 works, and a pause of about 2 s caused by the successor's temporary key.
 - `evidence/live-2026-12-11-vps/`: the anonymized server-level acceptance of PR #17 on a VPS, with its analysis: 50 hot handovers with the successor key, request pause p50 0.162 s and max 0.405 s, update pause p50 0.173 s, exactly once; the two control runs failed only because the manual actions were made after the runs had ended.
 - `evidence/live-2026-12-12-vps/`: the anonymized diagnostic runs on the same VPS, with their analysis: three control runs without the successor key pass, with the routing to the old instance (request pause up to 0.53 s) and without it (up to 1.8 s); Telegram's limit on bot logins stopped a hot run before its first restart.
+- `evidence/live-2026-12-12-vps-1-session/`: the anonymized server-level run of V16 on the same VPS: 10 hot handovers of a test bot with `session_count = 0` (no temporary keys, 2 main sessions on the permanent key during each), request pause p50 0.116 s and max 0.175 s, update pause p50 0.155 s and max 0.421 s, exactly once, no `AUTH_KEY_` line.
 - `evidence/elastic/`: research and offline experiments on changing the number of main sessions of a running instance (drafts 0004 and 0005); recommends reserving 1 main session per instance instead of the cap of 1 of section 3.
 
 ---

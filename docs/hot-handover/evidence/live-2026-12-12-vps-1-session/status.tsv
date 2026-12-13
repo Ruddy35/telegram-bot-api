@@ -1,0 +1,2 @@
+2026-12-12 22:30:39	server-offline	0	-	selftest, dry
+2026-12-12 22:42:40	server-hot-1-session	0	682s	--expect=hot --count=20 --fake-session-count=0
