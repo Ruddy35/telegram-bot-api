@@ -37,7 +37,7 @@ update pipeline and `TQueue` semantics (6).
 | `td-patches/0003-hot-handover-sessions.patch`, `td-patches/0004-successor-temp-key.patch` | x-options of hot handovers in `OptionManager.cpp`, `NetQueryDispatcher.cpp`, `Session.cpp`, `SessionMultiProxy.{h,cpp}`, `SessionProxy.{h,cpp}`, `TempAuthKeyWatchdog.h`, `UpdatesManager.{h,cpp}` | Two instances of a bot during a hot handover (RESTARTS.md, "Hot handover") |
 | `telegram-bot-api/Handover.h/.cpp` | constants of hot handovers, `get_test_hook` (`TELEGRAM_BOT_API_TEST_HOOKS`), `get_retired_update_action`, `HandoverDedup`, dedup keys, `copy_database_and_switch` | Parts of hot handovers without `Client` (sections 2, 4, 6) |
 | `CMakeLists.txt` | patch loop, configure check of td-patch 0002 in `Container.h` and of td-patches 0003 and 0004 in `td/td/telegram/`, targets `telegram-bot-api`, `heap-sampler-test`, `container-test`, `handover-test`, `restart-test-fake-auth`, `restart-test-fake-updates`; options `TELEGRAM_BOT_API_APPLY_TD_PATCHES`, `TELEGRAM_BOT_API_HEAP_SAMPLING`, (upstream, plain cache variables, no `option()`) `TELEGRAM_BOT_API_ENABLE_LTO`, `MEMPROF` | Build |
-| `Dockerfile`, `docker/entrypoint.sh`, `.dockerignore`, `.github/workflows/docker.yml`, `.gitmodules` (`ignore = dirty`) | | Image, env -> options mapping, CI image build/publish |
+| `Dockerfile`, `docker/entrypoint.sh`, `.dockerignore`, `.github/workflows/docker.yml`, `.gitmodules` (`ignore = dirty`) | | Image, env -> options mapping, release build/publish |
 | `test/testlib.py` | `BOT_ID/TOKEN`, `BOT2_ID/TOKEN2`, `STAT_TOKEN`, `parse_metrics`, `check_metrics_page`, `metric_sum`, `prepare_work_dir`, `http_request`, `Server`, `wait_for` | Shared helpers for all Python tests/tools |
 | `test/restart/restart_test.py` | `TestServer`, `Load`, `Hook`, `scenario_*` (18), `SCENARIOS`, `main` (`--server-arg`) | Offline integration tests of the server |
 | `test/restart/hot_handover_test.py` | `HotServer`, `scenario_hot_*`, `SCENARIOS` | Offline integration tests of hot handovers |
@@ -261,11 +261,22 @@ cmake configure
   `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_HTTP_STAT_TOKEN`, `TELEGRAM_BOT_API_*`: `--<lower, _->->`,
   `true` -> flag, `false`/empty -> omitted, else `--name=value`; container args appended last (they override).
   The three secrets are read by `main` via `getenv`.
-* **CI** (`.github/workflows/docker.yml`): on every push (+ `workflow_dispatch`), `actions/checkout@v4` with
-  `submodules: recursive`, Buildx, `docker/login-action@v3` (only when publishing, `GITHUB_TOKEN`),
-  `build-push-action@v6` (no build cache configured); pushes `ghcr.io/<owner/repo lower-cased>:sha-<7>` plus `:master`
-  for `refs/heads/master` or `:<tag>` for `refs/tags/v[0-9]*`, plus `:latest` if the tag has no `-`; other branches
-  and tags build only. Timeout 120 min.
+* **CI** (`.github/workflows/docker.yml`, "Release"): only `workflow_dispatch` with the boolean input `prerelease`;
+  nothing runs on push or pull requests. `concurrency: release-<ref>`, permissions `contents: write` and
+  `packages: write`. `actions/checkout@v4` with `submodules: recursive` (shallow). The step "Choose the tag" reads V
+  from `project(TelegramBotApi VERSION V ...)` as written and fails unless `version_ = "V";` is in
+  `telegram-bot-api.cpp`. On `refs/heads/master` it reads the tags with `git ls-remote --tags origin`, fails if the
+  commit already has a final tag `vV.<n>`, and picks `vV.<N>`, N = 1 + the highest n of the tags matching
+  `^vV\.[0-9]+$` (numeric sort; rc, 4-part and other tags don't count), or `vV.<N>-rc<K>` for a pre-release, K = 1 +
+  the highest K of the tags `vV.<N>-rc<K>`. Then Buildx, `docker/login-action@v3` (only with a tag, `GITHUB_TOKEN`),
+  `build-push-action@v6` (no build cache configured), which pushes `ghcr.io/<owner/repo lower-cased>:<tag>` plus
+  `:latest` if the tag has no `-`. The last step (only with a tag) unshallows the clone, fetches
+  `tdlib/telegram-bot-api` `master` and runs `gh release create <tag> --target <commit> --generate-notes` with the
+  notes "Bot API V, upstream tdlib/telegram-bot-api@<merge base>"; the API creates the tag, so a failed build leaves
+  none. One run builds and tags because a tag created with `GITHUB_TOKEN` starts no workflow ("events triggered by
+  the GITHUB_TOKEN will not create a new workflow run",
+  https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow). On other
+  branches the run only builds. Timeout 120 min.
   **No tests run in CI.**
 
 #### 8.9 Tests
@@ -574,8 +585,8 @@ mention it in `VERIFICATION.md` if it backs a claim. Run with glibc, audit mode 
 * `restart_test.py` fails on any `[ 0]`/`[ 1]` log line; new `LOG(ERROR)`s in normal paths break the suite.
 * The entrypoint turns **every** `TELEGRAM_*` env var into an option: a stray variable from an orchestrator makes the
   server exit with usage; options whose real value is `true`/`false` cannot be passed via env.
-* CI builds and publishes images on push but runs no tests: run `test/run_all.sh` locally before merging to `master`
-  (every `master` push becomes `:master`; `:latest` changes only with a version tag such as `v10.3.1`).
+* Nothing is built on push and CI runs no tests: run `test/run_all.sh` locally before merging to `master`. Images
+  exist only for releases, made by "Run workflow" on `master` (`:<tag>`, plus `:latest` for a final release).
 * Patches: applied only at configure; CMake's `git apply` is strict (good); GNU `patch -F3` can misplace hunks (seen on
   `AudiosManager.h`). `ignore = dirty` hides patched files from `git status`, but `git submodule update` still needs the
   revert first. Generated `td_api.h` lives in `td/td/generate/auto` and is rebuilt from the patched `td_api.tl`.

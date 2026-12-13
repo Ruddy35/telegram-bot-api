@@ -41,6 +41,14 @@ This repository is `Ruddy35/telegram-bot-api`, a fork of `tdlib/telegram-bot-api
   - Before pushing to a branch, check that its pull request isn't merged or closed; never push to the branch of a
     merged pull request.
   - Never force-push or rewrite published history.
+- **Releases and CI.**
+  - Releases are made only by "Run workflow" of `.github/workflows/docker.yml` on `master`. It picks the tag
+    `v<project(VERSION) of CMakeLists.txt>.<N>` (`-rc<K>` for a pre-release), publishes the image and creates the
+    GitHub Release. Never create, move or delete `v*` tags by hand.
+  - `project(VERSION)` in `CMakeLists.txt` and `version_` in `telegram-bot-api/telegram-bot-api.cpp` change only by
+    merging upstream; never edit them.
+  - CI builds nothing on push or pull requests: build and run `test/run_all.sh` locally. To check a branch's Docker
+    build, run the workflow on that branch.
 - **Live tests.**
   - Only bots, channels and accounts made for the tests take part; never a production bot (the test tools refuse the
     IDs in `HARNESS_PRODUCTION_BOT_IDS`).
