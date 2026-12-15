@@ -153,6 +153,9 @@ void ClientManager::declare_metrics(MetricsWriter &writer) {
                  "instances of hot handovers, which failed to start; including bots, which were removed");
   writer.declare("tgbotapi_tdlib_retired_instances", Type::Gauge,
                  "Number of old TDLib instances of hot handovers, which aren't closed yet");
+  writer.declare("tgbotapi_checked_messages_total", Type::Counter,
+                 "Number of messages of private chats and basic groups, which TDLib instances gave to the detector of "
+                 "missing messages; including bots, which were removed");
   writer.declare("tgbotapi_missing_messages_total", Type::Counter,
                  "Number of messages of private chats and basic groups, which weren't handled within 60 seconds after "
                  "a later message, by phase and cause; including bots, which were removed");
@@ -294,8 +297,8 @@ void ClientManager::add_server_metrics(MetricsWriter &writer, double now, td::in
   for (auto id : clients_.ids()) {
     clients_.get(id)->metrics_->add_message_gap_counts(message_gaps);
   }
-  BotMetrics::write_message_gap_counts(writer, "tgbotapi_missing_messages_total", "tgbotapi_recovered_messages_total",
-                                       td::Slice(), message_gaps, true);
+  MessageGapDetector::write_counts(writer, "tgbotapi_checked_messages_total", "tgbotapi_missing_messages_total",
+                                   "tgbotapi_recovered_messages_total", td::Slice(), message_gaps, true);
   static_assert(
       sizeof(REJECT_REASON_NAMES) / sizeof(REJECT_REASON_NAMES[0]) == static_cast<std::size_t>(RejectReason::Size), "");
   for (std::size_t reason = 0; reason < rejected_queries_.size(); reason++) {

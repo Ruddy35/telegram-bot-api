@@ -712,8 +712,13 @@ The criteria (plan 11.6), each for every restart unless stated:
   `Lost promise` or `Failed to initialize` until the end-of-run logOut;
 * no message of private chats and basic groups was missing: `tgbotapi_missing_messages_total` didn't grow between the
   first and the last metrics of the run for any `phase` and `cause` (METRICS.md, "Missing messages"); the summary lists
-  the missing ones by labels and the recovered ones, and a message lost in the last 60 s of the run is counted only
-  after it; a server, which doesn't export the metric, is reported, not failed;
+  the missing ones by labels and the recovered ones; a missing message is counted 60 s after a later one, so the run
+  lasts at least `--message-gap-wait-seconds` (62) after the last handover; a server, which doesn't export the metric,
+  is reported, not failed;
+* the detector of missing messages received the private messages of the run: `tgbotapi_checked_messages_total` grew
+  between the first and the last metrics at least by the messages of U, which T received, and the prompts, which T
+  sent, from 5 s after the first metrics to the last ones; otherwise the detector is blind, and 0 missing messages mean
+  nothing;
 * the clock of the container agrees with the host's within 0.25 s: the server logs `Graceful restart of TDLib
   instance of bot <id> was requested` while it handles a restart request, so its log time must lie between the
   host's times of sending the request and receiving the answer;
@@ -744,12 +749,16 @@ its `retry after`), the pre-run check (the prompt and the `NOW:` line of a hando
 also in a whole
 run against the mock whose T gets no private update: exit code 2, and T is logged out; its actions aren't those of a
 handover), the missing messages (a clean run passes with 0, missing messages fail a hot and a cold run and are listed
-by labels, and a server without the metric is reported, not failed), the end-of-run logOut (skipped without a login, after an abort and with `--keep-volume`; once it is due, no
-request of T is sent or counted), the redaction, the checks of the environment file and of `--server-env`, and the
-command line of `docker run` (no variable on it).
+by labels, a detector, which received no message, fails a hot and a cold run, one, which received less than the
+private messages, fails, and a server without the metrics is reported, not failed), the end-of-run logOut (skipped
+without a login, after an abort and with `--keep-volume`; once it is due, no request of T is sent or counted), the
+redaction, the checks of the environment file and of `--server-env`, and the command line of `docker run` (no variable
+on it).
 `server_test.py dry` runs whole runs against a mock in the same process, which imitates the server's Bot API with
 its restart states, the routing of requests to the old instance until the new one is connected, the statistics port
-with restarts and metrics, among them the server totals of missing messages with 0, the log lines L0-L6 and L8 and the routing line in the colors of TDLib (L7 only in the
+with restarts and metrics, among them the server totals of missing messages with 0 and the count of the private
+messages, which the detector would receive, the log lines L0-L6 and L8 and the routing line in the colors of TDLib (L7
+only in the
 synthetic runs of `selftest`, which must fail with it), a new login, after which
 TDLib delivers no post for 1.5 s, a flood limit of one chat action per second, the cloud Bot API of P and U's
 actions after a prompt, also after that of the pre-run check, and `logOut` with the lines of TDLib and the server: a
@@ -759,8 +768,9 @@ run (the mock without the option, without an in-flight request, as `server-cold`
 line must abort it; every
 dry run also checks that P posted only after the sync, that the sync covered the 1.5 s of the new login, that no two
 chat actions were less than 1 s apart, that the pre-run check passed before the first post of P and the first restart
-request (or was skipped), and that T was logged out after the end of the run with no request after it and the lines
-of the logOut only in `server-logout.log` (an aborted run isn't logged out). `server_test.py mock` runs the mock alone,
+request (or was skipped), that the last metrics came at least `--message-gap-wait-seconds` after the end of the last
+handover, and that T was logged out after the end of the run with no request after it and the lines of the logOut only
+in `server-logout.log` (an aborted run isn't logged out). `server_test.py mock` runs the mock alone,
 for a docker stand-in in offline tests of the runner (`HH_CLOUD_API_URL=http://127.0.0.1:<port>` then points P to
 it; no other address is accepted).
 

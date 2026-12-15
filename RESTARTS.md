@@ -301,8 +301,8 @@ The old instance drops messages of private chats and basic groups after the comm
 them. Whether every such message reaches the new instance is checked for every handover by the detector of missing
 messages: `tgbotapi_missing_messages_total{phase="restart"}` counts the messages missing across the cut, also those,
 which the old instance dropped at the commit (`cause="retired_drop"`), and `phase="overlap"` the messages missing
-while the old instance is alive, among them those, which only the old instance received and dropped
-([METRICS.md](METRICS.md#missing-messages)).
+while the old instance is alive and in the 60 seconds after it was closed, among them those, which only the old
+instance received and dropped ([METRICS.md](METRICS.md#missing-messages)).
 
 ### TDLib patches
 

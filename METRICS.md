@@ -96,6 +96,7 @@ Values of `reason`:
 | `tgbotapi_bot_webhook_deliveries_total` | `result` | Attempts to send an update to the webhook: `ok` for a 2xx answer, `http_error` for another answer, `connection_closed` if the connection failed or was closed before an answer; the update is sent again after a failed attempt |
 | `tgbotapi_bot_webhook_response_seconds_total` | | Total time of waiting for answers of the webhook |
 | `tgbotapi_bot_webhook_dropped_updates_total` | | Updates, which were dropped, because they expired after failed attempts |
+| `tgbotapi_bot_checked_messages_total` | | Messages of private chats and basic groups, which TDLib instances gave to the detector of missing messages; a message given by both instances of a hot handover is counted twice; a series from the first message; see [Missing messages](#missing-messages) |
 | `tgbotapi_bot_missing_messages_total` | `phase`, `cause` | Messages of private chats and basic groups, which the server didn't receive from TDLib or dropped, counted 60 seconds after a later message; see [Missing messages](#missing-messages); a pair of labels has a series from its first missing message |
 | `tgbotapi_bot_recovered_messages_total` | `phase`, `cause` | Messages counted as missing, which were received later, by the labels, under which they were counted |
 
@@ -185,6 +186,7 @@ The numbers are sizes of containers of TDLib, so they are cheap to get. They nee
 | `tgbotapi_tqueue_expired_updates_total` | | Updates deleted from the update queue, because they expired before they were received |
 | `tgbotapi_tdlib_restarts_total` | | Finished graceful restarts of TDLib instances, including those of bots, which were removed |
 | `tgbotapi_tdlib_failed_restarts_total` | `reason` | Failed graceful restarts of TDLib instances by the reasons of `tgbotapi_bot_tdlib_failed_restarts_total`, including those of bots, which were removed with their metrics, for example by `close`; every reason is exported, also with 0; `sum without (reason)` is the total |
+| `tgbotapi_checked_messages_total` | | Messages of private chats and basic groups, which TDLib instances gave to the detector of missing messages, including those of bots, which were removed with their metrics; exported also with 0 |
 | `tgbotapi_missing_messages_total`, `tgbotapi_recovered_messages_total` | `phase`, `cause` | Missing and recovered messages of private chats and basic groups by the labels of `tgbotapi_bot_missing_messages_total`, including those of bots, which were removed with their metrics; every `phase` and `cause` is exported, also with 0 |
 | `tgbotapi_tdlib_retired_instances` | | Old instances of hot handovers, which aren't closed yet; while it is above 0, `--tdlib-restart-memory-limit-mib` doesn't restart bots ([RESTARTS.md](RESTARTS.md#hot-handover)) |
 | `tgbotapi_rejected_requests_total` | `reason` | Requests, which weren't passed to a bot: `invalid_token`, `misdirected_token` (the token doesn't belong to the server), `closed_bot` (`close` of a bot, which isn't running), `ip_flood_limit` and `global_flood_limit` (too many new bots), `closing` (the server is closing) |
@@ -229,11 +231,18 @@ Every update `updateNewMessage` and `updateMessageSendSucceeded` with a server m
 group, which a TDLib instance of the bot gives to the server, passes its `message_id` to the detector of the bot,
 including the messages, which the old instance of a hot handover drops. The bot's own messages are received through
 `updateMessageSendSucceeded`, and as `updateNewMessage` by the other instance during a hot handover; messages, which
-are still being sent, are skipped. A number, which isn't received within 60 seconds after a higher number, is counted
+are still being sent, are skipped. Each of these updates is counted in `tgbotapi_bot_checked_messages_total` and
+`tgbotapi_checked_messages_total`. A number, which isn't received within 60 seconds after a higher number, is counted
 in `tgbotapi_bot_missing_messages_total` and `tgbotapi_missing_messages_total` and logged. If it is received later,
 within 3600 seconds, it is counted in `tgbotapi_bot_recovered_messages_total` and `tgbotapi_recovered_messages_total`
-with the same labels; it stays in the missing counters. The first message after the start of the bot on the server only
-sets the starting number, so losses before it aren't detected.
+with the same labels, unless its range was forgotten earlier because of the limit of ranges (below); it stays in the
+missing counters. The first message after the start of the bot on the server only sets the starting number, so losses
+before it aren't detected.
+
+`tgbotapi_checked_messages_total` shows that the detector works: if it doesn't grow, while bots receive or send
+messages in private chats or basic groups, for example while `tgbotapi_bot_updates_total{type="message"}` grows for a
+bot without supergroups, then the detector receives no messages, for example after a change of the server, and 0
+missing messages mean nothing.
 
 Values of `phase`, where the loss happened; a message, which is missing between two received messages, gets the first
 phase in this list, which was in effect at any time between their arrivals, and a message dropped by the old instance
@@ -241,12 +250,14 @@ gets the phase of the drop:
 
 | `phase` | From | Until |
 |---|---|---|
-| `restart` | the start of a graceful restart of the TDLib instance, including the preparation of a hot handover | the switch of a hot handover to the new instance, the creation of the new instance of a usual restart, or the cancel of the restart |
-| `overlap` | the switch of a hot handover | the close of the old instance, up to 3600 seconds later |
+| `restart` | the start of a graceful restart of the TDLib instance, including the preparation of a hot handover | the switch of a hot handover to the new instance; or the first check, once a second, 60 seconds after the creation of the new instance of a usual restart or after the cancel of the restart |
+| `overlap` | the switch of a hot handover | the first check, once a second, 60 seconds after the close of the old instance, which is at most 3600 seconds after the switch |
 | `normal` | other time | |
 
-So a message missing across the cut of a hot handover, or after a usual restart in the catch-up of the new instance,
-is counted as `restart`.
+The 60 seconds after a usual restart, a cancelled restart or the close of the old instance cover the catch-up of the
+instance, which stays, so its losses are counted in the phase of the restart and not in the baseline. So a message
+missing across the cut of a hot handover, after a usual or a cancelled restart, or in the 60 seconds after the old
+instance was closed, is counted as `restart` or `overlap`; the next restart ends these 60 seconds at once.
 
 Values of `cause`:
 
@@ -267,8 +278,12 @@ Bot <id> is missing <N> messages, which were counted before the timeout, because
 ```
 
 `noticed` is the time, when a higher number was received or the old instance dropped the message, relative to the last
-switch of a hot handover of the bot. The detector keeps at most 1024 open ranges of a bot; if there are more, the
-lowest ranges are counted at once, which the last line reports. Recovered messages aren't logged.
+switch of a hot handover of the bot. The detector keeps at most 1024 ranges of a bot, open or declared in the last 3600
+seconds; if there are more, the lowest open ranges are counted at once, which the last line reports, and the lowest
+declared ranges are forgotten; messages of these ranges, which come later, aren't counted as recovered. Recovered
+messages aren't logged. The detector takes 168 bytes of each bot and 32 bytes per range; its array of ranges grows by
+doubling and isn't shrunk, so a bot, which once had more than 1024 ranges, keeps 64 KiB until the bot is removed
+(`sizeof` with GCC on x86-64).
 
 To find losses, compare the missing messages with the recovered ones and with the rate of `phase="normal"`, which is
 the baseline of losses and false positives outside restarts:
@@ -276,6 +291,8 @@ the baseline of losses and false positives outside restarts:
 ```
 # messages lost in the last day, which weren't received later
 sum by (phase, cause) (increase(tgbotapi_missing_messages_total[1d]) - increase(tgbotapi_recovered_messages_total[1d]))
+# messages, which the detector received in the last hour; 0 while bots receive messages means, that it is blind
+increase(tgbotapi_checked_messages_total[1h])
 # missing messages per restart, which can be compared with the normal rate per hour
 sum(increase(tgbotapi_missing_messages_total{phase!="normal"}[1d])) / sum(increase(tgbotapi_tdlib_restarts_total[1d]))
 sum(increase(tgbotapi_missing_messages_total{phase="normal"}[1d])) / 24
@@ -305,7 +322,7 @@ Possible false positives, which are mostly recovered or rare:
 * basic groups with the privacy mode of the bot: it isn't known whether Telegram gives numbers of the bot's box to
   messages, which the bot doesn't receive; if so, they show as a steady `phase="normal",cause="unseen"` rate in bots
   with basic groups;
-* more than 1024 open ranges of a bot: the lowest ranges are counted before the timeout.
+* more than 1024 ranges of a bot: the lowest open ranges are counted before the timeout.
 
 ## CPU accounting
 
@@ -417,6 +434,10 @@ increase(tgbotapi_tdlib_failed_restarts_total{reason=~"successor_failed|cut|netw
 # messages of private chats and basic groups lost in the last day, which weren't received later, by phase and cause;
 # see "Missing messages"
 sum by (phase, cause) (increase(tgbotapi_missing_messages_total[1d]) - increase(tgbotapi_recovered_messages_total[1d]))
+# the detector of missing messages received nothing in the last hour, while bots received messages; for bots with
+# private chats, as messages of supergroups and channels aren't checked
+increase(tgbotapi_checked_messages_total[1h]) == 0
+  and on() sum(increase(tgbotapi_bot_updates_total{type="message"}[1h])) > 0
 
 # failed restarts by bot and key steps of hot handovers without a prepared key by result since the start of the bots;
 # increase() isn't used, because a series appears with its first event, which it doesn't count (see "Semantics")

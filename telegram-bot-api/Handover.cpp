@@ -4,6 +4,8 @@
 //
 #include "telegram-bot-api/Handover.h"
 
+#include "telegram-bot-api/MetricsWriter.h"
+
 #include "td/telegram/td_api.h"
 
 #include "td/utils/algorithm.h"
@@ -137,6 +139,7 @@ static_assert(sizeof(MESSAGE_CAUSE_NAMES) / sizeof(MESSAGE_CAUSE_NAMES[0]) == Me
 }  // namespace
 
 void MessageGapDetector::Counts::add(const Counts &other) {
+  checked += other.checked;
   for (std::size_t phase = 0; phase < PHASE_COUNT; phase++) {
     for (std::size_t cause = 0; cause < CAUSE_COUNT; cause++) {
       missing[phase][cause] += other.missing[phase][cause];
@@ -147,9 +150,18 @@ void MessageGapDetector::Counts::add(const Counts &other) {
 
 void MessageGapDetector::set_phase(Phase phase, double now) {
   CHECK(phase < Phase::Size);
+  if (phase == Phase::Normal) {
+    // the new instance of a usual restart, or of a hot handover after the old instance was closed, may still be
+    // catching up; a cancelled restart may replay delayed updates; so the previous phase is kept for TIMEOUT
+    if (phase_ != Phase::Normal && hold_until_ == 0.0) {
+      hold_until_ = now + TIMEOUT;
+    }
+    return;
+  }
   if (phase == Phase::Overlap && phase_ != Phase::Overlap) {
     switch_time_ = now;
   }
+  hold_until_ = 0.0;
   phase_ = phase;
   if (gap_phase_ < phase) {
     gap_phase_ = phase;
@@ -157,6 +169,7 @@ void MessageGapDetector::set_phase(Phase phase, double now) {
 }
 
 void MessageGapDetector::on_message(td::int32 message_id, bool is_dropped, double now) {
+  counts_.checked++;
   td::int64 id = message_id;
   if (id <= 0) {
     return;
@@ -262,6 +275,10 @@ MessageGapDetector::CheckResult MessageGapDetector::check(double now) {
   CheckResult result;
   result.early_count = early_count_;
   early_count_ = 0;
+  if (hold_until_ != 0.0 && now >= hold_until_) {
+    hold_until_ = 0.0;
+    phase_ = Phase::Normal;
+  }
   bool has_expired = false;
   for (auto &range : ranges_) {
     if (range.is_declared) {
@@ -301,6 +318,56 @@ td::string MessageGapDetector::get_gap_description(const Gap &gap) const {
        << " seconds before the last switch of a hot handover";
   }
   return sb.as_cslice().str();
+}
+
+td::vector<td::string> MessageGapDetector::get_log_lines(const CheckResult &result, td::Slice bot_label) const {
+  // the lines don't contain chat identifiers; a message identifier of the Bot API is known only in its chat
+  td::vector<td::string> lines;
+  td::int64 more_count = 0;
+  for (std::size_t i = 0; i < result.gaps.size(); i++) {
+    const auto &gap = result.gaps[i];
+    if (i < MAX_LOGGED_GAPS) {
+      lines.push_back(PSTRING() << "Bot " << bot_label << " is missing " << get_gap_description(gap));
+    } else {
+      more_count += gap.to - gap.from + 1;
+    }
+  }
+  if (result.gaps.size() > MAX_LOGGED_GAPS) {
+    lines.push_back(PSTRING() << "Bot " << bot_label << " is missing " << more_count << " more messages in "
+                              << (result.gaps.size() - MAX_LOGGED_GAPS) << " more gaps");
+  }
+  if (result.early_count != 0) {
+    lines.push_back(PSTRING() << "Bot " << bot_label << " is missing " << result.early_count
+                              << " messages, which were counted before the timeout, because more than " << MAX_RANGES
+                              << " gaps were open");
+  }
+  return lines;
+}
+
+void MessageGapDetector::write_counts(MetricsWriter &writer, td::Slice checked_name, td::Slice missing_name,
+                                      td::Slice recovered_name, td::Slice labels, const Counts &counts,
+                                      bool need_zeros) {
+  if (need_zeros || counts.checked != 0) {
+    writer.add(checked_name, labels, counts.checked);
+  }
+  for (std::size_t phase = 0; phase < PHASE_COUNT; phase++) {
+    for (std::size_t cause = 0; cause < CAUSE_COUNT; cause++) {
+      auto missing = counts.missing[phase][cause];
+      auto recovered = counts.recovered[phase][cause];
+      if (!need_zeros && missing == 0 && recovered == 0) {
+        continue;
+      }
+      td::string gap_labels = PSTRING() << labels << (labels.empty() ? "" : ",") << "phase=\""
+                                        << MESSAGE_PHASE_NAMES[phase] << "\",cause=\"" << MESSAGE_CAUSE_NAMES[cause]
+                                        << '"';
+      if (need_zeros || missing != 0) {
+        writer.add(missing_name, gap_labels, missing);
+      }
+      if (need_zeros || recovered != 0) {
+        writer.add(recovered_name, gap_labels, recovered);
+      }
+    }
+  }
 }
 
 td::Slice MessageGapDetector::get_phase_name(Phase phase) {

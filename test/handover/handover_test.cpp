@@ -7,14 +7,17 @@
 // to the new instance right after the switch, the parsing of test hooks, the copy of the database with the switch of
 // the slot pointer, and the codes of the errors of restarts (telegram-bot-api/BotMetrics.h), which carry the failure
 // reason and must never be confused with errno codes or with the code of a changed database. Also the detector of
-// missing messages of private chats and basic groups (MessageGapDetector), which works always, with a micro-benchmark.
+// missing messages of private chats and basic groups (MessageGapDetector), which works always, with its metrics and log
+// lines and a micro-benchmark.
 //
 // Usage: handover-test <path to telegram-bot-api/Client.cpp>
 // The source of Client::on_update is read to check that every TDLib update handled by it is classified here, and the
-// sources of Client.cpp and ClientManager.cpp in the same directory to check the calls of the detector.
+// sources of Client.cpp, ClientManager.cpp, ClientManagerMetrics.cpp and BotMetrics.cpp in the same directory to check
+// the calls of the detector.
 //
 #include "telegram-bot-api/BotMetrics.h"
 #include "telegram-bot-api/Handover.h"
+#include "telegram-bot-api/MetricsWriter.h"
 
 #include "td/telegram/td_api.h"
 
@@ -27,6 +30,7 @@
 #include "td/utils/Slice.h"
 #include "td/utils/Time.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -451,6 +455,14 @@ void test_message_gaps_in_order() {
   auto result = detector.check(10000.0);
   CHECK_TEST(result.gaps.empty() && result.early_count == 0 && total_missing(detector) == 0, "missing in order");
   CHECK_TEST(detector.get_switch_time() == 0.0, "switch time without a handover");
+
+  // an identifier, which isn't positive, doesn't set the baseline
+  MessageGapDetector invalid;
+  invalid.on_message(-7, false, 1.0);
+  invalid.on_message(0, true, 1.0);
+  invalid.on_message(5, false, 1.0);
+  CHECK_TEST(invalid.get_range_count() == 0 && !invalid.need_check(), "%zu ranges after invalid identifiers",
+             invalid.get_range_count());
 }
 
 void test_message_gaps_out_of_order() {
@@ -562,28 +574,42 @@ void test_message_gaps_phases() {
     detector.set_phase(Phase::Overlap, 6.0);  // the switch time is set only on the transition
     CHECK_TEST(detector.get_switch_time() == 5.0, "switch time %g", detector.get_switch_time());
     detector.on_message(4, false, 7.0);
-    // later gaps of the overlap are counted in the overlap, also a gap from the overlap to the time after the old
-    // instance was closed; a gap after that is normal
+    // later gaps of the overlap are counted in the overlap, also gaps in TIMEOUT after the old instance was closed,
+    // when the new instance may still be catching up, and a gap from that time to a later message
     detector.on_message(6, false, 8.0);
     detector.set_phase(Phase::Normal, 100.0);
+    CHECK_TEST(detector.get_phase() == Phase::Overlap && detector.need_check(), "the overlap isn't kept");
     detector.on_message(8, false, 101.0);
     detector.on_message(10, false, 102.0);
-    CHECK_GAPS(detector, 102.0,
-               "2-3:restart:unseen@7 5-5:overlap:unseen@8 7-7:overlap:unseen@101 9-9:normal:unseen@102");
+    auto gaps = gaps_to_string(detector.check(159.9).gaps);
+    CHECK_TEST(gaps == "2-3:restart:unseen@7 5-5:overlap:unseen@8" && detector.get_phase() == Phase::Overlap,
+               "%s; the overlap ended early", gaps.c_str());
+    CHECK_GAPS(detector, 102.0, "7-7:overlap:unseen@101 9-9:overlap:unseen@102");
+    CHECK_TEST(detector.get_phase() == Phase::Normal, "the overlap didn't end");
+    detector.on_message(12, false, 163.0);
+    detector.on_message(13, false, 164.0);
+    detector.on_message(15, false, 165.0);
+    CHECK_GAPS(detector, 165.0, "11-11:overlap:unseen@163 14-14:normal:unseen@165");
     CHECK_TEST(missing(detector, Phase::Restart, Cause::Unseen) == 2 &&
-                   missing(detector, Phase::Overlap, Cause::Unseen) == 2 &&
+                   missing(detector, Phase::Overlap, Cause::Unseen) == 4 &&
                    missing(detector, Phase::Normal, Cause::Unseen) == 1,
                "counts by phase");
   }
   {
-    // a usual restart: the catch-up after the new instance is created is counted in the restart
+    // a usual restart: the catch-up in TIMEOUT after the new instance is created is counted in the restart
     MessageGapDetector detector;
     detector.on_message(10, false, 0.0);
     detector.set_phase(Phase::Restart, 1.0);
     detector.set_phase(Phase::Normal, 3.0);
     detector.on_message(11, false, 4.0);  // the first message after the restart in order
-    detector.on_message(13, false, 4.0);  // a gap after it is normal
-    CHECK_GAPS(detector, 4.0, "12-12:normal:unseen@4");
+    detector.on_message(13, false, 4.0);  // a gap after it in the catch-up
+    detector.on_message(14, false, 62.9);
+    detector.on_message(16, false, 62.9);
+    CHECK_GAPS(detector, 4.0, "12-12:restart:unseen@4");  // the check at 64 ends the kept phase
+    CHECK_GAPS(detector, 62.9, "15-15:restart:unseen@62.9");
+    detector.on_message(17, false, 130.0);
+    detector.on_message(19, false, 130.0);
+    CHECK_GAPS(detector, 130.0, "18-18:normal:unseen@130");
 
     MessageGapDetector skipped;
     skipped.on_message(10, false, 0.0);
@@ -593,7 +619,7 @@ void test_message_gaps_phases() {
     CHECK_GAPS(skipped, 4.0, "11-11:restart:unseen@4");
   }
   {
-    // a gap between messages of the overlap, and between messages after the old instance was closed
+    // a gap between messages of the overlap, between messages in TIMEOUT after the old instance was closed, and later
     MessageGapDetector detector;
     detector.set_phase(Phase::Restart, 0.0);
     detector.set_phase(Phase::Overlap, 1.0);
@@ -602,17 +628,49 @@ void test_message_gaps_phases() {
     detector.set_phase(Phase::Normal, 10.0);
     detector.on_message(23, false, 11.0);
     detector.on_message(25, false, 12.0);
-    CHECK_GAPS(detector, 12.0, "21-21:overlap:unseen@3 24-24:normal:unseen@12");
+    CHECK_GAPS(detector, 12.0, "21-21:overlap:unseen@3 24-24:overlap:unseen@12");
+    detector.on_message(26, false, 73.0);
+    detector.on_message(28, false, 74.0);
+    CHECK_GAPS(detector, 74.0, "27-27:normal:unseen@74");
   }
   {
-    // a gap across a cancelled restart is counted in the restart; a gap after the next message is normal
+    // a gap across a cancelled restart and in TIMEOUT after it is counted in the restart; a gap later is normal
     MessageGapDetector detector;
     detector.on_message(1, false, 0.0);
     detector.set_phase(Phase::Restart, 1.0);
     detector.set_phase(Phase::Normal, 2.0);
     detector.on_message(3, false, 3.0);
     detector.on_message(5, false, 4.0);
-    CHECK_GAPS(detector, 4.0, "2-2:restart:unseen@3 4-4:normal:unseen@4");
+    CHECK_GAPS(detector, 4.0, "2-2:restart:unseen@3 4-4:restart:unseen@4");
+    detector.on_message(6, false, 65.0);
+    detector.on_message(8, false, 66.0);
+    CHECK_GAPS(detector, 66.0, "7-7:normal:unseen@66");
+  }
+  {
+    // the kept phase: without a restart nothing is kept; a repeated return to normal doesn't extend it; a new restart
+    // ends it, and its switch is a new switch
+    MessageGapDetector detector;
+    detector.set_phase(Phase::Normal, 1.0);
+    CHECK_TEST(!detector.need_check() && detector.get_phase() == Phase::Normal, "a phase is kept without a restart");
+    detector.set_phase(Phase::Restart, 2.0);
+    detector.set_phase(Phase::Overlap, 3.0);
+    detector.set_phase(Phase::Normal, 4.0);
+    detector.set_phase(Phase::Normal, 50.0);
+    CHECK_TEST(detector.need_check() && detector.check(63.9).gaps.empty() && detector.get_phase() == Phase::Overlap,
+               "the kept overlap ended before the timeout");
+    detector.check(64.0);
+    CHECK_TEST(!detector.need_check() && detector.get_phase() == Phase::Normal, "the kept overlap was extended");
+
+    detector.set_phase(Phase::Restart, 70.0);
+    detector.set_phase(Phase::Overlap, 71.0);
+    detector.set_phase(Phase::Normal, 72.0);
+    detector.set_phase(Phase::Restart, 80.0);  // the next restart, while the overlap is kept
+    CHECK_TEST(detector.get_phase() == Phase::Restart, "a restart while a phase is kept");
+    detector.check(200.0);
+    CHECK_TEST(detector.get_phase() == Phase::Restart, "the restart was ended by the end of the kept phase");
+    detector.set_phase(Phase::Overlap, 201.0);
+    CHECK_TEST(detector.get_phase() == Phase::Overlap && detector.get_switch_time() == 201.0, "the next switch at %g",
+               detector.get_switch_time());
   }
 }
 
@@ -672,11 +730,11 @@ void test_message_gaps_retired_drops() {
     CHECK_TEST(detector.get_range_count() == 4, "%zu ranges after a gap", detector.get_range_count());
     detector.on_message(10, false, 3.0);
     detector.on_message(11, true, 3.0);
-    detector.set_phase(Phase::Normal, 3.0);
-    detector.on_message(12, true, 3.0);  // only for the test: a drop isn't possible after the old instance is closed
+    detector.set_phase(Phase::Restart, 3.0);
+    detector.on_message(12, true, 3.0);  // only for the test: a drop at the commit of the next restart
     CHECK_GAPS(detector, 3.0,
                "2-6:overlap:retired_drop@1.02 7-7:overlap:retired_drop@2.5 8-8:overlap:unseen@3 "
-               "9-9:overlap:retired_drop@3 11-11:overlap:retired_drop@3 12-12:normal:retired_drop@3");
+               "9-9:overlap:retired_drop@3 11-11:overlap:retired_drop@3 12-12:restart:retired_drop@3");
     CHECK_TEST(missing(detector, Phase::Overlap, Cause::RetiredDrop) == 8, "dropped count");
   }
   {
@@ -704,6 +762,33 @@ void test_message_gaps_retired_drops() {
                    missing(detector, Phase::Restart, Cause::Unseen) == 4 &&
                    missing(detector, Phase::Overlap, Cause::Unseen) == 8,
                "split counts");
+  }
+  {
+    // the old instance drops in order a whole range, which the new instance skipped: the drops are merged into one
+    // range, which replaces the unseen one
+    MessageGapDetector detector;
+    detector.on_message(10, false, 0.0);
+    detector.set_phase(Phase::Overlap, 0.6);
+    detector.on_message(20, false, 1.0);
+    for (td::int32 id = 11; id <= 19; id++) {
+      detector.on_message(id, true, 1.1);
+      CHECK_TEST(detector.get_range_count() == (id == 19 ? 1u : 2u), "%zu ranges after the drop of %d",
+                 detector.get_range_count(), id);
+    }
+    CHECK_GAPS(detector, 1.1, "11-19:overlap:retired_drop@1");
+    CHECK_TEST(missing(detector, Phase::Overlap, Cause::RetiredDrop) == 9 && total_missing(detector) == 9, "count");
+  }
+  {
+    // a drop after a declared range of drops starts a new range, also within DROP_MERGE_TIME of its declaration
+    MessageGapDetector detector;
+    detector.on_message(1, false, 0.0);
+    detector.set_phase(Phase::Overlap, 0.5);
+    detector.on_message(2, true, 1.0);
+    auto gaps = gaps_to_string(detector.check(61.0).gaps);
+    CHECK_TEST(gaps == "2-2:overlap:retired_drop@1", "%s", gaps.c_str());
+    detector.on_message(3, true, 61.5);
+    CHECK_GAPS(detector, 61.5, "3-3:overlap:retired_drop@61.5");
+    CHECK_TEST(missing(detector, Phase::Overlap, Cause::RetiredDrop) == 2, "count");
   }
   {
     // the new instance receives all messages, which the old instance dropped, within the timeout
@@ -767,6 +852,23 @@ void test_message_gaps_limits() {
                "early count after splits");
   }
   {
+    // splits of an unseen range by drops of the old instance are limited too
+    MessageGapDetector detector;
+    detector.on_message(1, false, 0.0);
+    detector.set_phase(Phase::Overlap, 0.5);
+    detector.on_message(100000, false, 0.5);
+    std::size_t max_range_count = 0;
+    for (td::int32 id = 3; id < 5000; id += 2) {
+      detector.on_message(id, true, 1.0);
+      max_range_count = std::max(max_range_count, detector.get_range_count());
+    }
+    CHECK_TEST(max_range_count == MessageGapDetector::MAX_RANGES, "%zu ranges after the splits by drops",
+               max_range_count);
+    auto early_count = detector.check(2.0).early_count;
+    CHECK_TEST(early_count > 0 && early_count == total_missing(detector), "early count %lld after splits by drops",
+               static_cast<long long>(early_count));
+  }
+  {
     // a range isn't limited in length, and identifiers near the maximum don't overflow
     MessageGapDetector detector;
     detector.on_message(1, false, 0.0);
@@ -800,15 +902,24 @@ void test_message_gap_names_and_counts() {
 
   MessageGapDetector::Counts a;
   MessageGapDetector::Counts b;
+  a.checked = 1;
+  b.checked = 2;
   a.missing[0][1] = 2;
   a.recovered[2][0] = 3;
   b.missing[0][1] = 5;
   b.missing[1][0] = 7;
   b.recovered[2][0] = 11;
   a.add(b);
-  CHECK_TEST(a.missing[0][1] == 7 && a.missing[1][0] == 7 && a.recovered[2][0] == 14 && a.missing[2][1] == 0 &&
-                 b.missing[0][1] == 5,
+  CHECK_TEST(a.checked == 3 && a.missing[0][1] == 7 && a.missing[1][0] == 7 && a.recovered[2][0] == 14 &&
+                 a.missing[2][1] == 0 && b.missing[0][1] == 5,
              "Counts::add");
+
+  // every call is checked, also of old, repeated, dropped or invalid identifiers
+  MessageGapDetector checked;
+  for (td::int32 id : {10, 11, 12, 11, 14, 13, 0, 5}) {
+    checked.on_message(id, id == 14, 1.0);
+  }
+  CHECK_TEST(checked.get_counts().checked == 8, "%lld checked", static_cast<long long>(checked.get_counts().checked));
 
   // the description of a gap for the log line: no chat identifiers, the time relative to the last switch
   MessageGapDetector detector;
@@ -835,6 +946,108 @@ void test_message_gap_names_and_counts() {
                  "1 message 7 of private chats and basic groups: phase restart, cause unseen, noticed 0.250 seconds "
                  "before the last switch of a hot handover",
              "%s", detector.get_gap_description(gap).c_str());
+}
+
+// the metrics and the log lines of the detector with distinct values: a mixed-up label or value is visible
+void test_message_gap_metrics_and_log_lines() {
+  using telegram_bot_api::MetricsWriter;
+  auto write = [](const MessageGapDetector::Counts &counts, td::Slice labels, bool need_zeros) {
+    MetricsWriter writer;
+    writer.declare("checked", MetricsWriter::Type::Counter, "C");
+    writer.declare("missing", MetricsWriter::Type::Counter, "M");
+    writer.declare("recovered", MetricsWriter::Type::Counter, "R");
+    MessageGapDetector::write_counts(writer, "checked", "missing", "recovered", labels, counts, need_zeros);
+    return writer.finish();
+  };
+  MessageGapDetector::Counts counts;
+  CHECK_TEST(write(counts, "bot=\"7\"", false).empty(), "series of a bot without messages");
+  CHECK_TEST(
+      write(counts, td::Slice(), true) ==
+          "# HELP checked C\n# TYPE checked counter\nchecked 0\n"
+          "# HELP missing M\n# TYPE missing counter\n"
+          "missing{phase=\"normal\",cause=\"unseen\"} 0\nmissing{phase=\"normal\",cause=\"retired_drop\"} 0\n"
+          "missing{phase=\"overlap\",cause=\"unseen\"} 0\nmissing{phase=\"overlap\",cause=\"retired_drop\"} 0\n"
+          "missing{phase=\"restart\",cause=\"unseen\"} 0\nmissing{phase=\"restart\",cause=\"retired_drop\"} 0\n"
+          "# HELP recovered R\n# TYPE recovered counter\n"
+          "recovered{phase=\"normal\",cause=\"unseen\"} 0\nrecovered{phase=\"normal\",cause=\"retired_drop\"} 0\n"
+          "recovered{phase=\"overlap\",cause=\"unseen\"} 0\nrecovered{phase=\"overlap\",cause=\"retired_drop\"} 0\n"
+          "recovered{phase=\"restart\",cause=\"unseen\"} 0\nrecovered{phase=\"restart\",cause=\"retired_drop\"} 0\n",
+      "server totals without messages:\n%s", write(counts, td::Slice(), true).c_str());
+  counts.checked = 1000;
+  counts.missing[static_cast<int>(Phase::Normal)][static_cast<int>(Cause::Unseen)] = 1;
+  counts.recovered[static_cast<int>(Phase::Overlap)][static_cast<int>(Cause::Unseen)] = 4;
+  counts.missing[static_cast<int>(Phase::Overlap)][static_cast<int>(Cause::RetiredDrop)] = 5;
+  counts.missing[static_cast<int>(Phase::Restart)][static_cast<int>(Cause::Unseen)] = 6;
+  counts.recovered[static_cast<int>(Phase::Restart)][static_cast<int>(Cause::Unseen)] = 7;
+  counts.missing[static_cast<int>(Phase::Restart)][static_cast<int>(Cause::RetiredDrop)] = 8;
+  counts.recovered[static_cast<int>(Phase::Restart)][static_cast<int>(Cause::RetiredDrop)] = 9;
+  auto bot_page = write(counts, "bot=\"7\"", false);
+  CHECK_TEST(bot_page ==
+                 "# HELP checked C\n# TYPE checked counter\nchecked{bot=\"7\"} 1000\n"
+                 "# HELP missing M\n# TYPE missing counter\n"
+                 "missing{bot=\"7\",phase=\"normal\",cause=\"unseen\"} 1\n"
+                 "missing{bot=\"7\",phase=\"overlap\",cause=\"retired_drop\"} 5\n"
+                 "missing{bot=\"7\",phase=\"restart\",cause=\"unseen\"} 6\n"
+                 "missing{bot=\"7\",phase=\"restart\",cause=\"retired_drop\"} 8\n"
+                 "# HELP recovered R\n# TYPE recovered counter\n"
+                 "recovered{bot=\"7\",phase=\"overlap\",cause=\"unseen\"} 4\n"
+                 "recovered{bot=\"7\",phase=\"restart\",cause=\"unseen\"} 7\n"
+                 "recovered{bot=\"7\",phase=\"restart\",cause=\"retired_drop\"} 9\n",
+             "series of a bot:\n%s", bot_page.c_str());
+  auto server_page = write(counts, td::Slice(), true);
+  CHECK_TEST(
+      server_page ==
+          "# HELP checked C\n# TYPE checked counter\nchecked 1000\n"
+          "# HELP missing M\n# TYPE missing counter\n"
+          "missing{phase=\"normal\",cause=\"unseen\"} 1\nmissing{phase=\"normal\",cause=\"retired_drop\"} 0\n"
+          "missing{phase=\"overlap\",cause=\"unseen\"} 0\nmissing{phase=\"overlap\",cause=\"retired_drop\"} 5\n"
+          "missing{phase=\"restart\",cause=\"unseen\"} 6\nmissing{phase=\"restart\",cause=\"retired_drop\"} 8\n"
+          "# HELP recovered R\n# TYPE recovered counter\n"
+          "recovered{phase=\"normal\",cause=\"unseen\"} 0\nrecovered{phase=\"normal\",cause=\"retired_drop\"} 0\n"
+          "recovered{phase=\"overlap\",cause=\"unseen\"} 4\nrecovered{phase=\"overlap\",cause=\"retired_drop\"} 0\n"
+          "recovered{phase=\"restart\",cause=\"unseen\"} 7\nrecovered{phase=\"restart\",cause=\"retired_drop\"} 9\n",
+      "server totals:\n%s", server_page.c_str());
+
+  // the log lines: at most MAX_LOGGED_GAPS ranges, then the sum of the others, then the early count
+  MessageGapDetector detector;
+  MessageGapDetector::CheckResult result;
+  CHECK_TEST(detector.get_log_lines(result, "7").empty(), "log lines without gaps");
+  for (td::int64 i = 1; i <= 12; i++) {
+    MessageGapDetector::Gap gap;
+    gap.from = i * 100;
+    gap.to = i * 100 + i - 1;  // i messages
+    gap.phase = i % 2 == 0 ? Phase::Overlap : Phase::Restart;
+    gap.cause = i % 3 == 0 ? Cause::RetiredDrop : Cause::Unseen;
+    gap.notice_time = static_cast<double>(i);
+    result.gaps.push_back(gap);
+  }
+  result.early_count = 5;
+  auto lines = detector.get_log_lines(result, "7");
+  CHECK_TEST(lines.size() == 12, "%zu log lines", lines.size());
+  if (lines.size() == 12) {
+    CHECK_TEST(lines[0] ==
+                   "Bot 7 is missing 1 message 100 of private chats and basic groups: phase restart, cause unseen, no "
+                   "hot handover since the start of the bot",
+               "%s", lines[0].c_str());
+    CHECK_TEST(lines[9] ==
+                   "Bot 7 is missing 10 messages 1000-1009 of private chats and basic groups: phase overlap, cause "
+                   "unseen, no hot handover since the start of the bot",
+               "%s", lines[9].c_str());
+    CHECK_TEST(lines[10] == "Bot 7 is missing 23 more messages in 2 more gaps", "%s", lines[10].c_str());
+    CHECK_TEST(lines[11] ==
+                   "Bot 7 is missing 5 messages, which were counted before the timeout, because more than 1024 gaps "
+                   "were open",
+               "%s", lines[11].c_str());
+  }
+  result.gaps.resize(MessageGapDetector::MAX_LOGGED_GAPS);
+  result.early_count = 0;
+  lines = detector.get_log_lines(result, "7");
+  CHECK_TEST(lines.size() == MessageGapDetector::MAX_LOGGED_GAPS && lines.back().find(" more ") == std::string::npos,
+             "%zu log lines of %zu gaps", lines.size(), MessageGapDetector::MAX_LOGGED_GAPS);
+  // every line starts with "Bot <id> is missing ", which the tests of the servers look for in the log
+  for (auto &line : lines) {
+    CHECK_TEST(line.find("Bot 7 is missing ") == 0, "%s", line.c_str());
+  }
 }
 
 // returns the time of one call in nanoseconds
@@ -940,6 +1153,7 @@ void test_message_gap_calls(const char *client_source_path) {
   auto client = read(client_path);
   auto manager = read(dir + "ClientManager.cpp");
   auto metrics = read(dir + "ClientManagerMetrics.cpp");
+  auto bot_metrics = read(dir + "BotMetrics.cpp");
 
   auto on_update = get_function_source(client, "void Client::on_update(object_ptr<td_api::Object> result) {");
   CHECK_TEST(
@@ -951,11 +1165,36 @@ void test_message_gap_calls(const char *client_source_path) {
   auto track = get_function_source(client,
                                    "void Client::track_message_id(const td_api::Object &update, bool "
                                    "is_dropped) {");
-  CHECK_TEST(has_in_order(track, {"case td_api::updateNewMessage::ID:", "case td_api::updateMessageSendSucceeded::ID:",
-                                  "default:", "return;", "sending_state_ != nullptr", "as_client_message_id_unchecked(",
-                                  "message_id <= 0", "get_chat(message->chat_id_)", "ChatInfo::Type::Private",
-                                  "ChatInfo::Type::Group", "metrics_->on_common_box_message(message_id, is_dropped,"}),
-             "Client::track_message_id: %s", track.empty() ? "not found" : "changed");
+  // the hook runs only live, so its text is compared exactly: a changed hook must be checked by a live run, whose
+  // criterion "the detector of missing messages received the private messages" passes, and then copied here
+  static const char TRACK_MESSAGE_ID_SOURCE[] = R"(
+void Client::track_message_id(const td_api::Object &update, bool is_dropped) {
+  const td_api::message *message;
+  switch (update.get_id()) {
+    case td_api::updateNewMessage::ID:
+      message = static_cast<const td_api::updateNewMessage &>(update).message_.get();
+      break;
+    case td_api::updateMessageSendSucceeded::ID:
+      message = static_cast<const td_api::updateMessageSendSucceeded &>(update).message_.get();
+      break;
+    default:
+      return;
+  }
+  if (message == nullptr || message->sending_state_ != nullptr) {
+    return;
+  }
+  auto message_id = as_client_message_id_unchecked(message->id_);
+  if (message_id <= 0) {
+    return;  // not a server message
+  }
+  auto chat_info = get_chat(message->chat_id_);
+  if (chat_info == nullptr ||
+      (chat_info->type != ChatInfo::Type::Private && chat_info->type != ChatInfo::Type::Group)) {
+    return;  // supergroups and channels have their own message boxes; secret chats have no server messages
+  }
+  metrics_->on_common_box_message(message_id, is_dropped, td::Time::now());)";
+  CHECK_TEST(track == TRACK_MESSAGE_ID_SOURCE, "Client::track_message_id: %s",
+             track.empty() ? "not found" : "changed; check it by a live run and copy it into handover_test.cpp");
 
   CHECK_TEST(
       has_in_order(get_function_source(manager, "void ClientManager::start_restart("),
@@ -987,9 +1226,23 @@ void test_message_gap_calls(const char *client_source_path) {
              "missing messages aren't checked every second");
   CHECK_TEST(
       has_in_order(metrics, {"auto message_gaps = removed_bot_message_gaps_;", "add_message_gap_counts(message_gaps);",
-                             "\"tgbotapi_missing_messages_total\", \"tgbotapi_recovered_messages_total\"",
-                             "message_gaps, true);"}),
+                             "MessageGapDetector::write_counts(writer, \"tgbotapi_checked_messages_total\", "
+                             "\"tgbotapi_missing_messages_total\",",
+                             "\"tgbotapi_recovered_messages_total\", td::Slice(), message_gaps, true);"}),
       "the server totals of missing messages don't include removed bots or zeros");
+  CHECK_TEST(
+      has_in_order(get_function_source(bot_metrics,
+                                       "void BotMetrics::write_metrics(MetricsWriter &writer, td::Slice "
+                                       "bot_label, double cpu_sampling_period) const {"),
+                   {"MessageGapDetector::write_counts(writer, \"tgbotapi_bot_checked_messages_total\", "
+                    "\"tgbotapi_bot_missing_messages_total\",",
+                    "\"tgbotapi_bot_recovered_messages_total\", bot_label, message_gaps_.get_counts(),", "false);"}),
+      "the series of a bot of missing messages aren't written");
+  CHECK_TEST(has_in_order(get_function_source(bot_metrics,
+                                              "void BotMetrics::check_message_gaps(double now, td::Slice bot_label) {"),
+                          {"auto result = message_gaps_.check(now);", "message_gaps_.get_log_lines(result, bot_label)",
+                           "LOG(WARNING) << line;"}),
+             "missing messages aren't logged");
   // every transition of restart_state_ to None or Preparing is followed by the phase
   std::size_t transition_count = 0;
   for (auto pos = manager.find("restart_state_ = ClientInfo::RestartState::"); pos != std::string::npos;
@@ -1027,6 +1280,7 @@ int main(int argc, char **argv) {
   test_message_gaps_retired_drops();
   test_message_gaps_limits();
   test_message_gap_names_and_counts();
+  test_message_gap_metrics_and_log_lines();
   test_message_gap_calls(argv[1]);
   test_message_gaps_performance();
 

@@ -74,19 +74,36 @@ def server_failed_reasons(values):
 # labels of the counters of missing messages of private chats and basic groups (METRICS.md, "Missing messages")
 MESSAGE_GAP_LABELS = {(phase, cause) for phase in ['normal', 'overlap', 'restart']
                       for cause in ['unseen', 'retired_drop']}
-# every log line of a missing message starts with "Bot <id> is missing "
-MISSING_LINE = ' is missing '
+
+
+def is_missing_line(line):
+    """Returns True for a log line of a missing message: its text starts with "Bot <id> is missing " after the tab,
+    which ends the prefix of a TDLib log line (td/tdutils/td/utils/logging.cpp)."""
+    return line.split('\t', 1)[-1].startswith('Bot ') and ' is missing ' in line
+
+
+# the matcher on lines in the format of the server, so that the check of the log can't become vacuous
+assert is_missing_line('[ 2][t 4][1796773160.200000000][BotMetrics.cpp:150][!ClientManager]\tBot 1087968824 is '
+                       'missing 2 messages 3-4 of private chats and basic groups: phase overlap, cause unseen, no hot '
+                       'handover since the start of the bot')
+assert is_missing_line('[ 2][t 4][1796773160.200000000][BotMetrics.cpp:150][!ClientManager]\tBot 1087968824_test is '
+                       'missing 3 more messages in 2 more gaps')
+assert not is_missing_line('[ 2][t 4][1796773160.200000000][ClientManager.cpp:421][!ClientManager]\tStart graceful '
+                           'restart of TDLib instance of bot 1087968824 with uptime 3.5 because of the request')
 
 
 def check_no_missing_messages(values):
-    """Checks that no message was counted as missing or recovered: offline no message reaches a TDLib instance. The
-    server totals export every phase and cause from the start, also with 0, so that increase() counts the first missing
-    message; the series of a bot appear only with its first count."""
+    """Checks that no message was checked, counted as missing or recovered: offline no message reaches a TDLib
+    instance. The server totals export every phase and cause from the start, also with 0, so that increase() counts the
+    first missing message; the series of a bot appear only with its first count."""
+    checked = {key: value for key, value in values.items() if key[0] == 'tgbotapi_checked_messages_total'}
+    assert checked == {('tgbotapi_checked_messages_total', frozenset()): 0}, checked
     for name in ['tgbotapi_missing_messages_total', 'tgbotapi_recovered_messages_total']:
         series = {(dict(labels).get('phase'), dict(labels).get('cause')): value
                   for (metric, labels), value in values.items() if metric == name}
         assert set(series) == MESSAGE_GAP_LABELS and not any(series.values()), (name, series)
-    for name in ['tgbotapi_bot_missing_messages_total', 'tgbotapi_bot_recovered_messages_total']:
+    for name in ['tgbotapi_bot_checked_messages_total', 'tgbotapi_bot_missing_messages_total',
+                 'tgbotapi_bot_recovered_messages_total']:
         assert not [key for key in values if key[0] == name], name
 
 
@@ -130,7 +147,7 @@ class TestServer(testlib.Server):
             errors = [line for line in self.log_lines() if line.startswith(('[ 0]', '[ 1]')) and
                       not any(expected in line for expected in self.expected_errors)]
             assert not errors, errors[:5]
-            missing = [line for line in self.log_lines() if MISSING_LINE in line and '] Bot ' in line]
+            missing = [line for line in self.log_lines() if is_missing_line(line)]
             assert not missing, missing[:5]
             if '--tdlib-restart-hot-handover' in SERVER_ARGS:
                 self.check_hot_restarts()
@@ -865,8 +882,8 @@ def scenario_metrics():
             assert server_failed_reasons(values) == {}  # every reason is exported with 0
             assert metric_sum(values, 'tgbotapi_tdlib_retired_instances') == 0
             for name in ['tgbotapi_bot_tdlib_failed_restarts_total', 'tgbotapi_bot_handover_key_steps_total',
-                         'tgbotapi_bot_retired_instance_age_seconds', 'tgbotapi_bot_missing_messages_total',
-                         'tgbotapi_bot_recovered_messages_total']:
+                         'tgbotapi_bot_retired_instance_age_seconds', 'tgbotapi_bot_checked_messages_total',
+                         'tgbotapi_bot_missing_messages_total', 'tgbotapi_bot_recovered_messages_total']:
                 assert not [key for key in values if key[0] == name], name
             check_no_missing_messages(values)
 

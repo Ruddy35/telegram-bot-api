@@ -181,11 +181,6 @@ class BotMetrics {
   // bot_label identifies the bot, for example, 'bot="123"'; cpu_sampling_period is 0 if CPU sampling is disabled
   void write_metrics(MetricsWriter &writer, td::Slice bot_label, double cpu_sampling_period) const;
 
-  // writes the counts of missing and recovered messages by phase and cause after the labels, which may be empty; with
-  // need_zeros also the counts, which are 0
-  static void write_message_gap_counts(MetricsWriter &writer, td::Slice missing_name, td::Slice recovered_name,
-                                       td::Slice labels, const MessageGapDetector::Counts &counts, bool need_zeros);
-
  private:
   static constexpr std::size_t INPUT_FILE_TYPE_COUNT = static_cast<std::size_t>(InputFileType::Size);
   static constexpr std::size_t UPDATE_RESULT_COUNT = static_cast<std::size_t>(UpdateResult::Size);
