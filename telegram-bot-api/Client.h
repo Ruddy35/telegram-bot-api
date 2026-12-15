@@ -639,6 +639,8 @@ class Client final : public WebhookActor::Callback {
 
   bool is_dropped_by_retirement(const td_api::Object &update) const;
 
+  void track_message_id(const td_api::Object &update, bool is_dropped);
+
   void on_connected();
 
   void check_retired_close();

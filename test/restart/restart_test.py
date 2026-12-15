@@ -71,6 +71,25 @@ def server_failed_reasons(values):
     return {reason: count for reason, count in result.items() if count != 0}
 
 
+# labels of the counters of missing messages of private chats and basic groups (METRICS.md, "Missing messages")
+MESSAGE_GAP_LABELS = {(phase, cause) for phase in ['normal', 'overlap', 'restart']
+                      for cause in ['unseen', 'retired_drop']}
+# every log line of a missing message starts with "Bot <id> is missing "
+MISSING_LINE = ' is missing '
+
+
+def check_no_missing_messages(values):
+    """Checks that no message was counted as missing or recovered: offline no message reaches a TDLib instance. The
+    server totals export every phase and cause from the start, also with 0, so that increase() counts the first missing
+    message; the series of a bot appear only with its first count."""
+    for name in ['tgbotapi_missing_messages_total', 'tgbotapi_recovered_messages_total']:
+        series = {(dict(labels).get('phase'), dict(labels).get('cause')): value
+                  for (metric, labels), value in values.items() if metric == name}
+        assert set(series) == MESSAGE_GAP_LABELS and not any(series.values()), (name, series)
+    for name in ['tgbotapi_bot_missing_messages_total', 'tgbotapi_bot_recovered_messages_total']:
+        assert not [key for key in values if key[0] == name], name
+
+
 def policy_env():
     """Returns the environment of the servers of the restart policies. After the switch of a hot handover the old
     instance answers requests until the new one is connected to Telegram, which offline happens only after the timeout
@@ -111,6 +130,8 @@ class TestServer(testlib.Server):
             errors = [line for line in self.log_lines() if line.startswith(('[ 0]', '[ 1]')) and
                       not any(expected in line for expected in self.expected_errors)]
             assert not errors, errors[:5]
+            missing = [line for line in self.log_lines() if MISSING_LINE in line and '] Bot ' in line]
+            assert not missing, missing[:5]
             if '--tdlib-restart-hot-handover' in SERVER_ARGS:
                 self.check_hot_restarts()
 
@@ -575,6 +596,7 @@ def scenario_restart_all():
         for bot_id in [BOT_ID, BOT2_ID]:
             assert metric_sum(values, 'tgbotapi_bot_tdlib_restarts_total', bot=bot_id) == 1
             assert failed_reasons(values, bot_id) == {}
+        check_no_missing_messages(values)  # the restarts set the phases of the detector of missing messages
         events = [line for line in server.log_lines()
                   if 'Start graceful restart of TDLib instance of bot' in line or 'for restart in' in line]
         assert len(events) == 4 and ['Start' in line for line in events] == [True, False, True, False], events
@@ -843,8 +865,10 @@ def scenario_metrics():
             assert server_failed_reasons(values) == {}  # every reason is exported with 0
             assert metric_sum(values, 'tgbotapi_tdlib_retired_instances') == 0
             for name in ['tgbotapi_bot_tdlib_failed_restarts_total', 'tgbotapi_bot_handover_key_steps_total',
-                         'tgbotapi_bot_retired_instance_age_seconds']:
+                         'tgbotapi_bot_retired_instance_age_seconds', 'tgbotapi_bot_missing_messages_total',
+                         'tgbotapi_bot_recovered_messages_total']:
                 assert not [key for key in values if key[0] == name], name
+            check_no_missing_messages(values)
 
             # the page filtered by bot contains the same series of the bot
             filtered = server.metrics('?bot=%d' % BOT_ID)

@@ -710,6 +710,10 @@ The criteria (plan 11.6), each for every restart unless stated:
 * no line with `AUTH_KEY_`, `Logging out`, `Destroy auth key`, `Invalidate main key`, `Truncate`, `CRC`,
   `from on updates_differenceTooLong`, `from updatePtsChanged`, `PTS changes from`, `PTS decreases from`,
   `Lost promise` or `Failed to initialize` until the end-of-run logOut;
+* no message of private chats and basic groups was missing: `tgbotapi_missing_messages_total` didn't grow between the
+  first and the last metrics of the run for any `phase` and `cause` (METRICS.md, "Missing messages"); the summary lists
+  the missing ones by labels and the recovered ones, and a message lost in the last 60 s of the run is counted only
+  after it; a server, which doesn't export the metric, is reported, not failed;
 * the clock of the container agrees with the host's within 0.25 s: the server logs `Graceful restart of TDLib
   instance of bot <id> was requested` while it handles a restart request, so its log time must lie between the
   host's times of sending the request and receiving the answer;
@@ -739,12 +743,13 @@ its `retry after`), the pre-run check (the prompt and the `NOW:` line of a hando
 `b0`, the block and the unblock, and without them is a setup error that first says to check the time of the actions,
 also in a whole
 run against the mock whose T gets no private update: exit code 2, and T is logged out; its actions aren't those of a
-handover), the end-of-run logOut (skipped without a login, after an abort and with `--keep-volume`; once it is due, no
+handover), the missing messages (a clean run passes with 0, missing messages fail a hot and a cold run and are listed
+by labels, and a server without the metric is reported, not failed), the end-of-run logOut (skipped without a login, after an abort and with `--keep-volume`; once it is due, no
 request of T is sent or counted), the redaction, the checks of the environment file and of `--server-env`, and the
 command line of `docker run` (no variable on it).
 `server_test.py dry` runs whole runs against a mock in the same process, which imitates the server's Bot API with
 its restart states, the routing of requests to the old instance until the new one is connected, the statistics port
-with restarts and metrics, the log lines L0-L6 and L8 and the routing line in the colors of TDLib (L7 only in the
+with restarts and metrics, among them the server totals of missing messages with 0, the log lines L0-L6 and L8 and the routing line in the colors of TDLib (L7 only in the
 synthetic runs of `selftest`, which must fail with it), a new login, after which
 TDLib delivers no post for 1.5 s, a flood limit of one chat action per second, the cloud Bot API of P and U's
 actions after a prompt, also after that of the pre-run check, and `logOut` with the lines of TDLib and the server: a

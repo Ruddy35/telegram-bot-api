@@ -141,6 +141,30 @@ void BotMetrics::on_handover_key_step(KeyStepResult result) {
   key_steps_[static_cast<std::size_t>(result)]++;
 }
 
+void BotMetrics::check_message_gaps(double now, td::Slice bot_label) {
+  auto result = message_gaps_.check(now);
+  // the log lines don't contain chat identifiers; a message identifier of the Bot API is known only in its chat
+  constexpr std::size_t MAX_LOGGED_GAPS = 10;
+  td::int64 more_count = 0;
+  for (std::size_t i = 0; i < result.gaps.size(); i++) {
+    const auto &gap = result.gaps[i];
+    if (i < MAX_LOGGED_GAPS) {
+      LOG(WARNING) << "Bot " << bot_label << " is missing " << message_gaps_.get_gap_description(gap);
+    } else {
+      more_count += gap.to - gap.from + 1;
+    }
+  }
+  if (result.gaps.size() > MAX_LOGGED_GAPS) {
+    LOG(WARNING) << "Bot " << bot_label << " is missing " << more_count << " more messages in "
+                 << (result.gaps.size() - MAX_LOGGED_GAPS) << " more gaps";
+  }
+  if (result.early_count != 0) {
+    LOG(WARNING) << "Bot " << bot_label << " is missing " << result.early_count
+                 << " messages, which were counted before the timeout, because more than "
+                 << MessageGapDetector::MAX_RANGES << " gaps were open";
+  }
+}
+
 void BotMetrics::set_storage_statistics(td::int64 files_size, td::int64 file_count, td::int64 database_size) {
   has_storage_statistics_ = true;
   storage_files_size_ = files_size;
@@ -248,6 +272,11 @@ void BotMetrics::declare_metrics(MetricsWriter &writer) {
                  "Total time of waiting for webhook responses");
   writer.declare("tgbotapi_bot_webhook_dropped_updates_total", Type::Counter,
                  "Number of updates, which were dropped after failed attempts to send them to the webhook");
+  writer.declare("tgbotapi_bot_missing_messages_total", Type::Counter,
+                 "Number of messages of private chats and basic groups, which weren't handled within 60 seconds after "
+                 "a later message, by phase and cause");
+  writer.declare("tgbotapi_bot_recovered_messages_total", Type::Counter,
+                 "Number of messages counted as missing, which were handled later, by phase and cause");
 
   // downloads
   writer.declare("tgbotapi_bot_file_downloads_total", Type::Counter,
@@ -283,6 +312,30 @@ void BotMetrics::declare_metrics(MetricsWriter &writer) {
   writer.declare("tgbotapi_bot_memory_samples", Type::Gauge, "Number of live sampled memory allocations of the bot");
   writer.declare("tgbotapi_bot_memory_exact_bytes", Type::Gauge,
                  "Exact size of memory used by the bot; only in the audit mode");
+}
+
+void BotMetrics::write_message_gap_counts(MetricsWriter &writer, td::Slice missing_name, td::Slice recovered_name,
+                                          td::Slice labels, const MessageGapDetector::Counts &counts, bool need_zeros) {
+  for (std::size_t phase = 0; phase < MessageGapDetector::PHASE_COUNT; phase++) {
+    for (std::size_t cause = 0; cause < MessageGapDetector::CAUSE_COUNT; cause++) {
+      auto missing = counts.missing[phase][cause];
+      auto recovered = counts.recovered[phase][cause];
+      if (!need_zeros && missing == 0 && recovered == 0) {
+        continue;
+      }
+      td::string gap_labels =
+          PSTRING() << labels << (labels.empty() ? "" : ",") << "phase=\""
+                    << MessageGapDetector::get_phase_name(static_cast<MessageGapDetector::Phase>(phase))
+                    << "\",cause=\""
+                    << MessageGapDetector::get_cause_name(static_cast<MessageGapDetector::Cause>(cause)) << '"';
+      if (need_zeros || missing != 0) {
+        writer.add(missing_name, gap_labels, missing);
+      }
+      if (need_zeros || recovered != 0) {
+        writer.add(recovered_name, gap_labels, recovered);
+      }
+    }
+  }
 }
 
 void BotMetrics::write_metrics(MetricsWriter &writer, td::Slice bot_label, double cpu_sampling_period) const {
@@ -333,6 +386,8 @@ void BotMetrics::write_metrics(MetricsWriter &writer, td::Slice bot_label, doubl
   }
   writer.add("tgbotapi_bot_webhook_response_seconds_total", bot_label, webhook_response_time_);
   writer.add("tgbotapi_bot_webhook_dropped_updates_total", bot_label, webhook_dropped_updates_);
+  write_message_gap_counts(writer, "tgbotapi_bot_missing_messages_total", "tgbotapi_bot_recovered_messages_total",
+                           bot_label, message_gaps_.get_counts(), false);
 
   // downloads
   for (std::size_t result = 0; result < DOWNLOAD_RESULT_COUNT; result++) {

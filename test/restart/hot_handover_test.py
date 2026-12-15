@@ -37,7 +37,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 import restart_test  # noqa: E402
 import testlib  # noqa: E402
-from restart_test import Hook, Load, call_in_thread, log, server_failed_reasons, start_hanging_request  # noqa: E402
+from restart_test import (Hook, Load, call_in_thread, check_no_missing_messages, log,  # noqa: E402
+                          server_failed_reasons, start_hanging_request)
 from testlib import BOT2_ID, BOT_ID, TOKEN, TOKEN2, metric_by_label, metric_sum, wait_for  # noqa: E402
 
 # log lines of a hot handover (RESTARTS.md, "Hot handover")
@@ -1039,9 +1040,13 @@ def scenario_hot_handover_metrics():
         second_age = retired_age(server.metrics())
         log('the age of the old instance grew from %.3f to %.3f seconds' % (first_age, second_age))
         assert first_age + 0.9 < second_age < 4.5, (first_age, second_age)
+        values = server.metrics()
+        check_no_missing_messages(values)  # in the overlap
         server.wait_retired_closed(1)
         values = server.metrics()
         check_no_retired(values)
+        # all transitions of the phase of the detector of missing messages were passed; offline no message is received
+        check_no_missing_messages(values)
         assert key_steps(values) == {'disabled': 1} and key_steps(values, BOT2_ID) == {}, values
         assert failed_reasons(values) == {} and metric_sum(values, 'tgbotapi_bot_tdlib_restarts_total') == 1
         assert server.count(L2) == 1 and server.lines(L2)[0].endswith(': disabled'), server.lines(L2)

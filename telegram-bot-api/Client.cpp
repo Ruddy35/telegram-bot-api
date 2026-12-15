@@ -10354,7 +10354,9 @@ void Client::on_update(object_ptr<td_api::Object> result) {
       result->get_id() != td_api::updateConnectionState::ID && result->get_id() != td_api::updateFile::ID) {
     last_tdlib_update_time_ = td::Time::now();
   }
-  if (is_retired_ && is_dropped_by_retirement(*result)) {
+  bool is_dropped = is_retired_ && is_dropped_by_retirement(*result);
+  track_message_id(*result, is_dropped);
+  if (is_dropped) {
     // the update is received by the new instance
     retired_dropped_update_count_++;
     return;
@@ -19378,6 +19380,36 @@ bool Client::is_dropped_by_retirement(const td_api::Object &update) const {
       UNREACHABLE();
       return false;
   }
+}
+
+// passes the identifier of a server message of a private chat or a basic group to the detector of missing messages,
+// which is shared by the instances of the bot; the bot's own messages are received by updateMessageSendSucceeded, and
+// by updateNewMessage in the other instance during a hot handover
+void Client::track_message_id(const td_api::Object &update, bool is_dropped) {
+  const td_api::message *message;
+  switch (update.get_id()) {
+    case td_api::updateNewMessage::ID:
+      message = static_cast<const td_api::updateNewMessage &>(update).message_.get();
+      break;
+    case td_api::updateMessageSendSucceeded::ID:
+      message = static_cast<const td_api::updateMessageSendSucceeded &>(update).message_.get();
+      break;
+    default:
+      return;
+  }
+  if (message == nullptr || message->sending_state_ != nullptr) {
+    return;
+  }
+  auto message_id = as_client_message_id_unchecked(message->id_);
+  if (message_id <= 0) {
+    return;  // not a server message
+  }
+  auto chat_info = get_chat(message->chat_id_);
+  if (chat_info == nullptr ||
+      (chat_info->type != ChatInfo::Type::Private && chat_info->type != ChatInfo::Type::Group)) {
+    return;  // supergroups and channels have their own message boxes; secret chats have no server messages
+  }
+  metrics_->on_common_box_message(message_id, is_dropped, td::Time::now());
 }
 
 bool Client::need_deduplicate_update(UpdateType update_type) const {

@@ -153,6 +153,12 @@ void ClientManager::declare_metrics(MetricsWriter &writer) {
                  "instances of hot handovers, which failed to start; including bots, which were removed");
   writer.declare("tgbotapi_tdlib_retired_instances", Type::Gauge,
                  "Number of old TDLib instances of hot handovers, which aren't closed yet");
+  writer.declare("tgbotapi_missing_messages_total", Type::Counter,
+                 "Number of messages of private chats and basic groups, which weren't handled within 60 seconds after "
+                 "a later message, by phase and cause; including bots, which were removed");
+  writer.declare("tgbotapi_recovered_messages_total", Type::Counter,
+                 "Number of messages counted as missing, which were handled later, by phase and cause; including bots, "
+                 "which were removed");
   writer.declare("tgbotapi_rejected_requests_total", Type::Counter,
                  "Number of requests, which weren't sent to a bot, by reason");
   writer.declare("tgbotapi_bots", Type::Gauge, "Number of bots by state: authorized or unauthorized");
@@ -283,6 +289,13 @@ void ClientManager::add_server_metrics(MetricsWriter &writer, double now, td::in
                total_failed_restarts_[reason]);
   }
   writer.add("tgbotapi_tdlib_retired_instances", td::Slice(), static_cast<td::int64>(retired_instance_count_));
+  // every phase and cause is exported, so that increase() counts the first missing message too
+  auto message_gaps = removed_bot_message_gaps_;
+  for (auto id : clients_.ids()) {
+    clients_.get(id)->metrics_->add_message_gap_counts(message_gaps);
+  }
+  BotMetrics::write_message_gap_counts(writer, "tgbotapi_missing_messages_total", "tgbotapi_recovered_messages_total",
+                                       td::Slice(), message_gaps, true);
   static_assert(
       sizeof(REJECT_REASON_NAMES) / sizeof(REJECT_REASON_NAMES[0]) == static_cast<std::size_t>(RejectReason::Size), "");
   for (std::size_t reason = 0; reason < rejected_queries_.size(); reason++) {

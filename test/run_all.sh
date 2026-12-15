@@ -21,7 +21,7 @@ cmake --build "$build" --target telegram-bot-api heap-sampler-test container-tes
 echo "=== td::Container after an overflow of the generation of a slot"
 "$build/container-test"
 
-echo "=== parts of hot handovers: the update gate, deduplication, test hooks, the copy of the database"
+echo "=== parts of hot handovers: the update gate, deduplication, test hooks, the copy; the detector of missing messages"
 "$build/handover-test" telegram-bot-api/Client.cpp
 
 echo "=== memory accounting with glibc"

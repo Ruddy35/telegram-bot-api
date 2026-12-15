@@ -4,6 +4,7 @@
 //
 #pragma once
 
+#include "telegram-bot-api/Handover.h"
 #include "telegram-bot-api/MetricsWriter.h"
 
 #include "td/utils/common.h"
@@ -124,6 +125,27 @@ class BotMetrics {
 
   void on_handover_key_step(KeyStepResult result);
 
+  // a server message of a private chat or a basic group was received by a TDLib instance of the bot; is_dropped is true
+  // if the old instance of a hot handover drops it; see MessageGapDetector
+  void on_common_box_message(td::int32 message_id, bool is_dropped, double now) {
+    message_gaps_.on_message(message_id, is_dropped, now);
+  }
+
+  void set_message_phase(MessageGapDetector::Phase phase, double now) {
+    message_gaps_.set_phase(phase, now);
+  }
+
+  bool need_message_gap_check() const {
+    return message_gaps_.need_check();
+  }
+
+  // counts and logs messages, which are missing for MessageGapDetector::TIMEOUT; bot_label is the bot identifier
+  void check_message_gaps(double now, td::Slice bot_label);
+
+  void add_message_gap_counts(MessageGapDetector::Counts &counts) const {
+    counts.add(message_gaps_.get_counts());
+  }
+
   void set_storage_statistics(td::int64 files_size, td::int64 file_count, td::int64 database_size);
 
   void set_tdlib_object_counts(td::vector<std::pair<td::string, td::int64>> object_counts);
@@ -158,6 +180,11 @@ class BotMetrics {
 
   // bot_label identifies the bot, for example, 'bot="123"'; cpu_sampling_period is 0 if CPU sampling is disabled
   void write_metrics(MetricsWriter &writer, td::Slice bot_label, double cpu_sampling_period) const;
+
+  // writes the counts of missing and recovered messages by phase and cause after the labels, which may be empty; with
+  // need_zeros also the counts, which are 0
+  static void write_message_gap_counts(MetricsWriter &writer, td::Slice missing_name, td::Slice recovered_name,
+                                       td::Slice labels, const MessageGapDetector::Counts &counts, bool need_zeros);
 
  private:
   static constexpr std::size_t INPUT_FILE_TYPE_COUNT = static_cast<std::size_t>(InputFileType::Size);
@@ -200,6 +227,8 @@ class BotMetrics {
 
   std::array<td::int64, RESTART_FAIL_REASON_COUNT> failed_restarts_{};
   std::array<td::int64, KEY_STEP_RESULT_COUNT> key_steps_{};
+
+  MessageGapDetector message_gaps_;
 
   std::array<td::int64, CPU_PART_COUNT> cpu_samples_{};
 

@@ -93,6 +93,114 @@ class HandoverDedup {
   double next_gc_time_ = 0.0;
 };
 
+// Detects messages of private chats and basic groups, which no TDLib instance of the bot delivered; works always, not
+// only during hot handovers (METRICS.md, "Missing messages"). These messages are in the common message box of the bot,
+// whose server message identifiers are sequential for incoming and outgoing messages, so an identifier, which isn't
+// received within TIMEOUT after a higher one, is counted as missing. One per bot, shared by its instances, which run
+// on the same scheduler; the cost of a message in order is two stores.
+class MessageGapDetector {
+ public:
+  // where the bot was, when a message was lost; the order of the values is the precedence
+  enum class Phase : td::int8 {
+    Normal,   // no restart and no old instance of a hot handover
+    Overlap,  // after the switch of a hot handover, while the old instance is alive
+    Restart,  // from the start of a restart until the switch of a hot handover or the creation of the new instance
+    Size
+  };
+  enum class Cause : td::int8 {
+    Unseen,       // no instance received the message
+    RetiredDrop,  // only the old instance of a hot handover received the message and dropped it
+    Size
+  };
+  static constexpr std::size_t PHASE_COUNT = static_cast<std::size_t>(Phase::Size);
+  static constexpr std::size_t CAUSE_COUNT = static_cast<std::size_t>(Cause::Size);
+
+  static constexpr double TIMEOUT = 60.0;
+  // declared missing identifiers are remembered for so long to count recovered messages; equal to
+  // RETIRED_INSTANCE_MAX_LIFETIME, so messages delivered by an old instance until its end are recovered
+  static constexpr double DECLARED_TTL = 3600.0;
+  // maximum number of ranges of missing identifiers; the lowest range is declared missing before the timeout then
+  static constexpr std::size_t MAX_RANGES = 1024;
+  // contiguous identifiers dropped by the old instance in this time are kept in one range
+  static constexpr double DROP_MERGE_TIME = 1.0;
+
+  struct Counts {
+    td::int64 missing[PHASE_COUNT][CAUSE_COUNT] = {};
+    td::int64 recovered[PHASE_COUNT][CAUSE_COUNT] = {};
+
+    void add(const Counts &other);
+  };
+
+  // a range of identifiers declared missing
+  struct Gap {
+    td::int64 from = 0;
+    td::int64 to = 0;
+    Phase phase = Phase::Normal;
+    Cause cause = Cause::Unseen;
+    double notice_time = 0.0;  // when the range was opened
+  };
+
+  struct CheckResult {
+    td::vector<Gap> gaps;
+    td::int64 early_count = 0;  // identifiers declared missing before the timeout since the last check
+  };
+
+  // the ClientManager sets the phase of the bot at its transitions
+  void set_phase(Phase phase, double now);
+
+  // a server message of a private chat or a basic group was received by an instance; message_id is the identifier of
+  // the Bot API; is_dropped is true if the old instance of a hot handover drops the message
+  void on_message(td::int32 message_id, bool is_dropped, double now);
+
+  // declares missing the ranges, which are open for TIMEOUT, and forgets old declared ranges
+  CheckResult check(double now);
+
+  bool need_check() const {
+    return !ranges_.empty() || early_count_ != 0;
+  }
+
+  const Counts &get_counts() const {
+    return counts_;
+  }
+
+  double get_switch_time() const {
+    return switch_time_;
+  }
+
+  std::size_t get_range_count() const {
+    return ranges_.size();
+  }
+
+  // returns "<count> messages <from>-<to> of private chats and basic groups: phase <phase>, cause <cause>, noticed
+  // <seconds> seconds after the last switch of a hot handover"
+  td::string get_gap_description(const Gap &gap) const;
+
+  static td::Slice get_phase_name(Phase phase);
+
+  static td::Slice get_cause_name(Cause cause);
+
+ private:
+  struct Range {
+    td::int64 from = 0;
+    td::int64 to = 0;
+    double time = 0.0;  // when the range was opened, or declared missing
+    Phase phase = Phase::Normal;
+    Cause cause = Cause::Unseen;
+    bool is_declared = false;
+  };
+  td::vector<Range> ranges_;  // sorted by from; not overlapping
+  td::int64 max_id_ = 0;      // the highest received identifier; 0 if none
+  Phase phase_ = Phase::Normal;
+  Phase gap_phase_ = Phase::Normal;  // the most specific phase since the highest identifier was received
+  double switch_time_ = 0.0;         // of the last switch of a hot handover; 0 if none
+  Counts counts_;
+  td::int64 early_count_ = 0;
+
+  void add_missing(const Range &range);
+
+  void limit_range_count();
+};
+
 // the error code of copy_database_and_switch, if the database was changed during the copy; other errors have the code
 // 0, so an errno code of the file system, for example 1 of EPERM, isn't taken for it; outside of the range of errno
 // codes and of the codes of restart errors (RESTART_ERROR_CODE_BASE in BotMetrics.h)
