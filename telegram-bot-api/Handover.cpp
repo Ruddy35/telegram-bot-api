@@ -4,17 +4,22 @@
 //
 #include "telegram-bot-api/Handover.h"
 
+#include "telegram-bot-api/MetricsWriter.h"
+
 #include "td/telegram/td_api.h"
 
 #include "td/utils/algorithm.h"
 #include "td/utils/filesystem.h"
+#include "td/utils/logging.h"
 #include "td/utils/misc.h"
 #include "td/utils/port/config.h"
 #include "td/utils/port/path.h"
 #include "td/utils/port/Stat.h"
 #include "td/utils/SliceBuilder.h"
+#include "td/utils/StringBuilder.h"
 #include "td/utils/Time.h"
 
+#include <algorithm>
 #include <cstdlib>
 
 #if TD_PORT_POSIX
@@ -123,6 +128,278 @@ bool HandoverDedup::is_duplicate(td::int32 instance_id, td::string key, double n
 void HandoverDedup::on_old_instance_closed(td::int32 old_instance_id) {
   is_overlap_ = false;
   td::table_remove_if(entries_, [&](const auto &it) { return it.second.instance_id != old_instance_id; });
+}
+
+namespace {
+// label values of the enumerations of MessageGapDetector in the order of their values
+const char *const MESSAGE_PHASE_NAMES[] = {"normal", "overlap", "restart"};
+const char *const MESSAGE_CAUSE_NAMES[] = {"unseen", "retired_drop"};
+static_assert(sizeof(MESSAGE_PHASE_NAMES) / sizeof(MESSAGE_PHASE_NAMES[0]) == MessageGapDetector::PHASE_COUNT, "");
+static_assert(sizeof(MESSAGE_CAUSE_NAMES) / sizeof(MESSAGE_CAUSE_NAMES[0]) == MessageGapDetector::CAUSE_COUNT, "");
+}  // namespace
+
+void MessageGapDetector::Counts::add(const Counts &other) {
+  checked += other.checked;
+  for (std::size_t phase = 0; phase < PHASE_COUNT; phase++) {
+    for (std::size_t cause = 0; cause < CAUSE_COUNT; cause++) {
+      missing[phase][cause] += other.missing[phase][cause];
+      recovered[phase][cause] += other.recovered[phase][cause];
+    }
+  }
+}
+
+void MessageGapDetector::set_phase(Phase phase, double now) {
+  CHECK(phase < Phase::Size);
+  if (phase == Phase::Normal) {
+    // the new instance of a usual restart, or of a hot handover after the old instance was closed, may still be
+    // catching up; a cancelled restart may replay delayed updates; so the previous phase is kept for TIMEOUT
+    if (phase_ != Phase::Normal && hold_until_ == 0.0) {
+      hold_until_ = now + TIMEOUT;
+    }
+    return;
+  }
+  if (phase == Phase::Overlap && phase_ != Phase::Overlap) {
+    switch_time_ = now;
+  }
+  hold_until_ = 0.0;
+  phase_ = phase;
+  if (gap_phase_ < phase) {
+    gap_phase_ = phase;
+  }
+}
+
+void MessageGapDetector::on_message(td::int32 message_id, bool is_dropped, double now) {
+  counts_.checked++;
+  td::int64 id = message_id;
+  if (id <= 0) {
+    return;
+  }
+  if (max_id_ == 0) {
+    // the first message after the start of the bot only sets the baseline; earlier losses can't be detected
+    max_id_ = id - 1;
+  }
+
+  // a drop of the old instance is kept in the previous range of drops, if it is contiguous and recent enough
+  auto can_merge_drop = [&](const Range &range, double time) {
+    return range.cause == Cause::RetiredDrop && !range.is_declared && range.phase == phase_ &&
+           time - range.time < DROP_MERGE_TIME;
+  };
+
+  if (id > max_id_) {
+    if (id == max_id_ + 1 && !is_dropped) {
+      // the usual case
+      max_id_ = id;
+      gap_phase_ = phase_;
+      return;
+    }
+    if (id > max_id_ + 1) {
+      // an unseen range gets the most specific phase since the arrival of the message before it
+      ranges_.push_back(Range{max_id_ + 1, id - 1, now, gap_phase_, Cause::Unseen, false});
+    }
+    if (is_dropped) {
+      if (!ranges_.empty() && ranges_.back().to == id - 1 && can_merge_drop(ranges_.back(), now)) {
+        ranges_.back().to = id;
+      } else {
+        ranges_.push_back(Range{id, id, now, phase_, Cause::RetiredDrop, false});
+      }
+    }
+    max_id_ = id;
+    gap_phase_ = phase_;
+    return limit_range_count();
+  }
+
+  auto it = std::upper_bound(ranges_.begin(), ranges_.end(), id,
+                             [](td::int64 value, const Range &range) { return value < range.from; });
+  if (it == ranges_.begin()) {
+    return;  // already received
+  }
+  --it;
+  if (it->to < id) {
+    return;  // already received
+  }
+
+  if (is_dropped) {
+    // the old instance drops a message, which no instance received yet; a declared or a dropped message stays as is
+    if (it->is_declared || it->cause != Cause::Unseen) {
+      return;
+    }
+    auto index = static_cast<std::size_t>(it - ranges_.begin());
+    Range range = *it;
+    if (range.from == id && index > 0 && ranges_[index - 1].to == id - 1 &&
+        can_merge_drop(ranges_[index - 1], range.time)) {
+      ranges_[index - 1].to = id;
+      if (range.to == id) {
+        ranges_.erase(ranges_.begin() + index);
+      } else {
+        ranges_[index].from = id + 1;
+      }
+      return;
+    }
+    // [from, id - 1] stays unseen, [id, id] is dropped since the time the range was opened, [id + 1, to] stays unseen
+    Range drop{id, id, range.time, phase_, Cause::RetiredDrop, false};
+    auto drop_index = index;
+    if (range.from < id) {
+      ranges_[index].to = id - 1;
+      drop_index++;
+      ranges_.insert(ranges_.begin() + drop_index, drop);
+    } else {
+      ranges_[index] = drop;
+    }
+    if (id < range.to) {
+      range.from = id + 1;
+      ranges_.insert(ranges_.begin() + drop_index + 1, range);
+    }
+    return limit_range_count();
+  }
+
+  // the message was received
+  if (it->is_declared) {
+    counts_.recovered[static_cast<std::size_t>(it->phase)][static_cast<std::size_t>(it->cause)]++;
+  }
+  if (it->from == it->to) {
+    ranges_.erase(it);
+  } else if (id == it->from) {
+    it->from++;
+  } else if (id == it->to) {
+    it->to--;
+  } else {
+    Range upper = *it;
+    upper.from = id + 1;
+    it->to = id - 1;
+    ranges_.insert(it + 1, upper);
+    limit_range_count();
+  }
+}
+
+MessageGapDetector::CheckResult MessageGapDetector::check(double now) {
+  CheckResult result;
+  result.early_count = early_count_;
+  early_count_ = 0;
+  if (hold_until_ != 0.0 && now >= hold_until_) {
+    hold_until_ = 0.0;
+    phase_ = Phase::Normal;
+  }
+  bool has_expired = false;
+  for (auto &range : ranges_) {
+    if (range.is_declared) {
+      has_expired |= now - range.time >= DECLARED_TTL;
+      continue;
+    }
+    if (now - range.time >= TIMEOUT) {
+      result.gaps.push_back(Gap{range.from, range.to, range.phase, range.cause, range.time});
+      add_missing(range);
+      range.is_declared = true;
+      range.time = now;
+    }
+  }
+  if (has_expired) {
+    td::remove_if(ranges_, [now](const Range &range) { return range.is_declared && now - range.time >= DECLARED_TTL; });
+  }
+  return result;
+}
+
+td::string MessageGapDetector::get_gap_description(const Gap &gap) const {
+  auto count = gap.to - gap.from + 1;
+  td::StringBuilder sb;
+  if (count == 1) {
+    sb << "1 message " << gap.from;
+  } else {
+    sb << count << " messages " << gap.from << '-' << gap.to;
+  }
+  sb << " of private chats and basic groups: phase " << get_phase_name(gap.phase) << ", cause "
+     << get_cause_name(gap.cause);
+  if (switch_time_ == 0.0) {
+    sb << ", no hot handover since the start of the bot";
+  } else if (gap.notice_time >= switch_time_) {
+    sb << ", noticed " << td::StringBuilder::FixedDouble(gap.notice_time - switch_time_, 3)
+       << " seconds after the last switch of a hot handover";
+  } else {
+    sb << ", noticed " << td::StringBuilder::FixedDouble(switch_time_ - gap.notice_time, 3)
+       << " seconds before the last switch of a hot handover";
+  }
+  return sb.as_cslice().str();
+}
+
+td::vector<td::string> MessageGapDetector::get_log_lines(const CheckResult &result, td::Slice bot_label) const {
+  // the lines don't contain chat identifiers; a message identifier of the Bot API is known only in its chat
+  td::vector<td::string> lines;
+  td::int64 more_count = 0;
+  for (std::size_t i = 0; i < result.gaps.size(); i++) {
+    const auto &gap = result.gaps[i];
+    if (i < MAX_LOGGED_GAPS) {
+      lines.push_back(PSTRING() << "Bot " << bot_label << " is missing " << get_gap_description(gap));
+    } else {
+      more_count += gap.to - gap.from + 1;
+    }
+  }
+  if (result.gaps.size() > MAX_LOGGED_GAPS) {
+    lines.push_back(PSTRING() << "Bot " << bot_label << " is missing " << more_count << " more messages in "
+                              << (result.gaps.size() - MAX_LOGGED_GAPS) << " more gaps");
+  }
+  if (result.early_count != 0) {
+    lines.push_back(PSTRING() << "Bot " << bot_label << " is missing " << result.early_count
+                              << " messages, which were counted before the timeout, because more than " << MAX_RANGES
+                              << " gaps were open");
+  }
+  return lines;
+}
+
+void MessageGapDetector::write_counts(MetricsWriter &writer, td::Slice checked_name, td::Slice missing_name,
+                                      td::Slice recovered_name, td::Slice labels, const Counts &counts,
+                                      bool need_zeros) {
+  if (need_zeros || counts.checked != 0) {
+    writer.add(checked_name, labels, counts.checked);
+  }
+  for (std::size_t phase = 0; phase < PHASE_COUNT; phase++) {
+    for (std::size_t cause = 0; cause < CAUSE_COUNT; cause++) {
+      auto missing = counts.missing[phase][cause];
+      auto recovered = counts.recovered[phase][cause];
+      if (!need_zeros && missing == 0 && recovered == 0) {
+        continue;
+      }
+      td::string gap_labels = PSTRING() << labels << (labels.empty() ? "" : ",") << "phase=\""
+                                        << MESSAGE_PHASE_NAMES[phase] << "\",cause=\"" << MESSAGE_CAUSE_NAMES[cause]
+                                        << '"';
+      if (need_zeros || missing != 0) {
+        writer.add(missing_name, gap_labels, missing);
+      }
+      if (need_zeros || recovered != 0) {
+        writer.add(recovered_name, gap_labels, recovered);
+      }
+    }
+  }
+}
+
+td::Slice MessageGapDetector::get_phase_name(Phase phase) {
+  auto index = static_cast<std::size_t>(phase);
+  CHECK(index < PHASE_COUNT);
+  return td::Slice(MESSAGE_PHASE_NAMES[index]);
+}
+
+td::Slice MessageGapDetector::get_cause_name(Cause cause) {
+  auto index = static_cast<std::size_t>(cause);
+  CHECK(index < CAUSE_COUNT);
+  return td::Slice(MESSAGE_CAUSE_NAMES[index]);
+}
+
+void MessageGapDetector::add_missing(const Range &range) {
+  counts_.missing[static_cast<std::size_t>(range.phase)][static_cast<std::size_t>(range.cause)] +=
+      range.to - range.from + 1;
+}
+
+void MessageGapDetector::limit_range_count() {
+  if (ranges_.size() <= MAX_RANGES) {
+    return;
+  }
+  // the lowest ranges are the oldest ones; open ranges among them are declared missing before the timeout
+  auto excess = ranges_.size() - MAX_RANGES;
+  for (std::size_t i = 0; i < excess; i++) {
+    if (!ranges_[i].is_declared) {
+      add_missing(ranges_[i]);
+      early_count_ += ranges_[i].to - ranges_[i].from + 1;
+    }
+  }
+  ranges_.erase(ranges_.begin(), ranges_.begin() + excess);
 }
 
 static td::Status write_file_synced(td::CSlice path, td::Slice data, td::CSlice dir) {

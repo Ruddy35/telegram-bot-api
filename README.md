@@ -113,6 +113,9 @@ If the new server doesn't support database slots, for example the original serve
 * **Metrics.** `GET http://<stat address>:<stat port>/metrics` returns metrics of every bot and of the server in the
   Prometheus text format: requests, updates, webhook deliveries, files, CPU time, memory, disk usage, objects in memory
   of TDLib instances and restarts. See [METRICS.md](METRICS.md).
+* **Missing messages.** The server always checks, that it receives every message of private chats and basic groups of
+  each bot from TDLib, by the sequence of their identifiers, and counts and logs the missing ones by the phase of a
+  restart or a hot handover, in which they were lost. See [METRICS.md](METRICS.md#missing-messages).
 * **CPU and memory accounting by bots.** CPU time of each bot is estimated by sampling with `SIGPROF`; memory of each
   bot is estimated by sampling of memory allocations with a reported standard deviation. See [METRICS.md](METRICS.md).
 * **Access token of the statistics port.** The statistics page and `/metrics` are accessible only with the token

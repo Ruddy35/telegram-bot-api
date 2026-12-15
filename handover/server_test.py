@@ -379,6 +379,16 @@ def stat_request(base, token, query, timeout=10.0):
     return http_request(base + query, headers={'Authorization': 'Bearer ' + token}, timeout=timeout)
 
 
+# the server totals of the detector of missing messages of private chats and basic groups (METRICS.md, "Missing
+# messages"), which are exported for every phase and cause
+MISSING_MESSAGES = 'tgbotapi_missing_messages_total'
+RECOVERED_MESSAGES = 'tgbotapi_recovered_messages_total'
+# the messages, which the detector received; a flat value while messages arrive means, that it is blind
+CHECKED_MESSAGES = 'tgbotapi_checked_messages_total'
+# private messages received or sent in this time after the first metrics of a run may be counted before them
+CHECKED_MARGIN = 5.0
+MESSAGE_GAP_LABELS = [(phase, cause) for phase in ('normal', 'overlap', 'restart')
+                      for cause in ('unseen', 'retired_drop')]
 METRIC_LINE = re.compile(r'^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{(.*)\})?\s+(\S+)$')
 METRIC_LABEL = re.compile(r'([a-zA-Z_][a-zA-Z0-9_]*)="((?:[^"\\]|\\.)*)"')
 
@@ -680,6 +690,8 @@ class ServerTest:
         self.post_n = 0
         self.msg_counter = itertools.count(1)  # numbers of T's messages, used from the threads of the pool
         self.last_trigger = 0.0
+        self.last_handover_end = 0.0
+        self.exports_message_gaps = False  # the server exports the metrics of missing messages
         self.inflight_threads = []
         self.cloud = args.cloud_api_url or CLOUD_API
         # the start: the first getUpdates of T and of P have returned; T received a sync post of P
@@ -1048,6 +1060,10 @@ class ServerTest:
                 if name.startswith('tgbotapi_bot_requests_total') or name.startswith('tgbotapi_bot_updates_total') \
                         or 'restart' in name or 'uptime' in name or name.startswith('tgbotapi_tdlib_'):
                     values[metric_key(name, labels)] = value
+            elif name in (MISSING_MESSAGES, RECOVERED_MESSAGES, CHECKED_MESSAGES):
+                values[metric_key(name, labels)] = value
+                if name == MISSING_MESSAGES:
+                    self.exports_message_gaps = True
         return values
 
     def metrics_loop(self):
@@ -1214,6 +1230,7 @@ class ServerTest:
         self.dense_until = now + 3.0
         if switch['kind'] == 'failed':
             say('handover %d: the restart failed: %s', k, switch['m'][1])
+            self.last_handover_end = time.time()
             return
         if switch['kind'] == 'L4':
             # requests go to the old instance until the new one is connected (the routing line), so the first requests
@@ -1236,6 +1253,7 @@ class ServerTest:
             if closed['kind'] == 'old_closed':
                 raise RunFailed('handover %d: the new instance was closed, and the server closed the old one' % k)
             self.state.wait(lambda: self.state.find(mark, ('L6',), self.labels), 10)
+        self.last_handover_end = time.time()
         say('handover %d: done (%s)', k, switch['kind'])
 
     # ---------------------------------------------------------------- the whole run
@@ -1298,8 +1316,13 @@ class ServerTest:
             for k in range(1, a.count + 1):
                 self.handover(k)
             self.dense_from = float('inf')
-            say('tail for %d s', a.tail_seconds)
-            self.sleep_until(time.time() + a.tail_seconds)
+            tail = a.tail_seconds
+            if self.exports_message_gaps:
+                # a missing message is counted 60 s after a later message, so the final metrics must come later
+                tail = max(tail, a.message_gap_wait_seconds - (time.time() - self.last_handover_end))
+            say('tail for %d s', tail)
+            self.events.emit('tail', seconds=round(tail, 3), last_handover_end=round(self.last_handover_end, 6))
+            self.sleep_until(time.time() + tail)
         except Abort as e:
             self.events.emit('abort', reason=str(e))
             rc = EXIT_ABORT
@@ -1980,6 +2003,23 @@ def analyze(events, log_lines, unconfirmed_ok=False, logout_lines=None):
         if prev is not None and u < prev:
             uptime_resets += 1
         prev = u
+    # messages of private chats and basic groups, which the server didn't receive from TDLib or dropped, are counted 60
+    # s after a later message, so a loss in the last minute of the run isn't counted yet
+    has_message_gaps = any(key.startswith(MISSING_MESSAGES + '{') for key in m_last)
+    missing_messages = msum(m_last, MISSING_MESSAGES) - msum(m_first, MISSING_MESSAGES)
+    recovered_messages = msum(m_last, RECOVERED_MESSAGES) - msum(m_first, RECOVERED_MESSAGES)
+    missing_by = sorted('%s %g' % (key[len(MISSING_MESSAGES):], value - m_first.get(key, 0))
+                        for key, value in m_last.items()
+                        if key.startswith(MISSING_MESSAGES + '{') and value - m_first.get(key, 0) > 0)
+    # the detector must receive every private message of U and every prompt of T between the first and the last metrics,
+    # so that a hook, which stopped passing messages to it, isn't taken for a run without missing messages
+    has_checked = CHECKED_MESSAGES in m_last
+    checked_messages = msum(m_last, CHECKED_MESSAGES) - msum(m_first, CHECKED_MESSAGES)
+
+    def in_checked_window(at):
+        return bool(snaps) and snaps[0]['t'] + CHECKED_MARGIN < at <= snaps[-1]['t']
+    private_received = len({e['mid'] for e in by['upd'] if e['kind'] == 'dm' and in_checked_window(e['t'])})
+    private_sent = sum(1 for e in reqs if e['kind'] == 'prompt-msg' and e['ok'] and in_checked_window(e['te']))
     non200 = sorted('%s %g' % (key, value - m_first.get(key, 0)) for key, value in m_last.items()
                     if key.startswith('tgbotapi_bot_requests_total') and 'code=200' not in key and
                     value - m_first.get(key, 0) > 0)
@@ -2090,6 +2130,20 @@ def analyze(events, log_lines, unconfirmed_ok=False, logout_lines=None):
                   'restart or a failed option of hot handovers (%d)' % len(unexpected), not unexpected)
     rep.criterion('metrics: the restarts of the bot increased by %d (+%g), failed restarts %g' %
                   (count, restarts_delta, failed_total), bool(snaps) and restarts_delta == count and failed_total == 0)
+    if has_message_gaps:
+        rep.criterion('no message of private chats and basic groups was missing in the metrics of the server (missing '
+                      '%g: %s; recovered later %g; the run waits --message-gap-wait-seconds after the last handover, '
+                      'so that its losses are counted)' %
+                      (missing_messages, ', '.join(missing_by) or 'none', recovered_messages),
+                      missing_messages == 0)
+        rep.criterion('the detector of missing messages received the private messages of the run (checked %s, at '
+                      'least %d expected: %d received from U, %d prompts sent by T)' %
+                      ('%g' % checked_messages if has_checked else 'not exported', private_received + private_sent,
+                       private_received, private_sent),
+                      has_checked and checked_messages >= private_received + private_sent)
+    else:
+        rep.add('metrics: the server exports no %s, so missing messages of private chats and basic groups aren\'t '
+                'checked (a version without the detector)' % MISSING_MESSAGES)
     rep.criterion('every post exactly once (lost %d, duplicates %d)' % (len(lost), len(dups)), not lost and not dups)
     rep.criterion('posts in order (inversions %d)' % inversions, inversions == 0)
     rep.criterion('every update_id once and increasing (%d updates, %d duplicates, %d inversions)' %
@@ -2217,6 +2271,7 @@ class MockServer:
         self.p_next_uid = 900
         self.channel_mid = 300
         self.user_mid = 40
+        self.checked_messages = 0  # private messages, which the detector of missing messages received
         self.state = 'none'
         self.held = []
         self.active = set()
@@ -2464,6 +2519,7 @@ class MockServer:
                 with self.cond:
                     self.user_mid += 1
                     mid = self.user_mid
+                    self.checked_messages += 1
                 return self.answer(200, {'message_id': mid, 'chat': {'id': chat_id, 'type': 'private'}, 'text': text})
             with self.cond:
                 self.channel_mid += 1
@@ -2546,6 +2602,10 @@ class MockServer:
         for (method, code), n in sorted(self.requests.items()):
             lines.append('tgbotapi_bot_requests_total{bot="%s",method="%s",code="%d",reason=""} %d' %
                          (bot, method, code, n))
+        lines.append('%s %d' % (CHECKED_MESSAGES, self.checked_messages))
+        for name in (MISSING_MESSAGES, RECOVERED_MESSAGES):
+            for phase, cause in MESSAGE_GAP_LABELS:
+                lines.append('%s{phase="%s",cause="%s"} 0' % (name, phase, cause))
         return '\n'.join(lines) + '\n'
 
     # ---------------------------------------------------------------- a restart
@@ -2568,8 +2628,12 @@ class MockServer:
             self.deliver({'my_chat_member': {'chat': chat, 'from': sender, 'date': int(time.time()),
                                              'old_chat_member': {'user': bot_user, 'status': old},
                                              'new_chat_member': {'user': bot_user, 'status': new}}})
-        threading.Timer(times[0], self.deliver, args=({'message': {
-            'message_id': mid, 'from': sender, 'chat': chat, 'date': int(time.time()), 'text': 'm%d' % k}},)).start()
+        def message():
+            with self.cond:
+                self.checked_messages += 1
+            self.deliver({'message': {'message_id': mid, 'from': sender, 'chat': chat, 'date': int(time.time()),
+                                      'text': 'm%d' % k}})
+        threading.Timer(times[0], message).start()
         threading.Timer(times[1], self.deliver, args=({'callback_query': {
             'id': str(random.randint(10 ** 12, 10 ** 13)), 'from': sender, 'chat_instance': '1',
             'data': 'b%d' % k}},)).start()
@@ -2735,8 +2799,14 @@ def synth(expect='hot', count=3, fault=None, fake=4):
     if (expect != 'cold' and fake > 1) or 'test_count' in fault:
         line(t + 2, 'ConfigManager.cpp:1181', 'ConfigManager',
              'TDLIB_TEST_SESSION_COUNT=%d: acting as if the server allowed %d main sessions' % (fake, fake), bot)
-    e('metrics', t + 3, v={'tgbotapi_tdlib_failed_restarts_total': 0, 'tgbotapi_bot_tdlib_restarts_total{bot=%s}' %
-                           bot: 0})
+    gaps = {metric_key(name, (('cause', cause), ('phase', phase))): 0
+            for name in (MISSING_MESSAGES, RECOVERED_MESSAGES) for phase, cause in MESSAGE_GAP_LABELS}
+    if 'no_gap_metrics' in fault:
+        gaps = {}
+    else:
+        gaps[CHECKED_MESSAGES] = 0
+    e('metrics', t + 3, v=dict(gaps, **{'tgbotapi_tdlib_failed_restarts_total': 0,
+                                        'tgbotapi_bot_tdlib_restarts_total{bot=%s}' % bot: 0}))
     uid = [100]
     mid = [1000]
     pn = [0]
@@ -2950,8 +3020,17 @@ def synth(expect='hot', count=3, fault=None, fake=4):
             e('p_obs', t_switch + 11, field='channel_post', mid=9000 + k, text='v%d abc123' % k)
         tt += 60
     restarts = count if 'metrics' not in fault else count - 1
-    e('metrics', tt, v={'tgbotapi_tdlib_failed_restarts_total': 0, 'tgbotapi_bot_tdlib_restarts_total{bot=%s}' % bot:
-                        restarts}, final=1)
+    if 'missing_message' in fault:
+        gaps[metric_key(MISSING_MESSAGES, (('cause', 'retired_drop'), ('phase', 'overlap')))] = 3
+        gaps[metric_key(RECOVERED_MESSAGES, (('cause', 'retired_drop'), ('phase', 'overlap')))] = 1
+    if CHECKED_MESSAGES in gaps and 'blind_detector' not in fault:
+        # the private messages of U between the metrics, one of them received by both instances
+        gaps[CHECKED_MESSAGES] = 1 + sum(1 for x in ev if x['ev'] == 'upd' and x['kind'] == 'dm' and
+                                         t + 3 + CHECKED_MARGIN < x['t'] <= tt)
+        if 'partial_detector' in fault:
+            gaps[CHECKED_MESSAGES] -= 2
+    e('metrics', tt, v=dict(gaps, **{'tgbotapi_tdlib_failed_restarts_total': 0,
+                                     'tgbotapi_bot_tdlib_restarts_total{bot=%s}' % bot: restarts}), final=1)
     if 'auth' in fault:
         log.append('[ 1][t 4][%.9f][Session.cpp:1][#%s][!Session:2:main]\tReceive error AUTH_KEY_UNREGISTERED' %
                    (tt, bot))
@@ -3142,6 +3221,19 @@ def selftest():
     # the analysis
     rep = analyze(*synth('hot'))
     expect(rep.passed(), 'a clean hot run passes:\n' + rep.to_string())
+    expect(crit(rep, 'no message of private chats and basic groups was missing') is True and
+           'missing 0: none; recovered later 0' in rep.to_string(), 'no missing messages in a clean hot run')
+    expect(crit(rep, 'the detector of missing messages received the private messages') is True and
+           '(checked 4, at least 3 expected: 3 received from U, 0 prompts sent by T)' in rep.to_string(),
+           'the detector received the private messages in a clean hot run:\n' + rep.to_string())
+    rep = analyze(*synth('hot', fault={'missing_message'}))
+    expect('missing 3: {cause=retired_drop,phase=overlap} 3; recovered later 1' in rep.to_string(),
+           'the missing messages are reported by labels:\n' + rep.to_string())
+    rep = analyze(*synth('hot', fault={'no_gap_metrics'}))
+    expect(rep.passed() and rep.get('no message of private chats and basic groups was missing') is None and
+           rep.get('the detector of missing messages received') is None and
+           'so missing messages of private chats and basic groups aren\'t checked' in rep.to_string(),
+           'a server without the detector is reported, not failed:\n' + rep.to_string())
     rep = analyze(*synth('control'))
     expect(rep.passed(), 'a clean control run passes:\n' + rep.to_string())
     rep = analyze(*synth('cold'))
@@ -3215,6 +3307,11 @@ def selftest():
         ('hot', 'dup_uid', 'every update_id once'),
         ('hot', 'missing_button', 'every prompted manual action was received'),
         ('hot', 'metrics', 'metrics: the restarts of the bot'),
+        ('hot', 'missing_message', 'no message of private chats and basic groups was missing'),
+        ('cold', 'missing_message', 'no message of private chats and basic groups was missing'),
+        ('hot', 'blind_detector', 'the detector of missing messages received the private messages'),
+        ('cold', 'blind_detector', 'the detector of missing messages received the private messages'),
+        ('hot', 'partial_detector', 'the detector of missing messages received the private messages'),
         ('hot', 'fileop', 'the first file operation of the new instance'),
         ('hot', 'auth', 'no forbidden log line'),
         ('hot', 'run_error', 'the run completed'),
@@ -3473,8 +3570,8 @@ DRY_SCENARIOS = [
      'connected', []),
     ('abort', 'hot', 4, '', 'auth', 3, EXIT_ABORT, 'no forbidden log line', []),
 ]
-DRY_ARGS = ['--interval-seconds', '8', '--settle-seconds', '8', '--tail-seconds', '12',
-            '--post-interval-seconds', '1', '--load-interval-seconds', '0.25', '--message-interval-seconds', '3',
+DRY_ARGS = ['--interval-seconds', '8', '--settle-seconds', '8', '--tail-seconds', '12', '--message-gap-wait-seconds',
+            '14', '--post-interval-seconds', '1', '--load-interval-seconds', '0.25', '--message-interval-seconds', '3',
             '--manual-every', '2', '--upload-mib', '1', '--inflight-lead-seconds', '1', '--prompt-lead-seconds', '2',
             '--switch-timeout-seconds', '20', '--drain-timeout-seconds', '30', '--poll-timeout-seconds', '2',
             '--metrics-interval-seconds', '1', '--inflight-timeout-seconds', '60', '--pre-check-timeout-seconds', '20']
@@ -3511,6 +3608,16 @@ def dry_checks(lines, pre_check=True):
     close = sum(1 for a, b in zip(actions, actions[1:]) if b[0] - a[0] < ACTION_INTERVAL - 0.001 or b[0] < a[1] - 0.001)
     checks.append((actions and not close, 'chat actions one at a time, at most one per second: %d actions, %d too early'
                    % (len(actions), close)))
+    if not by['abort'] and not by['run_error'] and not by['setup_error']:
+        # the mock exports the metrics of missing messages, so the run waits for the counting of the last handover
+        wait = float(DRY_ARGS[DRY_ARGS.index('--message-gap-wait-seconds') + 1])
+        tails = by['tail']
+        finals = [e['t'] for e in by['metrics'] if e.get('final')]
+        checks.append((len(tails) == 1 and tails[0]['last_handover_end'] > 0 and len(finals) == 1 and
+                       finals[0] >= tails[0]['last_handover_end'] + wait - 0.5,
+                       'the final metrics came at least %g s (--message-gap-wait-seconds) after the end of the last '
+                       'handover (%s)' % (wait, '%.1f s' % (finals[0] - tails[0]['last_handover_end'])
+                                          if len(tails) == 1 and len(finals) == 1 else 'no tail or final metrics')))
     return checks
 
 
@@ -3640,6 +3747,9 @@ def parse_args(argv):
     run.add_argument('--settle-seconds', type=int, default=60,
                      help='baseline after the start, before the first restart')
     run.add_argument('--tail-seconds', type=int, default=30)
+    run.add_argument('--message-gap-wait-seconds', type=float, default=62,
+                     help='the run lasts at least so long after the end of the last handover, if the server exports '
+                          'the metrics of missing messages, which counts a message 60 s after a later one')
     run.add_argument('--switch-timeout-seconds', type=int, default=120,
                      help='seconds from the request to L4 or the cold line')
     run.add_argument('--drain-timeout-seconds', type=int, default=900, help='seconds from the request to L5')

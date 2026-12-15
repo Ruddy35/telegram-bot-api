@@ -133,6 +133,11 @@ Failed to restart TDLib instance of bot <id>: <message> (reason <reason>)
 Released free memory to the OS in <seconds> seconds
 ```
 
+Messages of private chats and basic groups, which the server didn't receive from TDLib during a restart, a hot
+handover or normal work, are counted by `tgbotapi_missing_messages_total` with the labels `phase` and `cause` and
+logged with the same verbosity as `Bot <id> is missing <N> messages <first>-<last> of private chats and basic groups:
+phase <phase>, cause <cause>, ...`; see [METRICS.md](METRICS.md#missing-messages).
+
 `<reason>` of `Failed to restart` is the value of the label `reason` of `tgbotapi_bot_tdlib_failed_restarts_total` and
 `tgbotapi_tdlib_failed_restarts_total`, under which the failure is counted, and `<message>` says what happened, for
 example `active requests weren't finished in time (reason drain_timeout)`. The log messages of hot handovers are listed
@@ -292,6 +297,13 @@ results of step 1 of the phases: `prepared`, `timeout`, `error`, `skipped` for `
 restarts of bots, which were removed with their metrics, for example a restart cancelled by `close` or a new instance,
 which failed to start.
 
+The old instance drops messages of private chats and basic groups after the commit, because the new instance receives
+them. Whether every such message reaches the new instance is checked for every handover by the detector of missing
+messages: `tgbotapi_missing_messages_total{phase="restart"}` counts the messages missing across the cut, also those,
+which the old instance dropped at the commit (`cause="retired_drop"`), and `phase="overlap"` the messages missing
+while the old instance is alive and in the 60 seconds after it was closed, among them those, which only the old
+instance received and dropped ([METRICS.md](METRICS.md#missing-messages)).
+
 ### TDLib patches
 
 `td-patches/0003-hot-handover-sessions.patch` limits the main sessions of the instances, retires the old instance and
@@ -350,7 +362,8 @@ Lines, which must never appear, because they mean that the bot loses or may lose
 * Both instances use the files directory of the bot during the drain.
 * The metrics of restarts count a hot handover as a restart when its new instance is authorized (see
   [Memory and metrics](#memory-and-metrics)); updates, which the old instance doesn't deliver, aren't counted, because
-  the new instance delivers them.
+  the new instance delivers them; messages of private chats and basic groups, which no instance delivered, are counted
+  by `tgbotapi_missing_messages_total`.
 
 ## Limitations
 

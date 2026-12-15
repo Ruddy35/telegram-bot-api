@@ -148,6 +148,8 @@ class ClientManager final : public td::Actor {
   td::int64 total_restart_count_ = 0;
   // failed restarts by reason; they are kept after the bot is removed with its BotMetrics
   std::array<td::int64, static_cast<std::size_t>(RestartFailReason::Size)> total_failed_restarts_{};
+  // missing and recovered messages of bots, which were removed with their BotMetrics
+  MessageGapDetector::Counts removed_bot_message_gaps_;
 
   td::uint64 periodic_task_count_ = 0;
   static constexpr td::uint64 TDLIB_STATISTICS_PERIOD = 60;  // in PERIODIC_TASK_PERIOD
@@ -240,6 +242,9 @@ class ClientManager final : public td::Actor {
   void cancel_restart(td::uint64 id, const td::Status &error);
 
   void finish_restart(td::uint64 id);
+
+  // passes the phase of the bot to the detector of missing messages
+  static void update_message_phase(ClientInfo *client_info);
 
   static td::ActorId<Client> get_query_client(const ClientInfo &client_info, td::Slice method);
 

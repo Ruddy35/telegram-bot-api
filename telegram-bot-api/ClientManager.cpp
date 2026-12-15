@@ -227,7 +227,8 @@ void ClientManager::schedule_periodic_tasks() {
       .release();
 }
 
-// checks restarts, updates statistics of TDLib instances and returns free memory to the OS; called every second
+// checks restarts and missing messages, updates statistics of TDLib instances and returns free memory to the OS; called
+// every second
 void ClientManager::run_periodic_tasks() {
   if (close_flag_) {
     return;
@@ -239,11 +240,14 @@ void ClientManager::run_periodic_tasks() {
   // over the period to avoid bursts of requests to the thread of TDLib instances
   periodic_task_count_++;
   for (auto id : clients_.ids()) {
+    auto *client_info = clients_.get(id);
+    CHECK(client_info != nullptr);
+    if (client_info->metrics_->need_message_gap_check()) {
+      client_info->metrics_->check_message_gaps(now, get_bot_label(*client_info));
+    }
     if ((id + periodic_task_count_) % TDLIB_STATISTICS_PERIOD != 0) {
       continue;
     }
-    auto *client_info = clients_.get(id);
-    CHECK(client_info != nullptr);
     if (!client_info->client_.empty() && client_info->was_authorized_) {
       send_closure(client_info->client_, &Client::update_tdlib_statistics);
     }
@@ -429,6 +433,7 @@ void ClientManager::start_restart(td::uint64 id, td::Slice reason) {
   LOG(WARNING) << "Start graceful restart of TDLib instance of bot " << get_bot_label(*client_info) << " with uptime "
                << (now - client_info->start_time_) << " because of " << reason;
   client_info->restart_state_ = ClientInfo::RestartState::Preparing;
+  update_message_phase(client_info);
   client_info->restart_start_time_ = now;
   client_info->is_restart_requested_ = false;
   restarting_client_id_ = id;
@@ -527,6 +532,7 @@ void ClientManager::cancel_restart(td::uint64 id, const td::Status &error) {
   LOG(WARNING) << "Failed to restart TDLib instance of bot " << get_bot_label(*client_info) << ": " << error.message()
                << " (reason " << get_restart_fail_reason_name(reason) << ')';
   client_info->restart_state_ = ClientInfo::RestartState::None;
+  update_message_phase(client_info);
   client_info->failed_restart_count_++;
   client_info->restart_retry_time_ =
       td::Time::now() + RESTART_RETRY_DELAY * td::min(client_info->failed_restart_count_, 12);
@@ -552,6 +558,7 @@ void ClientManager::finish_restart(td::uint64 id) {
                << (now - client_info->restart_start_time_) << " seconds; have " << client_info->restart_queries_.size()
                << " delayed queries";
   client_info->restart_state_ = ClientInfo::RestartState::None;
+  update_message_phase(client_info);  // the old instance of a hot handover is already in old_client_
   client_info->failed_restart_count_ = 0;
   client_info->restart_retry_time_ = 0.0;
   if (restarting_client_id_ == id) {
@@ -592,6 +599,18 @@ void ClientManager::finish_restart(td::uint64 id) {
     // instance is closed
     malloc_trim_time_ = now + MALLOC_TRIM_DELAY;
   }
+}
+
+// restart: from the start of a restart until the switch of a hot handover or the creation of the new instance;
+// overlap: from the switch until the old instance is closed; normal: otherwise
+void ClientManager::update_message_phase(ClientInfo *client_info) {
+  auto phase = MessageGapDetector::Phase::Normal;
+  if (client_info->restart_state_ != ClientInfo::RestartState::None) {
+    phase = MessageGapDetector::Phase::Restart;
+  } else if (!client_info->old_client_.empty()) {
+    phase = MessageGapDetector::Phase::Overlap;
+  }
+  client_info->metrics_->set_message_phase(phase, td::Time::now());
 }
 
 // after the switch of a hot handover requests are sent to the old instance until the new one is connected, except the
@@ -1149,6 +1168,7 @@ void ClientManager::hangup_shared() {
     info->old_client_.release();
     info->is_old_client_request_target_ = false;
     retired_instance_count_--;
+    update_message_phase(info);
     if (!info->client_.empty()) {
       if (!close_flag_) {
         send_closure(info->client_, &Client::on_predecessor_closed);
@@ -1204,6 +1224,8 @@ void ClientManager::hangup_shared() {
     info->metrics_->add_response_counts(unauthorized_bot_requests_);
     unattributed_cpu_samples_ += info->metrics_->get_cpu_sample_count();
   }
+
+  info->metrics_->add_message_gap_counts(removed_bot_message_gaps_);
 
   token_to_id_.erase(info->token_);
   clients_.erase(id);

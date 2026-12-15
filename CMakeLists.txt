@@ -206,8 +206,9 @@ target_link_libraries(heap-sampler-test PRIVATE tdactor tdutils ${CMAKE_DL_LIBS}
 add_executable(container-test EXCLUDE_FROM_ALL test/container/container_test.cpp)
 target_link_libraries(container-test PRIVATE tdutils)
 
-# unit tests of hot handovers: test/handover/handover_test.cpp
-add_executable(handover-test EXCLUDE_FROM_ALL test/handover/handover_test.cpp telegram-bot-api/Handover.cpp)
+# unit tests of hot handovers and of the detector of missing messages: test/handover/handover_test.cpp
+add_executable(handover-test EXCLUDE_FROM_ALL test/handover/handover_test.cpp telegram-bot-api/Handover.cpp
+  telegram-bot-api/MetricsWriter.cpp)
 target_include_directories(handover-test PRIVATE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>)
 target_link_libraries(handover-test PRIVATE tdapi tdutils)
 
