@@ -82,7 +82,7 @@ which is analysed at the end.
    Desktop doesn't find the untagged name `handover-harness` in `docker image inspect` (live run of 2026-12-10).
    The build copies the test-only `handover/0006-test-only-fake-session-count.patch` and
    `handover/0007-test-only-trust-test-rsa-key.patch` to `td-patches/` inside the image only, applies
-   `td-patches/0001`-`0004` of the repository and then `0006` and `0007` through the CMake of the repository and builds
+   `td-patches/0001`-`0005` of the repository and then `0006` and `0007` through the CMake of the repository and builds
    TDLib (about the same time as the server image). The server build of the checkout is not changed. Compilation of
    TDLib needs up to 3 GB of memory per job (`--build-arg BUILD_JOBS=2` by default): don't build on a host whose memory
    is needed by a production server.
@@ -108,12 +108,13 @@ docker run --rm --entrypoint wire-test handover-harness:latest /data/wire /usr/l
 docker run --rm --entrypoint successor-key-test handover-harness:latest /data/sk /usr/local/share/handover/telegram_api.tl /usr/local/share/handover/mtproto_api.tl
 ```
 
-`handover/run_tests.sh offline` runs all four. Expected: the wire test of td-patch 0003 (real TDLib against a fake
-DC) ends with `baseline: 31 passed, 0 failed; patch: 16 passed, 0 failed` and `ALL OK (patched TDLib)`; the
-successor-key test of td-patch 0004 (real TDLib against a fake DC that runs the server side of the MTProto key
-exchange with a test RSA key, generated at every run, which TDLib trusts only with the test-only patch 0007 and the
-environment variable `XTEST_RSA_PUBLIC_KEY`; for the keys it creates the fake DC accepts only the server salt of the
-key exchange and answers another salt with `bad_server_salt`, as a server does) ends with
+`handover/run_tests.sh offline` runs all four. Expected: the wire test of td-patches 0003 and 0005 (real TDLib against a
+fake DC; S11 and S12 check td-patch 0005, which delivers a new message skipped after updates.getDifference, and without
+which only their 6 checks of the patch fail) ends with `baseline: 41 passed, 0 failed; patch: 22 passed, 0 failed` and
+`ALL OK (patched TDLib)`; the successor-key test of td-patch 0004 (real TDLib against a fake DC that runs the server
+side of the MTProto key exchange with a test RSA key, generated at every run, which TDLib trusts only with the test-only
+patch 0007 and the environment variable `XTEST_RSA_PUBLIC_KEY`; for the keys it creates the fake DC accepts only the
+server salt of the key exchange and answers another salt with `bad_server_salt`, as a server does) ends with
 `baseline: 25 passed, 0 failed; patch: 38 passed, 0 failed` and `ALL OK (patched TDLib)`; `selftest: ALL OK (0 failed)`;
 the dry run prints `dryrun: PASS ...` lines, `dryrun: 0 failed checks` and `RESULT: PASS`, with lines like
 

@@ -310,7 +310,11 @@ instance received and dropped ([METRICS.md](METRICS.md#missing-messages)).
 changes the number of main sessions without breaking queries in flight; `td-patches/0004-successor-temp-key.patch`
 prepares the temporary key of the new instance. See [td-patches/README.md](td-patches/README.md). The server sets their
 options at every start of an instance, also without `--tdlib-restart-hot-handover`, because TDLib saves options in its
-database.
+database. `td-patches/0005-deliver-skipped-messages.patch` has no options: TDLib of a bot delivers a new message of a
+private chat or a basic group, which it skipped, because the answer of `updates.getDifference` moved the PTS past its
+update without the message; during the overlap both instances fill gaps in the updates, which the Telegram server
+splits between their main sessions, with `getDifference`. It relies on TDLib keeping messages in memory for
+`--message-unload-delay-seconds`, at least 60 seconds.
 
 ### Log messages
 
