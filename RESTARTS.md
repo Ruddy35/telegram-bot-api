@@ -333,9 +333,14 @@ database. `td-patches/0005-deliver-skipped-messages.patch` has no options: TDLib
 private chat or a basic group, which it skipped, because the answer of `updates.getDifference` moved the PTS past its
 update without the message, if TDLib knows the users and chats of the update; during the overlap both instances fill
 gaps in the updates, which the Telegram server splits between their main sessions, with `getDifference`. It relies on
-TDLib keeping messages in memory for `--message-unload-delay-seconds`, at least 60 seconds. It logs the warnings
-`Deliver skipped updateNewMessage ...` and, for an update with unknown users or chats, which stays lost, `Can't deliver
-skipped updateNewMessage ...: it has unknown users or chats`.
+TDLib keeping messages in memory for `--message-unload-delay-seconds`, at least 60 seconds, and doesn't deliver a
+message sent at least half of it ago. It logs the outcome of every such update: the warnings `Deliver skipped
+updateNewMessage ...: added`, `Can't deliver skipped updateNewMessage ...: it has unknown users or chats` and `Don't
+deliver skipped updateNewMessage ...: it is deleted` or `...: it is too old, ...`, and the counts of the frequent
+outcomes at most every 10 seconds; and the warning `Apply <n> updates with PTS from <a> to <b> in <function>, which
+repeat <n> PTS: ... and miss <n> PTS: ...`, when TDLib applies a chain of updates, which repeats an update and misses
+another one, so that the bot receives a message twice and loses another one, unless it is delivered later as a skipped
+update ([td-patches/README.md](td-patches/README.md)).
 
 ### Log messages
 

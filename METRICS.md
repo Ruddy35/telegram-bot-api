@@ -256,9 +256,11 @@ which the detector received before, is counted in `tgbotapi_bot_repeated_message
 are repeated, because both instances receive them, and the deduplication delivers each one once (`HandoverDedup` in
 `telegram-bot-api/Handover.h`). With `phase="normal"` a repeat is a message, which TDLib gave twice to one instance, and
 which the server delivers twice, because the deduplication skips only a message delivered by the other instance: the
-metric of the safety of [td-patch 0005](td-patches/README.md) against duplicates, which is expected to stay 0. A
-message of a range, which the detector forgot (after 3600 seconds or because of the limit of ranges, below), is counted
-as repeated too.
+metric of the safety of [td-patch 0005](td-patches/README.md) against duplicates, which is expected to stay 0. TDLib
+itself gives a message twice, when it applies a chain of PTS updates, which repeats the update of the message and
+misses another one; td-patch 0005 logs such a chain as the warning `Apply <n> updates with PTS from <a> to <b> in
+<function>, which repeat <n> PTS: ...` with the repeated message. A message of a range, which the detector forgot
+(after 3600 seconds or because of the limit of ranges, below), is counted as repeated too.
 
 `tgbotapi_checked_messages_total` shows that the detector works: if it doesn't grow, while bots receive or send
 messages in private chats or basic groups, for example while `tgbotapi_bot_updates_total{type="message"}` grows for a

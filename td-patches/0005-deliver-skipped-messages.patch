@@ -1,6 +1,8 @@
 Patch of TDLib sources: a bot receives a new message, whose update TDLib held and then skipped, because the answer of
-updates.getDifference moved the PTS past the update without returning the message. It is applied after
-0001-memory-object-counts.patch and 0003-hot-handover-sessions.patch, which change the same files.
+updates.getDifference moved the PTS past the update without returning the message; every such skipped update of a bot
+gets an outcome in the log; and a chain of PTS updates, which TDLib applies, although it repeats some PTS and misses
+others, is logged. It is applied after 0001-memory-object-counts.patch and 0003-hot-handover-sessions.patch, which
+change the same files.
 
 TDLib holds an update with a PTS after a gap (pending, or postponed while getDifference runs) and fills the gap with
 getDifference. If the answer moves the PTS past the held update, UpdatesManager::add_pending_pts_update or
@@ -14,67 +16,134 @@ the bot and both fill gaps with getDifference about once a second.
 
 - UpdatesManager remembers the PTS, from which the last updates.getDifference started (get_difference_start_pts(), -1
   before the first one); for an answer in slices, the PTS of its first request.
-- skip_old_pending_pts_update of a bot applies a skipped updateNewMessage of a private chat or a basic group with a
-  server message identifier, as if it were received in order (on_get_message from an update with the source
-  "skipped updateNewMessage"), if its PTS is after the start of the last getDifference, the chat doesn't have the
-  message, and the message isn't deleted; it logs the warning "Deliver skipped updateNewMessage with <message> in a
-  <private chat|basic group>, PTS <PTS of the update>, current PTS <PTS>, getDifference from PTS <PTS>, from
-  <source>". A message, which the chat has, for example, because the answer of getDifference contained it, isn't
-  applied again, because add_message_to_dialog of a bot sends updateNewMessage again for an existing message. An update
-  with a PTS up to the start of the last getDifference, for example, an old update repeated after a restart, is
-  skipped as before; before the first getDifference of an instance every update is.
-- Such an update is applied only if TDLib knows its users and chats (UpdatesManager::is_acceptable_update, exposed as
-  is_acceptable_skipped_update). TDLib doesn't check an update received during getDifference until it applies it, and
-  gets the unknown users and chats of an update with a new getDifference, which can't return a skipped update anymore;
-  applied without them, the message would have a sender without a name. Such an update is skipped as before with the
-  warning "Can't deliver skipped updateNewMessage with <the same fields>: it has unknown users or chats".
+- skip_old_pending_pts_update of a bot gives a skipped updateNewMessage of a private chat or a basic group with a
+  server message identifier exactly one outcome, checked in this order:
+  - not delivered and counted: before the first getDifference of the instance; with a PTS up to the start of the last
+    getDifference, for example, an old update repeated after a restart; known, because the chat has the message, for
+    example, from the answer of getDifference (add_message_to_dialog of a bot sends updateNewMessage again for an
+    existing message). The counts are logged as the warning "Don't deliver skipped updateNewMessage since the previous
+    summary: <known> known, <n> with PTS up to the start of getDifference, <n> before the first getDifference" at most
+    every 10 seconds, at the next such update; they are members of MessagesManager, so every instance of a process has
+    its own.
+  - not delivered and logged as the warning "Don't deliver skipped updateNewMessage with <message> in a <private
+    chat|basic group>, PTS <PTS of the update>, current PTS <PTS>, getDifference from PTS <PTS>, from <source>: it is
+    deleted" (TDLib wouldn't add it anyway, add_message_to_dialog), or with ": it is too old, sent <age> seconds ago,
+    message_unload_delay <delay>", if the message was sent at least half of message_unload_delay ago
+    (get_unload_dialog_delay()). A bot without the message database has messages only in memory, until they are
+    unloaded message_unload_delay after their last use (60-86400 s, 1800 s for bots by default;
+    --message-unload-delay-seconds of the server), so an older message may have been delivered and unloaded since,
+    and the check that the chat has it can't tell.
+  - not delivered, because TDLib doesn't know the users and chats of the update (UpdatesManager::is_acceptable_update,
+    exposed as is_acceptable_skipped_update): the warning "Can't deliver skipped updateNewMessage with <the same
+    fields>: it has unknown users or chats". TDLib doesn't check an update received during getDifference until it
+    applies it, and gets the unknown users and chats of an update with a new getDifference, which can't return a
+    skipped update anymore; applied without them, the message would have a sender without a name.
+  - delivered: the message is applied as if it were received in order (on_get_message from an update with the source
+    "skipped updateNewMessage"), and then the warning "Deliver skipped updateNewMessage with <the same fields>: added"
+    is logged, or ": not added", if on_get_message didn't add the message.
+- UpdatesManager::process_all_pending_pts_updates and process_postponed_pts_updates apply a chain of PTS updates, if
+  the sum of their pts_count is the span from the current PTS. If an update is received twice and another one isn't
+  received, the chain repeats a PTS and misses another one: the repeated update is applied twice (a bot receives
+  updateNewMessage of its message twice) and the update of the missing PTS is skipped as old, if it comes later. Before
+  such a chain is applied, the warning "Apply <n> updates with PTS from <a> to <b> in <function>, which repeat <n> PTS:
+  <PTS (message)>, ... and miss <n> PTS: <PTS>, ..." with at most 5 PTS of each kind is logged; how TDLib applies the
+  chain doesn't change.
 - updates.differenceTooLong, after which TDLib never receives the updates between the old and the new PTS, is logged
   as the warning "Receive differenceTooLong from PTS <a> to <b> with session_count = <n>" if session_count > 1; TDLib
   logs it as an error only if session_count <= 1.
 
-A bot without the message database has messages only in memory, until they are unloaded after message_unload_delay
-(60-86400 s, 1800 s for bots by default; --message-unload-delay-seconds of the server). The patch relies on it being
-much longer than the time between the receipt of a message and the receipt of a repeated update of it, which is
-skipped as old.
-
 The patch is applied automatically by CMake. See td-patches/README.md.
 
 diff --git a/td/telegram/MessagesManager.cpp b/td/telegram/MessagesManager.cpp
-index fd3cc31..a260d28 100644
+index fd3cc31..90acdef 100644
 --- a/td/telegram/MessagesManager.cpp
 +++ b/td/telegram/MessagesManager.cpp
-@@ -4276,6 +4276,29 @@ void MessagesManager::skip_old_pending_pts_update(tl_object_ptr<telegram_api::Up
+@@ -4276,6 +4276,66 @@ void MessagesManager::skip_old_pending_pts_update(tl_object_ptr<telegram_api::Up
        }
        return;
      }
 +
-+    // the update is after the PTS, from which the last getDifference started, so the PTS has passed it with a state,
-+    // which getDifference returned without the message; a bot, which doesn't have the message, would never receive it
 +    auto dialog_type = dialog_id.get_type();
-+    auto start_pts = td_->updates_manager_->get_difference_start_pts();
 +    if (td_->auth_manager_->is_bot() && (dialog_type == DialogType::User || dialog_type == DialogType::Chat) &&
-+        message_id.is_server() && start_pts >= 0 && new_pts > start_pts) {
++        message_id.is_server()) {
++      // frequent outcomes are counted and logged at most every 10 seconds, at the next such update
++      auto count_undelivered = [&](int32 &count) {
++        count++;
++        auto now = Time::now();
++        if (now >= skipped_new_message_summary_time_) {
++          skipped_new_message_summary_time_ = now + 10;
++          LOG(WARNING) << "Don't deliver skipped updateNewMessage since the previous summary: "
++                       << skipped_new_message_known_count_ << " known, " << skipped_new_message_old_pts_count_
++                       << " with PTS up to the start of getDifference, " << skipped_new_message_early_count_
++                       << " before the first getDifference";
++          skipped_new_message_known_count_ = 0;
++          skipped_new_message_old_pts_count_ = 0;
++          skipped_new_message_early_count_ = 0;
++        }
++      };
++      auto start_pts = td_->updates_manager_->get_difference_start_pts();
++      if (start_pts < 0) {
++        return count_undelivered(skipped_new_message_early_count_);
++      }
++      if (new_pts <= start_pts) {
++        // for example, an old update repeated after a restart
++        return count_undelivered(skipped_new_message_old_pts_count_);
++      }
++      // the update is after the PTS, from which the last getDifference started, so the PTS has passed it with a state,
++      // which getDifference returned without the message; a bot, which doesn't have the message, would never receive it
 +      Dialog *d = get_dialog_force(dialog_id, "skip_old_pending_pts_update");
-+      if (d == nullptr || (!have_message_force(d, message_id, "skip_old_pending_pts_update") &&
-+                           !is_deleted_message(d, message_id))) {
++      if (d != nullptr && have_message_force(d, message_id, "skip_old_pending_pts_update")) {
++        // for example, from the answer of getDifference; add_message_to_dialog of a bot sends updateNewMessage again
++        return count_undelivered(skipped_new_message_known_count_);
++      }
++      // a message is unloaded message_unload_delay after its last use, so an older message can't be checked
++      auto age = G()->unix_time() - get_message_date(update_new_message->message_);
++      const char *outcome = "Don't deliver";
++      string result;
++      if (d != nullptr && is_deleted_message(d, message_id)) {
++        result = "it is deleted";
++      } else if (age >= get_unload_dialog_delay() / 2) {
++        result = PSTRING() << "it is too old, sent " << age << " seconds ago, message_unload_delay "
++                           << get_unload_dialog_delay();
++      } else if (!td_->updates_manager_->is_acceptable_skipped_update(update.get())) {
 +        // an update received during getDifference isn't checked for unknown users and chats; TDLib would get them
 +        // with a new getDifference, which can't return the update anymore
-+        bool is_acceptable = td_->updates_manager_->is_acceptable_skipped_update(update.get());
-+        LOG(WARNING) << (is_acceptable ? "Deliver" : "Can't deliver") << " skipped updateNewMessage with "
-+                     << message_id << " in a " << (dialog_type == DialogType::User ? "private chat" : "basic group")
-+                     << ", PTS " << new_pts << ", current PTS " << old_pts << ", getDifference from PTS " << start_pts
-+                     << ", from " << source << (is_acceptable ? "" : ": it has unknown users or chats");
-+        if (is_acceptable) {
-+          on_get_message(DialogId(), std::move(update_new_message->message_), true, false, "skipped updateNewMessage");
-+        }
-+        return;
++        outcome = "Can't deliver";
++        result = "it has unknown users or chats";
++      } else {
++        auto added_message_full_id = on_get_message(DialogId(), std::move(update_new_message->message_), true, false,
++                                                    "skipped updateNewMessage");
++        outcome = "Deliver";
++        result = added_message_full_id == message_full_id ? "added" : "not added";
 +      }
++      LOG(WARNING) << outcome << " skipped updateNewMessage with " << message_id << " in a "
++                   << (dialog_type == DialogType::User ? "private chat" : "basic group") << ", PTS " << new_pts
++                   << ", current PTS " << old_pts << ", getDifference from PTS " << start_pts << ", from " << source
++                   << ": " << result;
++      return;
 +    }
    }
    if (update->get_id() == updateSentMessage::ID) {
      auto update_sent_message = static_cast<updateSentMessage *>(update.get());
+diff --git a/td/telegram/MessagesManager.h b/td/telegram/MessagesManager.h
+index 06bcffb..10ecd33 100644
+--- a/td/telegram/MessagesManager.h
++++ b/td/telegram/MessagesManager.h
+@@ -3319,6 +3319,12 @@ class MessagesManager final : public Actor {
+   MessageHashMap<MessageId> update_message_ids_;  // new_message_id -> temporary_id
+   FlatHashMap<EphemeralMessageFullId, MessageId, EphemeralMessageFullIdHash> update_ephemeral_message_ids_;
+ 
++  // skipped updateNewMessage of a bot, which aren't delivered, since the last summary in skip_old_pending_pts_update
++  int32 skipped_new_message_known_count_ = 0;
++  int32 skipped_new_message_old_pts_count_ = 0;
++  int32 skipped_new_message_early_count_ = 0;
++  double skipped_new_message_summary_time_ = 0;  // the time, after which the next summary can be logged
++
+   FlatHashMap<MessageFullId, MessageId, MessageFullIdHash> messages_to_restore_;  // new_message_id -> temporary_id
+ 
+   FlatHashMap<MessageFullId, vector<Promise<Unit>>, MessageFullIdHash> awaited_message_full_ids_;
 diff --git a/td/telegram/UpdatesManager.cpp b/td/telegram/UpdatesManager.cpp
-index 5c15f68..fc4312b 100644
+index 5c15f68..314c455 100644
 --- a/td/telegram/UpdatesManager.cpp
 +++ b/td/telegram/UpdatesManager.cpp
 @@ -515,6 +515,7 @@ void UpdatesManager::run_get_difference(bool is_recursive, const char *source) {
@@ -102,6 +171,63 @@ index 5c15f68..fc4312b 100644
        set_pts(difference->pts_, "differenceTooLong").set_value(Unit());
        get_difference("on updates_differenceTooLong");
        break;
+@@ -3424,8 +3429,48 @@ void UpdatesManager::process_qts_update(tl_object_ptr<telegram_api::Update> &&up
+   promise.set_value(Unit());
+ }
+ 
++// logs a chain of PTS updates, which is applied, because the sum of their pts_count is the span from from_pts, but
++// which repeats some PTS and misses others: an update of a repeated PTS is applied again, of a missing one is lost
++template <class IteratorT>
++static void log_inexact_pts_chain(int32 from_pts, IteratorT begin, IteratorT end, const char *source) {
++  constexpr int32 MAX_LISTED_PTS = 5;
++  int32 pts = from_pts;
++  int32 update_count = 0;
++  int32 counts[2] = {0, 0};  // repeated and missing PTS
++  string lists[2];
++  auto add = [&](int32 i, int32 first_pts, int32 last_pts, const string &suffix) {
++    for (auto p = first_pts; p <= last_pts && counts[i] + p - first_pts < MAX_LISTED_PTS; p++) {
++      lists[i] += PSTRING() << (lists[i].empty() ? "" : ", ") << p << suffix;
++    }
++    counts[i] += max(last_pts - first_pts + 1, 0);
++  };
++  for (auto it = begin; it != end; ++it) {
++    update_count++;
++    if (it->pts_count == 0) {
++      continue;
++    }
++    auto first_pts = it->pts - it->pts_count + 1;
++    add(1, pts + 1, first_pts - 1, string());
++    string suffix;
++    if (it->update->get_id() == telegram_api::updateNewMessage::ID) {
++      auto update = static_cast<const telegram_api::updateNewMessage *>(it->update.get());
++      suffix = PSTRING() << " (" << MessageId::get_message_id(update->message_, false) << ')';
++    }
++    add(0, first_pts, min(it->pts, pts), suffix);
++    pts = max(pts, it->pts);
++  }
++  if (counts[0] + counts[1] > 0) {
++    LOG(WARNING) << "Apply " << update_count << " updates with PTS from " << from_pts << " to " << pts << " in "
++                 << source << ", which repeat " << counts[0] << " PTS: " << lists[0]
++                 << (counts[0] > MAX_LISTED_PTS ? ", ..." : "") << " and miss " << counts[1] << " PTS: " << lists[1]
++                 << (counts[1] > MAX_LISTED_PTS ? ", ..." : "");
++  }
++}
++
+ void UpdatesManager::process_all_pending_pts_updates() {
+   auto begin_time = Time::now();
++  log_inexact_pts_chain(get_pts(), pending_pts_updates_.begin(), pending_pts_updates_.end(),
++                        "process_all_pending_pts_updates");
+   for (auto &update : pending_pts_updates_) {
+     td_->messages_manager_->process_pts_update(std::move(update.update));
+     update.promise.set_value(Unit());
+@@ -3508,6 +3553,7 @@ void UpdatesManager::process_postponed_pts_updates() {
+       break;
+     }
+     CHECK(old_pts == new_pts - pts_count);
++    log_inexact_pts_chain(old_pts, update_it, last_update_it, "process_postponed_pts_updates");
+ 
+     while (update_it != last_update_it) {
+       if (update_it->pts_count > 0) {
 diff --git a/td/telegram/UpdatesManager.h b/td/telegram/UpdatesManager.h
 index 3cfd148..e90f236 100644
 --- a/td/telegram/UpdatesManager.h
