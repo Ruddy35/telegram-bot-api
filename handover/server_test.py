@@ -454,6 +454,12 @@ def parse_log_line(line):
     return rec
 
 
+def get_tag_bot(tag):
+    """Returns the bot identifier of the log tag of a line of a bot: the tag is '<bot id>.<number of the TDLib
+    instance>' (RESTARTS.md, "Log messages"), or '<bot id>' in the logs of older servers."""
+    return tag.split('.', 1)[0]
+
+
 def is_forbidden(line):
     return [s for s in FORBIDDEN if s in line]
 
@@ -1600,7 +1606,7 @@ def analyze(events, log_lines, unconfirmed_ok=False, logout_lines=None):
         if r['kind'] in BOT_KINDS:
             return r['bot'] in labels
         if r['kind'] in ('sc_change', 'sc', 'cancel', 'option_error'):  # Client and TDLib lines of the bot
-            return r['tag'] in labels or r['tag'] == ''
+            return get_tag_bot(r['tag']) in labels or r['tag'] == ''
         return r['kind'] == 'test_count'
     mine = [r for r in recs if r['kind'] is not None and is_mine(r)]
     # a line without the TDLib prefix has no time; the windows around the cuts need it
@@ -2314,7 +2320,7 @@ class MockServer:
     def log(self, file, line, actor, text, tag=None, level=2):
         prefix = '[%2d][t%2d][%.9f][%s:%d]' % (level, 3, time.time(), file, line)
         if tag:
-            prefix += '[#%s]' % tag
+            prefix += '[#%s.%d]' % (tag, self.restarts + 1)  # the bot and the number of its TDLib instance
         if actor:
             prefix += '[!%s]' % actor
         # between the color codes of its level, as TDLib writes to stderr
@@ -3125,6 +3131,11 @@ def selftest():
            abs(r['t'] - 1796769920.133526) < 1e-5, 'L3 fields')
     r = parse_log_line(real[6])
     expect(r['actor'] == 'SessionMultiProxy:2:main' and r['m'] == ('1', '3'), 'session_count change fields')
+    # the tag of a bot line has the number of its TDLib instance; older servers wrote the bot only
+    r = parse_log_line('[ 2][t 3][1.0][SessionMultiProxy.cpp:100][#1087968824.12][!SessionMultiProxy:2:main]\tChange '
+                       'session_count from 1 to 3')
+    expect(r['kind'] == 'sc_change' and r['tag'] == '1087968824.12' and get_tag_bot(r['tag']) == '1087968824' and
+           get_tag_bot('1087968824') == '1087968824' and get_tag_bot('') == '', 'the tag with the instance number')
     expect(parse_log_line('[ 2][t 3][1.0][Client.cpp:1][#5_test][!Client/x]\tRestart TDLib instance of bot 5_test '
                           'without hot handover: session_count is 0')['m'] == ('5_test', 'session_count is 0'),
            'L7 of a test DC bot')

@@ -161,9 +161,13 @@ namespace {
 const char *const MESSAGE_PHASE_NAMES[] = {"normal", "overlap", "restart"};
 const char *const MESSAGE_CAUSE_NAMES[] = {"unseen", "retired_drop"};
 const char *const MESSAGE_SOURCE_NAMES[] = {"send_succeeded", "new_incoming", "new_outgoing", "dropped"};
+const char *const MESSAGE_OUTCOME_NAMES[] = {"queued",     "not_queued", "skipped", "deduplicated",
+                                             "not_update", "dropped",    "unknown"};
 static_assert(sizeof(MESSAGE_PHASE_NAMES) / sizeof(MESSAGE_PHASE_NAMES[0]) == MessageGapDetector::PHASE_COUNT, "");
 static_assert(sizeof(MESSAGE_CAUSE_NAMES) / sizeof(MESSAGE_CAUSE_NAMES[0]) == MessageGapDetector::CAUSE_COUNT, "");
 static_assert(sizeof(MESSAGE_SOURCE_NAMES) / sizeof(MESSAGE_SOURCE_NAMES[0]) == MessageGapDetector::SOURCE_COUNT, "");
+static_assert(sizeof(MESSAGE_OUTCOME_NAMES) / sizeof(MESSAGE_OUTCOME_NAMES[0]) == MessageGapDetector::OUTCOME_COUNT,
+              "");
 }  // namespace
 
 void MessageGapDetector::Counts::add(const Counts &other) {
@@ -176,6 +180,9 @@ void MessageGapDetector::Counts::add(const Counts &other) {
       missing[phase][cause] += other.missing[phase][cause];
       recovered[phase][cause] += other.recovered[phase][cause];
     }
+  }
+  for (std::size_t outcome = 0; outcome < OUTCOME_COUNT; outcome++) {
+    repeat_outcomes[outcome] += other.repeat_outcomes[outcome];
   }
 }
 
@@ -199,18 +206,23 @@ void MessageGapDetector::set_phase(Phase phase, double now) {
   }
 }
 
-void MessageGapDetector::on_message(td::int32 message_id, Source source, double now) {
+MessageGapDetector::MessageResult MessageGapDetector::on_message(td::int32 message_id, Source source, double now,
+                                                                 td::int32 instance) {
   CHECK(source < Source::Size);
   counts_.checked[static_cast<std::size_t>(source)]++;
+  MessageResult result;
+  result.phase = phase_;
   bool is_dropped = source == Source::Dropped;
   td::int64 id = message_id;
   if (id <= 0) {
-    return;
+    result.max_id = max_id_;
+    return result;
   }
   if (max_id_ == 0) {
     // the first message after the start of the bot only sets the baseline; earlier losses can't be detected
     max_id_ = id - 1;
     base_id_ = max_id_;
+    first_receipts_.resize(FIRST_RECEIPT_COUNT);
   }
 
   // a drop of the old instance is kept in the previous range of drops, if it is contiguous and recent enough
@@ -224,7 +236,9 @@ void MessageGapDetector::on_message(td::int32 message_id, Source source, double 
       // the usual case
       max_id_ = id;
       gap_phase_ = phase_;
-      return;
+      add_first_receipt(id, source, instance, now);
+      result.max_id = max_id_;
+      return result;
     }
     if (id > max_id_ + 1) {
       // an unseen range gets the most specific phase since the arrival of the message before it
@@ -239,25 +253,38 @@ void MessageGapDetector::on_message(td::int32 message_id, Source source, double 
     }
     max_id_ = id;
     gap_phase_ = phase_;
-    return limit_range_count();
+    add_first_receipt(id, source, instance, now);
+    result.max_id = max_id_;
+    limit_range_count();
+    return result;
   }
 
+  result.max_id = max_id_;
   auto it = std::upper_bound(ranges_.begin(), ranges_.end(), id,
                              [](td::int64 value, const Range &range) { return value < range.from; });
   if (it == ranges_.begin() || (it - 1)->to < id) {
     // already received, unless it is older than the first message
     if (id > base_id_) {
       counts_.repeated[static_cast<std::size_t>(phase_)]++;
+      result.is_repeated = true;
+      const auto &receipt = first_receipts_[static_cast<std::size_t>(id % FIRST_RECEIPT_COUNT)];
+      if (receipt.message_id == id) {
+        result.has_first_receipt = true;
+        result.first_receipt.source = static_cast<Source>(receipt.instance_source % 8);
+        result.first_receipt.instance = static_cast<td::int32>(receipt.instance_source / 8);
+        result.first_receipt.time = receipt.time;
+      }
     }
-    return;
+    return result;
   }
   --it;
 
   if (is_dropped) {
     // the old instance drops a message, which no instance received yet; a declared or a dropped message stays as is
     if (it->is_declared || it->cause != Cause::Unseen) {
-      return;
+      return result;
     }
+    add_first_receipt(id, source, instance, now);
     auto index = static_cast<std::size_t>(it - ranges_.begin());
     Range range = *it;
     if (range.from == id && index > 0 && ranges_[index - 1].to == id - 1 &&
@@ -268,7 +295,7 @@ void MessageGapDetector::on_message(td::int32 message_id, Source source, double 
       } else {
         ranges_[index].from = id + 1;
       }
-      return;
+      return result;
     }
     // [from, id - 1] stays unseen, [id, id] is dropped since the time the range was opened, [id + 1, to] stays unseen
     Range drop{id, id, range.time, phase_, Cause::RetiredDrop, false};
@@ -284,12 +311,18 @@ void MessageGapDetector::on_message(td::int32 message_id, Source source, double 
       range.from = id + 1;
       ranges_.insert(ranges_.begin() + drop_index + 1, range);
     }
-    return limit_range_count();
+    limit_range_count();
+    return result;
   }
 
-  // the message was received
+  // the message was received; a message dropped by the old instance keeps the receipt of the drop
+  add_first_receipt(id, source, instance, now);
   if (it->is_declared) {
     counts_.recovered[static_cast<std::size_t>(it->phase)][static_cast<std::size_t>(it->cause)]++;
+    result.is_recovered = true;
+    result.range_phase = it->phase;
+    result.range_cause = it->cause;
+    result.declared_time = it->time;
   }
   if (it->from == it->to) {
     ranges_.erase(it);
@@ -304,6 +337,25 @@ void MessageGapDetector::on_message(td::int32 message_id, Source source, double 
     ranges_.insert(it + 1, upper);
     limit_range_count();
   }
+  return result;
+}
+
+void MessageGapDetector::add_first_receipt(td::int64 id, Source source, td::int32 instance, double now) {
+  if (id <= max_id_ - static_cast<td::int64>(FIRST_RECEIPT_COUNT)) {
+    return;  // older than the remembered identifiers; its entry belongs to a newer identifier
+  }
+  auto &receipt = first_receipts_[static_cast<std::size_t>(id % FIRST_RECEIPT_COUNT)];
+  if (receipt.message_id == id) {
+    return;  // dropped by the old instance before
+  }
+  receipt.time = now;
+  receipt.message_id = static_cast<td::int32>(id);
+  receipt.instance_source = static_cast<td::uint32>(instance) * 8 + static_cast<td::uint32>(source);
+}
+
+void MessageGapDetector::on_repeat_outcome(RepeatOutcome outcome) {
+  CHECK(outcome < RepeatOutcome::Size);
+  counts_.repeat_outcomes[static_cast<std::size_t>(outcome)]++;
 }
 
 MessageGapDetector::CheckResult MessageGapDetector::check(double now) {
@@ -392,9 +444,82 @@ td::vector<td::string> MessageGapDetector::get_log_lines(const CheckResult &resu
   return lines;
 }
 
+namespace {
+td::StringBuilder &operator<<(td::StringBuilder &sb, const MessageGapDetector::Receipt &receipt) {
+  return sb << "source " << MessageGapDetector::get_source_name(receipt.source) << ", instance " << receipt.instance;
+}
+
+void append_suppressed_count(td::StringBuilder &sb, td::int64 suppressed_count) {
+  if (suppressed_count != 0) {
+    sb << "; " << suppressed_count << " earlier lines about repeated or recovered messages were suppressed";
+  }
+}
+}  // namespace
+
+td::string MessageGapDetector::get_repeat_line(td::Slice bot_label, td::int32 message_id, Source source,
+                                               bool is_outgoing, td::int32 instance, bool is_old_instance,
+                                               const MessageResult &result, double now, td::int64 suppressed_count) {
+  td::StringBuilder sb;
+  sb << "Bot " << bot_label << " received message " << message_id << " again: " << Receipt{source, instance, now}
+     << " (" << (is_old_instance ? "old" : "active") << "), " << (is_outgoing ? "outgoing" : "incoming") << ", phase "
+     << get_phase_name(result.phase) << ", highest message " << result.max_id << "; first receipt";
+  if (result.has_first_receipt) {
+    sb << ": " << result.first_receipt << ", " << td::StringBuilder::FixedDouble(now - result.first_receipt.time, 3)
+       << " seconds ago";
+  } else {
+    sb << " unknown";
+  }
+  append_suppressed_count(sb, suppressed_count);
+  return sb.as_cslice().str();
+}
+
+td::string MessageGapDetector::get_recovered_line(td::Slice bot_label, td::int32 message_id, Source source,
+                                                  td::int32 instance, bool is_old_instance, const MessageResult &result,
+                                                  double now, td::int64 suppressed_count) {
+  td::StringBuilder sb;
+  sb << "Bot " << bot_label << " received message " << message_id << " declared missing: phase "
+     << get_phase_name(result.range_phase) << ", cause " << get_cause_name(result.range_cause) << ", declared "
+     << td::StringBuilder::FixedDouble(now - result.declared_time, 3) << " seconds ago; "
+     << Receipt{source, instance, now} << " (" << (is_old_instance ? "old" : "active") << ')';
+  append_suppressed_count(sb, suppressed_count);
+  return sb.as_cslice().str();
+}
+
+td::string MessageGapDetector::get_outcome_line(td::Slice bot_label, td::int32 message_id, td::int32 instance,
+                                                RepeatOutcome outcome, td::Slice skip_reason, td::int64 update_id) {
+  td::StringBuilder sb;
+  sb << "Bot " << bot_label << " handled message " << message_id << " received again by instance " << instance << ": ";
+  switch (outcome) {
+    case RepeatOutcome::Queued:
+      sb << "queued as update " << update_id;
+      break;
+    case RepeatOutcome::NotQueued:
+      sb << "not queued: filtered by allowed_updates or failed";
+      break;
+    case RepeatOutcome::Skipped:
+      sb << "skipped: " << skip_reason;
+      break;
+    case RepeatOutcome::Deduplicated:
+      sb << "skipped as a duplicate of the other instance";
+      break;
+    case RepeatOutcome::NotUpdate:
+      sb << "not an update: sent by the bot";
+      break;
+    case RepeatOutcome::Dropped:
+      sb << "dropped by the old instance";
+      break;
+    case RepeatOutcome::Unknown:
+      sb << "unknown: the instance was closed before the message was handled";
+      break;
+    default:
+      UNREACHABLE();
+  }
+  return sb.as_cslice().str();
+}
+
 void MessageGapDetector::write_counts(MetricsWriter &writer, td::Slice checked_name, td::Slice repeated_name,
-                                      td::Slice missing_name, td::Slice recovered_name, td::Slice labels,
-                                      const Counts &counts, bool need_zeros) {
+                                      td::Slice missing_name, td::Slice recovered_name, td::Slice outcome_name,
+                                      td::Slice labels, const Counts &counts, bool need_zeros) {
   td::Slice separator(labels.empty() ? "" : ",");
   for (std::size_t source = 0; source < SOURCE_COUNT; source++) {
     if (need_zeros || counts.checked[source] != 0) {
@@ -425,6 +550,12 @@ void MessageGapDetector::write_counts(MetricsWriter &writer, td::Slice checked_n
       }
     }
   }
+  for (std::size_t outcome = 0; outcome < OUTCOME_COUNT; outcome++) {
+    if (need_zeros || counts.repeat_outcomes[outcome] != 0) {
+      writer.add(outcome_name, PSLICE() << labels << separator << "outcome=\"" << MESSAGE_OUTCOME_NAMES[outcome] << '"',
+                 counts.repeat_outcomes[outcome]);
+    }
+  }
 }
 
 td::Slice MessageGapDetector::get_phase_name(Phase phase) {
@@ -445,6 +576,12 @@ td::Slice MessageGapDetector::get_source_name(Source source) {
   return td::Slice(MESSAGE_SOURCE_NAMES[index]);
 }
 
+td::Slice MessageGapDetector::get_outcome_name(RepeatOutcome outcome) {
+  auto index = static_cast<std::size_t>(outcome);
+  CHECK(index < OUTCOME_COUNT);
+  return td::Slice(MESSAGE_OUTCOME_NAMES[index]);
+}
+
 void MessageGapDetector::add_missing(const Range &range) {
   counts_.missing[static_cast<std::size_t>(range.phase)][static_cast<std::size_t>(range.cause)] +=
       range.to - range.from + 1;
@@ -463,6 +600,21 @@ void MessageGapDetector::limit_range_count() {
     }
   }
   ranges_.erase(ranges_.begin(), ranges_.begin() + excess);
+}
+
+bool LogLineLimiter::allow(double now, td::int64 &suppressed_count) {
+  if (line_count_ == 0 || now >= period_start_ + PERIOD) {
+    period_start_ = now;
+    line_count_ = 0;
+  }
+  if (line_count_ >= MAX_LINES) {
+    suppressed_count_++;
+    return false;
+  }
+  line_count_++;
+  suppressed_count = suppressed_count_;
+  suppressed_count_ = 0;
+  return true;
 }
 
 static td::Status write_file_synced(td::CSlice path, td::Slice data, td::CSlice dir) {

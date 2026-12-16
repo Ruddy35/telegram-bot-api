@@ -75,7 +75,8 @@ delivered one:
   such update, so the last counts of a quiet bot stay unlogged until its next such update. Each TDLib instance has its
   own counts (members of `MessagesManager`), also when instances of the bots of a server share a thread.
 
-These lines carry the log tag of their TDLib instance, like every line of TDLib written for a bot
+These lines carry the log tag `[#<bot id>.<n>]` of their TDLib instance, like every line of TDLib written for a bot,
+where `<n>` is the number of the instance, so the lines of the old and the new instance of a hot handover differ
 ([RESTARTS.md](../RESTARTS.md#log-messages)).
 
 The patch also logs a chain of PTS updates, which TDLib applies, although it repeats some PTS and misses others.
@@ -89,7 +90,9 @@ and lost otherwise (scenario S13 of the wire test shows both offline). Before su
 warning `Apply <n> updates with PTS from <a> to <b> in <function>, which repeat <n> PTS: <PTS> (<message>), ... and
 miss <n> PTS: <PTS>, ...` with at most 5 PTS of each kind and the message of a repeated `updateNewMessage`; how TDLib
 applies the chain doesn't change. A message, which the server receives twice in this way, is counted in
-`tgbotapi_repeated_messages_total{phase="normal"}` ([METRICS.md](../METRICS.md#missing-messages)).
+`tgbotapi_repeated_messages_total{phase="normal"}` ([METRICS.md](../METRICS.md#missing-messages)), and the server logs
+it right after the chain with its first receipt and its outcome, for example `queued as update <update_id>`
+([METRICS.md](../METRICS.md#repeated-and-recovered-messages)).
 
 The patch also logs `updates.differenceTooLong`, after which TDLib never receives the updates between the old and the
 new PTS, as the warning `Receive differenceTooLong from PTS <a> to <b> with session_count = <n>`, if `session_count` >

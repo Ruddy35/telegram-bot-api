@@ -133,10 +133,15 @@ Failed to restart TDLib instance of bot <id>: <message> (reason <reason>)
 Released free memory to the OS in <seconds> seconds
 ```
 
+The lines of the `Client` and of the TDLib instance of a bot have the log tag `[#<bot id>.<n>]` with the number of
+the instance ([Log messages](#log-messages)).
+
 Messages of private chats and basic groups, which the server didn't receive from TDLib during a restart, a hot
 handover or normal work, are counted by `tgbotapi_missing_messages_total` with the labels `phase` and `cause` and
 logged with the same verbosity as `Bot <id> is missing <N> messages <first>-<last> of private chats and basic groups:
-phase <phase>, cause <cause>, ...`; see [METRICS.md](METRICS.md#missing-messages).
+phase <phase>, cause <cause>, ...`; see [METRICS.md](METRICS.md#missing-messages). A message, which an instance
+received again outside of the overlap of a hot handover, and a missing message received later are logged with their
+first receipt and the outcome ([METRICS.md](METRICS.md#repeated-and-recovered-messages)).
 
 `<reason>` of `Failed to restart` is the value of the label `reason` of `tgbotapi_bot_tdlib_failed_restarts_total` and
 `tgbotapi_tdlib_failed_restarts_total`, under which the failure is counted, and `<message>` says what happened, for
@@ -343,6 +348,14 @@ another one, so that the bot receives a message twice and loses another one, unl
 update ([td-patches/README.md](td-patches/README.md)).
 
 ### Log messages
+
+Every line, which the `Client` of a bot or its TDLib instance writes, has the log tag `[#<bot id>.<n>]` after the
+location in the source, where `<n>` is the number of the TDLib instance of the bot: 1 for the first instance since the
+bot was added to the server, at its first request after the start of the server or after `close` or `logOut`, and 1
+more for each next instance, of a usual restart or of a hot handover (`BotMetrics::add_instance`). So the lines of the
+old and the new instance of a hot handover can be told apart, those of TDLib included, for example `[#123456789.3]`
+and `[#123456789.4]`. Lines of the `ClientManager`, which name the bot in the text as `bot <id>`, have no tag. Servers
+without the numbers wrote `[#<bot id>]`; `handover/server_test.py` reads both.
 
 With the verbosity level 2 (WARNING), in the order of a handover:
 

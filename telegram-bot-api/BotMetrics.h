@@ -125,10 +125,27 @@ class BotMetrics {
 
   void on_handover_key_step(KeyStepResult result);
 
-  // a server message of a private chat or a basic group was received by a TDLib instance of the bot; see
-  // MessageGapDetector
-  void on_common_box_message(td::int32 message_id, MessageGapDetector::Source source, double now) {
-    message_gaps_.on_message(message_id, source, now);
+  // returns the number of a new TDLib instance of the bot: 1 for the first one since the bot was added to the server,
+  // and 1 more for each next one, the new instance of a hot handover included; a part of the log tag of the instance
+  td::int32 add_instance() {
+    return ++instance_count_;
+  }
+
+  // a server message of a private chat or a basic group was received by the TDLib instance of the bot with the number
+  // instance; see MessageGapDetector
+  MessageGapDetector::MessageResult on_common_box_message(td::int32 message_id, MessageGapDetector::Source source,
+                                                          td::int32 instance, double now) {
+    return message_gaps_.on_message(message_id, source, now, instance);
+  }
+
+  void on_repeated_message_outcome(MessageGapDetector::RepeatOutcome outcome) {
+    message_gaps_.on_repeat_outcome(outcome);
+  }
+
+  // returns false if a log line about a repeated or a recovered message must be suppressed, because too many such lines
+  // of the bot were logged; see LogLineLimiter
+  bool allow_message_anomaly_line(double now, td::int64 &suppressed_count) {
+    return message_anomaly_lines_.allow(now, suppressed_count);
   }
 
   void set_message_phase(MessageGapDetector::Phase phase, double now) {
@@ -224,6 +241,8 @@ class BotMetrics {
   std::array<td::int64, KEY_STEP_RESULT_COUNT> key_steps_{};
 
   MessageGapDetector message_gaps_;
+  LogLineLimiter message_anomaly_lines_;
+  td::int32 instance_count_ = 0;
 
   std::array<td::int64, CPU_PART_COUNT> cpu_samples_{};
 

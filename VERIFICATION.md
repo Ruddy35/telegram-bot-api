@@ -13,7 +13,8 @@ test/run_all.sh <build dir>   # all tests below except the long experiments and 
 | A graceful restart doesn't fail requests, lose or duplicate updates, or change the webhook | Integration scenarios with a real server | `test/restart/restart_test.py` | All outcomes below pass |
 | An instance, which sent millions of TDLib requests, can still be restarted, and a webhook keeps opening connections: a slot of `td::Container`, which isn't reused after an overflow of its generation, isn't counted | A test of `td::Container` with the real generation step; servers, whose slots overflow after 255 releases or whose request slot was reused 16777215 times | `container-test`; `test/verify/container_overflow.py` with the modified servers described below | Pass; with the original `Container.h` the test fails, every restart after an overflow is cancelled, and a webhook stops after 255 of 300 updates |
 | A hot handover doesn't fail requests, lose or duplicate updates, or change the webhook, and pauses requests for about 0.1 seconds offline; after the switch requests go to the old instance until the new one is connected, except the requests of the update delivery, `close` and `logOut`; with `--tdlib-restart-hot-handover` every restart is a hot handover, a bot with 1 main session is handed over without the key step, and a restart, for which an option of the TDLib patches is missing, is cancelled, never made as a usual one; the restart policies hand bots over, and the memory limit of the server doesn't restart bots while an old instance is alive; the metrics count a handover once, as a restart when the new instance is authorized or as a failure `successor_failed`, count every cancelled restart by its reason for the bot and for the server and every key step by its result, and show the old instances alive | Integration scenarios with bots, which may open 4 main sessions or 1; the scenarios of graceful restarts with the option; unit tests of the classification table of the update gate, in which the old instance handles new and edited messages of all chats and drops only the updates of the QTS sequence, the counts of dropped updates by type for its log line, the deduplication class, also with messages of private chats and basic groups in both orders and after the old instance is closed, the methods, which go to the new instance at once, and the copy; checks of the sources, that the deduplication of messages in `Client` doesn't depend on the type of the chat and that the log line of the closed old instance has the counts by type; the gate, deduplication and wakeup inside `Client` and the connection of the new instance don't run offline | `test/restart/hot_handover_test.py`, `test/restart/restart_test.py --server-arg=--tdlib-restart-hot-handover`, `handover-test` | All outcomes in [Hot handovers](#hot-handovers) pass |
-| Messages of private chats and basic groups, which the server didn't receive from TDLib or the old instance of a hot handover dropped, are counted after 60 seconds by phase and cause, logged without chat identifiers, and counted as recovered if they come later; the detector is always on and cheap, the number of messages it received by source shows that it isn't blind, and the messages it received again are counted by phase | Unit tests of `MessageGapDetector`, of its metrics and log lines, with a micro-benchmark; checks of the sources, that `Client::on_update` passes every update to the detector at the gate of the old instance, `ClientManager` sets the phase at every transition, and the metrics and log lines are written; offline servers export the server totals with 0, no series of bots and no log line of a missing message. Offline no message reaches a TDLib instance, so the hook in `Client` runs only live: `handover/server_test.py` requires that `tgbotapi_checked_messages_total` grows at least by the private messages of a run, and that no message is missing | `handover-test telegram-bot-api/Client.cpp`, `test/restart/restart_test.py`, `test/restart/hot_handover_test.py`; live `handover/server_test.py` | Pass offline; see [Missing messages](#missing-messages) for the cost |
+| Messages of private chats and basic groups, which the server didn't receive from TDLib or the old instance of a hot handover dropped, are counted after 60 seconds by phase and cause, logged without chat identifiers, and counted as recovered if they come later; the detector is always on and cheap, the number of messages it received by source shows that it isn't blind, and the messages it received again are counted by phase; a message received again outside of the overlap and a recovered message are logged with the first receipt of the message, at most 10 lines of a bot a minute, and every such repeat gets one outcome, which is counted and logged, `queued as update <update_id>` with the `update_id` of the second update | Unit tests of `MessageGapDetector`, of its first receipts, of its metrics and log lines, of the limit of lines, with a micro-benchmark; checks of the sources, that `Client::on_update` passes every update to the detector at the gate of the old instance, `ClientManager` sets the phase at every transition, the metrics and log lines are written, and `Client` gives every repeated new message one outcome; offline servers export the server totals with 0, no series of bots and no log line of a missing message. A real server, whose TDLib receives updates from a fake DC: a message applied twice by TDLib, the bot's own message received again, a message missing for 60 seconds and received later, and a message of instance 1 received by instance 2 after a restart; live `handover/server_test.py` requires that `tgbotapi_checked_messages_total` grows at least by the private messages of a run, and that no message is missing | `handover-test telegram-bot-api/Client.cpp`, `test/restart/restart_test.py`, `test/restart/hot_handover_test.py`, `test/restart/repeated_message_test.py`; live `handover/server_test.py` | Pass offline; see [Missing messages](#missing-messages) for the cost |
+| Every line of the `Client` of a bot and of its TDLib instance has the log tag `<bot id>.<n>`, where `<n>` numbers the TDLib instances of the bot from 1, so the lines of the old and the new instance of a hot handover differ | Every server of the scenarios of graceful restarts and hot handovers: every tag has the number, and the numbers of each bot start at 1 without gaps; after a restart the new instance logs with the number 2; the warning of TDLib and the lines of `Client` through the fake DC have the tag of their instance; checks of the source of `Client::start_up`; `handover/server_test.py` reads the tag with and without the number | `test/restart/restart_test.py`, `test/restart/hot_handover_test.py`, `test/restart/repeated_message_test.py`, `handover-test telegram-bot-api/Client.cpp`, `handover/server_test.py selftest` | Pass |
 | The build requires td-patches 0003, 0004 and 0005 and can be configured again | CMake on fresh copies of the repository with unpatched TDLib | `test/handover/guard_check.sh`, run manually, because it needs an unpatched TDLib directory | Pass |
 | TDLib of a bot delivers once a new message of a private chat or a basic group, whose update it held after a gap of PTS and skipped, because the answer of `updates.getDifference` moved the PTS past the update without the message (td-patch 0005); it doesn't deliver again a message, which the chat has or which was deleted, an update with a PTS up to and including the start of the last `getDifference` or before the first one, or a message sent at least half of `message_unload_delay` ago, and it doesn't deliver an update with an unknown user; it logs the outcome of every such update after it, the rare ones as lines and the frequent ones as counts at most every 10 seconds; it logs a chain of PTS updates, which TDLib applies, because the sum of `pts_count` matches the span, although it repeats a PTS and misses another one; it logs `updates.differenceTooLong` with `session_count` > 1 as a warning | Real TDLib against a fake DC, which pushes the updates and answers `getDifference` without the message, with it, and in slices, pushes a deleted message again, a message of an unknown user without the user and 9 messages sent 504-496 seconds ago with `message_unload_delay` 1000, and checks the summary lines after 10 seconds (S11); answers with `updates.differenceTooLong` (S12); pushes an update twice and never the update before it, pending before the first `getDifference` and postponed during a slice of `getDifference`, and then the missing update late (S13) | `wire-test` of `handover/CMakeLists.txt`, scenarios S11-S13 (`WIRE_TEST_ONLY=S11,S12,S13` runs only them), run by `handover/run_tests.sh offline` or manually (`handover/README.md`), because it is built with the test-only patches of `handover/` | Pass; without the patch its 17 checks fail and the 23 other checks pass: TDLib applies the repeated update twice, so the bot receives its message twice, and loses the missing message; with the patch of commit 8d8eea1 a message sent 504 seconds ago was delivered and 10 checks fail; each of 11 mutations of the patch fails a check (offline mutation runs): no date guard, `>` instead of `>=`, a fixed delay of 1800 seconds, the age with the inverted sign, no deleted check, no log of the chain in either function, a missing PTS listed off by one, the summary without its interval or without resetting its counts, an early update counted as an old one |
 | Every answered request of a bot is counted exactly once, and the metrics page is valid | Scenarios compare the counted requests with the requests answered to the test; every page read by the tests is validated | `test/restart/restart_test.py` | Pass |
@@ -217,13 +218,55 @@ with `-DTELEGRAM_BOT_API_APPLY_TD_PATCHES=OFF`.
   series: the series of a bot only above 0, the server totals with every label and 0; the log lines: at most 10 ranges,
   then the sum of the others with the next at most 100 of them as `<first>-<last>` or `<message_id>` and the number of
   the others, then the ranges counted before the timeout;
+* first receipts: a repeat tells the source, the instance and the time of the first receipt, the highest number and
+  the current phase, also `restart` and `overlap`; a repeat doesn't overwrite the first receipt; the first receipts of
+  1024 numbers are kept, the next number takes the entry of the number 1024 below it, after which that number has no
+  first receipt; a late message of an open range writes its first receipt, unless it is 1024 or more below the highest
+  number, and then it doesn't overwrite the entry of the newer number; a message dropped by the old instance keeps the
+  receipt of the drop, also when the other instance receives it; numbers below the starting one are neither repeated
+  nor known; the table takes 16384 bytes from the first message and doesn't grow after 5000 messages;
+* recovered messages: the phase and the cause of the declared range, also `retired_drop`, its declaration time and the
+  current phase; the recovered message becomes the first receipt; the counts of outcomes;
+* the limit of lines: 10 lines, the 11th to 13th in the same 60 seconds suppressed, the next line after 60 seconds
+  reports 3 suppressed lines once, a period starts at the first line after the previous period;
+* the lines of a repeat with and without the first receipt, of the old instance, of an outgoing message, with the
+  number of suppressed lines, of a recovered message of both causes, and the line of every outcome;
 * the sources: `Client::on_update` calls `track_message_id` after the branches, which keep updates for later, and
-  before the gate of the old instance drops an update; `track_message_id` takes `updateNewMessage` and
-  `updateMessageSendSucceeded` with their sources, skips messages being sent, messages without a server number and chats
-  other than private chats and basic groups; `ClientManager` sets the phase after every change of `restart_state_` to
-  `None` or `Preparing` and when the old instance is closed, keeps the counts of a removed bot, checks the ranges every
-  second, and exports the server totals with zeros; `BotMetrics` writes the series of a bot under their names and logs
-  the lines of `get_log_lines`.
+  before the gate of the old instance drops an update, and passes its mark of a repeat to `add_new_message`;
+  `track_message_id` takes `updateNewMessage` and `updateMessageSendSucceeded` with their sources, skips messages being
+  sent, messages without a server number and chats other than private chats and basic groups;
+  `process_new_message_queue` gives a marked message the outcome `unknown`, when the instance is closing, or
+  `skipped` with the reason, `deduplicated`, or `queued` or `not_queued` by the identifier, which `add_message_update`
+  and `add_update_impl` return; the reasons of a skip follow the first conditions of `need_skip_update_message`;
+  `start_up` sets the tag `<bot id>.<instance number>` once, before the TDLib instance is created; `ClientManager` sets
+  the phase after every change of `restart_state_` to `None` or `Preparing` and when the old instance is closed, keeps
+  the counts of a removed bot, checks the ranges every second, and exports the server totals with zeros; `BotMetrics`
+  writes the series of a bot under their names and logs the lines of `get_log_lines`.
+
+`test/restart/repeated_message_test.py <build dir>` runs a real server, whose TDLib instance of the bot connects to the
+fake DC of `handover/fake_dc.h` (`restart-test-fake-dc`, `test/restart/fake_dc.cpp`), which writes the database of the
+bot with its fake keys and itself as the SOCKS5 proxy, answers `updates.getState`, `updates.getDifference`,
+`help.getConfig` and `messages.sendMessage`, and pushes updates. It takes about 70 seconds. The fake DC pushes the
+update with PTS 103 of message 31 twice and the update with PTS 102 never, so that TDLib applies both copies and logs
+the chain with the tag `1087968824.1`; getUpdates returns message 31 twice, and the server logs the repeat with its
+first receipt and `queued as update <update_id>` of the second copy, and counts `outcome="queued"` for the bot and the
+server. Message 32 is pushed 60 seconds after message 33: it is logged as missing, then as recovered with the phase
+`normal` and the cause `unseen`, and counted as both. The bot sends message 34 (`updateShortSentMessage`), and the fake
+DC pushes `updateNewMessage` of the outgoing message 34: TDLib gives it again, the server logs the repeat with the
+source `new_outgoing`, the first receipt `send_succeeded` and the outcome `skipped: outgoing`. After a requested restart
+each instance logs `Logged in as` with its tag, `1087968824.1` and `1087968824.2`, and message 31 pushed again is
+logged by instance 2 in the phase `restart` with the first receipt of instance 1, at least 60 seconds ago, and queued.
+Every line of the bot has one of the two tags, no error is logged, and the server exits with 0: 27 checks pass in 3 of
+3 runs. An earlier version of the fake DC failed one run, because TDLib logged an error about the date of message 34,
+which changed by a second between the answer to `messages.sendMessage` and the pushed update; the fake DC now pushes an
+outgoing message with the date of its answer.
+
+Each of these mutations fails `handover-test` and `repeated_message_test.py`: the mark of a repeat not passed to
+`add_new_message`, repeats logged only in the overlap instead of outside of it, the tag without the number of the
+instance, `queued` and `not_queued` swapped, and the declaration time of a recovered message replaced by the current
+time; and each of these fails `handover-test`: a first receipt overwritten by a later receipt of the number, no window
+of 1024 numbers for late messages, and the count of suppressed lines not reset (offline mutation runs of scratch copies
+of the sources, which were restored afterwards).
 
 Each of these mutations of the detector fails the test: no precedence of phases, no recovered count, merging drops
 without the time limit, across phases, into a declared range or into a range of another cause, an emptied range left
@@ -236,9 +279,9 @@ restart; no count of checked messages or no sum of it; recovered written as miss
 in the labels, a series of a bot written with 0; one more logged range, no line of the ranges counted before the
 timeout. And of the sources: no call in `on_update`, no `updateMessageSendSucceeded`, any change of
 `track_message_id`, for example a return at its start or a chat condition, which skips every chat (its text is
-compared exactly, because it runs only live: a change must pass a live run and be copied into the test), no phase at
-the start, the cancel or the end of a restart or at the close of the old instance, no counts of removed bots, no zeros
-of the server totals, the names of the series of a bot swapped, the log lines not logged with WARNING. And of the
+compared exactly: a change must pass a live run and `repeated_message_test.py` and be copied into the test), no phase
+at the start, the cancel or the end of a restart or at the close of the old instance, no counts of removed bots, no
+zeros of the server totals, the names of the series of a bot swapped, the log lines not logged with WARNING. And of the
 additions of the release, in which the old instance handles messages: repeats counted without the starting number, in
 the phase since the last message in order or not below the lowest range; the hidden ranges not limited or a single
 message listed as a pair; the source names swapped; checked messages counted without the source; `Counts::add`
@@ -256,10 +299,16 @@ ranges are closed from the lowest, which is the worst case; during `test/run_all
 longer (3.6 ns in order, 83 ns in the worst case). The sources and the count of repeats changed these costs by at most
 the spread of the runs: in 3 runs, which alternated with the version before them on another 4-core virtual machine, in
 order 3.1-3.7 ns against 2.9-3.5 ns, the worst case 68-83 ns against 65-69 ns, a duplicate with 1024 open ranges
-11.6-17.2 ns against 10.6-12.0 ns. The hook in `Client::on_update` also reads the type of the update and looks up the
-chat in a hash table. The detector of a bot takes 224 bytes and 32 bytes per open or recently declared range, at most
-1024 of them, which is 32 KiB; its array grows by doubling and isn't shrunk, so after more than 1024 ranges it keeps 64
-KiB until the bot is removed (`sizeof` with GCC on x86-64).
+11.6-17.2 ns against 10.6-12.0 ns. The first receipts and the result of `on_message` for the log lines of repeated and
+recovered messages add about 2 ns per message: in 3 runs, which alternated with the version before them on a 4-core
+virtual machine, in order 4.5-4.8 ns against 2.3-2.7 ns, with `td::Time::now()` 34.6-37.6 ns against 32.2-35.4 ns, a
+duplicate with 1024 open ranges 10.6-11.8 ns against 9.6-10.6 ns, the worst case 53-75 ns against 64-65 ns. The hook in
+`Client::on_update` also reads the type of the update and looks up the chat in a hash table; a message, which isn't
+repeated or recovered, costs it one more comparison, and the handling of a new message one more comparison of the mark
+of a repeat in its queue entry. The detector of a bot takes 304 bytes, 16 KiB of first receipts from the first
+message, and 32 bytes per open or recently declared range, at most 1024 of them, which is 32 KiB; its array grows by
+doubling and isn't shrunk, so after more than 1024 ranges it keeps 64 KiB until the bot is removed (`sizeof` with GCC
+on x86-64).
 
 `restart_test.py` (`metrics`, `restart_all`) and `hot_handover_test.py` (`hot_handover_metrics`, before and after the
 old instance is closed) check that `tgbotapi_checked_messages_total` is exported with every `source` and

@@ -100,6 +100,7 @@ Values of `reason`:
 | `tgbotapi_bot_repeated_messages_total` | `phase` | Messages of `tgbotapi_bot_checked_messages_total`, which the detector had received before, by the phase of the repeat; see [Missing messages](#missing-messages); a phase has a series from its first repeat |
 | `tgbotapi_bot_missing_messages_total` | `phase`, `cause` | Messages of private chats and basic groups, which the server didn't receive from TDLib or dropped, counted 60 seconds after a later message; see [Missing messages](#missing-messages); a pair of labels has a series from its first missing message |
 | `tgbotapi_bot_recovered_messages_total` | `phase`, `cause` | Messages counted as missing, which were received later, by the labels, under which they were counted |
+| `tgbotapi_bot_repeated_message_outcomes_total` | `outcome` | Repeated messages of `tgbotapi_bot_repeated_messages_total` with `phase` `normal` or `restart` by what became of them; see [Repeated and recovered messages](#repeated-and-recovered-messages); an outcome has a series from its first message |
 
 ### File downloads by `getFile`
 
@@ -190,6 +191,7 @@ The numbers are sizes of containers of TDLib, so they are cheap to get. They nee
 | `tgbotapi_checked_messages_total` | `source` | Messages of private chats and basic groups, which TDLib instances gave to the detector of missing messages, by the labels of `tgbotapi_bot_checked_messages_total`, including those of bots, which were removed with their metrics; every `source` is exported, also with 0; `sum without (source)` is the total |
 | `tgbotapi_repeated_messages_total` | `phase` | Repeated messages by the labels of `tgbotapi_bot_repeated_messages_total`, including those of bots, which were removed with their metrics; every `phase` is exported, also with 0 |
 | `tgbotapi_missing_messages_total`, `tgbotapi_recovered_messages_total` | `phase`, `cause` | Missing and recovered messages of private chats and basic groups by the labels of `tgbotapi_bot_missing_messages_total`, including those of bots, which were removed with their metrics; every `phase` and `cause` is exported, also with 0 |
+| `tgbotapi_repeated_message_outcomes_total` | `outcome` | Outcomes of repeated messages by the labels of `tgbotapi_bot_repeated_message_outcomes_total`, including those of bots, which were removed with their metrics; every `outcome` is exported, also with 0 |
 | `tgbotapi_tdlib_retired_instances` | | Old instances of hot handovers, which aren't closed yet; while it is above 0, `--tdlib-restart-memory-limit-mib` doesn't restart bots ([RESTARTS.md](RESTARTS.md#hot-handover)) |
 | `tgbotapi_rejected_requests_total` | `reason` | Requests, which weren't passed to a bot: `invalid_token`, `misdirected_token` (the token doesn't belong to the server), `closed_bot` (`close` of a bot, which isn't running), `ip_flood_limit` and `global_flood_limit` (too many new bots), `closing` (the server is closing) |
 | `tgbotapi_bots` | `state` | Bot tokens in use: `authorized` or `unauthorized` |
@@ -260,7 +262,9 @@ metric of the safety of [td-patch 0005](td-patches/README.md) against duplicates
 itself gives a message twice, when it applies a chain of PTS updates, which repeats the update of the message and
 misses another one; td-patch 0005 logs such a chain as the warning `Apply <n> updates with PTS from <a> to <b> in
 <function>, which repeat <n> PTS: ...` with the repeated message. A message of a range, which the detector forgot
-(after 3600 seconds or because of the limit of ranges, below), is counted as repeated too.
+(after 3600 seconds or because of the limit of ranges, below), is counted as repeated too. Repeats outside of the
+overlap are logged with their first receipt and their outcome, see
+[Repeated and recovered messages](#repeated-and-recovered-messages).
 
 `tgbotapi_checked_messages_total` shows that the detector works: if it doesn't grow, while bots receive or send
 messages in private chats or basic groups, for example while `tgbotapi_bot_updates_total{type="message"}` grows for a
@@ -307,9 +311,10 @@ single `<message_id>` in ascending order (`MAX_LOGGED_GAPS` and `MAX_LISTED_GAPS
 switch of a hot handover of the bot. The detector keeps at most 1024 ranges of a bot, open or declared in the last 3600
 seconds; if there are more, the lowest open ranges are counted at once, which the last line reports, and the lowest
 declared ranges are forgotten; messages of these ranges, which come later, aren't counted as recovered. Recovered
-messages aren't logged. The detector takes 224 bytes of each bot and 32 bytes per range; its array of ranges grows by
-doubling and isn't shrunk, so a bot, which once had more than 1024 ranges, keeps 64 KiB until the bot is removed
-(`sizeof` with GCC on x86-64).
+messages are logged, see [Repeated and recovered messages](#repeated-and-recovered-messages). The detector takes 304
+bytes of each bot, 16 KiB from the first message of the bot for the first receipts of the last 1024 numbers, and 32
+bytes per range; its array of ranges grows by doubling and isn't shrunk, so a bot, which once had more than 1024
+ranges, keeps 64 KiB of ranges until the bot is removed (`sizeof` with GCC on x86-64).
 
 To find losses, compare the missing messages with the recovered ones and with the rate of `phase="normal"`, which is
 the baseline of losses and false positives outside restarts:
@@ -321,6 +326,8 @@ sum by (phase, cause) (increase(tgbotapi_missing_messages_total[1d]) - increase(
 sum by (source) (increase(tgbotapi_checked_messages_total[1h]))
 # messages, which TDLib gave twice to one instance outside restarts; expected to be 0
 increase(tgbotapi_repeated_messages_total{phase="normal"}[1d])
+# repeated messages, which the bots received twice as updates; the other outcomes didn't reach the bots
+increase(tgbotapi_repeated_message_outcomes_total{outcome="queued"}[1d])
 # missing messages per restart, which can be compared with the normal rate per hour
 sum(increase(tgbotapi_missing_messages_total{phase!="normal"}[1d])) / sum(increase(tgbotapi_tdlib_restarts_total[1d]))
 sum(increase(tgbotapi_missing_messages_total{phase="normal"}[1d])) / 24
@@ -351,6 +358,57 @@ Possible false positives, which are mostly recovered or rare:
   messages, which the bot doesn't receive; if so, they show as a steady `phase="normal",cause="unseen"` rate in bots
   with basic groups;
 * more than 1024 ranges of a bot: the lowest open ranges are counted before the timeout.
+
+### Repeated and recovered messages
+
+A repeated message with `phase` `normal` or `restart`, and a recovered message in any phase, is logged with the
+verbosity level 2 (WARNING), so that the log tells what happened to it; during the `overlap` of a hot handover repeats
+are only counted, because both instances receive most messages. The lines name the number of the message in the
+common message box of the bot, which TDLib logs too, and no chat identifiers or contents:
+
+```
+Bot <id> received message <message_id> again: source <source>, instance <n> (<active|old>), <incoming|outgoing>, phase <phase>, highest message <max_id>; first receipt: source <source>, instance <n>, <seconds> seconds ago
+Bot <id> received message <message_id> again: ...; first receipt unknown
+Bot <id> received message <message_id> declared missing: phase <phase>, cause <cause>, declared <seconds> seconds ago; source <source>, instance <n> (<active|old>)
+Bot <id> handled message <message_id> received again by instance <n>: <outcome>
+```
+
+`source` is the source of `tgbotapi_bot_checked_messages_total`, `instance` the number of the TDLib instance of the
+bot, which is also in the log tag of the line ([RESTARTS.md](RESTARTS.md#log-messages)), `old` the old instance of a
+hot handover, `highest message` the highest number, which the detector received, and `first receipt` the first
+receipt of the number by any instance of the bot. The detector remembers the first receipts of the last 1024 numbers
+(`MessageGapDetector::FIRST_RECEIPT_COUNT`) in a table indexed by the number modulo 1024: a number, which no instance
+received before, writes its entry, a repeat never does, so `first receipt unknown` means a number more than 1024 below
+the highest one or one of a forgotten range. A message, which the old instance of a hot handover dropped, keeps the
+receipt of the drop. The phase and the cause of a recovered message are those, under which it was counted as missing.
+At most 10 such lines of a bot are logged in 60 seconds (`LogLineLimiter` in `telegram-bot-api/Handover.h`); the next
+logged line ends with `; <N> earlier lines about repeated or recovered messages were suppressed`. The metrics count
+every message, also the suppressed ones.
+
+Each repeated message with `phase` `normal` or `restart` gets one outcome, which is counted in
+`tgbotapi_bot_repeated_message_outcomes_total` and `tgbotapi_repeated_message_outcomes_total`, and logged as the last
+line above, if its repeat was logged. A repeat of `updateNewMessage` gets it, when the server handles the message, so
+the line can come after others; with `outcome="queued"` the line names the `update_id` of the second update:
+
+| `outcome` | What became of the repeated message | Line |
+|---|---|---|
+| `queued` | the server added its update to the update queue again: the bot received the message twice | `queued as update <update_id>` |
+| `not_queued` | the update wasn't added, because `allowed_updates` excludes it, or the update queue failed | `not queued: filtered by allowed_updates or failed` |
+| `skipped` | the server skips it like other updates of messages, which it doesn't deliver, with the first matching reason: `older than a day`, `outgoing` (a message of the bot, also one sent through another instance), or `another filter`, for example a message of an imported history | `skipped: <reason>` |
+| `deduplicated` | the deduplication of a hot handover skipped it, because the other instance delivered it | `skipped as a duplicate of the other instance` |
+| `not_update` | `updateMessageSendSucceeded`, a message sent by the bot through this instance, which is never an update | `not an update: sent by the bot` |
+| `dropped` | the old instance of a hot handover dropped it | `dropped by the old instance` |
+| `unknown` | the TDLib instance was closed before the server handled the message | `unknown: the instance was closed before the message was handled` |
+
+How to read them: a repeat of the bot's own message, for example `source new_outgoing` with the first receipt
+`source send_succeeded`, ends as `skipped: outgoing` and never reaches the bot. A repeat of an incoming message, which
+TDLib applied twice, for example because a chain of PTS updates repeated its update and missed another one (td-patch
+0005 logs `Apply <n> updates with PTS from <a> to <b> in <function>, which repeat ...` just before with the same tag;
+[td-patches/README.md](td-patches/README.md)), ends as `queued as update <update_id>`: the bot received a second update,
+and the number missed by the chain is then counted as missing, unless td-patch 0005 delivers it later, which logs
+`Deliver skipped updateNewMessage with server message <number> ...` and the recovered line, if it came after 60
+seconds. The lines and the counts of each outcome are checked offline with a real server, whose TDLib receives these
+updates from a fake DC (`test/restart/repeated_message_test.py`, [VERIFICATION.md](VERIFICATION.md#missing-messages)).
 
 ## CPU accounting
 

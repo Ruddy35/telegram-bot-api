@@ -151,8 +151,9 @@ owned by and executed on the same `Client`.
    `401 Unauthorized` from the same Client, stats page `username <failed to authorize>`), sets
    `bot_token_with_dc_ = token + (test ? ":T" : "")`. The early return happens before steps 4-6, so such a Client has
    no actor context, no directories and no TDLib.
-4. Creates its own `td::ActorContext` (`set_context`, `set_tag(bot_token_id_)` - the `#<bot id>` seen in every log
-   line of the bot, including TDLib's), registers it for CPU accounting (fork).
+4. Creates its own `td::ActorContext` (`set_context`, `set_tag(<bot_token_id_>.<instance_number_>)` - the
+   `#<bot id>.<n>` seen in every log line of the bot, including TDLib's, where `<n>` is the number of the TDLib
+   instance of the bot from `BotMetrics::add_instance` (fork)), registers it for CPU accounting (fork).
 5. Computes `dir_ = working_directory_ + bot_token_with_dc_ + "/"` and `files_dir_ = files_directory_ + same`, with
    `:` replaced by `~` if the file system can't store colons (`allow_colon_in_filenames_`, probed in `main`).
 6. Creates `td::ClientActor` on scheduler 0 with a local `TdCallback` that forwards `on_result`/`on_error` with

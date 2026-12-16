@@ -16,7 +16,7 @@ build=$(cd "$1" && pwd)
 cd "$(dirname "$0")/.."
 
 cmake --build "$build" --target telegram-bot-api heap-sampler-test container-test handover-test \
-  restart-test-fake-auth restart-test-fake-updates
+  restart-test-fake-auth restart-test-fake-updates restart-test-fake-dc
 
 echo "=== td::Container after an overflow of the generation of a slot"
 "$build/container-test"
@@ -48,6 +48,8 @@ echo "=== server with --tdlib-restart-hot-handover for bots with one main sessio
 python3 test/restart/restart_test.py "$build" --server-arg=--tdlib-restart-hot-handover
 echo "=== hot handovers"
 python3 test/restart/hot_handover_test.py "$build"
+echo "=== repeated and recovered messages, which TDLib gives the server, through a fake DC; the log tag of instances"
+python3 test/restart/repeated_message_test.py "$build"
 
 echo "=== entrypoint of the Docker image; test the image itself with: test/test_docker.py <build dir> --image <image>"
 python3 test/test_docker.py "$build"

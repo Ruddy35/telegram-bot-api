@@ -21,6 +21,7 @@ Usage:
 import collections
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -75,6 +76,9 @@ def server_failed_reasons(values):
 MESSAGE_PHASES = ['normal', 'overlap', 'restart']
 MESSAGE_GAP_LABELS = {(phase, cause) for phase in MESSAGE_PHASES for cause in ['unseen', 'retired_drop']}
 MESSAGE_SOURCES = ['send_succeeded', 'new_incoming', 'new_outgoing', 'dropped']
+MESSAGE_OUTCOMES = ['queued', 'not_queued', 'skipped', 'deduplicated', 'not_update', 'dropped', 'unknown']
+# the log tag of the lines of a bot: the bot and the number of its TDLib instance (RESTARTS.md, "Log messages")
+LOG_TAG = re.compile(r'^\[[^\t]*\]\[#([^\]]*)\]')
 
 
 def is_missing_line(line):
@@ -98,7 +102,8 @@ def check_no_missing_messages(values):
     TDLib instance. The server totals export every source, phase and cause from the start, also with 0, so that
     increase() counts the first message; the series of a bot appear only with its first count."""
     for name, label, label_values in [('tgbotapi_checked_messages_total', 'source', MESSAGE_SOURCES),
-                                      ('tgbotapi_repeated_messages_total', 'phase', MESSAGE_PHASES)]:
+                                      ('tgbotapi_repeated_messages_total', 'phase', MESSAGE_PHASES),
+                                      ('tgbotapi_repeated_message_outcomes_total', 'outcome', MESSAGE_OUTCOMES)]:
         series = {key: value for key, value in values.items() if key[0] == name}
         expected = {(name, frozenset([(label, value)])): 0 for value in label_values}
         assert series == expected, (name, series)
@@ -107,7 +112,8 @@ def check_no_missing_messages(values):
                   for (metric, labels), value in values.items() if metric == name}
         assert set(series) == MESSAGE_GAP_LABELS and not any(series.values()), (name, series)
     for name in ['tgbotapi_bot_checked_messages_total', 'tgbotapi_bot_repeated_messages_total',
-                 'tgbotapi_bot_missing_messages_total', 'tgbotapi_bot_recovered_messages_total']:
+                 'tgbotapi_bot_missing_messages_total', 'tgbotapi_bot_recovered_messages_total',
+                 'tgbotapi_bot_repeated_message_outcomes_total']:
         assert not [key for key in values if key[0] == name], name
 
 
@@ -153,8 +159,27 @@ class TestServer(testlib.Server):
             assert not errors, errors[:5]
             missing = [line for line in self.log_lines() if is_missing_line(line)]
             assert not missing, missing[:5]
+            self.check_log_tags()
             if '--tdlib-restart-hot-handover' in SERVER_ARGS:
                 self.check_hot_restarts()
+
+    def check_log_tags(self):
+        """Checks that every tagged line has the tag '<bot id>.<number of the TDLib instance>', and that the instances
+        of each bot, which logged lines, are numbered from 1 without gaps; returns {bot id: [instance numbers]}."""
+        tags = set()
+        for line in self.log_lines():
+            match = LOG_TAG.match(line)
+            if match is not None:
+                tags.add(match.group(1))
+        wrong = [tag for tag in tags if not re.match(r'^\d+\.[1-9]\d*$', tag)]
+        assert not wrong, ('log tags without the number of the instance', wrong)
+        instances = collections.defaultdict(list)
+        for tag in tags:
+            bot_id, number = tag.split('.')
+            instances[int(bot_id)].append(int(number))
+        for bot_id, numbers in instances.items():
+            assert sorted(numbers) == list(range(1, len(numbers) + 1)), ('instances of bot %d' % bot_id, numbers)
+        return instances
 
     def check_hot_restarts(self):
         """Checks that every restart was a hot handover without the key step, because the test bots have no
@@ -382,6 +407,9 @@ def scenario_polling():
         values = server.check_request_metrics()
         assert metric_sum(values, 'tgbotapi_bot_fetched_updates_total') == 50
         assert metric_sum(values, 'tgbotapi_bot_tdlib_restarts_total') == 1
+        # the lines of the new TDLib instance and of its Client have the number 2 in their log tag
+        instances = server.check_log_tags()
+        assert sorted(instances.get(BOT_ID, [])) == [1, 2], instances
 
 
 def scenario_polling_pending():

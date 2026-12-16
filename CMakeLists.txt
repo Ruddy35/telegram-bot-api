@@ -197,6 +197,10 @@ add_executable(restart-test-fake-auth EXCLUDE_FROM_ALL test/restart/fake_auth.cp
 target_link_libraries(restart-test-fake-auth PRIVATE tdmtproto tddb tdutils)
 add_executable(restart-test-fake-updates EXCLUDE_FROM_ALL test/restart/fake_updates.cpp)
 target_link_libraries(restart-test-fake-updates PRIVATE tddb tdutils)
+# a fake DC, through which the server receives pushed updates offline: test/restart/repeated_message_test.py
+add_executable(restart-test-fake-dc EXCLUDE_FROM_ALL test/restart/fake_dc.cpp)
+target_include_directories(restart-test-fake-dc PRIVATE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>)
+target_link_libraries(restart-test-fake-dc PRIVATE tdcore tdmtproto tddb tdnet tdutils)
 
 # verification of memory accounting: test/heap/heap_sampler_test.cpp
 add_executable(heap-sampler-test EXCLUDE_FROM_ALL test/heap/heap_sampler_test.cpp telegram-bot-api/HeapSampler.cpp)
