@@ -47,6 +47,7 @@ explains the numbering. Sections 1-11 below are the design v2, from which the im
 | V14 | Main sessions named and saved by the runtime count (F5) | Named `#i` and saved if the option `session_count` > 1 (td-patch 0003); while `xsingle_main_session` is set, main sessions don't load the keys saved under their names, and the new instance saves the prepared key under `#0` (td-patch 0004) | Otherwise the only main session of a new instance, and of every instance of a bot with `session_count` = 2, wasn't saved, so a cold start after a handover loaded the old instance's dropped key `#0` or created a key (review of Stage 3; offline successor-key test S4b with D1's fake DC: 0003/0004 v1 load the dropped key, v2 load the prepared one) |
 | V15 | Held queries and all new queries go to B at the switch (sections 2.1, 6.5); requests pause until B is connected (section 7) | After the switch requests go to A, which enables its network again, until B reports `connectionStateReady` for the first time or receives its first update for the bot (even one filtered out by `allowed_updates`), whichever is first, or 5 s pass (`RESTART_SUCCESSOR_CONNECT_TIMEOUT`, log line `Route requests of bot <id> to the new TDLib instance <s> seconds after the switch: <connected\|timeout>`, `connected` for both); `getUpdates`, `setWebhook`, `deleteWebhook`, `getWebhookInfo`, `close` and `logOut` go to B at once; A isn't closed while it gets requests or delays uploads of files of the same size in a burst (code `BA/telegram-bot-api/ClientManager.cpp:570-588`, `BA/telegram-bot-api/Handover.cpp:72-75`, `BA/telegram-bot-api/Client.cpp:8831`, `:9134`, `:10736`, `:19266`, `:14640`); residual cases 7 and 8 of section 6.8 | Live server-level test of 2026-12-10 (50 handovers with the prepared key): request pause p50 1.02 s, 0.77-1.74 s, above 1.0 s in 28 of 50, while the cut took 0.11-0.13 s; at the TDLib level B connected p50 0.76 s after the cut (measured: the acceptance results of 2026-12-10, not in the repository); A answers requests after the switch as it finishes its active ones (50 of 50 in-flight `sendVideo` by URL completed after the cut in the same run) |
 | V16 | Hot only with the flag, the options set at the start and `session_count >= 2`; otherwise cold, byte for byte as today (sections 2.1 and 4, "Guard") | With the flag every restart is a hot handover, and the drain restart never runs. `session_count` 0 or 1, or not known in 5 s: the key step is skipped (log line `Skip temporary key for the next TDLib instance of bot <id>: session_count is <0\|1\|unknown>`); both instances of a bot with 0 or 1 use its permanent key, because TDLib uses temporary keys only with the option `use_pfs`, which the server never sets, or if `session_count > 1` (code `TD/td/telegram/net/NetQueryDispatcher.cpp:374-376` with td-patch 0003), and together they open 2 main sessions, one more than `tmp_sessions` allows; td-patch 0004 creates no successor-key session without PFS (`SessionMultiProxy::update_successor_key_session`), so the step would only wait for its timeout. An option not set at the start: the restart is cancelled in Preparing and retried as a failed restart, after 5 min times the number of failures, at most 1 h (code `BA/telegram-bot-api/Client.cpp:8700-8734`, `:8855`; `BA/telegram-bot-api/ClientManager.cpp:504-505`) | The owner's decision of 2026-12-12. The risk of section 0.1 (doc datacenter#parallel-sessions: the key is invalidated, and the fork deletes the bot's data) is accepted on the evidence of `evidence/live-2026-12-07/README.md`, where the server didn't enforce the limit for a test bot with `session_count = 0`: 48 handovers with 1 main session per instance and overlaps of 3 x 600 s and 5855 s (series 1), 10 handovers and an overlap of 600 s with up to 4 main sessions at once (series 2), 0 `AUTH_KEY_` lines in all TDLib logs and events files (measured: `grep -c AUTH_KEY_` over `tdlib-*.log` and `events-*.jsonl`); offline: `hot_one_session`, `hot_unknown_session_count`, `hot_option_failure` and `hot_cold_without_flag` of `BA/test/restart/hot_handover_test.py`, and `BA/test/restart/restart_test.py --server-arg=--tdlib-restart-hot-handover`, whose bots have `session_count` 0 |
+| V17 | The gate of A drops new and edited messages of private chats and basic groups; B receives them from S (sections 6.2, 6.7) | A handles them, and HandoverDedup delivers each message of every chat once; td-patch 0005 delivers a message, which TDLib skipped after `getDifference` | The premise of section 6.7 was refuted in production (v10.3.2, the owner's logs, not in the repository): Telegram delivers each update through one randomly chosen active main session, A kept 19 main sessions and B had 1, and 587 of 886 messages missing in 11 hours were dropped by A's gate; another 276 were held by A and skipped by its own `getDifference` (section 6.7) |
 
 Not adopted: a client opt-in for bots with `session_count < 2`; V16 applies the flag to them instead (the production
 bot has `session_count = 20`, measured `evidence/live-2026-12-07/console/prod-stage0-20261207-214201.out`).
@@ -329,7 +330,7 @@ The quiet period rules out an update whose processing in TDLib straddles S (mail
 
 | td_api update (Bot API type) | TDLib origin | Class | Action in A |
 |---|---|---|---|
-| updateNewMessage / updateMessageEdited, private or basic group | updateNewMessage/updateEditMessage (PTS) | common box | drop; B gets it from S |
+| updateNewMessage / updateMessageEdited, private or basic group | updateNewMessage/updateEditMessage (PTS) | common box | forward via dedup (V17; designed as "drop; B gets it from S", refuted in section 6.7) |
 | the same, supergroup or channel | updateNewChannelMessage/updateEditChannelMessage (channel PTS) | channel box | forward via dedup |
 | updatePollAnswer | updateMessagePollVote, qts (tl:419) | QTS | drop |
 | updateChatMember (my_)chat_member | updateChatParticipant/updateChannelParticipant/updateBotStopped, qts (code `DialogParticipantManager.cpp:1620-1777`) | QTS | drop |
@@ -366,12 +367,34 @@ A passes QTS <= S in every getDifference and ConfirmPtsQts (measured S10). So no
 - At most 2 instances per bot, each with 1 main session per DC: 2 <= N on every DC. TDLib already opens N per DC today (F2).
 - File sessions double during the overlap. Whether the server counts them is unknown (est.; the earlier "measured" claim was withdrawn). The E1 soak with `--upload-every` checks it.
 
-### 6.7 Subscription semantics: hard gate E4 (corrected)
+### 6.7 Subscription semantics: hard gate E4 (corrected; the premise refuted in production)
 
 - **Per connection, as documented (F7):** after S, A's reconnected connection is unsubscribed. A sees only pushes resent from its session queue, which are pre-S in server order but post-S in A's order. The gate drops them and B fetches them from S.
 - **Per session:** A would keep receiving about half of the pushes. B notices a missing update only when its next update in that sequence arrives (0.7-s gap timer) or at its 300-360-s ping (code `UpdatesManager.cpp:3150-3161`, `OnlineManager.h:37`). Nothing is lost, thanks to the QTS cap, but delays could reach minutes. That breaks the requirement, so E4 must report per connection.
 
 The make-before-break contingency of v1 is removed.
+
+**Correction after production (v10.3.2).** Updates are delivered per session, randomly among the active main sessions:
+"each update will be delivered via only one of the currently active sessions, chosen randomly" (doc
+https://core.telegram.org/api/datacenter). E4 passed only on a test bot with `session_count` 0, whose A ran 1 main
+session with `--ignore-session-limit=1`, and with channel posts, which have their own boxes and were deduplicated
+(measured `evidence/live-2026-12-07/summary-subscribe-1796674169.txt`: "A ran although the server allows 0 main
+session(s)"). In production a bot with `session_count` 20 had 19 main sessions in A and 1 in B after the switch;
+`invokeWithoutUpdates` on A's queries didn't take A's sessions out of the push routing, so A kept receiving a part of
+the updates, the PTS stream of the common box split between the instances, and both ran `getDifference` about once a
+second during the overlap. In 11 hours 886 messages of private chats and basic groups were missing, 97% of them during
+an overlap (the owner's logs, analysed offline, not in the repository):
+
+| Cause | Messages | Mechanism |
+|---|---|---|
+| `overlap`, `retired_drop` | 587 | A's TDLib delivered the message, and A's gate dropped it by design (section 6.2); B never received it |
+| `overlap`, `unseen` | 276 | A held the update after a gap of PTS, and the answer of its own `getDifference` moved the PTS past it without the message, so TDLib skipped it silently (`MessagesManager::skip_old_pending_pts_update`); Telegram's answers of `getDifference` sometimes omit a message, which was already pushed |
+| `normal`, `unseen` | 23 | the same in a single instance (rare) |
+
+A's acknowledgement of PTS isn't the cause (PTS stays uncapped, section 3.4), nor are the detector or failed sends.
+Since then A handles new and edited messages of all chats and HandoverDedup delivers each one once (section 6.2, V17),
+and td-patch 0005 delivers a message, which TDLib skipped after `getDifference` (`BA/td-patches/README.md`). The
+QTS-class updates are still dropped by A: the QTS cap makes B receive them with its `getDifference`.
 
 ### 6.8 Residual cases (documented)
 
@@ -383,7 +406,8 @@ The make-before-break contingency of v1 is removed.
 6. **A 401 in either instance destroys the shared key** (F16). Same as today; the overlap adds no new 401 source.
 7. **A answers from its state at the cut while it gets the requests (V15).** After the commit A's connection is
    unsubscribed (section 6.7) and its gate drops QTS-class updates (section 6.2), so the caches of A's Client (chat and
-   supergroup membership, administrators, business connections) and of its TDLib change only through its own requests.
+   supergroup membership, administrators, business connections) and of its TDLib change only through its own requests
+   (in production A keeps receiving a part of the pushes, so they change through them too, section 6.7).
    B delivers the updates of its first getDifference before it reports `connectionStateReady`: TDLib applies the
    difference before `StateManager::on_synchronized(true)` (code `TD/td/telegram/UpdatesManager.cpp:2366`, in
    `after_get_difference`), and `StateManager::loop` flushes the higher state 0.05 s later (code
@@ -566,7 +590,7 @@ See appendix A.
 
 1. **Server rules differ from the docs:** file sessions counted, delayed enforcement. Mitigation: guard, one main session, 24-h soaks, abort criteria.
 2. **The patch is missing from a build.** Mitigation: CMake guard for both parts and the `hot_single_session` test.
-3. **Subscription is per session.** The E4 hard gate stops the rollout.
+3. **Subscription is per session.** The E4 hard gate was meant to stop the rollout, but it passed only on a test bot with `session_count` 0 and channel posts; production showed random per-session delivery (section 6.7), which A's forwarding through dedup (V17) and td-patch 0005 handle.
 4. **Multi-session catch-up anomalies (F17).** Detection only; the exposure equals today's cold restart.
 5. **Lower main-session throughput** (1 instead of N) for flagged bots. Measure it in E1; variant: cap at N/2 (est.).
 6. **Unsequenced updates in the unsubscribed window.** Same exposure as today, with a shorter window.
@@ -580,7 +604,7 @@ See appendix A.
 ## 14. Open questions
 
 1. N for the production and test bots, and whether it is stable (Stage 0).
-2. Subscription per connection or per session (E4).
+2. Subscription per connection or per session (E4). Answered by production: per session, randomly among the active main sessions (section 6.7).
 3. Are a session's queued pushes resent to an unsubscribed reconnect? (E4c)
 4. Do multi-session bots receive differenceTooLong or updatePtsChanged on short gaps? (get_difference log lines in E2/E3)
 5. Does T receive P's channel posts? (E0)
@@ -646,7 +670,7 @@ See appendix A.
 - `evidence/research/`: the reports of the research agents (`official-docs`, `tdlib-sessions`, `botapi-handover`), the first design (`design-v1`), the first prototype (`prototype-v1`) and the two critiques, whose dispositions are in section 15.
 - `evidence/drafts/`: early drafts: the first design's TDLib patch, the session wrapper probe, and `botapi-prototype-v0/`, the Bot API prototype of the first design with its offline test logs (evidence only; Stage 3 starts from this final design).
 - `evidence/raw-agent-results/hot-handover-sessions/`: the workflow script, its journal and its structured result.
-- `evidence/live-2026-12-07/`: the anonymized results of the first live runs on test bots, with their analysis: no key invalidation, subscription per connection, exactly once, in-flight requests completed, reserve 1 works, and a pause of about 2 s caused by the successor's temporary key.
+- `evidence/live-2026-12-07/`: the anonymized results of the first live runs on test bots, with their analysis: no key invalidation, subscription per connection (only for a test bot with `session_count` 0 and channel posts; see section 6.7 for production), exactly once, in-flight requests completed, reserve 1 works, and a pause of about 2 s caused by the successor's temporary key.
 - `evidence/live-2026-12-11-vps/`: the anonymized server-level acceptance of PR #17 on a VPS, with its analysis: 50 hot handovers with the successor key, request pause p50 0.162 s and max 0.405 s, update pause p50 0.173 s, exactly once; the two control runs failed only because the manual actions were made after the runs had ended.
 - `evidence/live-2026-12-12-vps/`: the anonymized diagnostic runs on the same VPS, with their analysis: three control runs without the successor key pass, with the routing to the old instance (request pause up to 0.53 s) and without it (up to 1.8 s); Telegram's limit on bot logins stopped a hot run before its first restart.
 - `evidence/live-2026-12-12-vps-1-session/`: the anonymized server-level run of V16 on the same VPS: 10 hot handovers of a test bot with `session_count = 0` (no temporary keys, 2 main sessions on the permanent key during each), request pause p50 0.116 s and max 0.175 s, update pause p50 0.155 s and max 0.421 s, exactly once, no `AUTH_KEY_` line.
@@ -669,7 +693,7 @@ See appendix A.
 - L0 (zero risk, production server): docker logs <container> 2>&1 | grep -E '\[session_count:|Generate new session_id|Destroy auth key|AUTH_KEY_'. PASS = the text '[session_count:N]' with N >= 2 and no Destroy auth key or AUTH_KEY_ lines.
 - E0 (test bot T): hh stage0 --observe=60. PASS = 'G0: the server allows at least 2 main sessions (session_count = N)' with N >= 2, 1 main session with a temporary key, no [session_count warning (proves 0003 is in the binary), and 'the bot under test receives the poster's channel posts'.
 - E1 (overlap): hh overlap --duration=600, then hh overlap --duration=86400 --upload-every=600. PASS = no AUTH_KEY_*/SESSION_*/catch-up line on any DC, both instances stay authorized, no post lost, no request failed. Record the first-receiver distribution.
-- E4 (hard gate): hh subscribe --phase=60 --offline=8, pressing b1/b2/b3 at NOW. PASS = 'the subscription is per connection'. If it reports per session, stop: A would drop pushes that B notices only at its next update or 300-s ping (section 6.7).
+- E4 (hard gate): hh subscribe --phase=60 --offline=8, pressing b1/b2/b3 at NOW. PASS = 'the subscription is per connection'. If it reports per session, stop: A would drop pushes that B notices only at its next update or 300-s ping (section 6.7). It passed only on a test bot with `session_count` 0 (A with 1 main session) and channel posts; it doesn't show the delivery to a bot with many main sessions, which production refuted (section 6.7), so A no longer relies on it for messages (V17).
 - E2/E3 (hot handovers, TDLib level): hh handover --count=10 --interval=60 --drain-timeout=300 --inflight=url, and again with --inflight=upload. At each NOW: send m<k>, press b<k>, then block and unblock T. PASS = RESULT: PASS, which includes: every #n exactly once and in order; every m<k>, b<k> and chat-member update exactly once; every in-flight v<k> completed in the retired instance with exactly 1 channel copy; 0 failed requests; update and request pause <= 1.0 s above the baseline median, with >= 3 posts and >= 10 requests around each handover; all handovers switched; no AUTH_KEY_*, session or catch-up line; no retired instance closed at the timeout; every instance set its x-options.
 - E3d (delayed successor, QTS race check): hh handover --count=5 --successor-delay=2 --manual-every=1, blocking and unblocking T at every NOW. PASS = every chat-member update and m<k> exactly once, delivered by B although A dropped it; the pause criteria are skipped.
 - L1 (server, polling, Stage 4): harness server mode against the patched server with --tdlib-restart-hot-handover; trigger with curl -f -H 'Authorization: Bearer <stat token>' 'http://127.0.0.1:<stat port>/?restart=<T id>' every 60 s, 200 times; load of 5-20 concurrent slow requests (getChat/getChatMember plus 3-5 URL videos per minute). PASS = the criteria of E2/E3 over HTTP, plus the logs 'Hand over bot ... cut in <s> s' with s < 0.5, and 0 'Failed to restart'.

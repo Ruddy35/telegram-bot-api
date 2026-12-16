@@ -58,7 +58,8 @@ so TDLib keeps messages in memory only until it unloads them `message_unload_del
 start of the last `getDifference`, would deliver the message again. A message from the answer of `getDifference` is
 checked while the same answer is applied, milliseconds later, and a repeated push of an update is expected seconds
 after the first one (an estimate), so the delay must stay well above a few seconds; the minimum of 60 seconds is
-enough.
+enough. Such a message is counted in `tgbotapi_repeated_messages_total{phase="normal"}`, which is expected to stay 0
+([METRICS.md](../METRICS.md#missing-messages)).
 
 The patch `0003` contains the former drafts `0003-hot-handover-sessions.patch` and `0004-elastic-main-sessions.patch`
 of `handover/`, merged because the second one changes lines added by the first one, so the reverse check of the first

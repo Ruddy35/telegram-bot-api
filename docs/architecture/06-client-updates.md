@@ -210,12 +210,14 @@ Hot handovers (fork, `--tdlib-restart-hot-handover`, `telegram-bot-api/Handover.
 
 * Buffer: from the cut (the answer to `setOption(xinvoke_without_updates)`) until the commit or the cancel the old
   instance keeps every update except `updateAuthorizationState` in `pending_updates_`, then replays it.
-* Gate: after the commit `on_update` of the retired instance drops, before counting, the updates of the common
-  message box (`updateNewMessage`, `updateMessageEdited` of private chats and basic groups) and all updates with QTS
+* Gate: after the commit `on_update` of the retired instance drops, before counting, all updates with QTS
   (`get_retired_update_action`, unit-tested by `handover-test` against the cases of `on_update`), because the new
-  instance receives them from the cut; a `static_assert` on `UpdateType::Size` reminds to classify a new update.
-* Dedup: messages of supergroups and channels in `process_new_message_queue` (right before `add_message_update`) and
-  polls in `add_update_poll` can be received by both instances; `HandoverDedup` (one per bot, shared by its instances)
+  instance receives them from the cut; it counts them by type for the log line of its close
+  (`get_retired_drop_description`); a `static_assert` on `UpdateType::Size` reminds to classify a new update. Messages
+  of all chats are handled: Telegram delivers each update through one randomly chosen active main session, so the old
+  instance receives some messages, which the new one never receives (design of hot handovers, section 6.7).
+* Dedup: messages of all chats in `process_new_message_queue` (right before `add_message_update`) and polls in
+  `add_update_poll` can be received by both instances; `HandoverDedup` (one per bot, shared by its instances)
   skips an update delivered by the other instance. An instance remembers only an update, which it adds to the update
   queue at that moment (`need_deduplicate_update` checks its own `allowed_update_types_`), so an update, which the old
   instance filters out with stale `allowed_updates` or never finishes, is delivered by the new one. Keys contain only

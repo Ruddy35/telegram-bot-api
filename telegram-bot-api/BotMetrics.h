@@ -125,10 +125,10 @@ class BotMetrics {
 
   void on_handover_key_step(KeyStepResult result);
 
-  // a server message of a private chat or a basic group was received by a TDLib instance of the bot; is_dropped is true
-  // if the old instance of a hot handover drops it; see MessageGapDetector
-  void on_common_box_message(td::int32 message_id, bool is_dropped, double now) {
-    message_gaps_.on_message(message_id, is_dropped, now);
+  // a server message of a private chat or a basic group was received by a TDLib instance of the bot; see
+  // MessageGapDetector
+  void on_common_box_message(td::int32 message_id, MessageGapDetector::Source source, double now) {
+    message_gaps_.on_message(message_id, source, now);
   }
 
   void set_message_phase(MessageGapDetector::Phase phase, double now) {

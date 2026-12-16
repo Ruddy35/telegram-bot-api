@@ -87,9 +87,11 @@ LOG_PATTERNS = [
     ('route', re.compile(r'Route requests of bot (\S+) to the new TDLib instance ' + NUM +
                          r' seconds after the switch: (\S+)$')),
     ('cold', re.compile(r'Closed TDLib instance of bot (\S+) for restart in ' + NUM + r' seconds; have (\d+) delayed')),
+    # the counts of the dropped updates by type in parentheses since the release, in which the old instance handles
+    # messages of private chats and basic groups
     ('L5', re.compile(r'Close retired TDLib instance of bot (\S+) after ' + NUM +
-                      r' seconds(, because of the lifetime limit)?: (\d+) updates dropped, (\d+) forwarded, (\d+) '
-                      r'duplicates skipped')),
+                      r' seconds(, because of the lifetime limit)?: (\d+) updates dropped(?: \(([^)]*)\))?, (\d+) '
+                      r'forwarded, (\d+) duplicates skipped')),
     ('L6', re.compile(r'Previous TDLib instance of bot (\S+) was closed')),
     ('requested', re.compile(r'Graceful restart of TDLib instance of bot (\S+) was requested')),
     ('cancel', re.compile(r'Cancel graceful restart of TDLib instance: (.+)$')),
@@ -383,8 +385,13 @@ def stat_request(base, token, query, timeout=10.0):
 # messages"), which are exported for every phase and cause
 MISSING_MESSAGES = 'tgbotapi_missing_messages_total'
 RECOVERED_MESSAGES = 'tgbotapi_recovered_messages_total'
-# the messages, which the detector received; a flat value while messages arrive means, that it is blind
+# the messages, which the detector received, by source (without labels before the release with the sources); a flat
+# value while messages arrive means, that it is blind
 CHECKED_MESSAGES = 'tgbotapi_checked_messages_total'
+CHECKED_SOURCES = ('send_succeeded', 'new_incoming', 'new_outgoing', 'dropped')
+# the messages, which the detector received again, by phase: in the overlap mostly the copies of the second instance;
+# in the normal phase a message, which TDLib delivered twice (the duplicate-safety metric of td-patch 0005)
+REPEATED_MESSAGES = 'tgbotapi_repeated_messages_total'
 # private messages received or sent in this time after the first metrics of a run may be counted before them
 CHECKED_MARGIN = 5.0
 MESSAGE_GAP_LABELS = [(phase, cause) for phase in ('normal', 'overlap', 'restart')
@@ -1060,7 +1067,7 @@ class ServerTest:
                 if name.startswith('tgbotapi_bot_requests_total') or name.startswith('tgbotapi_bot_updates_total') \
                         or 'restart' in name or 'uptime' in name or name.startswith('tgbotapi_tdlib_'):
                     values[metric_key(name, labels)] = value
-            elif name in (MISSING_MESSAGES, RECOVERED_MESSAGES, CHECKED_MESSAGES):
+            elif name in (MISSING_MESSAGES, RECOVERED_MESSAGES, CHECKED_MESSAGES, REPEATED_MESSAGES):
                 values[metric_key(name, labels)] = value
                 if name == MISSING_MESSAGES:
                     self.exports_message_gaps = True
@@ -1725,8 +1732,8 @@ def analyze(events, log_lines, unconfirmed_ok=False, logout_lines=None):
                                                                     sw['m'][1], sw['m'][2])
         if f('L5'):
             m = f('L5')['m']
-            line += ' retired instance closed after %s s%s (%s dropped, %s forwarded, %s duplicates),' % (
-                m[1], ' at the lifetime limit' if m[2] else '', m[3], m[4], m[5])
+            line += ' retired instance closed after %s s%s (%s dropped%s, %s forwarded, %s duplicates),' % (
+                m[1], ' at the lifetime limit' if m[2] else '', m[3], ': ' + m[4] if m[4] else '', m[5], m[6])
         if f('L6'):
             line += ' L6 %.3f s after L5,' % (f('L6')['t'] - f('L5')['t'] if f('L5') else float('nan'))
         for r in h['cancel'] + h['failed']:
@@ -2013,8 +2020,15 @@ def analyze(events, log_lines, unconfirmed_ok=False, logout_lines=None):
                         if key.startswith(MISSING_MESSAGES + '{') and value - m_first.get(key, 0) > 0)
     # the detector must receive every private message of U and every prompt of T between the first and the last metrics,
     # so that a hook, which stopped passing messages to it, isn't taken for a run without missing messages
-    has_checked = CHECKED_MESSAGES in m_last
+    has_checked = any(key == CHECKED_MESSAGES or key.startswith(CHECKED_MESSAGES + '{') for key in m_last)
     checked_messages = msum(m_last, CHECKED_MESSAGES) - msum(m_first, CHECKED_MESSAGES)
+    checked_by = sorted('%s %g' % (key[len(CHECKED_MESSAGES):], value - m_first.get(key, 0))
+                        for key, value in m_last.items()
+                        if key.startswith(CHECKED_MESSAGES + '{') and value - m_first.get(key, 0) > 0)
+    has_repeated = any(key.startswith(REPEATED_MESSAGES + '{') for key in m_last)
+    repeated_by = sorted('%s %g' % (key[len(REPEATED_MESSAGES):], value - m_first.get(key, 0))
+                         for key, value in m_last.items()
+                         if key.startswith(REPEATED_MESSAGES + '{') and value - m_first.get(key, 0) > 0)
 
     def in_checked_window(at):
         return bool(snaps) and snaps[0]['t'] + CHECKED_MARGIN < at <= snaps[-1]['t']
@@ -2141,6 +2155,11 @@ def analyze(events, log_lines, unconfirmed_ok=False, logout_lines=None):
                       ('%g' % checked_messages if has_checked else 'not exported', private_received + private_sent,
                        private_received, private_sent),
                       has_checked and checked_messages >= private_received + private_sent)
+        if checked_by:
+            rep.add('metrics: the messages checked by the detector by source: %s' % ', '.join(checked_by))
+        if has_repeated:
+            rep.add('metrics: the messages received again by phase (in the overlap mostly the copies of the second '
+                    'instance; in the normal phase repeated updates of TDLib): %s' % (', '.join(repeated_by) or 'none'))
     else:
         rep.add('metrics: the server exports no %s, so missing messages of private chats and basic groups aren\'t '
                 'checked (a version without the detector)' % MISSING_MESSAGES)
@@ -2602,7 +2621,11 @@ class MockServer:
         for (method, code), n in sorted(self.requests.items()):
             lines.append('tgbotapi_bot_requests_total{bot="%s",method="%s",code="%d",reason=""} %d' %
                          (bot, method, code, n))
-        lines.append('%s %d' % (CHECKED_MESSAGES, self.checked_messages))
+        for source in CHECKED_SOURCES:
+            lines.append('%s{source="%s"} %d' % (CHECKED_MESSAGES, source,
+                                                 self.checked_messages if source == 'new_incoming' else 0))
+        for phase in ('normal', 'overlap', 'restart'):
+            lines.append('%s{phase="%s"} 0' % (REPEATED_MESSAGES, phase))
         for name in (MISSING_MESSAGES, RECOVERED_MESSAGES):
             for phase, cause in MESSAGE_GAP_LABELS:
                 lines.append('%s{phase="%s",cause="%s"} 0' % (name, phase, cause))
@@ -2801,10 +2824,16 @@ def synth(expect='hot', count=3, fault=None, fake=4):
              'TDLIB_TEST_SESSION_COUNT=%d: acting as if the server allowed %d main sessions' % (fake, fake), bot)
     gaps = {metric_key(name, (('cause', cause), ('phase', phase))): 0
             for name in (MISSING_MESSAGES, RECOVERED_MESSAGES) for phase, cause in MESSAGE_GAP_LABELS}
+    checked_key = metric_key(CHECKED_MESSAGES, (('source', 'new_incoming'),))
     if 'no_gap_metrics' in fault:
         gaps = {}
+    elif 'unlabeled_checked' in fault:
+        checked_key = CHECKED_MESSAGES  # a server before the sources
+        gaps[checked_key] = 0
     else:
-        gaps[CHECKED_MESSAGES] = 0
+        gaps.update({metric_key(CHECKED_MESSAGES, (('source', source),)): 0 for source in CHECKED_SOURCES})
+        gaps.update({metric_key(REPEATED_MESSAGES, (('phase', phase),)): 0
+                     for phase in ('normal', 'overlap', 'restart')})
     e('metrics', t + 3, v=dict(gaps, **{'tgbotapi_tdlib_failed_restarts_total': 0,
                                         'tgbotapi_bot_tdlib_restarts_total{bot=%s}' % bot: 0}))
     uid = [100]
@@ -2913,7 +2942,7 @@ def synth(expect='hot', count=3, fault=None, fake=4):
                      'because the new one was closed' % bot)
             else:
                 line(t5, 'Client.cpp:9136', token_actor, 'Close retired TDLib instance of bot %s after 20 seconds%s: '
-                     '0 updates dropped, 2 forwarded, 1 duplicates skipped' %
+                     '1 updates dropped (updateChatMember 1), 2 forwarded, 1 duplicates skipped' %
                      (bot, ', because of the lifetime limit' if 'lifetime' in fault else ''), bot)
                 line(t5 + 0.002, 'Client.cpp:9155', token_actor, 'Previous TDLib instance of bot %s was closed' % bot,
                      bot)
@@ -3023,12 +3052,14 @@ def synth(expect='hot', count=3, fault=None, fake=4):
     if 'missing_message' in fault:
         gaps[metric_key(MISSING_MESSAGES, (('cause', 'retired_drop'), ('phase', 'overlap')))] = 3
         gaps[metric_key(RECOVERED_MESSAGES, (('cause', 'retired_drop'), ('phase', 'overlap')))] = 1
-    if CHECKED_MESSAGES in gaps and 'blind_detector' not in fault:
+    if checked_key in gaps and 'blind_detector' not in fault:
         # the private messages of U between the metrics, one of them received by both instances
-        gaps[CHECKED_MESSAGES] = 1 + sum(1 for x in ev if x['ev'] == 'upd' and x['kind'] == 'dm' and
-                                         t + 3 + CHECKED_MARGIN < x['t'] <= tt)
+        gaps[checked_key] = 1 + sum(1 for x in ev if x['ev'] == 'upd' and x['kind'] == 'dm' and
+                                    t + 3 + CHECKED_MARGIN < x['t'] <= tt)
         if 'partial_detector' in fault:
-            gaps[CHECKED_MESSAGES] -= 2
+            gaps[checked_key] -= 2
+        if checked_key != CHECKED_MESSAGES:
+            gaps[metric_key(REPEATED_MESSAGES, (('phase', 'overlap'),))] = 1
     e('metrics', tt, v=dict(gaps, **{'tgbotapi_tdlib_failed_restarts_total': 0,
                                      'tgbotapi_bot_tdlib_restarts_total{bot=%s}' % bot: restarts}), final=1)
     if 'auth' in fault:
@@ -3108,6 +3139,10 @@ def selftest():
     expect(parse_log_line('[ 2][t 3][1.0][a.cpp:1]\tClose retired TDLib instance of bot 5 after 3600.2 seconds, '
                           'because of the lifetime limit: 1 updates dropped, 2 forwarded, 3 duplicates skipped')['m'][2]
            is not None, 'L5 with the lifetime limit')
+    r = parse_log_line('[ 2][t 3][1.0][a.cpp:1]\tClose retired TDLib instance of bot 5 after 20.5 seconds: 3 updates '
+                       'dropped (updateChatMember 2, updatePollAnswer 1), 4 forwarded, 1 duplicates skipped')
+    expect(r['kind'] == 'L5' and r['m'] == ('5', '20.5', None, '3', 'updateChatMember 2, updatePollAnswer 1', '4', '1'),
+           'L5 with the counts of the dropped updates by type: %s' % (r['m'],))
     expect(is_abort('...\tReceive error AUTH_KEY_UNREGISTERED') and is_abort('Logging out') and
            not is_abort('Truncate binlog'), 'abort patterns')
     expect(is_forbidden('Lost promise') and is_forbidden('CRC mismatch') and not is_forbidden('Hand over bot'),
@@ -3226,9 +3261,17 @@ def selftest():
     expect(crit(rep, 'the detector of missing messages received the private messages') is True and
            '(checked 4, at least 3 expected: 3 received from U, 0 prompts sent by T)' in rep.to_string(),
            'the detector received the private messages in a clean hot run:\n' + rep.to_string())
+    expect('checked by the detector by source: {source=new_incoming} 4' in rep.to_string() and
+           'received again by phase' in rep.to_string() and '{phase=overlap} 1' in rep.to_string() and
+           '(1 dropped: updateChatMember 1, 2 forwarded, 1 duplicates)' in rep.to_string(),
+           'the sources, the repeats and the dropped updates by type are reported:\n' + rep.to_string())
     rep = analyze(*synth('hot', fault={'missing_message'}))
     expect('missing 3: {cause=retired_drop,phase=overlap} 3; recovered later 1' in rep.to_string(),
            'the missing messages are reported by labels:\n' + rep.to_string())
+    rep = analyze(*synth('hot', fault={'unlabeled_checked'}))
+    expect(rep.passed() and crit(rep, 'the detector of missing messages received the private messages') is True and
+           'received again by phase' not in rep.to_string(),
+           'the checked messages of a server before the sources are counted:\n' + rep.to_string())
     rep = analyze(*synth('hot', fault={'no_gap_metrics'}))
     expect(rep.passed() and rep.get('no message of private chats and basic groups was missing') is None and
            rep.get('the detector of missing messages received') is None and

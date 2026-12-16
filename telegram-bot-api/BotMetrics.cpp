@@ -260,7 +260,10 @@ void BotMetrics::declare_metrics(MetricsWriter &writer) {
                  "Number of updates, which were dropped after failed attempts to send them to the webhook");
   writer.declare("tgbotapi_bot_checked_messages_total", Type::Counter,
                  "Number of messages of private chats and basic groups, which TDLib instances gave to the detector of "
-                 "missing messages; a message given by both instances of a hot handover is counted twice");
+                 "missing messages, by source; a message given by both instances of a hot handover is counted twice");
+  writer.declare("tgbotapi_bot_repeated_messages_total", Type::Counter,
+                 "Number of messages of private chats and basic groups, which TDLib instances gave to the detector of "
+                 "missing messages again, by phase");
   writer.declare("tgbotapi_bot_missing_messages_total", Type::Counter,
                  "Number of messages of private chats and basic groups, which weren't handled within 60 seconds after "
                  "a later message, by phase and cause");
@@ -351,7 +354,8 @@ void BotMetrics::write_metrics(MetricsWriter &writer, td::Slice bot_label, doubl
   }
   writer.add("tgbotapi_bot_webhook_response_seconds_total", bot_label, webhook_response_time_);
   writer.add("tgbotapi_bot_webhook_dropped_updates_total", bot_label, webhook_dropped_updates_);
-  MessageGapDetector::write_counts(writer, "tgbotapi_bot_checked_messages_total", "tgbotapi_bot_missing_messages_total",
+  MessageGapDetector::write_counts(writer, "tgbotapi_bot_checked_messages_total",
+                                   "tgbotapi_bot_repeated_messages_total", "tgbotapi_bot_missing_messages_total",
                                    "tgbotapi_bot_recovered_messages_total", bot_label, message_gaps_.get_counts(),
                                    false);
 

@@ -648,7 +648,7 @@ line of the branch `stage3-v2-server` at f461a74, `telegram-bot-api/ClientManage
 | L3 | `Hand over bot <id> to a new TDLib instance: cut in <c> seconds, copied <b> bytes of the database` |
 | L4 | `Handed over bot <id> to a new TDLib instance for restart in <s> seconds; have <n> delayed queries` |
 | route | `Route requests of bot <id> to the new TDLib instance <s> seconds after the switch: <connected\|timeout>`: from the switch the server sends the held and new requests of the bot to the old instance, except `getUpdates`, `setWebhook`, `deleteWebhook`, `getWebhookInfo`, `close` and `logOut`, until the new one is connected or 5 s have passed (`RESTART_SUCCESSOR_CONNECT_TIMEOUT`); the old instance isn't closed before |
-| L5 | `Close retired TDLib instance of bot <id> after <s> seconds[, because of the lifetime limit]: <d> updates dropped, <f> forwarded, <k> duplicates skipped` |
+| L5 | `Close retired TDLib instance of bot <id> after <s> seconds[, because of the lifetime limit]: <d> updates dropped[ (<type> <count>, ...)], <f> forwarded, <k> duplicates skipped`; the old instance drops only updates of the QTS sequence, listed by type since the release, in which it handles messages of private chats and basic groups |
 | L6 | `Previous TDLib instance of bot <id> was closed` |
 | cold | `Closed TDLib instance of bot <id> for restart in <s> seconds; have <n> delayed queries` |
 | sessions | `Change session_count from <a> to <b>` (td-patch 0003, `[!SessionMultiProxy:<dc>:main]`), `[session_count:<n>]` |
@@ -716,10 +716,12 @@ The criteria (plan 11.6), each for every restart unless stated:
   the missing ones by labels and the recovered ones; a missing message is counted 60 s after a later one, so the run
   lasts at least `--message-gap-wait-seconds` (62) after the last handover; a server, which doesn't export the metric,
   is reported, not failed;
-* the detector of missing messages received the private messages of the run: `tgbotapi_checked_messages_total` grew
-  between the first and the last metrics at least by the messages of U, which T received, and the prompts, which T
-  sent, from 5 s after the first metrics to the last ones; otherwise the detector is blind, and 0 missing messages mean
-  nothing;
+* the detector of missing messages received the private messages of the run: `tgbotapi_checked_messages_total`, summed
+  over its label `source`, grew between the first and the last metrics at least by the messages of U, which T received,
+  and the prompts, which T sent, from 5 s after the first metrics to the last ones; otherwise the detector is blind, and
+  0 missing messages mean nothing; the summary also lists the checked messages by `source` and
+  `tgbotapi_repeated_messages_total` by `phase` (in the overlap mostly the copies of the second instance; in the normal
+  phase messages, which TDLib gave twice to one instance), which aren't criteria;
 * the clock of the container agrees with the host's within 0.25 s: the server logs `Graceful restart of TDLib
   instance of bot <id> was requested` while it handles a restart request, so its log time must lie between the
   host's times of sending the request and receiving the answer;

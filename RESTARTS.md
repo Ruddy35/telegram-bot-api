@@ -220,8 +220,12 @@ accepts the options, whose names begin with `x`, without checks except that a na
    cancelled, and nothing is restarted: the old instance saves its update state and receives updates again, and the bot
    works as before. The copy runs on a thread without long tasks; once started, it isn't interrupted, so the deadline is
    checked when it starts and before the pointer is written.
-4. **Switch.** A new instance opens the copy, restores the webhook, starts with one main session and receives all
-   updates after the cut. The old instance enables its network again, and the delayed requests and new ones go to it in
+4. **Switch.** A new instance opens the copy, restores the webhook, starts with one main session and receives the
+   updates after the cut. Telegram delivers each update of a bot through one of its active main sessions, which it
+   chooses randomly ("each update will be delivered via only one of the currently active sessions, chosen randomly",
+   https://core.telegram.org/api/datacenter), so the old instance, whose main sessions stay open, receives a part of
+   the updates after the switch too, and the new instance gets them only from its own `getDifference` or never (see
+   Drain). The old instance enables its network again, and the delayed requests and new ones go to it in
    their original order, until the new instance is connected to Telegram for the first time (`connectionStateReady` of
    TDLib) or receives its first update for the bot, whichever happens first, but not longer than 5 seconds; then they
    go to the new instance. So requests pause for the cut and the reconnection of the old instance, which keeps its
@@ -233,8 +237,14 @@ accepts the options, whose names begin with `x`, without checks except that a na
    requests to the same chat, which the bot sends without waiting for the answer to the first one, can be executed in
    reverse order, if the first one goes to the old instance and the second one to the new instance; a bot, which waits
    for each answer, isn't affected.
-5. **Drain.** The old instance finishes its active requests and the updates, which it received before the cut, but
-   delivers no update, which the new instance receives too. It is closed when requests go to the new instance and it has
+5. **Drain.** The old instance finishes its active requests and the updates, which it received before the cut. Of
+   the updates, which it receives after the switch, it delivers new and edited messages of all chats, polls and the
+   updates without a sequence (callback and inline queries, shipping and pre-checkout queries, custom events and
+   queries); the instances share a deduplication, which delivers each message and poll update once, whichever instance
+   receives it first. It drops the updates of the QTS sequence (chat member updates, poll answers, join requests, chat
+   boosts, message reactions, business connections and messages, purchased paid media, managed bots, guest queries,
+   user subscriptions): it acknowledges them only up to the cut (td-patch 0003), so the new instance receives them in
+   its `getDifference`. It is closed when requests go to the new instance and it has
    no work left, or after 3600 seconds; then its remaining requests fail. Its work includes uploads, which it delays by
    less than 6 seconds, when files of the same size are sent in a burst. After that the new instance uses all its main
    sessions, and free memory is returned to the OS with `--malloc-trim`. Its memory is released only when it is closed,
@@ -297,12 +307,20 @@ results of step 1 of the phases: `prepared`, `timeout`, `error`, `skipped` for `
 restarts of bots, which were removed with their metrics, for example a restart cancelled by `close` or a new instance,
 which failed to start.
 
-The old instance drops messages of private chats and basic groups after the commit, because the new instance receives
-them. Whether every such message reaches the new instance is checked for every handover by the detector of missing
-messages: `tgbotapi_missing_messages_total{phase="restart"}` counts the messages missing across the cut, also those,
-which the old instance dropped at the commit (`cause="retired_drop"`), and `phase="overlap"` the messages missing
-while the old instance is alive and in the 60 seconds after it was closed, among them those, which only the old
-instance received and dropped ([METRICS.md](METRICS.md#missing-messages)).
+The old instance handles new and edited messages of private chats and basic groups after the commit, like those of
+supergroups and channels, and the deduplication delivers each of them once. Until v10.3.2 it dropped them, because the
+new instance was assumed to receive every update after the cut, but Telegram had delivered some of them only to the
+main sessions of the old instance (see Switch): a production server of v10.3.2 with a bot with `session_count` 20,
+whose old instance kept 19 main sessions and the new one 1, missed 886 messages in 11 hours, 97% of them during an
+overlap, and 587 of them were dropped by the old instance (the owner's logs, not in the repository). Most of the
+others (276) were held by the old instance and skipped after its own `getDifference`; such messages are delivered by
+`td-patches/0005-deliver-skipped-messages.patch` (see TDLib patches; checked offline by the wire test of `handover/`,
+not yet in production). Whether every message reaches the bot is checked
+for every handover by the detector of missing messages: `tgbotapi_missing_messages_total{phase="restart"}` counts the
+messages missing across the cut, and `phase="overlap"` the messages missing while the old instance is alive and in the
+60 seconds after it was closed; `cause="retired_drop"`, a message, which only the old instance received and dropped,
+is expected to be 0 now. `tgbotapi_repeated_messages_total{phase="overlap"}` counts the messages, which both instances
+received ([METRICS.md](METRICS.md#missing-messages)).
 
 ### TDLib patches
 
@@ -328,7 +346,7 @@ Failed to prepare temporary key for the next TDLib instance of bot <id> in <seco
 Hand over bot <id> to a new TDLib instance: cut in <seconds> seconds, copied <bytes> bytes of the database
 Handed over bot <id> to a new TDLib instance for restart in <seconds> seconds; have <N> delayed queries
 Route requests of bot <id> to the new TDLib instance <seconds> seconds after the switch: <connected|timeout>
-Close retired TDLib instance of bot <id> after <seconds> seconds[, because of the lifetime limit]: <d> updates dropped, <f> forwarded, <k> duplicates skipped
+Close retired TDLib instance of bot <id> after <seconds> seconds[, because of the lifetime limit]: <d> updates dropped[ (<type> <count>, ...)], <f> forwarded, <k> duplicates skipped
 Previous TDLib instance of bot <id> was closed
 ```
 
@@ -337,7 +355,10 @@ Previous TDLib instance of bot <id> was closed
 `session_count` isn't known in 5 seconds. `Route requests` says whether the new instance was connected,
 which includes that it received its first update for the bot, or the 5-second timeout expired; it isn't logged if the
 new instance is closed before, for example by `close`. The numbers of `Close retired` count the updates of this
-handover only. A cancelled handover logs
+handover only: `<d>` the updates of the QTS sequence, which the old instance dropped after the commit, with their
+counts by TDLib type in the order of the names, for example `3 updates dropped (updateChatMember 2, updatePollAnswer
+1)`; `<f>` the updates, which it added to the update queue after the commit; `<k>` the messages and poll updates, which
+an instance skipped, because the other one had delivered them. A cancelled handover logs
 `Cancel graceful restart of TDLib instance: <reason>` with one of the reasons `the cut wasn't finished in time`,
 `failed to retire TDLib instance: ...`, `failed to save the database: ...`, `failed to copy the database: ...` and
 `failed to switch the database: ...`, and then `Failed to restart TDLib instance of bot <id>: <message> (reason cut)`.
@@ -361,8 +382,15 @@ Lines, which must never appear, because they mean that the bot loses or may lose
 
 * A bot with `session_count` 0 or 1 has 2 main sessions during a handover, one more than Telegram allows it; see
   "When it applies".
-* Two edits of a message of a channel or a supergroup with the same type of content in the same second, one delivered by
-  each instance, are delivered as one.
+* Two edits of a message with the same type of content in the same second, one delivered by each instance during the
+  overlap, are delivered as one; this applies to messages of all chats, since the old instance delivers messages of
+  private chats and basic groups too.
+* During the overlap each instance delivers the messages, which it receives first, so messages of a chat can be
+  delivered out of order, by up to about 1 second (est.: both instances fill gaps in the updates with `getDifference`
+  about once a second).
+* The deduplication keeps a key of every message, which only one instance delivered during the overlap; the keys of
+  the old instance are kept after it is closed, until the new instance delivers the same message or for a day, which
+  is about 1-2 thousand keys per handover of a busy bot (est.).
 * Both instances use the files directory of the bot during the drain.
 * The metrics of restarts count a hot handover as a restart when its new instance is authorized (see
   [Memory and metrics](#memory-and-metrics)); updates, which the old instance doesn't deliver, aren't counted, because
