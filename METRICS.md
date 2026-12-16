@@ -96,7 +96,8 @@ Values of `reason`:
 | `tgbotapi_bot_webhook_deliveries_total` | `result` | Attempts to send an update to the webhook: `ok` for a 2xx answer, `http_error` for another answer, `connection_closed` if the connection failed or was closed before an answer; the update is sent again after a failed attempt |
 | `tgbotapi_bot_webhook_response_seconds_total` | | Total time of waiting for answers of the webhook |
 | `tgbotapi_bot_webhook_dropped_updates_total` | | Updates, which were dropped, because they expired after failed attempts |
-| `tgbotapi_bot_checked_messages_total` | | Messages of private chats and basic groups, which TDLib instances gave to the detector of missing messages; a message given by both instances of a hot handover is counted twice; a series from the first message; see [Missing messages](#missing-messages) |
+| `tgbotapi_bot_checked_messages_total` | `source` | Messages of private chats and basic groups, which TDLib instances gave to the detector of missing messages, by the update, which gave them; a message given by both instances of a hot handover is counted twice; a source has a series from its first message; see [Missing messages](#missing-messages) |
+| `tgbotapi_bot_repeated_messages_total` | `phase` | Messages of `tgbotapi_bot_checked_messages_total`, which the detector had received before, by the phase of the repeat; see [Missing messages](#missing-messages); a phase has a series from its first repeat |
 | `tgbotapi_bot_missing_messages_total` | `phase`, `cause` | Messages of private chats and basic groups, which the server didn't receive from TDLib or dropped, counted 60 seconds after a later message; see [Missing messages](#missing-messages); a pair of labels has a series from its first missing message |
 | `tgbotapi_bot_recovered_messages_total` | `phase`, `cause` | Messages counted as missing, which were received later, by the labels, under which they were counted |
 
@@ -186,7 +187,8 @@ The numbers are sizes of containers of TDLib, so they are cheap to get. They nee
 | `tgbotapi_tqueue_expired_updates_total` | | Updates deleted from the update queue, because they expired before they were received |
 | `tgbotapi_tdlib_restarts_total` | | Finished graceful restarts of TDLib instances, including those of bots, which were removed |
 | `tgbotapi_tdlib_failed_restarts_total` | `reason` | Failed graceful restarts of TDLib instances by the reasons of `tgbotapi_bot_tdlib_failed_restarts_total`, including those of bots, which were removed with their metrics, for example by `close`; every reason is exported, also with 0; `sum without (reason)` is the total |
-| `tgbotapi_checked_messages_total` | | Messages of private chats and basic groups, which TDLib instances gave to the detector of missing messages, including those of bots, which were removed with their metrics; exported also with 0 |
+| `tgbotapi_checked_messages_total` | `source` | Messages of private chats and basic groups, which TDLib instances gave to the detector of missing messages, by the labels of `tgbotapi_bot_checked_messages_total`, including those of bots, which were removed with their metrics; every `source` is exported, also with 0; `sum without (source)` is the total |
+| `tgbotapi_repeated_messages_total` | `phase` | Repeated messages by the labels of `tgbotapi_bot_repeated_messages_total`, including those of bots, which were removed with their metrics; every `phase` is exported, also with 0 |
 | `tgbotapi_missing_messages_total`, `tgbotapi_recovered_messages_total` | `phase`, `cause` | Missing and recovered messages of private chats and basic groups by the labels of `tgbotapi_bot_missing_messages_total`, including those of bots, which were removed with their metrics; every `phase` and `cause` is exported, also with 0 |
 | `tgbotapi_tdlib_retired_instances` | | Old instances of hot handovers, which aren't closed yet; while it is above 0, `--tdlib-restart-memory-limit-mib` doesn't restart bots ([RESTARTS.md](RESTARTS.md#hot-handover)) |
 | `tgbotapi_rejected_requests_total` | `reason` | Requests, which weren't passed to a bot: `invalid_token`, `misdirected_token` (the token doesn't belong to the server), `closed_bot` (`close` of a bot, which isn't running), `ip_flood_limit` and `global_flood_limit` (too many new bots), `closing` (the server is closing) |
@@ -229,15 +231,34 @@ were always 1 plus the number of messages, which the bot sent to the user betwee
 
 Every update `updateNewMessage` and `updateMessageSendSucceeded` with a server message of a private chat or a basic
 group, which a TDLib instance of the bot gives to the server, passes its `message_id` to the detector of the bot,
-including the messages, which the old instance of a hot handover drops. The bot's own messages are received through
-`updateMessageSendSucceeded`, and as `updateNewMessage` by the other instance during a hot handover; messages, which
-are still being sent, are skipped. Each of these updates is counted in `tgbotapi_bot_checked_messages_total` and
-`tgbotapi_checked_messages_total`. A number, which isn't received within 60 seconds after a higher number, is counted
+including the messages, which the old instance of a hot handover would drop. The bot's own messages are received
+through `updateMessageSendSucceeded`, and as `updateNewMessage` by the other instance during a hot handover; messages,
+which are still being sent, are skipped. Each of these updates is counted in `tgbotapi_bot_checked_messages_total` and
+`tgbotapi_checked_messages_total` by its `source`:
+
+| `source` | Update |
+|---|---|
+| `send_succeeded` | `updateMessageSendSucceeded`: the bot sent the message through this instance |
+| `new_incoming` | `updateNewMessage` of an incoming message |
+| `new_outgoing` | `updateNewMessage` of an outgoing message, which this instance didn't send: a message, which the bot sent through another instance, for example the other instance of a hot handover, or a service message, which the Telegram server created for an action of the bot, for example a pinned message or a changed title, photo or member of a basic group (TDLib applies the updates of the answer, for example `UpdateDialogPinnedMessageQuery::on_result` in `td/td/telegram/MessagesManager.cpp`); so it is above 0 without hot handovers too |
+| `dropped` | `updateNewMessage`, which the old instance of a hot handover drops; 0 since the old instance handles messages of private chats and basic groups ([RESTARTS.md](RESTARTS.md#hot-handover)), so a value above 0 is a regression |
+
+A number, which isn't received within 60 seconds after a higher number, is counted
 in `tgbotapi_bot_missing_messages_total` and `tgbotapi_missing_messages_total` and logged. If it is received later,
 within 3600 seconds, it is counted in `tgbotapi_bot_recovered_messages_total` and `tgbotapi_recovered_messages_total`
 with the same labels, unless its range was forgotten earlier because of the limit of ranges (below); it stays in the
 missing counters. The first message after the start of the bot on the server only sets the starting number, so losses
 before it aren't detected.
+
+A number from the starting number to the highest received one, which isn't in an open or a declared range, that is,
+which the detector received before, is counted in `tgbotapi_bot_repeated_messages_total` and
+`tgbotapi_repeated_messages_total` by the current `phase` (below). During the `overlap` of a hot handover most messages
+are repeated, because both instances receive them, and the deduplication delivers each one once (`HandoverDedup` in
+`telegram-bot-api/Handover.h`). With `phase="normal"` a repeat is a message, which TDLib gave twice to one instance, and
+which the server delivers twice, because the deduplication skips only a message delivered by the other instance: the
+metric of the safety of [td-patch 0005](td-patches/README.md) against duplicates, which is expected to stay 0. A
+message of a range, which the detector forgot (after 3600 seconds or because of the limit of ranges, below), is counted
+as repeated too.
 
 `tgbotapi_checked_messages_total` shows that the detector works: if it doesn't grow, while bots receive or send
 messages in private chats or basic groups, for example while `tgbotapi_bot_updates_total{type="message"}` grows for a
@@ -264,7 +285,7 @@ Values of `cause`:
 | `cause` | Meaning |
 |---|---|
 | `unseen` | no TDLib instance gave the message to the server |
-| `retired_drop` | only the old instance of a hot handover gave the message, and it dropped it, as it drops all messages of private chats and basic groups after the commit, because the new instance must receive them ([RESTARTS.md](RESTARTS.md#hot-handover)). With `phase` `restart` these are messages, which the old instance received after the cut and dropped at the commit; with `overlap` messages, which it received after the switch, for example in `getDifference` |
+| `retired_drop` | only the old instance of a hot handover gave the message, and it dropped it. Expected to be 0: the old instance drops messages of private chats and basic groups no more, it handles them through the deduplication ([RESTARTS.md](RESTARTS.md#hot-handover)). Until v10.3.2 it dropped them after the commit, because the new instance was assumed to receive them, but Telegram delivers each update through one randomly chosen session, also one of the old instance, so they were lost: 587 of the 886 messages, which a production server of v10.3.2 missed in 11 hours (the owner's logs, not in the repository), had this cause. With `phase` `restart` these were messages, which the old instance received after the cut and dropped at the commit; with `overlap` messages, which it received after the switch, for example in `getDifference` |
 
 The log line, with the verbosity level 2 (WARNING), names the range of `message_id` values and not the chat: the numbers
 are unique only for the bot, and no chat identifiers or contents are logged. A missing range is logged once, when it is
@@ -273,15 +294,18 @@ counted, at most 10 ranges of a bot per second:
 ```
 Bot <id> is missing <N> messages <first>-<last> of private chats and basic groups: phase <phase>, cause <cause>, noticed <seconds> seconds <after|before> the last switch of a hot handover
 Bot <id> is missing 1 message <message_id> of private chats and basic groups: phase <phase>, cause <cause>, no hot handover since the start of the bot
-Bot <id> is missing <N> more messages in <K> more gaps
+Bot <id> is missing <N> more messages in <K> more gaps: <first>-<last> <message_id> ...[ and <M> more gaps]
 Bot <id> is missing <N> messages, which were counted before the timeout, because more than 1024 gaps were open
 ```
+
+The third line follows the first 10 ranges of a check and lists the next at most 100 ranges as `<first>-<last>` or a
+single `<message_id>` in ascending order (`MAX_LOGGED_GAPS` and `MAX_LISTED_GAPS` in `telegram-bot-api/Handover.h`).
 
 `noticed` is the time, when a higher number was received or the old instance dropped the message, relative to the last
 switch of a hot handover of the bot. The detector keeps at most 1024 ranges of a bot, open or declared in the last 3600
 seconds; if there are more, the lowest open ranges are counted at once, which the last line reports, and the lowest
 declared ranges are forgotten; messages of these ranges, which come later, aren't counted as recovered. Recovered
-messages aren't logged. The detector takes 168 bytes of each bot and 32 bytes per range; its array of ranges grows by
+messages aren't logged. The detector takes 224 bytes of each bot and 32 bytes per range; its array of ranges grows by
 doubling and isn't shrunk, so a bot, which once had more than 1024 ranges, keeps 64 KiB until the bot is removed
 (`sizeof` with GCC on x86-64).
 
@@ -292,7 +316,9 @@ the baseline of losses and false positives outside restarts:
 # messages lost in the last day, which weren't received later
 sum by (phase, cause) (increase(tgbotapi_missing_messages_total[1d]) - increase(tgbotapi_recovered_messages_total[1d]))
 # messages, which the detector received in the last hour; 0 while bots receive messages means, that it is blind
-increase(tgbotapi_checked_messages_total[1h])
+sum by (source) (increase(tgbotapi_checked_messages_total[1h]))
+# messages, which TDLib gave twice to one instance outside restarts; expected to be 0
+increase(tgbotapi_repeated_messages_total{phase="normal"}[1d])
 # missing messages per restart, which can be compared with the normal rate per hour
 sum(increase(tgbotapi_missing_messages_total{phase!="normal"}[1d])) / sum(increase(tgbotapi_tdlib_restarts_total[1d]))
 sum(increase(tgbotapi_missing_messages_total{phase="normal"}[1d])) / 24
@@ -436,7 +462,7 @@ increase(tgbotapi_tdlib_failed_restarts_total{reason=~"successor_failed|cut|netw
 sum by (phase, cause) (increase(tgbotapi_missing_messages_total[1d]) - increase(tgbotapi_recovered_messages_total[1d]))
 # the detector of missing messages received nothing in the last hour, while bots received messages; for bots with
 # private chats, as messages of supergroups and channels aren't checked
-increase(tgbotapi_checked_messages_total[1h]) == 0
+sum(increase(tgbotapi_checked_messages_total[1h])) == 0
   and on() sum(increase(tgbotapi_bot_updates_total{type="message"}[1h])) > 0
 
 # failed restarts by bot and key steps of hot handovers without a prepared key by result since the start of the bots;

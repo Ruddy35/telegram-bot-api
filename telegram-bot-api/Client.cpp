@@ -9173,8 +9173,9 @@ void Client::check_retired_close() {
   // active requests, which weren't finished in time, fail
   LOG(WARNING) << "Close retired TDLib instance of bot " << get_bot_label() << " after " << (now - retired_time_)
                << " seconds" << (is_idle ? "" : ", because of the lifetime limit") << ": "
-               << retired_dropped_update_count_ << " updates dropped, " << retired_forwarded_update_count_
-               << " forwarded, " << (dedup_ == nullptr ? 0 : dedup_->get_skipped_count()) << " duplicates skipped";
+               << get_retired_drop_description(retired_dropped_update_counts_) << ", "
+               << retired_forwarded_update_count_ << " forwarded, "
+               << (dedup_ == nullptr ? 0 : dedup_->get_skipped_count()) << " duplicates skipped";
   need_close_ = true;
   if (!closing_ && !logging_out_) {
     do_send_request(make_object<td_api::close>(), td::make_unique<TdOnOkCallback>());
@@ -10358,7 +10359,7 @@ void Client::on_update(object_ptr<td_api::Object> result) {
   track_message_id(*result, is_dropped);
   if (is_dropped) {
     // the update is received by the new instance
-    retired_dropped_update_count_++;
+    retired_dropped_update_counts_[result->get_id()]++;
     return;
   }
   tdlib_update_count_++;
@@ -19369,27 +19370,25 @@ bool Client::is_dropped_by_retirement(const td_api::Object &update) const {
       return false;
     case RetiredUpdateAction::Drop:
       return true;
-    case RetiredUpdateAction::DropIfNotSupergroup: {
-      auto chat_id = update.get_id() == td_api::updateNewMessage::ID
-                         ? static_cast<const td_api::updateNewMessage &>(update).message_->chat_id_
-                         : static_cast<const td_api::updateMessageEdited &>(update).chat_id_;
-      auto chat_info = get_chat(chat_id);
-      return chat_info != nullptr && chat_info->type != ChatInfo::Type::Supergroup;
-    }
     default:
       UNREACHABLE();
       return false;
   }
 }
 
-// passes the identifier of a server message of a private chat or a basic group to the detector of missing messages,
-// which is shared by the instances of the bot; the bot's own messages are received by updateMessageSendSucceeded, and
-// by updateNewMessage in the other instance during a hot handover
+// passes the identifier of a server message of a private chat or a basic group with its source to the detector of
+// missing messages, which is shared by the instances of the bot; the bot's own messages are received by
+// updateMessageSendSucceeded, and by updateNewMessage in the other instance during a hot handover and as service
+// messages, which the server creates for actions of the bot (a pinned message, a changed title of a basic group); both
+// instances of a hot handover handle these messages, which HandoverDedup delivers once, so the source Dropped isn't
+// expected
 void Client::track_message_id(const td_api::Object &update, bool is_dropped) {
   const td_api::message *message;
+  auto source = MessageGapDetector::Source::SendSucceeded;
   switch (update.get_id()) {
     case td_api::updateNewMessage::ID:
       message = static_cast<const td_api::updateNewMessage &>(update).message_.get();
+      source = MessageGapDetector::Source::NewIncoming;
       break;
     case td_api::updateMessageSendSucceeded::ID:
       message = static_cast<const td_api::updateMessageSendSucceeded &>(update).message_.get();
@@ -19400,6 +19399,11 @@ void Client::track_message_id(const td_api::Object &update, bool is_dropped) {
   if (message == nullptr || message->sending_state_ != nullptr) {
     return;
   }
+  if (is_dropped) {
+    source = MessageGapDetector::Source::Dropped;
+  } else if (source == MessageGapDetector::Source::NewIncoming && message->is_outgoing_) {
+    source = MessageGapDetector::Source::NewOutgoing;
+  }
   auto message_id = as_client_message_id_unchecked(message->id_);
   if (message_id <= 0) {
     return;  // not a server message
@@ -19409,7 +19413,7 @@ void Client::track_message_id(const td_api::Object &update, bool is_dropped) {
       (chat_info->type != ChatInfo::Type::Private && chat_info->type != ChatInfo::Type::Group)) {
     return;  // supergroups and channels have their own message boxes; secret chats have no server messages
   }
-  metrics_->on_common_box_message(message_id, is_dropped, td::Time::now());
+  metrics_->on_common_box_message(message_id, source, td::Time::now());
 }
 
 bool Client::need_deduplicate_update(UpdateType update_type) const {
@@ -20413,12 +20417,12 @@ void Client::process_new_message_queue(int64 chat_id, int state) {
     } else {
       update_type = is_edited ? UpdateType::EditedMessage : UpdateType::Message;
     }
-    if (chat->type == ChatInfo::Type::Supergroup && need_deduplicate_update(update_type) &&
+    if (need_deduplicate_update(update_type) &&
         dedup_->is_duplicate(
             dedup_instance_id_,
             get_message_dedup_key(chat_id, message_info->id, message_info->edit_date, message_info->content->get_id()),
             td::Time::now())) {
-      continue;  // messages of supergroups and channels can be received by both instances during a hot handover
+      continue;  // messages of all chats can be received by both instances during a hot handover
     }
 
     add_message_update(update_type, message_info, chat_id);

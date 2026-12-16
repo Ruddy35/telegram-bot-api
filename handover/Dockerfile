@@ -6,8 +6,8 @@
 #
 # See handover/README.md for the experiments.
 #
-# TDLib in the image gets the td-patches of the repository (0001-0004, the hot handover patches 0003 and 0004 among
-# them), as the server does, and the test-only patches handover/0006-test-only-fake-session-count.patch and
+# TDLib in the image gets the td-patches of the repository (0001-0005, the hot handover patches 0003, 0004 and 0005
+# among them), as the server does, and the test-only patches handover/0006-test-only-fake-session-count.patch and
 # handover/0007-test-only-trust-test-rsa-key.patch after them; the server never gets 0006 or 0007.
 
 FROM debian:bookworm-slim AS build

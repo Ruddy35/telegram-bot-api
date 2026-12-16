@@ -72,8 +72,9 @@ def server_failed_reasons(values):
 
 
 # labels of the counters of missing messages of private chats and basic groups (METRICS.md, "Missing messages")
-MESSAGE_GAP_LABELS = {(phase, cause) for phase in ['normal', 'overlap', 'restart']
-                      for cause in ['unseen', 'retired_drop']}
+MESSAGE_PHASES = ['normal', 'overlap', 'restart']
+MESSAGE_GAP_LABELS = {(phase, cause) for phase in MESSAGE_PHASES for cause in ['unseen', 'retired_drop']}
+MESSAGE_SOURCES = ['send_succeeded', 'new_incoming', 'new_outgoing', 'dropped']
 
 
 def is_missing_line(line):
@@ -87,23 +88,26 @@ assert is_missing_line('[ 2][t 4][1796773160.200000000][BotMetrics.cpp:150][!Cli
                        'missing 2 messages 3-4 of private chats and basic groups: phase overlap, cause unseen, no hot '
                        'handover since the start of the bot')
 assert is_missing_line('[ 2][t 4][1796773160.200000000][BotMetrics.cpp:150][!ClientManager]\tBot 1087968824_test is '
-                       'missing 3 more messages in 2 more gaps')
+                       'missing 3 more messages in 2 more gaps: 5-6 9')
 assert not is_missing_line('[ 2][t 4][1796773160.200000000][ClientManager.cpp:421][!ClientManager]\tStart graceful '
                            'restart of TDLib instance of bot 1087968824 with uptime 3.5 because of the request')
 
 
 def check_no_missing_messages(values):
-    """Checks that no message was checked, counted as missing or recovered: offline no message reaches a TDLib
-    instance. The server totals export every phase and cause from the start, also with 0, so that increase() counts the
-    first missing message; the series of a bot appear only with its first count."""
-    checked = {key: value for key, value in values.items() if key[0] == 'tgbotapi_checked_messages_total'}
-    assert checked == {('tgbotapi_checked_messages_total', frozenset()): 0}, checked
+    """Checks that no message was checked, repeated, counted as missing or recovered: offline no message reaches a
+    TDLib instance. The server totals export every source, phase and cause from the start, also with 0, so that
+    increase() counts the first message; the series of a bot appear only with its first count."""
+    for name, label, label_values in [('tgbotapi_checked_messages_total', 'source', MESSAGE_SOURCES),
+                                      ('tgbotapi_repeated_messages_total', 'phase', MESSAGE_PHASES)]:
+        series = {key: value for key, value in values.items() if key[0] == name}
+        expected = {(name, frozenset([(label, value)])): 0 for value in label_values}
+        assert series == expected, (name, series)
     for name in ['tgbotapi_missing_messages_total', 'tgbotapi_recovered_messages_total']:
         series = {(dict(labels).get('phase'), dict(labels).get('cause')): value
                   for (metric, labels), value in values.items() if metric == name}
         assert set(series) == MESSAGE_GAP_LABELS and not any(series.values()), (name, series)
-    for name in ['tgbotapi_bot_checked_messages_total', 'tgbotapi_bot_missing_messages_total',
-                 'tgbotapi_bot_recovered_messages_total']:
+    for name in ['tgbotapi_bot_checked_messages_total', 'tgbotapi_bot_repeated_messages_total',
+                 'tgbotapi_bot_missing_messages_total', 'tgbotapi_bot_recovered_messages_total']:
         assert not [key for key in values if key[0] == name], name
 
 
@@ -883,7 +887,8 @@ def scenario_metrics():
             assert metric_sum(values, 'tgbotapi_tdlib_retired_instances') == 0
             for name in ['tgbotapi_bot_tdlib_failed_restarts_total', 'tgbotapi_bot_handover_key_steps_total',
                          'tgbotapi_bot_retired_instance_age_seconds', 'tgbotapi_bot_checked_messages_total',
-                         'tgbotapi_bot_missing_messages_total', 'tgbotapi_bot_recovered_messages_total']:
+                         'tgbotapi_bot_repeated_messages_total', 'tgbotapi_bot_missing_messages_total',
+                         'tgbotapi_bot_recovered_messages_total']:
                 assert not [key for key in values if key[0] == name], name
             check_no_missing_messages(values)
 

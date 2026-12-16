@@ -31,12 +31,20 @@ constexpr double RESTART_SUCCESSOR_CONNECT_TIMEOUT = 5.0;
 // <name>=<value>, or default_value, which is the production value; see VERIFICATION.md for the names
 double get_test_hook(td::Slice name, double default_value);
 
-// what the old instance does with a TDLib update received after the switch; the new instance receives the updates
-// sent after the cut, so only the updates without a sequence and the updates of channel message boxes, which both
-// instances can receive, are handled; the updates of objects are handled, because the active requests need them
-enum class RetiredUpdateAction : td::int32 { Handle, Drop, DropIfNotSupergroup };
+// what the old instance does with a TDLib update received after the switch: the updates with QTS, which the new
+// instance receives from the cut, are dropped; all other updates are handled, and the updates, which both instances can
+// deliver, are deduplicated by HandoverDedup
+enum class RetiredUpdateAction : td::int32 { Handle, Drop };
 
 RetiredUpdateAction get_retired_update_action(td::int32 td_api_update_id);
+
+// returns the name of a TDLib update, which the old instance drops, for the log; empty for the other updates
+td::Slice get_retired_dropped_update_name(td::int32 td_api_update_id);
+
+// returns "<total> updates dropped" with the counts by type in the order of the names for the log line of the close of
+// the old instance, for example "3 updates dropped (updateChatMember 2, updatePollAnswer 1)"; the keys of counts are the
+// identifiers of TDLib updates
+td::string get_retired_drop_description(const td::FlatHashMap<td::int32, td::int64> &counts);
 
 // returns true if a request of the method is sent to the new instance right after the switch, because it reads or
 // changes the update delivery of the bot or closes the bot; other requests are sent to the old instance until the new
@@ -114,8 +122,19 @@ class MessageGapDetector {
     RetiredDrop,  // only the old instance of a hot handover received the message and dropped it
     Size
   };
+  // how an instance received a message
+  enum class Source : td::int8 {
+    SendSucceeded,  // updateMessageSendSucceeded: the bot sent the message through this instance
+    NewIncoming,    // updateNewMessage of an incoming message
+    NewOutgoing,    // updateNewMessage of an outgoing message, which this instance didn't send: the bot sent it
+                    // through another instance, or the server created it for an action of the bot, for example a
+                    // pinned message or a changed title of a basic group
+    Dropped,        // updateNewMessage, which the old instance of a hot handover drops; not expected: it handles them
+    Size
+  };
   static constexpr std::size_t PHASE_COUNT = static_cast<std::size_t>(Phase::Size);
   static constexpr std::size_t CAUSE_COUNT = static_cast<std::size_t>(Cause::Size);
+  static constexpr std::size_t SOURCE_COUNT = static_cast<std::size_t>(Source::Size);
 
   static constexpr double TIMEOUT = 60.0;
   // declared missing identifiers are remembered for so long to count recovered messages; equal to
@@ -126,11 +145,17 @@ class MessageGapDetector {
   static constexpr std::size_t MAX_RANGES = 1024;
   // contiguous identifiers dropped by the old instance in this time are kept in one range
   static constexpr double DROP_MERGE_TIME = 1.0;
-  // maximum number of missing ranges of a bot, which are logged in one check
+  // maximum number of missing ranges of a bot, which are logged in one check with their phase and cause
   static constexpr std::size_t MAX_LOGGED_GAPS = 10;
+  // maximum number of the other missing ranges of a check, which are listed in its summary line
+  static constexpr std::size_t MAX_LISTED_GAPS = 100;
 
   struct Counts {
-    td::int64 checked = 0;  // calls of on_message: a message received by both instances is counted twice
+    // calls of on_message by source: a message received by both instances is counted twice
+    td::int64 checked[SOURCE_COUNT] = {};
+    // calls of on_message by phase with an identifier, which was received before: not above the highest one and not in
+    // an open or a declared range; see on_message
+    td::int64 repeated[PHASE_COUNT] = {};
     td::int64 missing[PHASE_COUNT][CAUSE_COUNT] = {};
     td::int64 recovered[PHASE_COUNT][CAUSE_COUNT] = {};
 
@@ -156,8 +181,11 @@ class MessageGapDetector {
   void set_phase(Phase phase, double now);
 
   // a server message of a private chat or a basic group was received by an instance; message_id is the identifier of
-  // the Bot API; is_dropped is true if the old instance of a hot handover drops the message
-  void on_message(td::int32 message_id, bool is_dropped, double now);
+  // the Bot API; with the source Dropped the old instance of a hot handover drops the message. An identifier above the
+  // baseline, which was received before, is counted as repeated: during an overlap each message is usually received by
+  // both instances, otherwise it is a repeated update of TDLib, or a message of a range, which was forgotten after
+  // DECLARED_TTL or because of MAX_RANGES
+  void on_message(td::int32 message_id, Source source, double now);
 
   // declares missing the ranges, which are open for TIMEOUT, forgets old declared ranges and ends a kept phase
   CheckResult check(double now);
@@ -187,18 +215,22 @@ class MessageGapDetector {
   // <seconds> seconds after the last switch of a hot handover"
   td::string get_gap_description(const Gap &gap) const;
 
-  // returns the log lines of the result of a check: at most MAX_LOGGED_GAPS ranges, the sum of the others and the
-  // messages counted before the timeout; bot_label is the bot identifier
+  // returns the log lines of the result of a check: at most MAX_LOGGED_GAPS ranges, the sum of the others with at most
+  // MAX_LISTED_GAPS of them as "<from>-<to>" or "<id>", and the messages counted before the timeout; bot_label is the bot
+  // identifier
   td::vector<td::string> get_log_lines(const CheckResult &result, td::Slice bot_label) const;
 
-  // writes the counts after the labels, which may be empty: checked_name without other labels, missing_name and
-  // recovered_name by phase and cause; with need_zeros also the counts, which are 0
-  static void write_counts(MetricsWriter &writer, td::Slice checked_name, td::Slice missing_name,
-                           td::Slice recovered_name, td::Slice labels, const Counts &counts, bool need_zeros);
+  // writes the counts after the labels, which may be empty: checked_name by source, repeated_name by phase,
+  // missing_name and recovered_name by phase and cause; with need_zeros also the counts, which are 0
+  static void write_counts(MetricsWriter &writer, td::Slice checked_name, td::Slice repeated_name,
+                           td::Slice missing_name, td::Slice recovered_name, td::Slice labels, const Counts &counts,
+                           bool need_zeros);
 
   static td::Slice get_phase_name(Phase phase);
 
   static td::Slice get_cause_name(Cause cause);
+
+  static td::Slice get_source_name(Source source);
 
  private:
   struct Range {
@@ -211,6 +243,7 @@ class MessageGapDetector {
   };
   td::vector<Range> ranges_;  // sorted by from; not overlapping
   td::int64 max_id_ = 0;      // the highest received identifier; 0 if none
+  td::int64 base_id_ = 0;     // the identifier before the first received one
   Phase phase_ = Phase::Normal;
   Phase gap_phase_ = Phase::Normal;  // the most specific phase since the highest identifier was received
   double switch_time_ = 0.0;         // of the last switch of a hot handover; 0 if none

@@ -130,7 +130,8 @@ struct WireMessage {
   vector<int32> int_args;   // pts, date and qts of updates.getDifference
   uint64 msg_id = 0;
   uint64 session_id = 0;
-  string tag;  // lang_code of bots.setBotCommands, which the tests use to identify their queries
+  string tag;  // lang_code of bots.setBotCommands, which the tests use to identify their queries; "pts_limit" for
+               // updates.getDifference with pts_limit, which fetches a single missing update (repair_pts_gap)
 };
 
 struct ConnectionLife {
@@ -173,14 +174,24 @@ inline string tl_update_delete_messages(int32 message_id, int32 pts) {  // an up
 inline string tl_update_short(const string &update, int32 date) {
   return Tl().i32(0x78d4dec1).raw(update).i32(static_cast<uint32>(date)).s;
 }
-inline string tl_updates(const vector<string> &updates, int32 date) {
-  return Tl().i32(0x74ae4240).vec(updates).vec({}).vec({}).i32(static_cast<uint32>(date)).i32(0).s;
+inline string tl_updates(const vector<string> &updates, int32 date, const vector<string> &users = {}) {
+  return Tl().i32(0x74ae4240).vec(updates).vec(users).vec({}).i32(static_cast<uint32>(date)).i32(0).s;
 }
 inline string tl_updates_too_long() {
   return Tl().i32(0xe317af7e).s;
 }
 inline string tl_difference_empty(int32 date, int32 seq) {
   return Tl().i32(0x5d75a138).i32(static_cast<uint32>(date)).i32(static_cast<uint32>(seq)).s;
+}
+inline string tl_difference(const vector<string> &new_messages, const vector<string> &users, const string &state) {
+  return Tl().i32(0x00f49ca0).vec(new_messages).vec({}).vec({}).vec({}).vec(users).raw(state).s;
+}
+inline string tl_difference_slice(const vector<string> &new_messages, const vector<string> &users,
+                                  const string &intermediate_state) {
+  return Tl().i32(0xa8fb1981).vec(new_messages).vec({}).vec({}).vec({}).vec(users).raw(intermediate_state).s;
+}
+inline string tl_difference_too_long(int32 pts) {
+  return Tl().i32(0x4afe8f6d).i32(static_cast<uint32>(pts)).s;
 }
 inline string tl_string(const string &x) {  // short TL strings only
   string r(1, static_cast<char>(x.size()));
@@ -194,6 +205,15 @@ inline string tl_user(int64 user_id) {  // user#b1b8cc83 with access_hash and fi
 inline string tl_short_sent_message(int32 message_id, int32 pts, int32 date) {  // updateShortSentMessage, out
   return Tl().i32(0x9015e101).i32(2).i32(static_cast<uint32>(message_id)).i32(static_cast<uint32>(pts)).i32(1)
       .i32(static_cast<uint32>(date)).s;
+}
+// message#7600b9d3 from the user in the private chat with the bot, without optional fields: flags, flags2, id,
+// peer_id, date, message
+inline string tl_message(int32 message_id, int64 user_id, int32 date, const string &text) {
+  return Tl().i32(0x7600b9d3).i32(0).i32(0).i32(static_cast<uint32>(message_id)).i32(0x59511722)
+      .i64(static_cast<uint64>(user_id)).i32(static_cast<uint32>(date)).raw(tl_string(text)).s;
+}
+inline string tl_update_new_message(const string &message, int32 pts) {  // pts_count = 1
+  return Tl().i32(0x1f2b0afd).raw(message).i32(static_cast<uint32>(pts)).i32(1).s;
 }
 // TL bytes of any length
 inline string tl_bytes(const string &x) {
@@ -990,6 +1010,7 @@ class FakeDc {
             auto pts = parser.fetch_int();
             if (flags & 2) {
               parser.fetch_int();
+              message.tag = "pts_limit";
             }
             if (flags & 1) {
               parser.fetch_int();

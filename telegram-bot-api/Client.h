@@ -1782,7 +1782,7 @@ class Client final : public WebhookActor::Callback {
   double restart_cut_start_time_ = 0.0;
   double last_tdlib_update_time_ = 0.0;
   double retired_time_ = 0.0;
-  td::int64 retired_dropped_update_count_ = 0;
+  td::FlatHashMap<td::int32, td::int64> retired_dropped_update_counts_;  // by the identifier of the TDLib update
   td::int64 retired_forwarded_update_count_ = 0;
   std::shared_ptr<HandoverDedup> dedup_;  // nullptr without --tdlib-restart-hot-handover
   td::int32 dedup_instance_id_ = 0;

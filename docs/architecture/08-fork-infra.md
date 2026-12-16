@@ -35,8 +35,9 @@ update pipeline and `TQueue` semantics (6).
 | `td-patches/0001-memory-object-counts.patch`, `td-patches/README.md` | `td_api::getMemoryObjectCounts`, `memoryObjectCount(s)`, `Requests::on_request(getMemoryObjectCounts)` (+5 `#include`s at the top of `Requests.cpp`), `MessagesManager::loaded_message_count_` (3 update sites in `MessagesManager.cpp`), `friend class Requests` in 15 classes (`Animations/Audios/Chat/Documents/FileReference/Messages/Poll/Stickers/Story/User/VideoNotes/Videos/VoiceNotes/WebPages` managers + `files/FileManager`); removes `CHECK_IS_USER()` from `getStorageStatisticsFast`; 19 file diffs | TDLib source change for metrics |
 | `td-patches/0002-container-retired-slots.patch` | `td::Container` in `tdutils/td/utils/Container.h`: `retired_slots_`, `is_retired`, changed `size`, `ids`, `decode_id`, `release`, `reset_id`; 1 file diff | Retired slots (generation overflow after 16,777,215 releases) aren't counted, listed or reachable; restarts wait for `handlers_.empty()` |
 | `td-patches/0003-hot-handover-sessions.patch`, `td-patches/0004-successor-temp-key.patch` | x-options of hot handovers in `OptionManager.cpp`, `NetQueryDispatcher.cpp`, `Session.cpp`, `SessionMultiProxy.{h,cpp}`, `SessionProxy.{h,cpp}`, `TempAuthKeyWatchdog.h`, `UpdatesManager.{h,cpp}` | Two instances of a bot during a hot handover (RESTARTS.md, "Hot handover") |
-| `telegram-bot-api/Handover.h/.cpp` | constants of hot handovers, `get_test_hook` (`TELEGRAM_BOT_API_TEST_HOOKS`), `get_retired_update_action`, `HandoverDedup`, dedup keys, `copy_database_and_switch` | Parts of hot handovers without `Client` (sections 2, 4, 6) |
-| `CMakeLists.txt` | patch loop, configure check of td-patch 0002 in `Container.h` and of td-patches 0003 and 0004 in `td/td/telegram/`, targets `telegram-bot-api`, `heap-sampler-test`, `container-test`, `handover-test`, `restart-test-fake-auth`, `restart-test-fake-updates`; options `TELEGRAM_BOT_API_APPLY_TD_PATCHES`, `TELEGRAM_BOT_API_HEAP_SAMPLING`, (upstream, plain cache variables, no `option()`) `TELEGRAM_BOT_API_ENABLE_LTO`, `MEMPROF` | Build |
+| `td-patches/0005-deliver-skipped-messages.patch` | `MessagesManager::skip_old_pending_pts_update` (a branch for bots after the awaited message), `UpdatesManager::get_difference_start_pts` (set in `run_get_difference`), `UpdatesManager::is_acceptable_skipped_update` (the private `is_acceptable_update`), the warning about `updates.differenceTooLong` in `UpdatesManager::on_get_difference` | A new message of a private chat or a basic group, which TDLib skipped after `updates.getDifference` moved the PTS past it, is delivered, if TDLib knows its users and chats (td-patches/README.md) |
+| `telegram-bot-api/Handover.h/.cpp` | constants of hot handovers, `get_test_hook` (`TELEGRAM_BOT_API_TEST_HOOKS`), `get_retired_update_action`, `get_retired_drop_description`, `HandoverDedup`, dedup keys, `MessageGapDetector`, `copy_database_and_switch` | Parts of hot handovers without `Client` (sections 2, 4, 6) |
+| `CMakeLists.txt` | patch loop, configure check of td-patch 0002 in `Container.h` and of td-patches 0003, 0004 and 0005 in `td/td/telegram/`, targets `telegram-bot-api`, `heap-sampler-test`, `container-test`, `handover-test`, `restart-test-fake-auth`, `restart-test-fake-updates`; options `TELEGRAM_BOT_API_APPLY_TD_PATCHES`, `TELEGRAM_BOT_API_HEAP_SAMPLING`, (upstream, plain cache variables, no `option()`) `TELEGRAM_BOT_API_ENABLE_LTO`, `MEMPROF` | Build |
 | `Dockerfile`, `docker/entrypoint.sh`, `.dockerignore`, `.github/workflows/docker.yml`, `.gitmodules` (`ignore = dirty`) | | Image, env -> options mapping, release build/publish |
 | `test/testlib.py` | `BOT_ID/TOKEN`, `BOT2_ID/TOKEN2`, `STAT_TOKEN`, `parse_metrics`, `check_metrics_page`, `metric_sum`, `prepare_work_dir`, `http_request`, `Server`, `wait_for` | Shared helpers for all Python tests/tools |
 | `test/restart/restart_test.py` | `TestServer`, `Load`, `Hook`, `scenario_*` (18), `SCENARIOS`, `main` (`--server-arg`) | Offline integration tests of the server |
@@ -502,15 +503,16 @@ tally grows by 65536 int64 per part) + `get_restartable_memory` decision + `METR
 declare and implement `Requests::on_request(uint64 id, const td_api::<fn> &request)` in
 `td/td/telegram/Requests.{h,cpp}` - mandatory, see 8.2; answer with `send_closure(td_actor_, &Td::send_result, id,
 ...)` or `CREATE_REQUEST_PROMISE()`; private manager fields need a `friend class Requests;`), then save it as
-`td-patches/0005-<name>.patch` with a description header before the first `diff --git` (`git -C td diff -- <its
+`td-patches/0008-<name>.patch` (`0006` and `0007` are the test-only patches of `handover/`, which the harness image
+copies to `td-patches/`) with a description header before the first `diff --git` (`git -C td diff -- <its
 files>`, as in `td-patches/README.md`; new files in `td/` appear in `git diff` only after `git -C td add -N <file>` -
 standard git behaviour, not tested here), list it in the README table. Patches should change different files, because
-each one is recreated from `git diff` of its files (the patches `0003` and `0004` of hot handovers share files and are
-recreated in order, see `td-patches/README.md`): `0001` already changes `td_api.tl` and `Requests.{h,cpp}`, so a
-new TDLib method is added to `0001` (recreate it with the README command, adding new files to its file list) unless
-the new patch changes only files no other patch touches. Then
+each one is recreated from `git diff` of its files (the patches `0003`, `0004` and `0005` share files with earlier
+patches and are recreated in order, see `td-patches/README.md`): `0001` already changes `td_api.tl` and
+`Requests.{h,cpp}`, so a new TDLib method is added to `0001` (recreate it with the README command, adding new files to
+its file list) unless the new patch changes only files no other patch touches. Then
 **re-run cmake** (`file(GLOB)` has no `CONFIGURE_DEPENDS`; patches are checked only at configure; patches apply in
-name order, so `0005` sees `0001`-`0004` applied). In `Client`:
+name order, so `0008` sees `0001`-`0005` applied). In `Client`:
 declare `class TdOn<X>Callback;` in `Client.h`, define `class Client::TdOn<X>Callback final : public TdQueryCallback`
 in `Client.cpp` (check `td_api::error::ID` first, then `move_object_as<td_api::<result>>`), send with
 `do_send_request(make_object<td_api::<fn>>(), td::make_unique<TdOn<X>Callback>(this))`; guard periodic requests with

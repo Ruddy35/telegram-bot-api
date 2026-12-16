@@ -1,11 +1,14 @@
-// Offline end-to-end test of td-patch 0003 (hot handover sessions) through the real TDLib code, without network.
+// Offline end-to-end test of td-patch 0003 (hot handover sessions) and td-patch 0005 (skipped new messages, S11 and
+// S12) through the real TDLib code, without network.
 //
 // A fake DC listens as a local SOCKS5 proxy. The proxy is written into the database of a TDLib instance together
 // with fake permanent keys (as test/restart/fake_auth.cpp does) and, optionally, the option session_count and saved
 // temporary keys. The fake DC decodes the obfuscated transport, decrypts every MTProto message with the known keys
 // and records the chain of wrappers of each query. It never answers, so nothing checked here depends on a server:
-// only what TDLib sends and logs. Run it twice: linked with the patched libtdcore all checks must pass; linked with
-// the unpatched one (--expect-unpatched) all baseline checks must pass and all checks of the patch must fail.
+// only what TDLib sends and logs; S10-S12 answer and push exactly what the checks need. Run it twice: linked with the
+// patched libtdcore all checks must pass; linked with the unpatched one (--expect-unpatched) all baseline checks must
+// pass and all checks of the patches must fail. Without td-patch 0005 only the checks of the patch in S11 and S12 fail
+// (WIRE_TEST_ONLY=S11,S12 with --expect-unpatched passes).
 //
 // Usage: wire_test <work dir> <path to telegram_api.tl> <path to mtproto_api.tl> [--expect-unpatched]
 
@@ -157,6 +160,16 @@ class Driver {
       } else if (response.object->get_id() == td_api::updateAuthorizationState::ID) {
         auto &update = static_cast<td_api::updateAuthorizationState &>(*response.object);
         auth_state_[response.client_id] = update.authorization_state_->get_id();
+      } else if (response.object->get_id() == td_api::updateNewMessage::ID) {
+        auto &update = static_cast<td_api::updateNewMessage &>(*response.object);
+        new_messages_.emplace_back(response.client_id, update.message_->id_);
+      } else if (response.object->get_id() == td_api::updateDeleteMessages::ID) {
+        auto &update = static_cast<td_api::updateDeleteMessages &>(*response.object);
+        if (update.is_permanent_) {
+          for (auto message_id : update.message_ids_) {
+            deleted_messages_.emplace_back(response.client_id, message_id);
+          }
+        }
       }
     } while (now() < end);
   }
@@ -172,11 +185,31 @@ class Driver {
     return auth_state_[client] == state_id;
   }
 
+  // the number of updateNewMessage with the message received by the client
+  size_t new_message_count(int client, int64 message_id) const {
+    size_t result = 0;
+    for (auto &new_message : new_messages_) {
+      result += new_message.first == client && new_message.second == message_id;
+    }
+    return result;
+  }
+
+  // the number of permanent deletions of the message, of which the client was told by updateDeleteMessages
+  size_t deleted_message_count(int client, int64 message_id) const {
+    size_t result = 0;
+    for (auto &deleted_message : deleted_messages_) {
+      result += deleted_message.first == client && deleted_message.second == message_id;
+    }
+    return result;
+  }
+
  private:
   td::ClientManager client_manager_;
   uint64 next_request_id_ = 1;
   std::map<uint64, td_api::object_ptr<td_api::Object>> responses_;
   std::map<int, int32> auth_state_;
+  vector<std::pair<int, int64>> new_messages_;
+  vector<std::pair<int, int64>> deleted_messages_;
 };
 
 // ---------------------------------------------------------------- checks
@@ -186,7 +219,7 @@ int patch_failed = 0;
 int patch_passed = 0;
 int baseline_passed = 0;
 
-// kind 'B': baseline, true with and without the patch; kind 'P': true only with the patch
+// kind 'B': baseline, true with and without the patch; kind 'P': true only with the patch (0005 in S11 and S12)
 void check(char kind, bool ok, const string &text) {
   if (kind == 'B') {
     ok ? baseline_passed++ : baseline_failed++;
@@ -383,14 +416,14 @@ vector<TmpKey> tmp_keys_for(std::initializer_list<const char *> names, uint64 ba
 
 const char *GENERATE = "Generate new session_id";
 
-// waits until the fake DC receives a query with the name after the time
+// waits until the fake DC receives a query with the name (and the tag, if it isn't null) after the time
 const WireMessage *wait_query(Driver &driver, FakeDc &dc, vector<WireMessage> &storage, const string &name,
-                              double since, double timeout = 10) {
+                              double since, double timeout = 10, const char *tag = nullptr) {
   auto end = now() + timeout;
   while (now() < end) {
     storage = dc.messages();
     for (auto &m : storage) {
-      if (m.is_query && m.name == name && m.time >= since) {
+      if (m.is_query && m.name == name && m.time >= since && (tag == nullptr || m.tag == tag)) {
         return &m;
       }
     }
@@ -768,6 +801,224 @@ int main(int argc, char **argv) {
     auto log = get_log(inst.client, inst.start);
     check('B', count_log(log, {"Receive packet from different session"}) + count_log(log, {"message_key mismatch"}) == 0,
           "TDLib accepts every message of the fake DC");
+  }
+
+  // ------------------------------------------------------------------ S11: td-patch 0005, skipped new messages
+  if (want("S11")) {
+    std::printf("S11 td-patch 0005: a held updateNewMessage, which getDifference passes without the message, is "
+                "delivered once (the fake DC answers)\n");
+    string dir = work_dir + "/s11";
+    auto date = static_cast<int32>(td::Clocks::system());
+    create_fake_db(dir, 0, {}, 1);  // the real port of the fake DC is set by open_instance
+    with_pmc(dir, [&](auto &pmc, auto &config) {
+      pmc.set("updates.pts", "100");
+      pmc.set("updates.qts", "50");
+      pmc.set("updates.date", td::to_string(date - 10));
+    });
+    auto inst = open_instance(driver, work_dir, "s11", 0, {}, {}, false, dir);
+    auto &dc = *inst.dc;
+    vector<WireMessage> wire;
+    auto *first = wait_query(driver, dc, wire, "updates.getDifference", 0, 10, "");
+    int connection = first != nullptr ? first->connection : 0;
+    bool answered = first != nullptr && dc.send_result(connection, first->msg_id, tl_difference_empty(date, 1));
+    driver.pump(0.3);
+
+    const int64 user_id = 5000001;
+    auto count = [&](int32 server_message_id) {  // td_api message identifier: the server one << 20
+      return driver.new_message_count(inst.client, static_cast<int64>(server_message_id) << 20);
+    };
+    auto message = [&](int32 server_message_id) {
+      return tl_message(server_message_id, user_id, date, "message " + td::to_string(server_message_id));
+    };
+    int pushed = 0;
+    auto push_message = [&](int32 server_message_id, int32 pts) {
+      pushed += dc.send_push(connection, tl_updates({tl_update_new_message(message(server_message_id), pts)}, date,
+                                                    {tl_user(user_id)}));
+    };
+    // answers the getDifference, which fills the gap, and returns its PTS; TDLib first requests a single missing
+    // update with pts_limit = 1 (UpdatesManager::repair_pts_gap), which the fake DC leaves unanswered, and runs
+    // getDifference MAX_UNFILLED_GAP_TIME = 0.7 s after the update was received
+    auto answer_get_difference = [&](double since, const vector<string> &new_messages, int32 state_pts) {
+      auto *query = wait_query(driver, dc, wire, "updates.getDifference", since, 5, "");
+      if (query == nullptr || query->int_args.size() != 3 ||
+          !dc.send_result(query->connection, query->msg_id,
+                          tl_difference(new_messages, {tl_user(user_id)}, tl_updates_state(state_pts, 50, date)))) {
+        return -1;
+      }
+      auto pts = query->int_args[0];
+      driver.pump(0.5);
+      return pts;
+    };
+
+    // the answer moves the PTS past the held update without the message
+    auto t1 = now();
+    push_message(11, 102);  // PTS 101 is never pushed
+    auto from1 = answer_get_difference(t1, {}, 102);
+    auto saved1 = copied_state(dir, work_dir + "/s11-copy1");
+    check('B', inst.ready && answered && from1 == 100 && saved1.first == "102",
+          "the held update with PTS 102 makes TDLib fill the gap with updates.getDifference from PTS " + str(from1) +
+              ", whose answer moves the saved PTS to " + saved1.first);
+    check('P', count(11) == 1,
+          "the message, which the answer didn't contain, is delivered once: " + str(count(11)) + " updateNewMessage");
+    auto log1 = get_log(inst.client, inst.start);
+    const char *warning1 = "Deliver skipped updateNewMessage with server message 11 in a private chat, PTS 102, "
+                           "current PTS 102, getDifference from PTS 100, from after get difference";
+    check('P', count_log(log1, {"[ 2]", warning1}) == 1,
+          "TDLib logs the warning \"Deliver skipped updateNewMessage\" with the identifiers");
+
+    // the answer contains the message: it is delivered once and isn't delivered again when the held update is skipped
+    auto t2 = now();
+    push_message(13, 104);  // PTS 103 is never pushed
+    auto from2 = answer_get_difference(t2, {message(13)}, 104);
+    check('B', from2 == 102 && count(13) == 1,
+          "the message, which the answer of getDifference from PTS " + str(from2) +
+              " contains, is delivered once: " + str(count(13)) + " updateNewMessage");
+
+    // updates received after the PTS passed them are skipped at once
+    auto count11 = count(11);
+    push_message(11, 102);  // repeated; the last getDifference started from PTS 102
+    push_message(13, 104);  // repeated, after the start of the last getDifference; the chat has the message
+    push_message(10, 101);  // never received, up to the start of the last getDifference
+    push_message(12, 103);  // never received, after the start of the last getDifference, whose answer didn't contain it
+    driver.pump(0.5);
+    check('B', pushed == 6 && count(11) == count11 && count(13) == 1,
+          "repeated updates of delivered messages aren't delivered again: 11 x" + str(count(11)) + ", 13 x" +
+              str(count(13)));
+    check('B', count(10) == 0,
+          "an update with a PTS up to the start of the last getDifference isn't delivered: 10 x" + str(count(10)));
+    check('P', count(12) == 1,
+          "a late update with a PTS after the start of the last getDifference, whose answer didn't contain the "
+          "message, is delivered once: 12 x" + str(count(12)));
+
+    // the answer comes in slices: the start of the last getDifference stays the PTS of its first request
+    auto t3 = now();
+    push_message(15, 106);  // PTS 105 is pushed only after the first slice
+    int32 from3 = -1;
+    bool slice_sent = false;
+    auto *slice_query = wait_query(driver, dc, wire, "updates.getDifference", t3, 5, "");
+    if (slice_query != nullptr && slice_query->int_args.size() == 3) {
+      from3 = slice_query->int_args[0];
+      slice_sent = dc.send_result(slice_query->connection, slice_query->msg_id,
+                                  tl_difference_slice({}, {tl_user(user_id)}, tl_updates_state(106, 50, date)));
+    }
+    auto t4 = now();
+    int32 from4 = -1;
+    bool next_answered = false;
+    auto *next_query = wait_query(driver, dc, wire, "updates.getDifference", t4, 5, "");
+    if (next_query != nullptr && next_query->int_args.size() == 3) {
+      from4 = next_query->int_args[0];
+      auto next_connection = next_query->connection;
+      auto next_msg_id = next_query->msg_id;
+      push_message(14, 105);  // late, received while the next slice is requested
+      driver.pump(0.5);
+      next_answered = dc.send_result(next_connection, next_msg_id,
+                                     tl_difference({}, {tl_user(user_id)}, tl_updates_state(106, 50, date)));
+    }
+    driver.pump(0.5);
+    auto saved3 = copied_state(dir, work_dir + "/s11-copy3");
+    check('B', pushed == 8 && from3 == 104 && slice_sent && from4 == 106 && next_answered && saved3.first == "106",
+          "the answer of updates.getDifference from PTS " + str(from3) +
+              " comes in slices: TDLib requests the next slice from PTS " + str(from4) + ", the saved PTS is " +
+              saved3.first);
+    check('P', count(15) == 1,
+          "the message, which the first slice passed without returning it, is delivered once: 15 x" + str(count(15)));
+    auto log3 = get_log(inst.client, inst.start);
+    check('P', count(14) == 1 && count_log(log3, {"[ 2]", "server message 14 ", "getDifference from PTS 104"}) == 1,
+          "a late update, which is received during the request for the next slice and has a PTS after the first "
+          "request, is delivered once: 14 x" + str(count(14)));
+
+    // the bounds of the delivery: the last getDifference started from PTS 104, the current PTS is 106
+    push_message(9, 104);   // never received, with the PTS of the start of the last getDifference
+    push_message(16, 107);  // in order
+    driver.pump(0.5);
+    auto count16 = count(16);
+    pushed += dc.send_push(connection, tl_updates({tl_update_delete_messages(16, 108)}, date));
+    driver.pump(0.5);
+    auto deleted16 = driver.deleted_message_count(inst.client, static_cast<int64>(16) << 20);
+    push_message(16, 107);  // repeated after the deletion, with a PTS after the start of the last getDifference
+    driver.pump(0.5);
+    auto log4 = get_log(inst.client, inst.start);
+    check('B', pushed == 12 && count(9) == 0 && count_log(log4, {"skipped updateNewMessage", "server message 9 "}) == 0,
+          "an update with the PTS of the start of the last getDifference isn't delivered: 9 x" + str(count(9)));
+    // TDLib doesn't add a deleted message again (MessagesManager::add_message_to_dialog), so without the check of the
+    // patch for a deleted message only the warning would show the delivery
+    check('B', count16 == 1 && deleted16 == 1 && count(16) == 1 &&
+                   count_log(log4, {"skipped updateNewMessage", "server message 16 "}) == 0,
+          "the update of a message, which was delivered and deleted, repeated after the deletion isn't delivered "
+          "again and no delivery is logged: deleted x" + str(deleted16) + ", 16 x" + str(count(16)));
+
+    // a late update from a user, whom TDLib doesn't know, received during getDifference without the user
+    const int64 unknown_user_id = 5000002;
+    auto t5 = now();
+    push_message(17, 110);  // PTS 109 is pushed only during getDifference
+    int32 from5 = -1;
+    bool answered5 = false;
+    auto *query5 = wait_query(driver, dc, wire, "updates.getDifference", t5, 5, "");
+    if (query5 != nullptr && query5->int_args.size() == 3) {
+      from5 = query5->int_args[0];
+      auto connection5 = query5->connection;
+      auto msg_id5 = query5->msg_id;
+      pushed += dc.send_push(connection, tl_updates({tl_update_new_message(
+                                                        tl_message(18, unknown_user_id, date, "message 18"), 109)},
+                                                    date));  // without the user
+      driver.pump(0.5);
+      answered5 = dc.send_result(connection5, msg_id5,
+                                 tl_difference({message(17)}, {tl_user(user_id)}, tl_updates_state(110, 50, date)));
+    }
+    driver.pump(0.5);
+    auto saved5 = copied_state(dir, work_dir + "/s11-copy5");
+    check('B', pushed == 14 && from5 == 108 && answered5 && saved5.first == "110" && count(17) == 1,
+          "the answer of updates.getDifference from PTS " + str(from5) + " contains message 17 (x" + str(count(17)) +
+              ") and moves the saved PTS to " + saved5.first);
+    check('B', count(18) == 0,
+          "a late update, whose sender TDLib doesn't know, isn't delivered without the sender: 18 x" + str(count(18)));
+    auto log5 = get_log(inst.client, inst.start);
+    check('P', count_log(log5, {"[ 2]", "Can't deliver skipped updateNewMessage with server message 18 in a private "
+                                "chat, PTS 109, current PTS 110, getDifference from PTS 108",
+                                ": it has unknown users or chats"}) == 1,
+          "TDLib logs the warning \"Can't deliver skipped updateNewMessage\" for it");
+    close_instance(driver, inst);
+    auto log = get_log(inst.client, inst.start);
+    check('B', count_log(log, {"Deliver skipped updateNewMessage", "message 10 "}) == 0,
+          "and no delivery of message 10 is logged");
+    // TDLib of a bot doesn't track the last new message of a chat (set_dialog_last_new_message_id), so it doesn't
+    // complain that message 12 is older than message 13, which the chat already has
+    check('B', count_log(log, {"[ 1]"}) == 0, "TDLib logs no error");
+    auto rejected =
+        count_log(log, {"Receive packet from different session"}) + count_log(log, {"message_key mismatch"});
+    check('B', rejected == 0, "TDLib accepts every message of the fake DC");
+  }
+
+  // ------------------------------------------------------------------ S12: td-patch 0005, differenceTooLong
+  if (want("S12")) {
+    std::printf("S12 td-patch 0005: updates.differenceTooLong with session_count = 2 is logged as a warning\n");
+    string dir = work_dir + "/s12";
+    auto date = static_cast<int32>(td::Clocks::system());
+    auto keys = tmp_keys_for({"SessionProxy:2:main#0", "SessionProxy:2:main#1"}, 0x7300000001);
+    create_fake_db(dir, 2, keys, 1);  // the real port of the fake DC is set by open_instance
+    with_pmc(dir, [&](auto &pmc, auto &config) {
+      pmc.set("updates.pts", "100");
+      pmc.set("updates.qts", "50");
+      pmc.set("updates.date", td::to_string(date - 10));
+    });
+    auto inst = open_instance(driver, work_dir, "s12", 2, keys, {}, false, dir);
+    auto &dc = *inst.dc;
+    vector<WireMessage> wire;
+    auto *first = wait_query(driver, dc, wire, "updates.getDifference", 0, 10, "");
+    bool answered = first != nullptr && first->int_args.size() == 3 && first->int_args[0] == 100 &&
+                    dc.send_result(first->connection, first->msg_id, tl_difference_too_long(300));
+    auto t_answer = now();
+    auto *second = wait_query(driver, dc, wire, "updates.getDifference", t_answer, 5, "");
+    string from = second == nullptr || second->int_args.size() != 3 ? string("none") : str(second->int_args[0]);
+    close_instance(driver, inst);
+    auto log = get_log(inst.client, inst.start);
+    check('B', inst.ready && answered && from == "300",
+          "after updates.differenceTooLong(pts = 300) to getDifference from PTS 100 TDLib gets the difference from "
+          "PTS " + from);
+    check('B', count_log(log, {"[ 1]", "Receive differenceTooLong"}) == 0,
+          "TDLib logs no error with session_count = 2");
+    check('P', count_log(log, {"[ 2]", "Receive differenceTooLong from PTS 100 to 300 with session_count = 2"}) == 1,
+          "but the warning \"Receive differenceTooLong from PTS 100 to 300 with session_count = 2\"");
   }
 
   std::printf("baseline: %d passed, %d failed; patch: %d passed, %d failed\n", baseline_passed, baseline_failed,

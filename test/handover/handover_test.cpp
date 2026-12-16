@@ -71,14 +71,12 @@ struct UpdateAction {
   { #name, td_api::name::ID, RetiredUpdateAction::Handle }
 #define DROP(name) \
   { #name, td_api::name::ID, RetiredUpdateAction::Drop }
-#define DROP_IF_NOT_SUPERGROUP(name) \
-  { #name, td_api::name::ID, RetiredUpdateAction::DropIfNotSupergroup }
 
 // every update handled by Client::on_update with its origin (design of hot handovers, section 6.2)
 const std::vector<UpdateAction> HANDLED_UPDATES = {
-    // the common message box, which the new instance receives from the cut, unless the chat is a supergroup or a
-    // channel with its own box
-    DROP_IF_NOT_SUPERGROUP(updateNewMessage), DROP_IF_NOT_SUPERGROUP(updateMessageEdited),
+    // messages of all message boxes, the common box of private chats and basic groups included: Telegram delivers each
+    // update through one randomly chosen session, so only the old instance may receive a message; deduplicated
+    HANDLE(updateNewMessage), HANDLE(updateMessageEdited),
     // QTS, acknowledged by the old instance only up to the cut
     DROP(updatePollAnswer), DROP(updateChatMember), DROP(updateNewChatJoinRequest), DROP(updateChatBoost),
     DROP(updateMessageReaction), DROP(updateMessageReactions), DROP(updateBusinessConnection),
@@ -133,6 +131,10 @@ void test_retired_update_actions(const char *client_source_path) {
     auto action = telegram_bot_api::get_retired_update_action(update.id);
     CHECK_TEST(action == update.action, "%s: action %d instead of %d", update.name, static_cast<int>(action),
                static_cast<int>(update.action));
+    // the name of a dropped update for the log line of the close of the old instance
+    auto name = telegram_bot_api::get_retired_dropped_update_name(update.id);
+    CHECK_TEST(name == (update.action == RetiredUpdateAction::Drop ? td::Slice(update.name) : td::Slice()),
+               "%s: dropped update name \"%s\"", update.name, name.str().c_str());
     classified.insert(update.name);
   }
   auto handled = read_handled_update_names(client_source_path);
@@ -148,7 +150,33 @@ void test_retired_update_actions(const char *client_source_path) {
   for (auto id : {td_api::updateChatLastMessage::ID, td_api::updateUnreadMessageCount::ID, td_api::updateChatAction::ID,
                   td_api::updateTermsOfService::ID}) {
     CHECK_TEST(telegram_bot_api::get_retired_update_action(id) == RetiredUpdateAction::Handle, "update %d", id);
+    CHECK_TEST(telegram_bot_api::get_retired_dropped_update_name(id).empty(), "update %d", id);
   }
+}
+
+// the counts of dropped updates by type in the log line of the close of the old instance
+void test_retired_drop_description() {
+  using telegram_bot_api::get_retired_drop_description;
+  td::FlatHashMap<td::int32, td::int64> counts;
+  CHECK_TEST(get_retired_drop_description(counts) == "0 updates dropped", "%s",
+             get_retired_drop_description(counts).c_str());
+  counts[td_api::updatePollAnswer::ID] = 7;
+  CHECK_TEST(get_retired_drop_description(counts) == "7 updates dropped (updatePollAnswer 7)", "%s",
+             get_retired_drop_description(counts).c_str());
+  // in the order of the names, whatever the order of the identifiers or the counts
+  counts[td_api::updateChatMember::ID] = 5;
+  counts[td_api::updateUserSubscription::ID] = 1;
+  counts[td_api::updateBusinessConnection::ID] = 300;
+  auto description = get_retired_drop_description(counts);
+  CHECK_TEST(description ==
+                 "313 updates dropped (updateBusinessConnection 300, updateChatMember 5, updatePollAnswer 7, "
+                 "updateUserSubscription 1)",
+             "%s", description.c_str());
+  // an update, which isn't dropped, can't be counted, but has a name
+  td::FlatHashMap<td::int32, td::int64> other;
+  other[td_api::updateNewMessage::ID] = 2;
+  CHECK_TEST(get_retired_drop_description(other) == "2 updates dropped (unknown 2)", "%s",
+             get_retired_drop_description(other).c_str());
 }
 
 void test_dedup() {
@@ -211,6 +239,90 @@ void test_dedup() {
   CHECK_TEST(ttl.size() == 2, "%zu entries", ttl.size());
   CHECK_TEST(!ttl.is_duplicate(d, key, second_time + HandoverDedup::GC_PERIOD), "expired entry");
   CHECK_TEST(ttl.is_duplicate(d, key_a, second_time + HandoverDedup::GC_PERIOD), "entry, which isn't expired");
+
+  // messages of private chats and basic groups are deduplicated like messages of supergroups and channels, because the
+  // old instance handles them after the switch: each one is delivered once, whichever instance handles it first, also
+  // after the old instance is closed
+  HandoverDedup common;
+  auto old_instance = common.add_instance();
+  auto new_instance = common.add_instance();
+  common.start();
+  const td::int64 user_id = 123456789;    // a private chat
+  const td::int64 group_id = -123456789;  // a basic group
+  auto private_message = get_message_dedup_key(user_id, 10 << 20, 0, td_api::messageText::ID);
+  auto private_edit = get_message_dedup_key(user_id, 10 << 20, 1700000005, td_api::messageText::ID);
+  auto group_message = get_message_dedup_key(group_id, 10 << 20, 0, td_api::messagePhoto::ID);
+  auto supergroup_message = get_message_dedup_key(-1001234567890, 10 << 20, 0, td_api::messageText::ID);
+  CHECK_TEST(private_message != private_edit && private_message != group_message &&
+                 private_message != supergroup_message && group_message != supergroup_message,
+             "keys of the same message identifier in other chats or of an edit");
+  // the old instance first
+  CHECK_TEST(!common.is_duplicate(old_instance, private_message, 1.0), "a private message from the old instance");
+  CHECK_TEST(common.is_duplicate(new_instance, private_message, 1.5), "a private message again from the new instance");
+  // the new instance first
+  CHECK_TEST(!common.is_duplicate(new_instance, group_message, 2.0), "a group message from the new instance");
+  CHECK_TEST(common.is_duplicate(old_instance, group_message, 2.1), "a group message again from the old instance");
+  // the edit of the message and the same identifier in a supergroup are other updates
+  CHECK_TEST(!common.is_duplicate(new_instance, private_edit, 2.2), "an edit from the new instance");
+  CHECK_TEST(!common.is_duplicate(old_instance, supergroup_message, 2.3), "a supergroup message from the old instance");
+  CHECK_TEST(common.is_duplicate(old_instance, private_edit, 2.4), "an edit again from the old instance");
+  CHECK_TEST(common.is_duplicate(new_instance, supergroup_message, 2.5), "a supergroup message again");
+  CHECK_TEST(common.size() == 0 && common.get_skipped_count() == 4, "%zu entries, %d skipped", common.size(),
+             static_cast<int>(common.get_skipped_count()));
+  // a message, which only one instance received, is delivered once by it
+  auto only_old = get_message_dedup_key(user_id, 11 << 20, 0, td_api::messageText::ID);
+  auto only_new = get_message_dedup_key(user_id, 12 << 20, 0, td_api::messageText::ID);
+  auto late_new = get_message_dedup_key(group_id, 13 << 20, 0, td_api::messageText::ID);
+  auto tail = get_message_dedup_key(group_id, 14 << 20, 0, td_api::messageText::ID);
+  CHECK_TEST(!common.is_duplicate(old_instance, only_old, 3.0), "a message only from the old instance");
+  CHECK_TEST(!common.is_duplicate(new_instance, only_new, 3.0), "a message only from the new instance");
+  CHECK_TEST(!common.is_duplicate(new_instance, late_new, 3.0), "a message from the new instance");
+  CHECK_TEST(!common.is_duplicate(old_instance, tail, 3.0), "a message, which the new instance receives later");
+  // after the old instance is closed: a message, which it delivered, is skipped once by the new instance; a message,
+  // which the new instance delivered, isn't remembered, so its repeat in the new instance is delivered again, as without
+  // a hot handover
+  common.on_old_instance_closed(old_instance);
+  CHECK_TEST(common.size() == 2 && common.is_active(), "%zu entries after the close", common.size());
+  CHECK_TEST(common.is_duplicate(new_instance, tail, 4.0), "the tail of the old instance");
+  CHECK_TEST(!common.is_duplicate(new_instance, tail, 4.0), "the tail is skipped only once");
+  CHECK_TEST(!common.is_duplicate(new_instance, late_new, 4.0) && !common.is_duplicate(new_instance, only_new, 4.0),
+             "messages of the new instance after the close");
+  // a message, which the new instance never receives, keeps the deduplication active until ENTRY_TTL
+  CHECK_TEST(common.size() == 1 && common.is_active(), "%zu entries after the tail", common.size());
+  auto after = get_message_dedup_key(user_id, 15 << 20, 0, td_api::messageText::ID);
+  CHECK_TEST(!common.is_duplicate(new_instance, after, 5.0) && common.size() == 1, "a new message after the overlap");
+  CHECK_TEST(!common.is_duplicate(new_instance, after, 4.0 + HandoverDedup::ENTRY_TTL) && common.size() == 0 &&
+                 !common.is_active(),
+             "the entry of a message, which the new instance never received, didn't expire");
+  CHECK_TEST(common.get_skipped_count() == 5, "%d skipped", static_cast<int>(common.get_skipped_count()));
+  // the known limit: two edits of a message in the same second with the same content type have the same key, so the
+  // second one is skipped, if the other instance delivered the first one during the overlap
+  CHECK_TEST(get_message_dedup_key(user_id, 10 << 20, 1700000005, td_api::messageText::ID) == private_edit,
+             "two edits in the same second");
+  // the copies match only if both instances received the message in the same state (RESTARTS.md, Limits; the design,
+  // section 6.8, case 9): getDifference returns a message as it is now
+  HandoverDedup edited;
+  auto first = edited.add_instance();
+  auto second = edited.add_instance();
+  edited.start();
+  // a message, which one instance received before an edit and the other one after it, is delivered twice as a new
+  // message, and the edit isn't delivered
+  auto before_edit = get_message_dedup_key(user_id, 20 << 20, 0, td_api::messageText::ID);
+  auto after_edit = get_message_dedup_key(user_id, 20 << 20, 1700000010, td_api::messageText::ID);
+  CHECK_TEST(!edited.is_duplicate(first, before_edit, 1.0), "a new message before the edit");
+  CHECK_TEST(!edited.is_duplicate(second, after_edit, 1.1), "the same new message after the edit is delivered again");
+  CHECK_TEST(edited.is_duplicate(first, after_edit, 1.2), "the edit is skipped as a copy of the new message");
+  // two edits in the same second: the second one is delivered twice, if one instance handles both first
+  auto same_second = get_message_dedup_key(user_id, 21 << 20, 1700000011, td_api::messageText::ID);
+  CHECK_TEST(!edited.is_duplicate(first, same_second, 2.0), "the first edit");
+  CHECK_TEST(!edited.is_duplicate(first, same_second, 2.1), "the second edit in the same instance");
+  CHECK_TEST(edited.is_duplicate(second, same_second, 2.2), "the first edit from the other instance");
+  CHECK_TEST(!edited.is_duplicate(second, same_second, 2.3), "the second edit is delivered again");
+  // or not at all, if the other instance handles it first, and the first instance never receives it
+  auto lost_second = get_message_dedup_key(user_id, 22 << 20, 1700000012, td_api::messageText::ID);
+  CHECK_TEST(!edited.is_duplicate(first, lost_second, 3.0), "the first edit");
+  CHECK_TEST(edited.is_duplicate(second, lost_second, 3.1), "the second edit from the other instance is skipped");
+  CHECK_TEST(edited.get_skipped_count() == 3, "%d skipped", static_cast<int>(edited.get_skipped_count()));
 
   // keys don't depend on identifiers of objects of an instance, but differ by edit date, content type and voter counts
   CHECK_TEST(key != get_message_dedup_key(-1001234567890, 5 << 20, 1700000001, td_api::messageText::ID), "edit date");
@@ -379,6 +491,11 @@ void test_copy(const std::string &work) {
 // ------------------------------------------------------------------ the detector of missing messages
 using Phase = MessageGapDetector::Phase;
 using Cause = MessageGapDetector::Cause;
+using Source = MessageGapDetector::Source;
+// the usual source and the source of a drop of the old instance, which isn't expected since the old instance handles
+// messages, but is still supported
+const Source INCOMING = Source::NewIncoming;
+const Source DROPPED = Source::Dropped;
 
 td::int64 missing(const MessageGapDetector &detector, Phase phase, Cause cause) {
   return detector.get_counts().missing[static_cast<int>(phase)][static_cast<int>(cause)];
@@ -404,6 +521,26 @@ td::int64 total_recovered(const MessageGapDetector &detector) {
     for (auto count : by_phase) {
       result += count;
     }
+  }
+  return result;
+}
+
+td::int64 total_checked(const MessageGapDetector &detector) {
+  td::int64 result = 0;
+  for (auto count : detector.get_counts().checked) {
+    result += count;
+  }
+  return result;
+}
+
+td::int64 repeated(const MessageGapDetector &detector, Phase phase) {
+  return detector.get_counts().repeated[static_cast<int>(phase)];
+}
+
+td::int64 total_repeated(const MessageGapDetector &detector) {
+  td::int64 result = 0;
+  for (auto count : detector.get_counts().repeated) {
+    result += count;
   }
   return result;
 }
@@ -442,25 +579,28 @@ void test_message_gaps_in_order() {
   CHECK_TEST(!detector.need_check(), "a new detector needs a check");
   // the first message only sets the baseline, so the messages before it aren't missing
   for (td::int32 id = 1000; id < 2000; id++) {
-    detector.on_message(id, false, 1.0);
+    detector.on_message(id, INCOMING, 1.0);
   }
   CHECK_TEST(detector.get_range_count() == 0 && !detector.need_check(), "%zu ranges in order",
              detector.get_range_count());
   // older messages, duplicates and identifiers, which aren't positive, are ignored
   for (td::int32 id : {5, 999, 1500, 1999, 0, -7}) {
-    detector.on_message(id, false, 2.0);
-    detector.on_message(id, true, 2.0);
+    detector.on_message(id, INCOMING, 2.0);
+    detector.on_message(id, DROPPED, 2.0);
   }
   CHECK_TEST(detector.get_range_count() == 0, "%zu ranges after old identifiers", detector.get_range_count());
+  // only the identifiers from the first one to the highest one are repeated, from both sources
+  CHECK_TEST(repeated(detector, Phase::Normal) == 4 && total_repeated(detector) == 4, "%lld repeated",
+             static_cast<long long>(total_repeated(detector)));
   auto result = detector.check(10000.0);
   CHECK_TEST(result.gaps.empty() && result.early_count == 0 && total_missing(detector) == 0, "missing in order");
   CHECK_TEST(detector.get_switch_time() == 0.0, "switch time without a handover");
 
   // an identifier, which isn't positive, doesn't set the baseline
   MessageGapDetector invalid;
-  invalid.on_message(-7, false, 1.0);
-  invalid.on_message(0, true, 1.0);
-  invalid.on_message(5, false, 1.0);
+  invalid.on_message(-7, INCOMING, 1.0);
+  invalid.on_message(0, DROPPED, 1.0);
+  invalid.on_message(5, INCOMING, 1.0);
   CHECK_TEST(invalid.get_range_count() == 0 && !invalid.need_check(), "%zu ranges after invalid identifiers",
              invalid.get_range_count());
 }
@@ -469,7 +609,7 @@ void test_message_gaps_out_of_order() {
   // messages in another order within the timeout aren't missing
   MessageGapDetector detector;
   for (td::int32 id : {1, 2, 5, 3, 4, 9, 8, 7, 6, 10}) {
-    detector.on_message(id, false, 0.0);
+    detector.on_message(id, INCOMING, 0.0);
   }
   CHECK_TEST(detector.get_range_count() == 0, "%zu ranges", detector.get_range_count());
   CHECK_TEST(declare_all(detector, 1.0).empty() && total_missing(detector) == 0, "missing out of order");
@@ -477,33 +617,38 @@ void test_message_gaps_out_of_order() {
   // two instances during an overlap: the old one receives the results of its sends, the new one receives incoming
   // messages and the outgoing messages of the old one; each message is received once or twice in any order
   MessageGapDetector two;
-  two.on_message(100, false, 0.0);
+  two.on_message(100, INCOMING, 0.0);
   two.set_phase(Phase::Overlap, 0.5);
   td::int32 old_outgoing[] = {102, 105, 106, 109};
   td::int32 new_incoming[] = {101, 103, 104, 107, 108, 110};
-  two.on_message(new_incoming[0], false, 1.0);
-  two.on_message(new_incoming[1], false, 1.0);   // 102 is open
-  two.on_message(old_outgoing[0], false, 1.1);   // the old instance: its send succeeded
-  two.on_message(new_incoming[2], false, 1.2);   // 104
-  two.on_message(old_outgoing[0], false, 1.3);   // 102 again from the new instance as an outgoing message
-  two.on_message(new_incoming[3], false, 1.4);   // 107: 105 and 106 are open
-  two.on_message(new_incoming[4], false, 1.5);   // 108
-  two.on_message(old_outgoing[2], false, 1.6);   // 106
-  two.on_message(new_incoming[5], false, 1.7);   // 110: 109 is open
-  two.on_message(old_outgoing[1], false, 1.8);   // 105
-  two.on_message(old_outgoing[3], false, 50.0);  // 109 just before the timeout
+  two.on_message(new_incoming[0], INCOMING, 1.0);
+  two.on_message(new_incoming[1], INCOMING, 1.0);               // 102 is open
+  two.on_message(old_outgoing[0], Source::SendSucceeded, 1.1);  // the old instance: its send succeeded
+  two.on_message(new_incoming[2], INCOMING, 1.2);               // 104
+  two.on_message(old_outgoing[0], Source::NewOutgoing, 1.3);  // 102 again from the new instance as an outgoing message
+  two.on_message(new_incoming[3], INCOMING, 1.4);             // 107: 105 and 106 are open
+  two.on_message(new_incoming[4], INCOMING, 1.5);             // 108
+  two.on_message(old_outgoing[2], Source::SendSucceeded, 1.6);   // 106
+  two.on_message(new_incoming[5], INCOMING, 1.7);                // 110: 109 is open
+  two.on_message(old_outgoing[1], Source::SendSucceeded, 1.8);   // 105
+  two.on_message(old_outgoing[3], Source::SendSucceeded, 50.0);  // 109 just before the timeout
   for (auto id : old_outgoing) {
-    two.on_message(id, false, 51.0);  // the new instance receives them again
+    two.on_message(id, Source::NewOutgoing, 51.0);  // the new instance receives them again
   }
   CHECK_TEST(two.get_range_count() == 0, "%zu ranges with two instances", two.get_range_count());
   CHECK_TEST(declare_all(two, 100.0).empty() && total_missing(two) == 0, "missing with two instances");
+  // a message received by the second instance is repeated: 102 at 1.3 and the four at 51.0
+  CHECK_TEST(repeated(two, Phase::Overlap) == 5 && total_repeated(two) == 5, "%lld repeated with two instances",
+             static_cast<long long>(total_repeated(two)));
+  CHECK_TEST(total_repeated(detector) == 0, "%lld repeated out of order",
+             static_cast<long long>(total_repeated(detector)));
 }
 
 void test_message_gaps_declared() {
   MessageGapDetector detector;
-  detector.on_message(1, false, 0.0);
-  detector.on_message(2, false, 0.0);
-  detector.on_message(5, false, 0.0);
+  detector.on_message(1, INCOMING, 0.0);
+  detector.on_message(2, INCOMING, 0.0);
+  detector.on_message(5, INCOMING, 0.0);
   CHECK_TEST(detector.need_check() && detector.get_range_count() == 1, "an open range");
   auto result = detector.check(59.9);
   CHECK_TEST(result.gaps.empty() && total_missing(detector) == 0, "declared before the timeout");
@@ -515,41 +660,41 @@ void test_message_gaps_declared() {
   CHECK_TEST(detector.need_check() && detector.get_range_count() == 1, "the declared range");
 
   // a late message is counted as recovered once; the missing count stays
-  detector.on_message(3, false, 70.0);
+  detector.on_message(3, INCOMING, 70.0);
   CHECK_TEST(recovered(detector, Phase::Normal, Cause::Unseen) == 1, "recovered 3");
-  detector.on_message(3, false, 71.0);
+  detector.on_message(3, INCOMING, 71.0);
   CHECK_TEST(recovered(detector, Phase::Normal, Cause::Unseen) == 1, "recovered 3 twice");
-  detector.on_message(4, true, 72.0);  // a drop of a declared message changes nothing
+  detector.on_message(4, DROPPED, 72.0);  // a drop of a declared message changes nothing
   CHECK_TEST(detector.get_range_count() == 1 && total_recovered(detector) == 1, "a drop of a declared message");
-  detector.on_message(4, false, 73.0);
+  detector.on_message(4, INCOMING, 73.0);
   CHECK_TEST(recovered(detector, Phase::Normal, Cause::Unseen) == 2 && detector.get_range_count() == 0, "recovered 4");
   CHECK_TEST(total_missing(detector) == 2 && total_recovered(detector) == 2 && !detector.need_check(), "final counts");
 
   // a declared range is forgotten after DECLARED_TTL; a later message is neither recovered nor missing
   MessageGapDetector ttl;
-  ttl.on_message(10, false, 0.0);
-  ttl.on_message(13, false, 0.0);
+  ttl.on_message(10, INCOMING, 0.0);
+  ttl.on_message(13, INCOMING, 0.0);
   CHECK_TEST(gaps_to_string(ttl.check(60.0).gaps) == "11-12:normal:unseen@0", "declared");
   ttl.check(60.0 + MessageGapDetector::DECLARED_TTL - 1);
-  ttl.on_message(11, false, 60.0 + MessageGapDetector::DECLARED_TTL - 1);
+  ttl.on_message(11, INCOMING, 60.0 + MessageGapDetector::DECLARED_TTL - 1);
   CHECK_TEST(total_recovered(ttl) == 1 && ttl.get_range_count() == 1, "recovered before the end of TTL");
   ttl.check(60.0 + MessageGapDetector::DECLARED_TTL);
   CHECK_TEST(ttl.get_range_count() == 0 && !ttl.need_check(), "%zu ranges after TTL", ttl.get_range_count());
-  ttl.on_message(12, false, 60.0 + MessageGapDetector::DECLARED_TTL + 1);
+  ttl.on_message(12, INCOMING, 60.0 + MessageGapDetector::DECLARED_TTL + 1);
   CHECK_TEST(total_recovered(ttl) == 1 && total_missing(ttl) == 2 && ttl.get_range_count() == 0, "after TTL");
 
   // messages in the middle of a declared range split it
   MessageGapDetector split;
-  split.on_message(1, false, 0.0);
-  split.on_message(10, false, 0.0);
+  split.on_message(1, INCOMING, 0.0);
+  split.on_message(10, INCOMING, 0.0);
   split.check(60.0);
-  split.on_message(5, false, 61.0);
-  split.on_message(2, false, 61.0);
-  split.on_message(9, false, 61.0);
+  split.on_message(5, INCOMING, 61.0);
+  split.on_message(2, INCOMING, 61.0);
+  split.on_message(9, INCOMING, 61.0);
   CHECK_TEST(split.get_range_count() == 2 && recovered(split, Phase::Normal, Cause::Unseen) == 3, "split %zu",
              split.get_range_count());
   for (td::int32 id = 1; id <= 10; id++) {
-    split.on_message(id, false, 62.0);
+    split.on_message(id, INCOMING, 62.0);
   }
   CHECK_TEST(split.get_range_count() == 0 && total_recovered(split) == 8 && total_missing(split) == 8, "all recovered");
 }
@@ -558,37 +703,37 @@ void test_message_gaps_phases() {
   {
     // a gap, which opened and closed during a restart
     MessageGapDetector detector;
-    detector.on_message(1, false, 0.0);
+    detector.on_message(1, INCOMING, 0.0);
     detector.set_phase(Phase::Restart, 1.0);
-    detector.on_message(3, false, 2.0);
+    detector.on_message(3, INCOMING, 2.0);
     CHECK_GAPS(detector, 2.0, "2-2:restart:unseen@2");
     CHECK_TEST(detector.get_switch_time() == 0.0, "switch time of a restart");
   }
   {
     // a gap across the cut of a hot handover is counted in the restart, even if the next message comes in the overlap
     MessageGapDetector detector;
-    detector.on_message(1, false, 0.0);
+    detector.on_message(1, INCOMING, 0.0);
     detector.set_phase(Phase::Restart, 1.0);
     detector.set_phase(Phase::Overlap, 5.0);
     CHECK_TEST(detector.get_switch_time() == 5.0, "switch time %g", detector.get_switch_time());
     detector.set_phase(Phase::Overlap, 6.0);  // the switch time is set only on the transition
     CHECK_TEST(detector.get_switch_time() == 5.0, "switch time %g", detector.get_switch_time());
-    detector.on_message(4, false, 7.0);
+    detector.on_message(4, INCOMING, 7.0);
     // later gaps of the overlap are counted in the overlap, also gaps in TIMEOUT after the old instance was closed,
     // when the new instance may still be catching up, and a gap from that time to a later message
-    detector.on_message(6, false, 8.0);
+    detector.on_message(6, INCOMING, 8.0);
     detector.set_phase(Phase::Normal, 100.0);
     CHECK_TEST(detector.get_phase() == Phase::Overlap && detector.need_check(), "the overlap isn't kept");
-    detector.on_message(8, false, 101.0);
-    detector.on_message(10, false, 102.0);
+    detector.on_message(8, INCOMING, 101.0);
+    detector.on_message(10, INCOMING, 102.0);
     auto gaps = gaps_to_string(detector.check(159.9).gaps);
     CHECK_TEST(gaps == "2-3:restart:unseen@7 5-5:overlap:unseen@8" && detector.get_phase() == Phase::Overlap,
                "%s; the overlap ended early", gaps.c_str());
     CHECK_GAPS(detector, 102.0, "7-7:overlap:unseen@101 9-9:overlap:unseen@102");
     CHECK_TEST(detector.get_phase() == Phase::Normal, "the overlap didn't end");
-    detector.on_message(12, false, 163.0);
-    detector.on_message(13, false, 164.0);
-    detector.on_message(15, false, 165.0);
+    detector.on_message(12, INCOMING, 163.0);
+    detector.on_message(13, INCOMING, 164.0);
+    detector.on_message(15, INCOMING, 165.0);
     CHECK_GAPS(detector, 165.0, "11-11:overlap:unseen@163 14-14:normal:unseen@165");
     CHECK_TEST(missing(detector, Phase::Restart, Cause::Unseen) == 2 &&
                    missing(detector, Phase::Overlap, Cause::Unseen) == 4 &&
@@ -598,24 +743,24 @@ void test_message_gaps_phases() {
   {
     // a usual restart: the catch-up in TIMEOUT after the new instance is created is counted in the restart
     MessageGapDetector detector;
-    detector.on_message(10, false, 0.0);
+    detector.on_message(10, INCOMING, 0.0);
     detector.set_phase(Phase::Restart, 1.0);
     detector.set_phase(Phase::Normal, 3.0);
-    detector.on_message(11, false, 4.0);  // the first message after the restart in order
-    detector.on_message(13, false, 4.0);  // a gap after it in the catch-up
-    detector.on_message(14, false, 62.9);
-    detector.on_message(16, false, 62.9);
+    detector.on_message(11, INCOMING, 4.0);  // the first message after the restart in order
+    detector.on_message(13, INCOMING, 4.0);  // a gap after it in the catch-up
+    detector.on_message(14, INCOMING, 62.9);
+    detector.on_message(16, INCOMING, 62.9);
     CHECK_GAPS(detector, 4.0, "12-12:restart:unseen@4");  // the check at 64 ends the kept phase
     CHECK_GAPS(detector, 62.9, "15-15:restart:unseen@62.9");
-    detector.on_message(17, false, 130.0);
-    detector.on_message(19, false, 130.0);
+    detector.on_message(17, INCOMING, 130.0);
+    detector.on_message(19, INCOMING, 130.0);
     CHECK_GAPS(detector, 130.0, "18-18:normal:unseen@130");
 
     MessageGapDetector skipped;
-    skipped.on_message(10, false, 0.0);
+    skipped.on_message(10, INCOMING, 0.0);
     skipped.set_phase(Phase::Restart, 1.0);
     skipped.set_phase(Phase::Normal, 3.0);
-    skipped.on_message(12, false, 4.0);  // the first message after the restart skips 11
+    skipped.on_message(12, INCOMING, 4.0);  // the first message after the restart skips 11
     CHECK_GAPS(skipped, 4.0, "11-11:restart:unseen@4");
   }
   {
@@ -623,27 +768,27 @@ void test_message_gaps_phases() {
     MessageGapDetector detector;
     detector.set_phase(Phase::Restart, 0.0);
     detector.set_phase(Phase::Overlap, 1.0);
-    detector.on_message(20, false, 2.0);
-    detector.on_message(22, false, 3.0);
+    detector.on_message(20, INCOMING, 2.0);
+    detector.on_message(22, INCOMING, 3.0);
     detector.set_phase(Phase::Normal, 10.0);
-    detector.on_message(23, false, 11.0);
-    detector.on_message(25, false, 12.0);
+    detector.on_message(23, INCOMING, 11.0);
+    detector.on_message(25, INCOMING, 12.0);
     CHECK_GAPS(detector, 12.0, "21-21:overlap:unseen@3 24-24:overlap:unseen@12");
-    detector.on_message(26, false, 73.0);
-    detector.on_message(28, false, 74.0);
+    detector.on_message(26, INCOMING, 73.0);
+    detector.on_message(28, INCOMING, 74.0);
     CHECK_GAPS(detector, 74.0, "27-27:normal:unseen@74");
   }
   {
     // a gap across a cancelled restart and in TIMEOUT after it is counted in the restart; a gap later is normal
     MessageGapDetector detector;
-    detector.on_message(1, false, 0.0);
+    detector.on_message(1, INCOMING, 0.0);
     detector.set_phase(Phase::Restart, 1.0);
     detector.set_phase(Phase::Normal, 2.0);
-    detector.on_message(3, false, 3.0);
-    detector.on_message(5, false, 4.0);
+    detector.on_message(3, INCOMING, 3.0);
+    detector.on_message(5, INCOMING, 4.0);
     CHECK_GAPS(detector, 4.0, "2-2:restart:unseen@3 4-4:restart:unseen@4");
-    detector.on_message(6, false, 65.0);
-    detector.on_message(8, false, 66.0);
+    detector.on_message(6, INCOMING, 65.0);
+    detector.on_message(8, INCOMING, 66.0);
     CHECK_GAPS(detector, 66.0, "7-7:normal:unseen@66");
   }
   {
@@ -678,28 +823,28 @@ void test_message_gaps_retired_drops() {
   {
     // a drop of the next message is open until the new instance receives it
     MessageGapDetector detector;
-    detector.on_message(1, false, 0.0);
+    detector.on_message(1, INCOMING, 0.0);
     detector.set_phase(Phase::Restart, 1.0);
     detector.set_phase(Phase::Overlap, 2.0);
-    detector.on_message(2, true, 3.0);
+    detector.on_message(2, DROPPED, 3.0);
     CHECK_TEST(detector.get_range_count() == 1, "an open drop");
-    detector.on_message(3, false, 3.5);  // the next message in order isn't missing
-    detector.on_message(2, false, 4.0);  // the new instance receives the dropped message
+    detector.on_message(3, INCOMING, 3.5);  // the next message in order isn't missing
+    detector.on_message(2, INCOMING, 4.0);  // the new instance receives the dropped message
     CHECK_TEST(detector.get_range_count() == 0 && declare_all(detector, 5.0).empty(), "a received drop");
-    detector.on_message(4, true, 6.0);  // no instance receives it
+    detector.on_message(4, DROPPED, 6.0);  // no instance receives it
     CHECK_GAPS(detector, 6.0, "4-4:overlap:retired_drop@6");
     CHECK_TEST(missing(detector, Phase::Overlap, Cause::RetiredDrop) == 1 && total_missing(detector) == 1, "count");
-    detector.on_message(4, false, 100.0);
+    detector.on_message(4, INCOMING, 100.0);
     CHECK_TEST(recovered(detector, Phase::Overlap, Cause::RetiredDrop) == 1, "a recovered drop");
   }
   {
     // the replay of the updates after the cut at the commit is in the restart; drops after the switch in the overlap
     MessageGapDetector detector;
-    detector.on_message(1, false, 0.0);
+    detector.on_message(1, INCOMING, 0.0);
     detector.set_phase(Phase::Restart, 1.0);
-    detector.on_message(2, true, 2.0);
+    detector.on_message(2, DROPPED, 2.0);
     detector.set_phase(Phase::Overlap, 2.1);
-    detector.on_message(3, true, 3.0);
+    detector.on_message(3, DROPPED, 3.0);
     CHECK_GAPS(detector, 3.0, "2-2:restart:retired_drop@2 3-3:overlap:retired_drop@3");
     CHECK_TEST(missing(detector, Phase::Restart, Cause::RetiredDrop) == 1 &&
                    missing(detector, Phase::Overlap, Cause::RetiredDrop) == 1,
@@ -709,29 +854,29 @@ void test_message_gaps_retired_drops() {
     // the first message after the start may be dropped too
     MessageGapDetector detector;
     detector.set_phase(Phase::Overlap, 0.0);
-    detector.on_message(50, true, 1.0);
+    detector.on_message(50, DROPPED, 1.0);
     CHECK_GAPS(detector, 1.0, "50-50:overlap:retired_drop@1");
   }
   {
     // contiguous drops of a getDifference are kept in one range, but not after DROP_MERGE_TIME, after a message of
     // the new instance or across phases
     MessageGapDetector detector;
-    detector.on_message(1, false, 0.0);
+    detector.on_message(1, INCOMING, 0.0);
     detector.set_phase(Phase::Overlap, 0.5);
     for (td::int32 id = 2; id <= 6; id++) {
-      detector.on_message(id, true, 1.0 + id * 0.01);
+      detector.on_message(id, DROPPED, 1.0 + id * 0.01);
     }
     CHECK_TEST(detector.get_range_count() == 1, "%zu ranges of contiguous drops", detector.get_range_count());
-    detector.on_message(4, true, 1.1);  // a repeated drop changes nothing
+    detector.on_message(4, DROPPED, 1.1);  // a repeated drop changes nothing
     CHECK_TEST(detector.get_range_count() == 1, "%zu ranges after a repeated drop", detector.get_range_count());
-    detector.on_message(7, true, 1.0 + MessageGapDetector::DROP_MERGE_TIME + 0.5);
+    detector.on_message(7, DROPPED, 1.0 + MessageGapDetector::DROP_MERGE_TIME + 0.5);
     CHECK_TEST(detector.get_range_count() == 2, "%zu ranges after the merge time", detector.get_range_count());
-    detector.on_message(9, true, 3.0);  // 8 is unseen
+    detector.on_message(9, DROPPED, 3.0);  // 8 is unseen
     CHECK_TEST(detector.get_range_count() == 4, "%zu ranges after a gap", detector.get_range_count());
-    detector.on_message(10, false, 3.0);
-    detector.on_message(11, true, 3.0);
+    detector.on_message(10, INCOMING, 3.0);
+    detector.on_message(11, DROPPED, 3.0);
     detector.set_phase(Phase::Restart, 3.0);
-    detector.on_message(12, true, 3.0);  // only for the test: a drop at the commit of the next restart
+    detector.on_message(12, DROPPED, 3.0);  // only for the test: a drop at the commit of the next restart
     CHECK_GAPS(detector, 3.0,
                "2-6:overlap:retired_drop@1.02 7-7:overlap:retired_drop@2.5 8-8:overlap:unseen@3 "
                "9-9:overlap:retired_drop@3 11-11:overlap:retired_drop@3 12-12:restart:retired_drop@3");
@@ -740,20 +885,20 @@ void test_message_gaps_retired_drops() {
   {
     // a drop inside an unseen range splits it; the dropped message is missing since the range was opened
     MessageGapDetector detector;
-    detector.on_message(10, false, 0.0);
+    detector.on_message(10, INCOMING, 0.0);
     detector.set_phase(Phase::Restart, 0.5);
     detector.set_phase(Phase::Overlap, 0.6);
-    detector.on_message(20, false, 1.0);  // the new instance
-    detector.on_message(15, true, 2.0);   // the old instance
+    detector.on_message(20, INCOMING, 1.0);  // the new instance
+    detector.on_message(15, DROPPED, 2.0);   // the old instance
     CHECK_TEST(detector.get_range_count() == 3, "%zu ranges after a split", detector.get_range_count());
-    detector.on_message(15, true, 2.0);  // a repeated drop changes nothing
-    detector.on_message(16, true, 2.1);  // contiguous drops inside the range are merged
-    detector.on_message(17, true, 2.2);
-    detector.on_message(11, true, 2.3);  // at the beginning of the range
-    detector.on_message(19, true, 2.4);  // at its end
-    detector.on_message(30, false, 2.5);
-    detector.on_message(25, false, 2.5);  // received: a drop of it changes nothing
-    detector.on_message(25, true, 2.5);
+    detector.on_message(15, DROPPED, 2.0);  // a repeated drop changes nothing
+    detector.on_message(16, DROPPED, 2.1);  // contiguous drops inside the range are merged
+    detector.on_message(17, DROPPED, 2.2);
+    detector.on_message(11, DROPPED, 2.3);  // at the beginning of the range
+    detector.on_message(19, DROPPED, 2.4);  // at its end
+    detector.on_message(30, INCOMING, 2.5);
+    detector.on_message(25, INCOMING, 2.5);  // received: a drop of it changes nothing
+    detector.on_message(25, DROPPED, 2.5);
     CHECK_GAPS(detector, 2.5,
                "11-11:overlap:retired_drop@1 12-14:restart:unseen@1 15-17:overlap:retired_drop@1 "
                "18-18:restart:unseen@1 19-19:overlap:retired_drop@1 21-24:overlap:unseen@2.5 "
@@ -767,11 +912,11 @@ void test_message_gaps_retired_drops() {
     // the old instance drops in order a whole range, which the new instance skipped: the drops are merged into one
     // range, which replaces the unseen one
     MessageGapDetector detector;
-    detector.on_message(10, false, 0.0);
+    detector.on_message(10, INCOMING, 0.0);
     detector.set_phase(Phase::Overlap, 0.6);
-    detector.on_message(20, false, 1.0);
+    detector.on_message(20, INCOMING, 1.0);
     for (td::int32 id = 11; id <= 19; id++) {
-      detector.on_message(id, true, 1.1);
+      detector.on_message(id, DROPPED, 1.1);
       CHECK_TEST(detector.get_range_count() == (id == 19 ? 1u : 2u), "%zu ranges after the drop of %d",
                  detector.get_range_count(), id);
     }
@@ -781,28 +926,107 @@ void test_message_gaps_retired_drops() {
   {
     // a drop after a declared range of drops starts a new range, also within DROP_MERGE_TIME of its declaration
     MessageGapDetector detector;
-    detector.on_message(1, false, 0.0);
+    detector.on_message(1, INCOMING, 0.0);
     detector.set_phase(Phase::Overlap, 0.5);
-    detector.on_message(2, true, 1.0);
+    detector.on_message(2, DROPPED, 1.0);
     auto gaps = gaps_to_string(detector.check(61.0).gaps);
     CHECK_TEST(gaps == "2-2:overlap:retired_drop@1", "%s", gaps.c_str());
-    detector.on_message(3, true, 61.5);
+    detector.on_message(3, DROPPED, 61.5);
     CHECK_GAPS(detector, 61.5, "3-3:overlap:retired_drop@61.5");
     CHECK_TEST(missing(detector, Phase::Overlap, Cause::RetiredDrop) == 2, "count");
   }
   {
     // the new instance receives all messages, which the old instance dropped, within the timeout
     MessageGapDetector detector;
-    detector.on_message(10, false, 0.0);
+    detector.on_message(10, INCOMING, 0.0);
     detector.set_phase(Phase::Overlap, 0.0);
-    detector.on_message(20, false, 0.0);
-    detector.on_message(15, true, 1.0);
+    detector.on_message(20, INCOMING, 0.0);
+    detector.on_message(15, DROPPED, 1.0);
     for (td::int32 id = 11; id < 20; id++) {
-      detector.on_message(id, id % 2 == 0, 2.0);
-      detector.on_message(id, false, 3.0);
+      detector.on_message(id, id % 2 == 0 ? DROPPED : INCOMING, 2.0);
+      detector.on_message(id, INCOMING, 3.0);
     }
     CHECK_TEST(detector.get_range_count() == 0 && declare_all(detector, 1000.0).empty(), "all received");
   }
+}
+
+// the identifiers received again: the metric of the safety of td-patch 0005 against duplicates; during an overlap the
+// second instance repeats most messages, so repeats are counted by phase
+void test_message_gap_repeats() {
+  MessageGapDetector detector;
+  detector.on_message(100, INCOMING, 0.0);  // the baseline is 99
+  for (td::int32 id = 101; id <= 105; id++) {
+    detector.on_message(id, INCOMING, 0.0);
+  }
+  CHECK_TEST(total_repeated(detector) == 0, "repeated in order");
+  detector.on_message(103, INCOMING, 1.0);
+  detector.on_message(100, Source::SendSucceeded, 1.0);  // the first message
+  CHECK_TEST(repeated(detector, Phase::Normal) == 2 && total_repeated(detector) == 2, "%lld repeated",
+             static_cast<long long>(total_repeated(detector)));
+  // identifiers before the first message are unknown, not repeated: for example, the first getDifference after the
+  // start of the bot may return them after a newer pushed message
+  detector.on_message(99, INCOMING, 1.0);
+  detector.on_message(50, INCOMING, 1.0);
+  detector.on_message(0, INCOMING, 1.0);
+  detector.on_message(-5, INCOMING, 1.0);
+  CHECK_TEST(total_repeated(detector) == 2, "%lld repeated after old identifiers",
+             static_cast<long long>(total_repeated(detector)));
+
+  // a late message of an open range isn't repeated, but its next receipt is
+  detector.on_message(110, INCOMING, 2.0);  // 106-109 are open
+  detector.on_message(107, INCOMING, 3.0);
+  CHECK_TEST(total_repeated(detector) == 2, "a late message is repeated");
+  detector.on_message(107, INCOMING, 4.0);
+  detector.on_message(110, INCOMING, 4.0);
+  CHECK_TEST(repeated(detector, Phase::Normal) == 4, "%lld repeated after a late message",
+             static_cast<long long>(repeated(detector, Phase::Normal)));
+  // a recovered message of a declared range isn't repeated, but its next receipt is; a drop of a declared message isn't
+  CHECK_GAPS(detector, 4.0, "106-106:normal:unseen@2 108-109:normal:unseen@2");
+  detector.on_message(108, INCOMING, 70.0);
+  CHECK_TEST(total_recovered(detector) == 1 && total_repeated(detector) == 4, "a recovered message is repeated");
+  detector.on_message(108, INCOMING, 71.0);
+  detector.on_message(109, DROPPED, 71.0);
+  CHECK_TEST(repeated(detector, Phase::Normal) == 5, "%lld repeated after a recovered message",
+             static_cast<long long>(repeated(detector, Phase::Normal)));
+
+  // the phase is the current one, also a kept phase after the old instance is closed; every source counts
+  detector.set_phase(Phase::Restart, 80.0);
+  detector.on_message(105, Source::NewOutgoing, 80.0);
+  detector.set_phase(Phase::Overlap, 81.0);
+  detector.on_message(104, Source::SendSucceeded, 81.0);
+  detector.on_message(104, Source::NewOutgoing, 81.0);
+  detector.on_message(111, INCOMING, 81.0);
+  detector.on_message(111, DROPPED, 81.0);
+  detector.set_phase(Phase::Normal, 82.0);
+  detector.on_message(111, INCOMING, 83.0);
+  CHECK_TEST(repeated(detector, Phase::Restart) == 1 && repeated(detector, Phase::Overlap) == 4 &&
+                 repeated(detector, Phase::Normal) == 5,
+             "repeated by phase: normal %lld, overlap %lld, restart %lld",
+             static_cast<long long>(repeated(detector, Phase::Normal)),
+             static_cast<long long>(repeated(detector, Phase::Overlap)),
+             static_cast<long long>(repeated(detector, Phase::Restart)));
+  detector.check(82.0 + MessageGapDetector::TIMEOUT);
+  detector.on_message(111, INCOMING, 150.0);
+  CHECK_TEST(repeated(detector, Phase::Normal) == 6, "%lld repeated after the kept phase",
+             static_cast<long long>(repeated(detector, Phase::Normal)));
+
+  // a message of a range, which was forgotten after DECLARED_TTL, is counted as repeated: the documented false positive
+  MessageGapDetector ttl;
+  ttl.on_message(10, INCOMING, 0.0);
+  ttl.on_message(12, INCOMING, 0.0);
+  ttl.check(60.0);
+  ttl.check(60.0 + MessageGapDetector::DECLARED_TTL);
+  ttl.on_message(11, INCOMING, 61.0 + MessageGapDetector::DECLARED_TTL);
+  CHECK_TEST(total_recovered(ttl) == 0 && repeated(ttl, Phase::Normal) == 1, "a message of a forgotten range");
+
+  // outside of a restart and an overlap a repeat is a message, which TDLib delivered twice in one instance
+  MessageGapDetector twice;
+  twice.on_message(1, INCOMING, 0.0);
+  twice.on_message(2, INCOMING, 0.0);
+  twice.on_message(2, INCOMING, 30.0);
+  CHECK_TEST(repeated(twice, Phase::Normal) == 1 && total_repeated(twice) == 1 && total_missing(twice) == 0 &&
+                 twice.get_range_count() == 0,
+             "a repeated update of TDLib");
 }
 
 void test_message_gaps_limits() {
@@ -811,7 +1035,7 @@ void test_message_gaps_limits() {
     MessageGapDetector detector;
     td::int64 range_count = 0;
     for (td::int32 id = 1; id < 6000; id += 2) {
-      detector.on_message(id, false, 0.0);
+      detector.on_message(id, INCOMING, 0.0);
       range_count++;
     }
     range_count--;  // the first message is the baseline
@@ -824,7 +1048,7 @@ void test_message_gaps_limits() {
                static_cast<long long>(result.early_count));
     CHECK_TEST(detector.check(2.0).early_count == 0, "the early count is reset");
     // the evicted messages aren't recovered; the kept ones are declared after the timeout
-    detector.on_message(2, false, 3.0);
+    detector.on_message(2, INCOMING, 3.0);
     CHECK_TEST(total_recovered(detector) == 0, "an evicted message is recovered");
     result = detector.check(60.0);
     CHECK_TEST(static_cast<td::int64>(result.gaps.size()) == static_cast<td::int64>(MessageGapDetector::MAX_RANGES) &&
@@ -832,7 +1056,7 @@ void test_message_gaps_limits() {
                "%zu gaps", result.gaps.size());
     // declared ranges are evicted without counting them again
     for (td::int32 id = 6001; id < 6101; id += 2) {
-      detector.on_message(id, false, 61.0);
+      detector.on_message(id, INCOMING, 61.0);
     }
     CHECK_TEST(detector.get_range_count() == MessageGapDetector::MAX_RANGES && total_missing(detector) == range_count &&
                    detector.check(62.0).early_count == 0,
@@ -841,10 +1065,10 @@ void test_message_gaps_limits() {
   {
     // splits of ranges are limited too
     MessageGapDetector detector;
-    detector.on_message(1, false, 0.0);
-    detector.on_message(100000, false, 0.0);
+    detector.on_message(1, INCOMING, 0.0);
+    detector.on_message(100000, INCOMING, 0.0);
     for (td::int32 id = 3; id < 100000; id += 2) {
-      detector.on_message(id, false, 1.0);
+      detector.on_message(id, INCOMING, 1.0);
     }
     CHECK_TEST(detector.get_range_count() == MessageGapDetector::MAX_RANGES, "%zu ranges after splits",
                detector.get_range_count());
@@ -854,12 +1078,12 @@ void test_message_gaps_limits() {
   {
     // splits of an unseen range by drops of the old instance are limited too
     MessageGapDetector detector;
-    detector.on_message(1, false, 0.0);
+    detector.on_message(1, INCOMING, 0.0);
     detector.set_phase(Phase::Overlap, 0.5);
-    detector.on_message(100000, false, 0.5);
+    detector.on_message(100000, INCOMING, 0.5);
     std::size_t max_range_count = 0;
     for (td::int32 id = 3; id < 5000; id += 2) {
-      detector.on_message(id, true, 1.0);
+      detector.on_message(id, DROPPED, 1.0);
       max_range_count = std::max(max_range_count, detector.get_range_count());
     }
     CHECK_TEST(max_range_count == MessageGapDetector::MAX_RANGES, "%zu ranges after the splits by drops",
@@ -871,20 +1095,20 @@ void test_message_gaps_limits() {
   {
     // a range isn't limited in length, and identifiers near the maximum don't overflow
     MessageGapDetector detector;
-    detector.on_message(1, false, 0.0);
-    detector.on_message(1000001, false, 0.0);
+    detector.on_message(1, INCOMING, 0.0);
+    detector.on_message(1000001, INCOMING, 0.0);
     CHECK_TEST(detector.get_range_count() == 1, "one range");
     CHECK_GAPS(detector, 0.0, "2-1000000:normal:unseen@0");
     CHECK_TEST(missing(detector, Phase::Normal, Cause::Unseen) == 999999, "huge count");
-    detector.on_message(2147483647, false, 100.0);
-    detector.on_message(2147483647, true, 100.0);
-    detector.on_message(2147483646, false, 100.0);
+    detector.on_message(2147483647, INCOMING, 100.0);
+    detector.on_message(2147483647, DROPPED, 100.0);
+    detector.on_message(2147483646, INCOMING, 100.0);
     CHECK_GAPS(detector, 100.0, "1000002-2147483645:normal:unseen@100");
     CHECK_TEST(missing(detector, Phase::Normal, Cause::Unseen) == 999999 + (2147483645LL - 1000002 + 1), "max count");
 
     MessageGapDetector baseline;
-    baseline.on_message(2147483647, false, 0.0);
-    baseline.on_message(1, false, 0.0);
+    baseline.on_message(2147483647, INCOMING, 0.0);
+    baseline.on_message(1, INCOMING, 0.0);
     CHECK_TEST(baseline.get_range_count() == 0 && !baseline.need_check(), "baseline at the maximum");
   }
 }
@@ -900,26 +1124,49 @@ void test_message_gap_names_and_counts() {
   // the precedence of phases: a gap across phases gets the most specific one
   static_assert(Phase::Normal < Phase::Overlap && Phase::Overlap < Phase::Restart, "precedence of phases");
 
+  CHECK_TEST(MessageGapDetector::get_source_name(Source::SendSucceeded) == "send_succeeded" &&
+                 MessageGapDetector::get_source_name(Source::NewIncoming) == "new_incoming" &&
+                 MessageGapDetector::get_source_name(Source::NewOutgoing) == "new_outgoing" &&
+                 MessageGapDetector::get_source_name(Source::Dropped) == "dropped",
+             "source names");
+
   MessageGapDetector::Counts a;
   MessageGapDetector::Counts b;
-  a.checked = 1;
-  b.checked = 2;
+  a.checked[0] = 1;
+  b.checked[0] = 2;
+  b.checked[3] = 13;
+  a.repeated[1] = 17;
+  b.repeated[1] = 19;
+  b.repeated[2] = 23;
   a.missing[0][1] = 2;
   a.recovered[2][0] = 3;
   b.missing[0][1] = 5;
   b.missing[1][0] = 7;
   b.recovered[2][0] = 11;
   a.add(b);
-  CHECK_TEST(a.checked == 3 && a.missing[0][1] == 7 && a.missing[1][0] == 7 && a.recovered[2][0] == 14 &&
-                 a.missing[2][1] == 0 && b.missing[0][1] == 5,
+  CHECK_TEST(a.checked[0] == 3 && a.checked[1] == 0 && a.checked[3] == 13 && a.repeated[0] == 0 &&
+                 a.repeated[1] == 36 && a.repeated[2] == 23 && a.missing[0][1] == 7 && a.missing[1][0] == 7 &&
+                 a.recovered[2][0] == 14 && a.missing[2][1] == 0 && b.missing[0][1] == 5 && b.checked[0] == 2,
              "Counts::add");
 
-  // every call is checked, also of old, repeated, dropped or invalid identifiers
+  // every call is checked by its source, also of old, repeated, dropped or invalid identifiers
   MessageGapDetector checked;
   for (td::int32 id : {10, 11, 12, 11, 14, 13, 0, 5}) {
-    checked.on_message(id, id == 14, 1.0);
+    checked.on_message(id, id == 14 ? DROPPED : INCOMING, 1.0);
   }
-  CHECK_TEST(checked.get_counts().checked == 8, "%lld checked", static_cast<long long>(checked.get_counts().checked));
+  checked.on_message(15, Source::SendSucceeded, 1.0);
+  checked.on_message(16, Source::NewOutgoing, 1.0);
+  checked.on_message(16, Source::NewOutgoing, 1.0);
+  const auto &checked_counts = checked.get_counts().checked;
+  CHECK_TEST(checked_counts[static_cast<int>(Source::NewIncoming)] == 7 &&
+                 checked_counts[static_cast<int>(Source::Dropped)] == 1 &&
+                 checked_counts[static_cast<int>(Source::SendSucceeded)] == 1 &&
+                 checked_counts[static_cast<int>(Source::NewOutgoing)] == 2 && total_checked(checked) == 11,
+             "%lld checked", static_cast<long long>(total_checked(checked)));
+  // the source doesn't change the detection: 11 and 16 are repeated, 5 is older than the first message, and the drop of
+  // 14 is open
+  CHECK_TEST(checked.get_range_count() == 1 && repeated(checked, Phase::Normal) == 2, "%zu ranges, %lld repeated",
+             checked.get_range_count(), static_cast<long long>(repeated(checked, Phase::Normal)));
 
   // the description of a gap for the log line: no chat identifiers, the time relative to the last switch
   MessageGapDetector detector;
@@ -954,16 +1201,21 @@ void test_message_gap_metrics_and_log_lines() {
   auto write = [](const MessageGapDetector::Counts &counts, td::Slice labels, bool need_zeros) {
     MetricsWriter writer;
     writer.declare("checked", MetricsWriter::Type::Counter, "C");
+    writer.declare("repeated", MetricsWriter::Type::Counter, "P");
     writer.declare("missing", MetricsWriter::Type::Counter, "M");
     writer.declare("recovered", MetricsWriter::Type::Counter, "R");
-    MessageGapDetector::write_counts(writer, "checked", "missing", "recovered", labels, counts, need_zeros);
+    MessageGapDetector::write_counts(writer, "checked", "repeated", "missing", "recovered", labels, counts, need_zeros);
     return writer.finish();
   };
   MessageGapDetector::Counts counts;
   CHECK_TEST(write(counts, "bot=\"7\"", false).empty(), "series of a bot without messages");
   CHECK_TEST(
       write(counts, td::Slice(), true) ==
-          "# HELP checked C\n# TYPE checked counter\nchecked 0\n"
+          "# HELP checked C\n# TYPE checked counter\n"
+          "checked{source=\"send_succeeded\"} 0\nchecked{source=\"new_incoming\"} 0\n"
+          "checked{source=\"new_outgoing\"} 0\nchecked{source=\"dropped\"} 0\n"
+          "# HELP repeated P\n# TYPE repeated counter\n"
+          "repeated{phase=\"normal\"} 0\nrepeated{phase=\"overlap\"} 0\nrepeated{phase=\"restart\"} 0\n"
           "# HELP missing M\n# TYPE missing counter\n"
           "missing{phase=\"normal\",cause=\"unseen\"} 0\nmissing{phase=\"normal\",cause=\"retired_drop\"} 0\n"
           "missing{phase=\"overlap\",cause=\"unseen\"} 0\nmissing{phase=\"overlap\",cause=\"retired_drop\"} 0\n"
@@ -973,7 +1225,11 @@ void test_message_gap_metrics_and_log_lines() {
           "recovered{phase=\"overlap\",cause=\"unseen\"} 0\nrecovered{phase=\"overlap\",cause=\"retired_drop\"} 0\n"
           "recovered{phase=\"restart\",cause=\"unseen\"} 0\nrecovered{phase=\"restart\",cause=\"retired_drop\"} 0\n",
       "server totals without messages:\n%s", write(counts, td::Slice(), true).c_str());
-  counts.checked = 1000;
+  counts.checked[static_cast<int>(Source::NewIncoming)] = 1000;
+  counts.checked[static_cast<int>(Source::SendSucceeded)] = 20;
+  counts.checked[static_cast<int>(Source::NewOutgoing)] = 30;
+  counts.repeated[static_cast<int>(Phase::Overlap)] = 40;
+  counts.repeated[static_cast<int>(Phase::Restart)] = 50;
   counts.missing[static_cast<int>(Phase::Normal)][static_cast<int>(Cause::Unseen)] = 1;
   counts.recovered[static_cast<int>(Phase::Overlap)][static_cast<int>(Cause::Unseen)] = 4;
   counts.missing[static_cast<int>(Phase::Overlap)][static_cast<int>(Cause::RetiredDrop)] = 5;
@@ -983,7 +1239,10 @@ void test_message_gap_metrics_and_log_lines() {
   counts.recovered[static_cast<int>(Phase::Restart)][static_cast<int>(Cause::RetiredDrop)] = 9;
   auto bot_page = write(counts, "bot=\"7\"", false);
   CHECK_TEST(bot_page ==
-                 "# HELP checked C\n# TYPE checked counter\nchecked{bot=\"7\"} 1000\n"
+                 "# HELP checked C\n# TYPE checked counter\nchecked{bot=\"7\",source=\"send_succeeded\"} 20\n"
+                 "checked{bot=\"7\",source=\"new_incoming\"} 1000\nchecked{bot=\"7\",source=\"new_outgoing\"} 30\n"
+                 "# HELP repeated P\n# TYPE repeated counter\n"
+                 "repeated{bot=\"7\",phase=\"overlap\"} 40\nrepeated{bot=\"7\",phase=\"restart\"} 50\n"
                  "# HELP missing M\n# TYPE missing counter\n"
                  "missing{bot=\"7\",phase=\"normal\",cause=\"unseen\"} 1\n"
                  "missing{bot=\"7\",phase=\"overlap\",cause=\"retired_drop\"} 5\n"
@@ -997,7 +1256,11 @@ void test_message_gap_metrics_and_log_lines() {
   auto server_page = write(counts, td::Slice(), true);
   CHECK_TEST(
       server_page ==
-          "# HELP checked C\n# TYPE checked counter\nchecked 1000\n"
+          "# HELP checked C\n# TYPE checked counter\n"
+          "checked{source=\"send_succeeded\"} 20\nchecked{source=\"new_incoming\"} 1000\n"
+          "checked{source=\"new_outgoing\"} 30\nchecked{source=\"dropped\"} 0\n"
+          "# HELP repeated P\n# TYPE repeated counter\n"
+          "repeated{phase=\"normal\"} 0\nrepeated{phase=\"overlap\"} 40\nrepeated{phase=\"restart\"} 50\n"
           "# HELP missing M\n# TYPE missing counter\n"
           "missing{phase=\"normal\",cause=\"unseen\"} 1\nmissing{phase=\"normal\",cause=\"retired_drop\"} 0\n"
           "missing{phase=\"overlap\",cause=\"unseen\"} 0\nmissing{phase=\"overlap\",cause=\"retired_drop\"} 5\n"
@@ -1033,7 +1296,8 @@ void test_message_gap_metrics_and_log_lines() {
                    "Bot 7 is missing 10 messages 1000-1009 of private chats and basic groups: phase overlap, cause "
                    "unseen, no hot handover since the start of the bot",
                "%s", lines[9].c_str());
-    CHECK_TEST(lines[10] == "Bot 7 is missing 23 more messages in 2 more gaps", "%s", lines[10].c_str());
+    CHECK_TEST(lines[10] == "Bot 7 is missing 23 more messages in 2 more gaps: 1100-1110 1200-1211", "%s",
+               lines[10].c_str());
     CHECK_TEST(lines[11] ==
                    "Bot 7 is missing 5 messages, which were counted before the timeout, because more than 1024 gaps "
                    "were open",
@@ -1048,6 +1312,34 @@ void test_message_gap_metrics_and_log_lines() {
   for (auto &line : lines) {
     CHECK_TEST(line.find("Bot 7 is missing ") == 0, "%s", line.c_str());
   }
+
+  // the summary line lists at most MAX_LISTED_GAPS hidden ranges as compact pairs, a single message as its identifier
+  static_assert(MessageGapDetector::MAX_LOGGED_GAPS == 10 && MessageGapDetector::MAX_LISTED_GAPS == 100,
+                "the values documented in METRICS.md");
+  result.gaps.clear();
+  std::string expected_list;
+  td::int64 hidden_count = 0;
+  for (td::int64 i = 0; i < 113; i++) {
+    MessageGapDetector::Gap gap;
+    gap.from = 1000 + i * 10;
+    gap.to = gap.from + i % 3;  // 1, 2 or 3 messages
+    result.gaps.push_back(gap);
+    if (i >= 10) {
+      hidden_count += gap.to - gap.from + 1;
+      if (i < 110) {
+        expected_list += " " + std::to_string(gap.from);
+        if (gap.to != gap.from) {
+          expected_list += "-" + std::to_string(gap.to);
+        }
+      }
+    }
+  }
+  lines = detector.get_log_lines(result, "7");
+  auto expected = "Bot 7 is missing " + std::to_string(hidden_count) +
+                  " more messages in 103 more gaps:" + expected_list + " and 3 more gaps";
+  CHECK_TEST(lines.size() == 11 && lines.back() == expected, "%zu lines, the last one:\n%s\ninstead of\n%s",
+             lines.size(), lines.back().c_str(), expected.c_str());
+  CHECK_TEST(expected.find(": 1100-1101 1110-1112 1120 1130-1131 ") != std::string::npos, "%s", expected.c_str());
 }
 
 // returns the time of one call in nanoseconds
@@ -1070,37 +1362,37 @@ void test_message_gaps_performance() {
   MessageGapDetector in_order;
   measure("in order", N, [&] {
     for (td::int32 id = 1; id <= N; id++) {
-      in_order.on_message(id, false, 1.0);
+      in_order.on_message(id, INCOMING, 1.0);
     }
   });
   MessageGapDetector with_clock;
   const td::int32 M = 10000000;
   measure("in order with td::Time::now()", M, [&] {
     for (td::int32 id = 1; id <= M; id++) {
-      with_clock.on_message(id, false, td::Time::now());
+      with_clock.on_message(id, INCOMING, td::Time::now());
     }
   });
   MessageGapDetector swapped;
   measure("pairs in reverse order, each opens and fills a gap", M, [&] {
     for (td::int32 id = 1; id + 1 <= M; id += 2) {
-      swapped.on_message(id + 1, false, 1.0);
-      swapped.on_message(id, false, 1.0);
+      swapped.on_message(id + 1, INCOMING, 1.0);
+      swapped.on_message(id, INCOMING, 1.0);
     }
   });
   MessageGapDetector duplicates;
   measure("each message from both instances", M, [&] {
     for (td::int32 id = 1; id <= M / 2; id++) {
-      duplicates.on_message(id, false, 1.0);
-      duplicates.on_message(id, false, 1.0);
+      duplicates.on_message(id, INCOMING, 1.0);
+      duplicates.on_message(id, INCOMING, 1.0);
     }
   });
   MessageGapDetector lookup;
   for (td::int32 id = 1; id < 2050; id += 2) {
-    lookup.on_message(id, false, 1.0);
+    lookup.on_message(id, INCOMING, 1.0);
   }
   measure("a duplicate with 1024 open gaps", M, [&] {
     for (td::int32 i = 0; i < M; i++) {
-      lookup.on_message(1025, false, 1.0);
+      lookup.on_message(1025, INCOMING, 1.0);
     }
   });
   const td::int32 R = 200;
@@ -1108,10 +1400,10 @@ void test_message_gaps_performance() {
     for (td::int32 r = 0; r < R; r++) {
       MessageGapDetector detector;
       for (td::int32 id = 1; id < 2050; id += 2) {
-        detector.on_message(id, false, 1.0);
+        detector.on_message(id, INCOMING, 1.0);
       }
       for (td::int32 id = 2; id < 2050; id += 2) {
-        detector.on_message(id, false, 1.0);
+        detector.on_message(id, INCOMING, 1.0);
       }
     }
   });
@@ -1157,10 +1449,11 @@ void test_message_gap_calls(const char *client_source_path) {
 
   auto on_update = get_function_source(client, "void Client::on_update(object_ptr<td_api::Object> result) {");
   CHECK_TEST(
-      has_in_order(on_update, {"pending_updates_.push_back", "if (is_update_buffering_", "pending_updates_.push_back",
-                               "bool is_dropped = is_retired_ && is_dropped_by_retirement(*result);",
-                               "track_message_id(*result, is_dropped);", "if (is_dropped) {",
-                               "retired_dropped_update_count_++;", "return;", "switch (result->get_id())"}),
+      has_in_order(on_update,
+                   {"pending_updates_.push_back", "if (is_update_buffering_", "pending_updates_.push_back",
+                    "bool is_dropped = is_retired_ && is_dropped_by_retirement(*result);",
+                    "track_message_id(*result, is_dropped);", "if (is_dropped) {",
+                    "retired_dropped_update_counts_[result->get_id()]++;", "return;", "switch (result->get_id())"}),
       "Client::on_update doesn't pass every update to track_message_id at the gate of the old instance");
   auto track = get_function_source(client,
                                    "void Client::track_message_id(const td_api::Object &update, bool "
@@ -1170,9 +1463,11 @@ void test_message_gap_calls(const char *client_source_path) {
   static const char TRACK_MESSAGE_ID_SOURCE[] = R"(
 void Client::track_message_id(const td_api::Object &update, bool is_dropped) {
   const td_api::message *message;
+  auto source = MessageGapDetector::Source::SendSucceeded;
   switch (update.get_id()) {
     case td_api::updateNewMessage::ID:
       message = static_cast<const td_api::updateNewMessage &>(update).message_.get();
+      source = MessageGapDetector::Source::NewIncoming;
       break;
     case td_api::updateMessageSendSucceeded::ID:
       message = static_cast<const td_api::updateMessageSendSucceeded &>(update).message_.get();
@@ -1183,6 +1478,11 @@ void Client::track_message_id(const td_api::Object &update, bool is_dropped) {
   if (message == nullptr || message->sending_state_ != nullptr) {
     return;
   }
+  if (is_dropped) {
+    source = MessageGapDetector::Source::Dropped;
+  } else if (source == MessageGapDetector::Source::NewIncoming && message->is_outgoing_) {
+    source = MessageGapDetector::Source::NewOutgoing;
+  }
   auto message_id = as_client_message_id_unchecked(message->id_);
   if (message_id <= 0) {
     return;  // not a server message
@@ -1192,7 +1492,7 @@ void Client::track_message_id(const td_api::Object &update, bool is_dropped) {
       (chat_info->type != ChatInfo::Type::Private && chat_info->type != ChatInfo::Type::Group)) {
     return;  // supergroups and channels have their own message boxes; secret chats have no server messages
   }
-  metrics_->on_common_box_message(message_id, is_dropped, td::Time::now());)";
+  metrics_->on_common_box_message(message_id, source, td::Time::now());)";
   CHECK_TEST(track == TRACK_MESSAGE_ID_SOURCE, "Client::track_message_id: %s",
              track.empty() ? "not found" : "changed; check it by a live run and copy it into handover_test.cpp");
 
@@ -1227,15 +1527,16 @@ void Client::track_message_id(const td_api::Object &update, bool is_dropped) {
   CHECK_TEST(
       has_in_order(metrics, {"auto message_gaps = removed_bot_message_gaps_;", "add_message_gap_counts(message_gaps);",
                              "MessageGapDetector::write_counts(writer, \"tgbotapi_checked_messages_total\", "
-                             "\"tgbotapi_missing_messages_total\",",
-                             "\"tgbotapi_recovered_messages_total\", td::Slice(), message_gaps, true);"}),
+                             "\"tgbotapi_repeated_messages_total\",",
+                             "\"tgbotapi_missing_messages_total\", \"tgbotapi_recovered_messages_total\", td::Slice(),",
+                             "message_gaps, true);"}),
       "the server totals of missing messages don't include removed bots or zeros");
   CHECK_TEST(
       has_in_order(get_function_source(bot_metrics,
                                        "void BotMetrics::write_metrics(MetricsWriter &writer, td::Slice "
                                        "bot_label, double cpu_sampling_period) const {"),
-                   {"MessageGapDetector::write_counts(writer, \"tgbotapi_bot_checked_messages_total\", "
-                    "\"tgbotapi_bot_missing_messages_total\",",
+                   {"MessageGapDetector::write_counts(writer, \"tgbotapi_bot_checked_messages_total\",",
+                    "\"tgbotapi_bot_repeated_messages_total\", \"tgbotapi_bot_missing_messages_total\",",
                     "\"tgbotapi_bot_recovered_messages_total\", bot_label, message_gaps_.get_counts(),", "false);"}),
       "the series of a bot of missing messages aren't written");
   CHECK_TEST(has_in_order(get_function_source(bot_metrics,
@@ -1260,6 +1561,33 @@ void Client::track_message_id(const td_api::Object &update, bool is_dropped) {
   CHECK_TEST(transition_count == 3, "%zu transitions to None or Preparing", transition_count);
 }
 
+// the old instance handles messages of all chats since the switch, so the deduplication of messages must not depend on
+// the type of the chat, and the log line of its close has the counts of the updates, which it dropped, by type
+void test_dedup_calls(const char *client_source_path) {
+  auto client = read(client_source_path);
+  auto queue = get_function_source(client, "void Client::process_new_message_queue(int64 chat_id, int state) {");
+  CHECK_TEST(has_in_order(queue, {"if (need_skip_update_message(chat_id, message_info, is_edited)) {",
+                                  "if (need_deduplicate_update(update_type) &&", "dedup_->is_duplicate(",
+                                  "get_message_dedup_key(chat_id, message_info->id, message_info->edit_date, "
+                                  "message_info->content->get_id()),",
+                                  "continue;", "add_message_update(update_type, message_info, chat_id);"}),
+             "Client::process_new_message_queue doesn't deduplicate messages of all chats");
+  CHECK_TEST(queue.find("Supergroup && need_deduplicate_update") == std::string::npos,
+             "the deduplication of messages depends on the type of the chat");
+  auto dropped =
+      get_function_source(client, "bool Client::is_dropped_by_retirement(const td_api::Object &update) const {");
+  CHECK_TEST(has_in_order(dropped, {"switch (get_retired_update_action(update.get_id())) {",
+                                    "case RetiredUpdateAction::Handle:", "return false;",
+                                    "case RetiredUpdateAction::Drop:", "return true;"}) &&
+                 dropped.find("get_chat(") == std::string::npos,
+             "Client::is_dropped_by_retirement: %s", dropped.empty() ? "not found" : "changed");
+  CHECK_TEST(has_in_order(get_function_source(client, "void Client::check_retired_close() {"),
+                          {"Close retired TDLib instance of bot ",
+                           "get_retired_drop_description(retired_dropped_update_counts_) << \", \"",
+                           "retired_forwarded_update_count_ << \" forwarded, \"", " duplicates skipped\";"}),
+             "the log line of the close of the old instance doesn't have the counts of dropped updates by type");
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -1269,6 +1597,7 @@ int main(int argc, char **argv) {
   }
   std::setvbuf(stdout, nullptr, _IOLBF, 0);
   test_retired_update_actions(argv[1]);
+  test_retired_drop_description();
   test_dedup();
   test_successor_methods();
   test_hooks();
@@ -1278,10 +1607,12 @@ int main(int argc, char **argv) {
   test_message_gaps_declared();
   test_message_gaps_phases();
   test_message_gaps_retired_drops();
+  test_message_gap_repeats();
   test_message_gaps_limits();
   test_message_gap_names_and_counts();
   test_message_gap_metrics_and_log_lines();
   test_message_gap_calls(argv[1]);
+  test_dedup_calls(argv[1]);
   test_message_gaps_performance();
 
   auto r_work = td::mkdtemp(td::get_temporary_dir(), "handover-test");

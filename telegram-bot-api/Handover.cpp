@@ -44,34 +44,60 @@ double get_test_hook(td::Slice name, double default_value) {
 }
 
 RetiredUpdateAction get_retired_update_action(td::int32 td_api_update_id) {
+  // Telegram delivers each update of the bot through one of its active main sessions, which is chosen randomly
+  // (https://core.telegram.org/api/datacenter), and the old instance keeps its sessions after the switch, so only it
+  // may receive some messages of any message box, the common box of private chats and basic groups included: it handles
+  // new and edited messages of all chats, and HandoverDedup skips each of them in the instance, which handles it second.
+  // The updates with QTS are acknowledged by the old instance only up to the cut, so the new instance receives them,
+  // and the old one drops them. Updates without a sequence (queries, custom events, stopped drafts) are received only by
+  // one instance, polls are deduplicated, and all other updates change objects, which are needed by active requests.
+  return get_retired_dropped_update_name(td_api_update_id).empty() ? RetiredUpdateAction::Handle
+                                                                   : RetiredUpdateAction::Drop;
+}
+
+td::Slice get_retired_dropped_update_name(td::int32 td_api_update_id) {
   switch (td_api_update_id) {
-    // messages of private chats and basic groups are in the common message box, which is received from the cut by
-    // the new instance; messages of supergroups and channels have their own boxes and are deduplicated
-    case td::td_api::updateNewMessage::ID:
-    case td::td_api::updateMessageEdited::ID:
-      return RetiredUpdateAction::DropIfNotSupergroup;
-    // the updates with QTS are acknowledged by the old instance only up to the cut, so they are received by the new
-    // instance
-    case td::td_api::updatePollAnswer::ID:
-    case td::td_api::updateChatMember::ID:
-    case td::td_api::updateNewChatJoinRequest::ID:
-    case td::td_api::updateChatBoost::ID:
-    case td::td_api::updateMessageReaction::ID:
-    case td::td_api::updateMessageReactions::ID:
-    case td::td_api::updateBusinessConnection::ID:
-    case td::td_api::updateNewBusinessMessage::ID:
-    case td::td_api::updateBusinessMessageEdited::ID:
-    case td::td_api::updateBusinessMessagesDeleted::ID:
-    case td::td_api::updatePaidMediaPurchased::ID:
-    case td::td_api::updateManagedBot::ID:
-    case td::td_api::updateNewGuestQuery::ID:
-    case td::td_api::updateUserSubscription::ID:
-      return RetiredUpdateAction::Drop;
+#define DROPPED_UPDATE(name) \
+  case td::td_api::name::ID: \
+    return td::Slice(#name)
+    DROPPED_UPDATE(updatePollAnswer);
+    DROPPED_UPDATE(updateChatMember);
+    DROPPED_UPDATE(updateNewChatJoinRequest);
+    DROPPED_UPDATE(updateChatBoost);
+    DROPPED_UPDATE(updateMessageReaction);
+    DROPPED_UPDATE(updateMessageReactions);
+    DROPPED_UPDATE(updateBusinessConnection);
+    DROPPED_UPDATE(updateNewBusinessMessage);
+    DROPPED_UPDATE(updateBusinessMessageEdited);
+    DROPPED_UPDATE(updateBusinessMessagesDeleted);
+    DROPPED_UPDATE(updatePaidMediaPurchased);
+    DROPPED_UPDATE(updateManagedBot);
+    DROPPED_UPDATE(updateNewGuestQuery);
+    DROPPED_UPDATE(updateUserSubscription);
+#undef DROPPED_UPDATE
     default:
-      // updates without a sequence (queries, custom events, stopped drafts) are received only by one instance, polls
-      // are deduplicated, and all other updates change objects, which are needed by active requests
-      return RetiredUpdateAction::Handle;
+      return td::Slice();
   }
+}
+
+td::string get_retired_drop_description(const td::FlatHashMap<td::int32, td::int64> &counts) {
+  td::vector<std::pair<td::Slice, td::int64>> named_counts;
+  td::int64 total = 0;
+  for (auto &it : counts) {
+    auto name = get_retired_dropped_update_name(it.first);
+    named_counts.emplace_back(name.empty() ? td::Slice("unknown") : name, it.second);
+    total += it.second;
+  }
+  std::sort(named_counts.begin(), named_counts.end());
+  td::StringBuilder sb;
+  sb << total << " updates dropped";
+  for (std::size_t i = 0; i < named_counts.size(); i++) {
+    sb << (i == 0 ? " (" : ", ") << named_counts[i].first << ' ' << named_counts[i].second;
+  }
+  if (!named_counts.empty()) {
+    sb << ')';
+  }
+  return sb.as_cslice().str();
 }
 
 bool is_successor_method(td::Slice method) {
@@ -134,13 +160,18 @@ namespace {
 // label values of the enumerations of MessageGapDetector in the order of their values
 const char *const MESSAGE_PHASE_NAMES[] = {"normal", "overlap", "restart"};
 const char *const MESSAGE_CAUSE_NAMES[] = {"unseen", "retired_drop"};
+const char *const MESSAGE_SOURCE_NAMES[] = {"send_succeeded", "new_incoming", "new_outgoing", "dropped"};
 static_assert(sizeof(MESSAGE_PHASE_NAMES) / sizeof(MESSAGE_PHASE_NAMES[0]) == MessageGapDetector::PHASE_COUNT, "");
 static_assert(sizeof(MESSAGE_CAUSE_NAMES) / sizeof(MESSAGE_CAUSE_NAMES[0]) == MessageGapDetector::CAUSE_COUNT, "");
+static_assert(sizeof(MESSAGE_SOURCE_NAMES) / sizeof(MESSAGE_SOURCE_NAMES[0]) == MessageGapDetector::SOURCE_COUNT, "");
 }  // namespace
 
 void MessageGapDetector::Counts::add(const Counts &other) {
-  checked += other.checked;
+  for (std::size_t source = 0; source < SOURCE_COUNT; source++) {
+    checked[source] += other.checked[source];
+  }
   for (std::size_t phase = 0; phase < PHASE_COUNT; phase++) {
+    repeated[phase] += other.repeated[phase];
     for (std::size_t cause = 0; cause < CAUSE_COUNT; cause++) {
       missing[phase][cause] += other.missing[phase][cause];
       recovered[phase][cause] += other.recovered[phase][cause];
@@ -168,8 +199,10 @@ void MessageGapDetector::set_phase(Phase phase, double now) {
   }
 }
 
-void MessageGapDetector::on_message(td::int32 message_id, bool is_dropped, double now) {
-  counts_.checked++;
+void MessageGapDetector::on_message(td::int32 message_id, Source source, double now) {
+  CHECK(source < Source::Size);
+  counts_.checked[static_cast<std::size_t>(source)]++;
+  bool is_dropped = source == Source::Dropped;
   td::int64 id = message_id;
   if (id <= 0) {
     return;
@@ -177,6 +210,7 @@ void MessageGapDetector::on_message(td::int32 message_id, bool is_dropped, doubl
   if (max_id_ == 0) {
     // the first message after the start of the bot only sets the baseline; earlier losses can't be detected
     max_id_ = id - 1;
+    base_id_ = max_id_;
   }
 
   // a drop of the old instance is kept in the previous range of drops, if it is contiguous and recent enough
@@ -210,13 +244,14 @@ void MessageGapDetector::on_message(td::int32 message_id, bool is_dropped, doubl
 
   auto it = std::upper_bound(ranges_.begin(), ranges_.end(), id,
                              [](td::int64 value, const Range &range) { return value < range.from; });
-  if (it == ranges_.begin()) {
-    return;  // already received
+  if (it == ranges_.begin() || (it - 1)->to < id) {
+    // already received, unless it is older than the first message
+    if (id > base_id_) {
+      counts_.repeated[static_cast<std::size_t>(phase_)]++;
+    }
+    return;
   }
   --it;
-  if (it->to < id) {
-    return;  // already received
-  }
 
   if (is_dropped) {
     // the old instance drops a message, which no instance received yet; a declared or a dropped message stays as is
@@ -333,8 +368,21 @@ td::vector<td::string> MessageGapDetector::get_log_lines(const CheckResult &resu
     }
   }
   if (result.gaps.size() > MAX_LOGGED_GAPS) {
-    lines.push_back(PSTRING() << "Bot " << bot_label << " is missing " << more_count << " more messages in "
-                              << (result.gaps.size() - MAX_LOGGED_GAPS) << " more gaps");
+    td::StringBuilder sb;
+    sb << "Bot " << bot_label << " is missing " << more_count << " more messages in "
+       << (result.gaps.size() - MAX_LOGGED_GAPS) << " more gaps:";
+    auto end = td::min(result.gaps.size(), MAX_LOGGED_GAPS + MAX_LISTED_GAPS);
+    for (std::size_t i = MAX_LOGGED_GAPS; i < end; i++) {
+      const auto &gap = result.gaps[i];
+      sb << ' ' << gap.from;
+      if (gap.to != gap.from) {
+        sb << '-' << gap.to;
+      }
+    }
+    if (end < result.gaps.size()) {
+      sb << " and " << (result.gaps.size() - end) << " more gaps";
+    }
+    lines.push_back(sb.as_cslice().str());
   }
   if (result.early_count != 0) {
     lines.push_back(PSTRING() << "Bot " << bot_label << " is missing " << result.early_count
@@ -344,11 +392,21 @@ td::vector<td::string> MessageGapDetector::get_log_lines(const CheckResult &resu
   return lines;
 }
 
-void MessageGapDetector::write_counts(MetricsWriter &writer, td::Slice checked_name, td::Slice missing_name,
-                                      td::Slice recovered_name, td::Slice labels, const Counts &counts,
-                                      bool need_zeros) {
-  if (need_zeros || counts.checked != 0) {
-    writer.add(checked_name, labels, counts.checked);
+void MessageGapDetector::write_counts(MetricsWriter &writer, td::Slice checked_name, td::Slice repeated_name,
+                                      td::Slice missing_name, td::Slice recovered_name, td::Slice labels,
+                                      const Counts &counts, bool need_zeros) {
+  td::Slice separator(labels.empty() ? "" : ",");
+  for (std::size_t source = 0; source < SOURCE_COUNT; source++) {
+    if (need_zeros || counts.checked[source] != 0) {
+      writer.add(checked_name, PSLICE() << labels << separator << "source=\"" << MESSAGE_SOURCE_NAMES[source] << '"',
+                 counts.checked[source]);
+    }
+  }
+  for (std::size_t phase = 0; phase < PHASE_COUNT; phase++) {
+    if (need_zeros || counts.repeated[phase] != 0) {
+      writer.add(repeated_name, PSLICE() << labels << separator << "phase=\"" << MESSAGE_PHASE_NAMES[phase] << '"',
+                 counts.repeated[phase]);
+    }
   }
   for (std::size_t phase = 0; phase < PHASE_COUNT; phase++) {
     for (std::size_t cause = 0; cause < CAUSE_COUNT; cause++) {
@@ -357,9 +415,8 @@ void MessageGapDetector::write_counts(MetricsWriter &writer, td::Slice checked_n
       if (!need_zeros && missing == 0 && recovered == 0) {
         continue;
       }
-      td::string gap_labels = PSTRING() << labels << (labels.empty() ? "" : ",") << "phase=\""
-                                        << MESSAGE_PHASE_NAMES[phase] << "\",cause=\"" << MESSAGE_CAUSE_NAMES[cause]
-                                        << '"';
+      td::string gap_labels = PSTRING() << labels << separator << "phase=\"" << MESSAGE_PHASE_NAMES[phase]
+                                        << "\",cause=\"" << MESSAGE_CAUSE_NAMES[cause] << '"';
       if (need_zeros || missing != 0) {
         writer.add(missing_name, gap_labels, missing);
       }
@@ -380,6 +437,12 @@ td::Slice MessageGapDetector::get_cause_name(Cause cause) {
   auto index = static_cast<std::size_t>(cause);
   CHECK(index < CAUSE_COUNT);
   return td::Slice(MESSAGE_CAUSE_NAMES[index]);
+}
+
+td::Slice MessageGapDetector::get_source_name(Source source) {
+  auto index = static_cast<std::size_t>(source);
+  CHECK(index < SOURCE_COUNT);
+  return td::Slice(MESSAGE_SOURCE_NAMES[index]);
 }
 
 void MessageGapDetector::add_missing(const Range &range) {

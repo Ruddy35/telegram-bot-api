@@ -82,7 +82,7 @@ which is analysed at the end.
    Desktop doesn't find the untagged name `handover-harness` in `docker image inspect` (live run of 2026-12-10).
    The build copies the test-only `handover/0006-test-only-fake-session-count.patch` and
    `handover/0007-test-only-trust-test-rsa-key.patch` to `td-patches/` inside the image only, applies
-   `td-patches/0001`-`0004` of the repository and then `0006` and `0007` through the CMake of the repository and builds
+   `td-patches/0001`-`0005` of the repository and then `0006` and `0007` through the CMake of the repository and builds
    TDLib (about the same time as the server image). The server build of the checkout is not changed. Compilation of
    TDLib needs up to 3 GB of memory per job (`--build-arg BUILD_JOBS=2` by default): don't build on a host whose memory
    is needed by a production server.
@@ -108,12 +108,13 @@ docker run --rm --entrypoint wire-test handover-harness:latest /data/wire /usr/l
 docker run --rm --entrypoint successor-key-test handover-harness:latest /data/sk /usr/local/share/handover/telegram_api.tl /usr/local/share/handover/mtproto_api.tl
 ```
 
-`handover/run_tests.sh offline` runs all four. Expected: the wire test of td-patch 0003 (real TDLib against a fake
-DC) ends with `baseline: 31 passed, 0 failed; patch: 16 passed, 0 failed` and `ALL OK (patched TDLib)`; the
-successor-key test of td-patch 0004 (real TDLib against a fake DC that runs the server side of the MTProto key
-exchange with a test RSA key, generated at every run, which TDLib trusts only with the test-only patch 0007 and the
-environment variable `XTEST_RSA_PUBLIC_KEY`; for the keys it creates the fake DC accepts only the server salt of the
-key exchange and answers another salt with `bad_server_salt`, as a server does) ends with
+`handover/run_tests.sh offline` runs all four. Expected: the wire test of td-patches 0003 and 0005 (real TDLib against a
+fake DC; S11 and S12 check td-patch 0005, which delivers a new message skipped after updates.getDifference, and without
+which only their 7 checks of the patch fail) ends with `baseline: 45 passed, 0 failed; patch: 23 passed, 0 failed` and
+`ALL OK (patched TDLib)`; the successor-key test of td-patch 0004 (real TDLib against a fake DC that runs the server
+side of the MTProto key exchange with a test RSA key, generated at every run, which TDLib trusts only with the test-only
+patch 0007 and the environment variable `XTEST_RSA_PUBLIC_KEY`; for the keys it creates the fake DC accepts only the
+server salt of the key exchange and answers another salt with `bad_server_salt`, as a server does) ends with
 `baseline: 25 passed, 0 failed; patch: 38 passed, 0 failed` and `ALL OK (patched TDLib)`; `selftest: ALL OK (0 failed)`;
 the dry run prints `dryrun: PASS ...` lines, `dryrun: 0 failed checks` and `RESULT: PASS`, with lines like
 
@@ -252,8 +253,10 @@ per second, which needs the main session of the instance; bots may not call the 
 does for chats it doesn't know, and its requests to them wait for that. A finishes its in-flight requests (the
 in-flight video or document started 2 s before the cut) and is closed; then B lets its watchdog drop A's temporary
 key. `--successor-delay=S` starts B S seconds after the commit:
-updates dropped by A's gate must still arrive through B's catch-up (run it once with `--successor-delay=2`; the pause
-criteria don't apply then).
+the updates of the QTS sequence, which A's gate drops, must still arrive through B's catch-up (run it once with
+`--successor-delay=2`; the pause criteria don't apply then). The harness models the delivery of the server: A's gate
+drops only the updates of the QTS sequence (chat member updates and the like), and messages of all chats, which both
+instances handle after the cut, are delivered once by a dedup set (RESTARTS.md, Hot handover, Drain).
 
 Expected per handover:
 
@@ -266,7 +269,7 @@ and the criteria:
 
 | Criterion | Pass |
 |---|---|
-| every post exactly once | no lost and no duplicated post, after the gate of the retired instance and the dedup set of channel updates; posts are compared by message identifier, and only the poster's posts of this run count (a post of an earlier run with the same `#n` is ignored and counted in the summary) |
+| every post exactly once | no lost and no duplicated post, after the gate of the retired instance and the dedup set of messages; posts are compared by message identifier, and only the poster's posts of this run count (a post of an earlier run with the same `#n` is ignored and counted in the summary) |
 | posts in order | no inversions of message identifiers |
 | every manual message and button exactly once | each `m<k>`, `b<k>` and chat member update once |
 | every prompted manual action was received | every prompted `m<k>` and `b<k>` was received by some instance; if you didn't make one, rerun `analyze <events> --unconfirmed-ok=1` |
@@ -647,7 +650,7 @@ line of the branch `stage3-v2-server` at f461a74, `telegram-bot-api/ClientManage
 | L3 | `Hand over bot <id> to a new TDLib instance: cut in <c> seconds, copied <b> bytes of the database` |
 | L4 | `Handed over bot <id> to a new TDLib instance for restart in <s> seconds; have <n> delayed queries` |
 | route | `Route requests of bot <id> to the new TDLib instance <s> seconds after the switch: <connected\|timeout>`: from the switch the server sends the held and new requests of the bot to the old instance, except `getUpdates`, `setWebhook`, `deleteWebhook`, `getWebhookInfo`, `close` and `logOut`, until the new one is connected or 5 s have passed (`RESTART_SUCCESSOR_CONNECT_TIMEOUT`); the old instance isn't closed before |
-| L5 | `Close retired TDLib instance of bot <id> after <s> seconds[, because of the lifetime limit]: <d> updates dropped, <f> forwarded, <k> duplicates skipped` |
+| L5 | `Close retired TDLib instance of bot <id> after <s> seconds[, because of the lifetime limit]: <d> updates dropped[ (<type> <count>, ...)], <f> forwarded, <k> duplicates skipped`; the old instance drops only updates of the QTS sequence, listed by type since the release, in which it handles messages of private chats and basic groups |
 | L6 | `Previous TDLib instance of bot <id> was closed` |
 | cold | `Closed TDLib instance of bot <id> for restart in <s> seconds; have <n> delayed queries` |
 | sessions | `Change session_count from <a> to <b>` (td-patch 0003, `[!SessionMultiProxy:<dc>:main]`), `[session_count:<n>]` |
@@ -715,10 +718,12 @@ The criteria (plan 11.6), each for every restart unless stated:
   the missing ones by labels and the recovered ones; a missing message is counted 60 s after a later one, so the run
   lasts at least `--message-gap-wait-seconds` (62) after the last handover; a server, which doesn't export the metric,
   is reported, not failed;
-* the detector of missing messages received the private messages of the run: `tgbotapi_checked_messages_total` grew
-  between the first and the last metrics at least by the messages of U, which T received, and the prompts, which T
-  sent, from 5 s after the first metrics to the last ones; otherwise the detector is blind, and 0 missing messages mean
-  nothing;
+* the detector of missing messages received the private messages of the run: `tgbotapi_checked_messages_total`, summed
+  over its label `source`, grew between the first and the last metrics at least by the messages of U, which T received,
+  and the prompts, which T sent, from 5 s after the first metrics to the last ones; otherwise the detector is blind, and
+  0 missing messages mean nothing; the summary also lists the checked messages by `source` and
+  `tgbotapi_repeated_messages_total` by `phase` (in the overlap mostly the copies of the second instance; in the normal
+  phase messages, which TDLib gave twice to one instance), which aren't criteria;
 * the clock of the container agrees with the host's within 0.25 s: the server logs `Graceful restart of TDLib
   instance of bot <id> was requested` while it handles a restart request, so its log time must lie between the
   host's times of sending the request and receiving the answer;

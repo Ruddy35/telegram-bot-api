@@ -1,0 +1,134 @@
+Patch of TDLib sources: a bot receives a new message, whose update TDLib held and then skipped, because the answer of
+updates.getDifference moved the PTS past the update without returning the message. It is applied after
+0001-memory-object-counts.patch and 0003-hot-handover-sessions.patch, which change the same files.
+
+TDLib holds an update with a PTS after a gap (pending, or postponed while getDifference runs) and fills the gap with
+getDifference. If the answer moves the PTS past the held update, UpdatesManager::add_pending_pts_update or
+process_postponed_pts_updates skips it as old with MessagesManager::skip_old_pending_pts_update, which applies only a
+message awaited by the instance itself and updateSentMessage. Another updateNewMessage was dropped with a DEBUG line,
+and the message was lost, if the answer didn't contain it. The Telegram server delivers each update of a bot through
+one of its active main sessions, chosen randomly (https://core.telegram.org/api/datacenter), and an answer of
+getDifference sometimes doesn't contain a message, which was already pushed. So the loss happens to bots with many main
+sessions, and most of all during the overlap of a hot handover, when the old and the new instance split the updates of
+the bot and both fill gaps with getDifference about once a second.
+
+- UpdatesManager remembers the PTS, from which the last updates.getDifference started (get_difference_start_pts(), -1
+  before the first one); for an answer in slices, the PTS of its first request.
+- skip_old_pending_pts_update of a bot applies a skipped updateNewMessage of a private chat or a basic group with a
+  server message identifier, as if it were received in order (on_get_message from an update with the source
+  "skipped updateNewMessage"), if its PTS is after the start of the last getDifference, the chat doesn't have the
+  message, and the message isn't deleted; it logs the warning "Deliver skipped updateNewMessage with <message> in a
+  <private chat|basic group>, PTS <PTS of the update>, current PTS <PTS>, getDifference from PTS <PTS>, from
+  <source>". A message, which the chat has, for example, because the answer of getDifference contained it, isn't
+  applied again, because add_message_to_dialog of a bot sends updateNewMessage again for an existing message. An update
+  with a PTS up to the start of the last getDifference, for example, an old update repeated after a restart, is
+  skipped as before; before the first getDifference of an instance every update is.
+- Such an update is applied only if TDLib knows its users and chats (UpdatesManager::is_acceptable_update, exposed as
+  is_acceptable_skipped_update). TDLib doesn't check an update received during getDifference until it applies it, and
+  gets the unknown users and chats of an update with a new getDifference, which can't return a skipped update anymore;
+  applied without them, the message would have a sender without a name. Such an update is skipped as before with the
+  warning "Can't deliver skipped updateNewMessage with <the same fields>: it has unknown users or chats".
+- updates.differenceTooLong, after which TDLib never receives the updates between the old and the new PTS, is logged
+  as the warning "Receive differenceTooLong from PTS <a> to <b> with session_count = <n>" if session_count > 1; TDLib
+  logs it as an error only if session_count <= 1.
+
+A bot without the message database has messages only in memory, until they are unloaded after message_unload_delay
+(60-86400 s, 1800 s for bots by default; --message-unload-delay-seconds of the server). The patch relies on it being
+much longer than the time between the receipt of a message and the receipt of a repeated update of it, which is
+skipped as old.
+
+The patch is applied automatically by CMake. See td-patches/README.md.
+
+diff --git a/td/telegram/MessagesManager.cpp b/td/telegram/MessagesManager.cpp
+index fd3cc31..a260d28 100644
+--- a/td/telegram/MessagesManager.cpp
++++ b/td/telegram/MessagesManager.cpp
+@@ -4276,6 +4276,29 @@ void MessagesManager::skip_old_pending_pts_update(tl_object_ptr<telegram_api::Up
+       }
+       return;
+     }
++
++    // the update is after the PTS, from which the last getDifference started, so the PTS has passed it with a state,
++    // which getDifference returned without the message; a bot, which doesn't have the message, would never receive it
++    auto dialog_type = dialog_id.get_type();
++    auto start_pts = td_->updates_manager_->get_difference_start_pts();
++    if (td_->auth_manager_->is_bot() && (dialog_type == DialogType::User || dialog_type == DialogType::Chat) &&
++        message_id.is_server() && start_pts >= 0 && new_pts > start_pts) {
++      Dialog *d = get_dialog_force(dialog_id, "skip_old_pending_pts_update");
++      if (d == nullptr || (!have_message_force(d, message_id, "skip_old_pending_pts_update") &&
++                           !is_deleted_message(d, message_id))) {
++        // an update received during getDifference isn't checked for unknown users and chats; TDLib would get them
++        // with a new getDifference, which can't return the update anymore
++        bool is_acceptable = td_->updates_manager_->is_acceptable_skipped_update(update.get());
++        LOG(WARNING) << (is_acceptable ? "Deliver" : "Can't deliver") << " skipped updateNewMessage with "
++                     << message_id << " in a " << (dialog_type == DialogType::User ? "private chat" : "basic group")
++                     << ", PTS " << new_pts << ", current PTS " << old_pts << ", getDifference from PTS " << start_pts
++                     << ", from " << source << (is_acceptable ? "" : ": it has unknown users or chats");
++        if (is_acceptable) {
++          on_get_message(DialogId(), std::move(update_new_message->message_), true, false, "skipped updateNewMessage");
++        }
++        return;
++      }
++    }
+   }
+   if (update->get_id() == updateSentMessage::ID) {
+     auto update_sent_message = static_cast<updateSentMessage *>(update.get());
+diff --git a/td/telegram/UpdatesManager.cpp b/td/telegram/UpdatesManager.cpp
+index 5c15f68..fc4312b 100644
+--- a/td/telegram/UpdatesManager.cpp
++++ b/td/telegram/UpdatesManager.cpp
+@@ -515,6 +515,7 @@ void UpdatesManager::run_get_difference(bool is_recursive, const char *source) {
+   if (!is_recursive) {
+     min_postponed_update_pts_ = 0;
+     min_postponed_update_qts_ = 0;
++    get_difference_start_pts_ = pts;
+   }
+ 
+   auto promise = PromiseCreator::lambda([](Result<tl_object_ptr<telegram_api::updates_Difference>> result) {
+@@ -2172,11 +2173,15 @@ void UpdatesManager::on_get_difference(tl_object_ptr<telegram_api::updates_Diffe
+       break;
+     }
+     case telegram_api::updates_differenceTooLong::ID: {
+-      if (td_->option_manager_->get_option_integer("session_count") <= 1) {
++      auto session_count = td_->option_manager_->get_option_integer("session_count");
++      if (session_count <= 1) {
+         LOG(ERROR) << "Receive differenceTooLong";
+       }
+       // TODO
+       auto difference = move_tl_object_as<telegram_api::updates_differenceTooLong>(difference_ptr);
++      // the updates between the PTS are never received
++      LOG_IF(WARNING, session_count > 1) << "Receive differenceTooLong from PTS " << get_pts() << " to "
++                                         << difference->pts_ << " with session_count = " << session_count;
+       set_pts(difference->pts_, "differenceTooLong").set_value(Unit());
+       get_difference("on updates_differenceTooLong");
+       break;
+diff --git a/td/telegram/UpdatesManager.h b/td/telegram/UpdatesManager.h
+index 3cfd148..e90f236 100644
+--- a/td/telegram/UpdatesManager.h
++++ b/td/telegram/UpdatesManager.h
+@@ -157,6 +157,17 @@ class UpdatesManager final : public Actor {
+     return running_get_difference_;
+   }
+ 
++  // the PTS, from which the last updates.getDifference started (its first request, if the answer comes in slices),
++  // or -1 before the first one
++  int32 get_difference_start_pts() const {
++    return get_difference_start_pts_;
++  }
++
++  // whether TDLib knows the users and chats of an update, which is skipped as old; the check is private
++  bool is_acceptable_skipped_update(const telegram_api::Update *update) const {
++    return is_acceptable_update(update);
++  }
++
+   void timeout_expired() final;
+ 
+  private:
+@@ -311,6 +322,7 @@ class UpdatesManager final : public Actor {
+   int32 skipped_postponed_updates_after_start_ = 50000;
+   int32 last_confirmed_pts_ = 0;
+   int32 last_confirmed_qts_ = 0;
++  int32 get_difference_start_pts_ = -1;
+   int32 min_postponed_update_pts_ = 0;
+   int32 min_postponed_update_qts_ = 0;
+   double get_difference_start_time_ = 0;  // time from which we started to get difference without success

@@ -9,6 +9,7 @@ and the patches are applied to it when the build is configured.
 | `0002-container-retired-slots.patch` | Fixes `td::Container`: a slot, which isn't reused anymore because its 32-bit generation overflowed after 16777215 releases, was counted by `size()` and `empty()` and listed by `ids()` and `for_each` forever. Needed for graceful restarts, which wait for `Client::handlers_.empty()`, and for webhook connections, which are opened while `WebhookActor::connections_.size()` is below the needed number |
 | `0003-hot-handover-sessions.patch` | Options for hot handovers ([RESTARTS.md](../RESTARTS.md#hot-handover)): `xsingle_main_session` (one main session per DC), `xreserved_main_session_count` (main sessions left to the other instance of the bot), `xkeep_temp_auth_keys` (no `auth.dropTempAuthKeys` while the other instance uses its keys) and `xinvoke_without_updates` (the retired instance: its connections aren't subscribed to updates, its update state isn't saved anymore and the QTS acknowledged to the server is capped at the saved one). Main sessions are numbered and save their temporary keys as for `session_count`, also while an instance uses fewer of them. Also changes the number of main sessions of a running instance gracefully, see below |
 | `0004-successor-temp-key.patch` | Options `xprepare_successor_key` and `xsuccessor_key_ready`: before a hot handover the old instance creates, binds and saves the temporary key of the only main session of the new instance in a separate short-lived session, so that the new instance connects without creating one; the key is saved with its server salts, so that the first message of the new instance has a valid salt and needs no `bad_server_salt` round trip; the new instance saves the key under the name of its main session `#0` for its later starts, and while it has `xsingle_main_session` its main sessions don't load the keys saved under their names, which the old instance uses |
+| `0005-deliver-skipped-messages.patch` | A bot receives a new message of a private chat or a basic group, whose update TDLib held after a gap of PTS and then skipped as old, because the answer of `updates.getDifference` moved the PTS past the update without returning the message; without the patch the message is lost. Also logs `updates.differenceTooLong` as a warning, if `session_count` > 1. Needed most of all by hot handovers, during whose overlap both instances of a bot fill gaps with `getDifference`, see below |
 
 The patch `0001` only reads sizes of containers and maintains a counter of loaded messages. Except for allowing
 `getStorageStatisticsFast` for bots, it doesn't change behavior of TDLib. The patch `0002` changes only
@@ -25,6 +26,47 @@ change of `use_pfs` or the destruction of the auth key still recreates all sessi
 these patches explicitly at every start of an instance, also without `--tdlib-restart-hot-handover`, because TDLib
 saves options in its database.
 
+The patch `0005` changes behavior of TDLib only for bots and only for an `updateNewMessage` of a private chat or a basic
+group with a server message identifier, which TDLib skips as old, because the PTS has passed it
+(`MessagesManager::skip_old_pending_pts_update`, called by `UpdatesManager::add_pending_pts_update` and
+`process_postponed_pts_updates`). TDLib holds an update after a gap of PTS and fills the gap with `getDifference`; when
+the answer moved the PTS past the held update without the message, TDLib dropped the update with a DEBUG line, if it
+wasn't the result of a message sent by the instance itself. The Telegram server delivers each update of a bot "via
+only one of the currently active sessions, chosen randomly" ([Working with different data
+centers](https://core.telegram.org/api/datacenter)), and an answer of `getDifference` sometimes doesn't contain a
+message, which was already pushed; so it happened to bots with many main sessions, most of all during the overlap of a
+hot handover, when the old and the new instance split the updates of the bot and both fill gaps with `getDifference`
+about once a second. With the patch the skipped message is added as if its update were received in order, and the
+client receives `updateNewMessage`, if:
+- the PTS of the update is after the PTS, from which the last `getDifference` of the instance started (none before the
+  first one; for an answer in slices, the PTS of its first request); an older update, for example, an update repeated
+  after a restart, is skipped as before;
+- the chat doesn't have the message, for example, from the answer of `getDifference`; TDLib sends `updateNewMessage` of
+  a bot again for a message, which is added again, so this check prevents duplicates;
+- the message isn't deleted (TDLib doesn't add a deleted message anyway, `MessagesManager::add_message_to_dialog`, but
+  the warning below would claim its delivery);
+- TDLib knows the users and chats of the update (`UpdatesManager::is_acceptable_update`). TDLib checks an update
+  received during `getDifference` only when it applies it, and gets unknown users and chats of an update with a new
+  `getDifference`, which can't return a skipped update anymore; applied without them, the message would have a sender
+  without a name. Such an update is skipped as before, with the warning `Can't deliver skipped updateNewMessage with
+  <the same fields>: it has unknown users or chats`, so this loss is visible.
+
+TDLib logs the warning `Deliver skipped updateNewMessage with server message <id> in a <private chat|basic group>, PTS
+<PTS of the update>, current PTS <PTS>, getDifference from PTS <PTS>, from <source>` for each such message. The message
+can be delivered after newer messages of its chat. The patch also logs `updates.differenceTooLong`, after which TDLib
+never receives the updates between the old and the new PTS, as the warning `Receive differenceTooLong from PTS <a> to
+<b> with session_count = <n>`, if `session_count` > 1; TDLib logs it as an error only if `session_count` <= 1.
+
+The check that the chat has the message relies on the message being in memory: the server uses no message database,
+so TDLib keeps messages in memory only until it unloads them `message_unload_delay` after their last use
+(`--message-unload-delay-seconds`, 60-86400 seconds, which the server checks; 1800 seconds for bots by default,
+`MessagesManager::get_unload_dialog_delay`). A repeated update of a message unloaded earlier, which has a PTS after the
+start of the last `getDifference`, would deliver the message again. A message from the answer of `getDifference` is
+checked while the same answer is applied, milliseconds later, and a repeated push of an update is expected seconds
+after the first one (an estimate), so the delay must stay well above a few seconds; the minimum of 60 seconds is
+enough. Such a message is counted in `tgbotapi_repeated_messages_total{phase="normal"}`, which is expected to stay 0
+([METRICS.md](../METRICS.md#missing-messages)).
+
 The patch `0003` contains the former drafts `0003-hot-handover-sessions.patch` and `0004-elastic-main-sessions.patch`
 of `handover/`, merged because the second one changes lines added by the first one, so the reverse check of the first
 one, which makes CMake skip an applied patch, failed after both were applied. The patch `0004` is the successor key,
@@ -34,7 +76,9 @@ reserved main session the new instance never uses the keys of the old one while 
 
 `Container.h` is included by more than half of the sources of `tdcore`, so the first build after the patch `0002` is
 applied to an existing build directory recompiles most of TDLib: with TDLib 1.8.67 (bc9c263) 207 files of `tdcore` and
-8 files of the server, about 30 minutes of CPU time in a Release build with GCC 13.
+8 files of the server, about 30 minutes of CPU time in a Release build with GCC 13. The patch `0005` changes
+`UpdatesManager.h`, so the first build after it is applied recompiles 37 files of `tdcore` and none of the server: 7.7
+minutes of CPU time, 2.4 minutes with 4 jobs.
 
 ## How the patches are applied
 
@@ -65,7 +109,8 @@ them TDLib ignores the options, which the server sets for hot handovers, and the
 would open more main sessions than a handover needs: for a bot with `session_count` 2 or more, more than the Telegram
 server allows, which makes it invalidate the key of the bot (a bot with `session_count` 0 or 1 has 2 main sessions
 during a handover even with the patches, see [RESTARTS.md](../RESTARTS.md#when-it-applies)); deleting one of these
-patches makes the configuration fail. If changes in `td/` are reverted after
+patches makes the configuration fail. In the same way CMake requires the patch `0005`, without which the server works,
+but loses the messages described above silently. If changes in `td/` are reverted after
 the configuration, run CMake again; otherwise the build fails because of the missing `getMemoryObjectCounts`, or, for
 the patch `0002`, the build succeeds, but `container-test` fails; `test/run_all.sh` runs it.
 
@@ -92,8 +137,9 @@ that checkout before `docker build`, also before `handover/run_tests.sh build` o
 2. Update the submodule as usual.
 3. Run CMake. If a patch can't be applied, change `td/` manually and recreate the patch from the changes of its files,
    keeping the description at its beginning. For the patches `0001` and `0002` this works because they change files,
-   which no other patch changes, so a new change of such a file, for example, a new method in `td_api.tl` or
-   `Requests.cpp`, must be added to that patch:
+   which no other patch changes, except `MessagesManager.cpp` of `0001`, which `0005` changes too, so revert `0005`
+   first (`git -C td apply -R ../td-patches/0005-deliver-skipped-messages.patch`). A new change of such a file, for
+   example, a new method in `td_api.tl` or `Requests.cpp`, must be added to that patch:
 
    ```
    p=td-patches/0001-memory-object-counts.patch
@@ -108,6 +154,8 @@ that checkout before `docker build`, also before `handover/run_tests.sh build` o
    followed by `git diff` of its commit. A change of `0004` must stay outside the changed lines of `0003` and their 3
    lines of context; otherwise the reverse check of `0003` fails, and a second run of CMake on the same tree fails
    with "Failed to apply ... 0003-hot-handover-sessions.patch". Run CMake twice on a fresh copy of `td/` to check it.
+   The patch `0005` changes `MessagesManager.cpp` of `0001` and `UpdatesManager.cpp/.h` of `0003`, so recreate it in
+   the same way after `0004`, outside the changed lines of `0001` and `0003` and their 3 lines of context.
 
    If `0002-container-retired-slots.patch` can't be applied because TDLib changed `Container.h`, check first whether
    TDLib fixed the error itself: delete the patch, which also disables the check of `Container.h` by CMake, run CMake,
@@ -115,5 +163,5 @@ that checkout before `docker build`, also before `handover/run_tests.sh build` o
    this patch, for example, that a new object takes a new slot after an overflow, so if a fix of TDLib fails it, check
    what matters: after 16777215 releases of a slot `size()`, `empty()`, `ids()` and `for_each` must not count or list
    it, and its identifiers must find nothing.
-4. Run `test/run_all.sh <build dir>`; for the patches `0003` and `0004` also run the offline tests of `handover/`
-   (`handover/README.md`).
+4. Run `test/run_all.sh <build dir>`; for the patches `0003`, `0004` and `0005` also run the offline tests of
+   `handover/` (`handover/README.md`): the scenarios S11 and S12 of the wire test check `0005`.
