@@ -19378,8 +19378,10 @@ bool Client::is_dropped_by_retirement(const td_api::Object &update) const {
 
 // passes the identifier of a server message of a private chat or a basic group with its source to the detector of
 // missing messages, which is shared by the instances of the bot; the bot's own messages are received by
-// updateMessageSendSucceeded, and by updateNewMessage in the other instance during a hot handover; both instances of a
-// hot handover handle these messages, which HandoverDedup delivers once, so the source Dropped isn't expected
+// updateMessageSendSucceeded, and by updateNewMessage in the other instance during a hot handover and as service
+// messages, which the server creates for actions of the bot (a pinned message, a changed title of a basic group); both
+// instances of a hot handover handle these messages, which HandoverDedup delivers once, so the source Dropped isn't
+// expected
 void Client::track_message_id(const td_api::Object &update, bool is_dropped) {
   const td_api::message *message;
   auto source = MessageGapDetector::Source::SendSucceeded;

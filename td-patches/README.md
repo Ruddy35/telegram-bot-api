@@ -43,7 +43,13 @@ client receives `updateNewMessage`, if:
   after a restart, is skipped as before;
 - the chat doesn't have the message, for example, from the answer of `getDifference`; TDLib sends `updateNewMessage` of
   a bot again for a message, which is added again, so this check prevents duplicates;
-- the message isn't deleted.
+- the message isn't deleted (TDLib doesn't add a deleted message anyway, `MessagesManager::add_message_to_dialog`, but
+  the warning below would claim its delivery);
+- TDLib knows the users and chats of the update (`UpdatesManager::is_acceptable_update`). TDLib checks an update
+  received during `getDifference` only when it applies it, and gets unknown users and chats of an update with a new
+  `getDifference`, which can't return a skipped update anymore; applied without them, the message would have a sender
+  without a name. Such an update is skipped as before, with the warning `Can't deliver skipped updateNewMessage with
+  <the same fields>: it has unknown users or chats`, so this loss is visible.
 
 TDLib logs the warning `Deliver skipped updateNewMessage with server message <id> in a <private chat|basic group>, PTS
 <PTS of the update>, current PTS <PTS>, getDifference from PTS <PTS>, from <source>` for each such message. The message

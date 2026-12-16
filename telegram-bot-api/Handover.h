@@ -126,7 +126,9 @@ class MessageGapDetector {
   enum class Source : td::int8 {
     SendSucceeded,  // updateMessageSendSucceeded: the bot sent the message through this instance
     NewIncoming,    // updateNewMessage of an incoming message
-    NewOutgoing,    // updateNewMessage of an outgoing message: the bot sent it through another instance
+    NewOutgoing,    // updateNewMessage of an outgoing message, which this instance didn't send: the bot sent it
+                    // through another instance, or the server created it for an action of the bot, for example a
+                    // pinned message or a changed title of a basic group
     Dropped,        // updateNewMessage, which the old instance of a hot handover drops; not expected: it handles them
     Size
   };

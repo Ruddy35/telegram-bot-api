@@ -110,7 +110,7 @@ docker run --rm --entrypoint successor-key-test handover-harness:latest /data/sk
 
 `handover/run_tests.sh offline` runs all four. Expected: the wire test of td-patches 0003 and 0005 (real TDLib against a
 fake DC; S11 and S12 check td-patch 0005, which delivers a new message skipped after updates.getDifference, and without
-which only their 6 checks of the patch fail) ends with `baseline: 41 passed, 0 failed; patch: 22 passed, 0 failed` and
+which only their 7 checks of the patch fail) ends with `baseline: 45 passed, 0 failed; patch: 23 passed, 0 failed` and
 `ALL OK (patched TDLib)`; the successor-key test of td-patch 0004 (real TDLib against a fake DC that runs the server
 side of the MTProto key exchange with a test RSA key, generated at every run, which TDLib trusts only with the test-only
 patch 0007 and the environment variable `XTEST_RSA_PUBLIC_KEY`; for the keys it creates the fake DC accepts only the
@@ -253,8 +253,10 @@ per second, which needs the main session of the instance; bots may not call the 
 does for chats it doesn't know, and its requests to them wait for that. A finishes its in-flight requests (the
 in-flight video or document started 2 s before the cut) and is closed; then B lets its watchdog drop A's temporary
 key. `--successor-delay=S` starts B S seconds after the commit:
-updates dropped by A's gate must still arrive through B's catch-up (run it once with `--successor-delay=2`; the pause
-criteria don't apply then).
+the updates of the QTS sequence, which A's gate drops, must still arrive through B's catch-up (run it once with
+`--successor-delay=2`; the pause criteria don't apply then). The harness models the delivery of the server: A's gate
+drops only the updates of the QTS sequence (chat member updates and the like), and messages of all chats, which both
+instances handle after the cut, are delivered once by a dedup set (RESTARTS.md, Hot handover, Drain).
 
 Expected per handover:
 
@@ -267,7 +269,7 @@ and the criteria:
 
 | Criterion | Pass |
 |---|---|
-| every post exactly once | no lost and no duplicated post, after the gate of the retired instance and the dedup set of channel updates; posts are compared by message identifier, and only the poster's posts of this run count (a post of an earlier run with the same `#n` is ignored and counted in the summary) |
+| every post exactly once | no lost and no duplicated post, after the gate of the retired instance and the dedup set of messages; posts are compared by message identifier, and only the poster's posts of this run count (a post of an earlier run with the same `#n` is ignored and counted in the summary) |
 | posts in order | no inversions of message identifiers |
 | every manual message and button exactly once | each `m<k>`, `b<k>` and chat member update once |
 | every prompted manual action was received | every prompted `m<k>` and `b<k>` was received by some instance; if you didn't make one, rerun `analyze <events> --unconfirmed-ok=1` |

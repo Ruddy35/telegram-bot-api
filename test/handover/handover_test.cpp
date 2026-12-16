@@ -299,6 +299,30 @@ void test_dedup() {
   // second one is skipped, if the other instance delivered the first one during the overlap
   CHECK_TEST(get_message_dedup_key(user_id, 10 << 20, 1700000005, td_api::messageText::ID) == private_edit,
              "two edits in the same second");
+  // the copies match only if both instances received the message in the same state (RESTARTS.md, Limits; the design,
+  // section 6.8, case 9): getDifference returns a message as it is now
+  HandoverDedup edited;
+  auto first = edited.add_instance();
+  auto second = edited.add_instance();
+  edited.start();
+  // a message, which one instance received before an edit and the other one after it, is delivered twice as a new
+  // message, and the edit isn't delivered
+  auto before_edit = get_message_dedup_key(user_id, 20 << 20, 0, td_api::messageText::ID);
+  auto after_edit = get_message_dedup_key(user_id, 20 << 20, 1700000010, td_api::messageText::ID);
+  CHECK_TEST(!edited.is_duplicate(first, before_edit, 1.0), "a new message before the edit");
+  CHECK_TEST(!edited.is_duplicate(second, after_edit, 1.1), "the same new message after the edit is delivered again");
+  CHECK_TEST(edited.is_duplicate(first, after_edit, 1.2), "the edit is skipped as a copy of the new message");
+  // two edits in the same second: the second one is delivered twice, if one instance handles both first
+  auto same_second = get_message_dedup_key(user_id, 21 << 20, 1700000011, td_api::messageText::ID);
+  CHECK_TEST(!edited.is_duplicate(first, same_second, 2.0), "the first edit");
+  CHECK_TEST(!edited.is_duplicate(first, same_second, 2.1), "the second edit in the same instance");
+  CHECK_TEST(edited.is_duplicate(second, same_second, 2.2), "the first edit from the other instance");
+  CHECK_TEST(!edited.is_duplicate(second, same_second, 2.3), "the second edit is delivered again");
+  // or not at all, if the other instance handles it first, and the first instance never receives it
+  auto lost_second = get_message_dedup_key(user_id, 22 << 20, 1700000012, td_api::messageText::ID);
+  CHECK_TEST(!edited.is_duplicate(first, lost_second, 3.0), "the first edit");
+  CHECK_TEST(edited.is_duplicate(second, lost_second, 3.1), "the second edit from the other instance is skipped");
+  CHECK_TEST(edited.get_skipped_count() == 3, "%d skipped", static_cast<int>(edited.get_skipped_count()));
 
   // keys don't depend on identifiers of objects of an instance, but differ by edit date, content type and voter counts
   CHECK_TEST(key != get_message_dedup_key(-1001234567890, 5 << 20, 1700000001, td_api::messageText::ID), "edit date");

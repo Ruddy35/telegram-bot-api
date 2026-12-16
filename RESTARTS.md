@@ -244,7 +244,8 @@ accepts the options, whose names begin with `x`, without checks except that a na
    receives it first. It drops the updates of the QTS sequence (chat member updates, poll answers, join requests, chat
    boosts, message reactions, business connections and messages, purchased paid media, managed bots, guest queries,
    user subscriptions): it acknowledges them only up to the cut (td-patch 0003), so the new instance receives them in
-   its `getDifference`. It is closed when requests go to the new instance and it has
+   its `getDifference`, usually within about a second, but later for an update pushed shortly before the old instance
+   is closed (see [Limits](#limits)). It is closed when requests go to the new instance and it has
    no work left, or after 3600 seconds; then its remaining requests fail. Its work includes uploads, which it delays by
    less than 6 seconds, when files of the same size are sent in a burst. After that the new instance uses all its main
    sessions, and free memory is returned to the OS with `--malloc-trim`. Its memory is released only when it is closed,
@@ -330,9 +331,11 @@ prepares the temporary key of the new instance. See [td-patches/README.md](td-pa
 options at every start of an instance, also without `--tdlib-restart-hot-handover`, because TDLib saves options in its
 database. `td-patches/0005-deliver-skipped-messages.patch` has no options: TDLib of a bot delivers a new message of a
 private chat or a basic group, which it skipped, because the answer of `updates.getDifference` moved the PTS past its
-update without the message; during the overlap both instances fill gaps in the updates, which the Telegram server
-splits between their main sessions, with `getDifference`. It relies on TDLib keeping messages in memory for
-`--message-unload-delay-seconds`, at least 60 seconds.
+update without the message, if TDLib knows the users and chats of the update; during the overlap both instances fill
+gaps in the updates, which the Telegram server splits between their main sessions, with `getDifference`. It relies on
+TDLib keeping messages in memory for `--message-unload-delay-seconds`, at least 60 seconds. It logs the warnings
+`Deliver skipped updateNewMessage ...` and, for an update with unknown users or chats, which stays lost, `Can't deliver
+skipped updateNewMessage ...: it has unknown users or chats`.
 
 ### Log messages
 
@@ -382,9 +385,18 @@ Lines, which must never appear, because they mean that the bot loses or may lose
 
 * A bot with `session_count` 0 or 1 has 2 main sessions during a handover, one more than Telegram allows it; see
   "When it applies".
-* Two edits of a message with the same type of content in the same second, one delivered by each instance during the
-  overlap, are delivered as one; this applies to messages of all chats, since the old instance delivers messages of
-  private chats and basic groups too.
+* The deduplication compares a message by its chat, identifier, edit date and type of content, so the copies of the
+  two instances match only if both received the message in the same state, and `getDifference` returns a message as it
+  is now. During the overlap a message, which is edited before the second instance receives it, can be delivered twice
+  as `message`, the second time with the edit, without the `edited_message` of the edit; and of two edits of a message
+  with the same type of content in the same second, the second one can be delivered twice or not at all. This applies
+  to messages of all chats, since the old instance delivers messages of private chats and basic groups too (est. rare:
+  the edit must come within about a second after the message is pushed to one instance).
+* Chat member updates, poll answers, join requests, reactions and the other updates of the QTS sequence, which
+  Telegram pushes to a session of the old instance, aren't lost: the new instance receives them with its next
+  `getDifference`. During the overlap that is within about a second (est.), but an update pushed shortly before the old
+  instance is closed waits until the new instance receives its next update of that sequence or checks for updates
+  periodically, which can take minutes for a quiet bot.
 * During the overlap each instance delivers the messages, which it receives first, so messages of a chat can be
   delivered out of order, by up to about 1 second (est.: both instances fill gaps in the updates with `getDifference`
   about once a second).

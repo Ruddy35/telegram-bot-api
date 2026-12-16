@@ -2382,7 +2382,9 @@ void analyze_main_sessions(Report &report, const vector<E> &events, const std::m
   }
 }
 
-// what the Bot API would deliver: the gate of the retired instance and the dedup set of channel updates
+// what the Bot API would deliver: the gate of the retired instance, which drops only the updates of the QTS sequence, and
+// the dedup set of messages of all chats, which both instances handle after a cut (RESTARTS.md, Hot handover, Drain;
+// the design, V17)
 struct Delivery {
   string key;  // "post:<mid>", "dm:<k>", "cb:<qid>", "msg:<chat>:<mid>", "edit:<chat>:<mid>:<edit>"
   string inst;
@@ -2394,7 +2396,7 @@ struct Delivery {
 vector<Delivery> apply_gate(const vector<E> &updates, const std::map<string, InstInfo> &insts,
                             const vector<E> &switches) {
   vector<Delivery> result;
-  std::set<string> overlap_keys;  // the dedup set: channel updates delivered after a cut
+  std::set<string> overlap_keys;  // the dedup set: messages delivered after a cut
   size_t switch_index = 0;
   for (auto &u : updates) {
     while (switch_index < switches.size() && switches[switch_index].t_retired <= u.t) {
@@ -2422,10 +2424,10 @@ vector<Delivery> apply_gate(const vector<E> &updates, const std::map<string, Ins
       overlap = true;  // a successor checks the dedup set until the next handover
     }
     Delivery d{key, u.inst, u.t, true, string()};
-    if (retired && (u.box == "common" || u.box == "qts")) {
+    if (retired && u.box == "qts") {
       d.delivered = false;
       d.reason = "gate";  // the successor gets it by getDifference
-    } else if (overlap && u.box == "channel") {
+    } else if (overlap && (u.box == "channel" || u.box == "common")) {
       if (overlap_keys.count(key)) {
         d.delivered = false;
         d.reason = "dedup";
@@ -4187,13 +4189,13 @@ int run_selftest() {
       l.push_back(post(n * 5 - 4.4, n * 5 - 4.4 < 10 ? "T1" : "T2", n));
     }
     expect(criterion(analyze(l), "every manual message"),
-           "a private message in A after the cut is dropped by the gate");
+           "a private message in A and in the successor after the cut is deduplicated");
   }
   {
     auto l = base();
     l.push_back(ev(10.5, "upd").str("inst", "T1").str("kind", "dm").str("box", "common").num("k", 8).line());
-    expect(!criterion(analyze(l), "every manual message"),
-           "a private message only in A after the cut is reported (the successor must get it)");
+    expect(criterion(analyze(l), "every manual message"),
+           "a private message only in A after the cut is delivered by A, which handles messages of all chats");
   }
   {
     auto l = base();

@@ -240,7 +240,7 @@ which are still being sent, are skipped. Each of these updates is counted in `tg
 |---|---|
 | `send_succeeded` | `updateMessageSendSucceeded`: the bot sent the message through this instance |
 | `new_incoming` | `updateNewMessage` of an incoming message |
-| `new_outgoing` | `updateNewMessage` of an outgoing message, which the bot sent through another instance, for example the other instance of a hot handover |
+| `new_outgoing` | `updateNewMessage` of an outgoing message, which this instance didn't send: a message, which the bot sent through another instance, for example the other instance of a hot handover, or a service message, which the Telegram server created for an action of the bot, for example a pinned message or a changed title, photo or member of a basic group (TDLib applies the updates of the answer, for example `UpdateDialogPinnedMessageQuery::on_result` in `td/td/telegram/MessagesManager.cpp`); so it is above 0 without hot handovers too |
 | `dropped` | `updateNewMessage`, which the old instance of a hot handover drops; 0 since the old instance handles messages of private chats and basic groups ([RESTARTS.md](RESTARTS.md#hot-handover)), so a value above 0 is a regression |
 
 A number, which isn't received within 60 seconds after a higher number, is counted
