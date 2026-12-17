@@ -241,7 +241,8 @@ the send result.
    * the triggering query is forwarded.
 2. `Client::Client` runs `init_methods` once per process. `Client::start_up` (~L8901) re-validates the token
    (base64url, at least 24 characters; otherwise `logging_out_` + `finish_closing`, so 401s and a linger of up to
-   1800 s). It then creates its `td::ActorContext` with `set_tag(bot id)` and registers it for CPU/memory accounting.
+   1800 s). It then creates its `td::ActorContext` with `set_tag("<bot id>.<instance number>")` (fork: the number of
+   the TDLib instance of the bot from `BotMetrics::add_instance`) and registers it for CPU/memory accounting.
    It computes `dir_ = <dir>/<token>[:T]/` (`~` replaces `:` without colon support) and creates `td::ClientActor` on
    scheduler 0.
 3. `on_update_authorization_state` (~L9766):
@@ -637,8 +638,8 @@ Fork, build and sync
   known.
 * Not checked: whether webhook answers can carry multipart files into `Query::files()`; the order of duplicate
   arguments was probed (the URL query string wins).
-* The TDLib actor tag in watchdog dumps (only `Client`'s `set_tag(bot id)` was confirmed) and the stable meaning of
-  `[t N]` ids (they are not stable: thread start order).
+* The TDLib actor tag in watchdog dumps (only `Client`'s `set_tag("<bot id>.<instance number>")` was confirmed) and
+  the stable meaning of `[t N]` ids (they are not stable: thread start order).
 
 ## Corrections made during synthesis
 

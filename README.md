@@ -115,7 +115,11 @@ If the new server doesn't support database slots, for example the original serve
   of TDLib instances and restarts. See [METRICS.md](METRICS.md).
 * **Missing messages.** The server always checks, that it receives every message of private chats and basic groups of
   each bot from TDLib, by the sequence of their identifiers, and counts and logs the missing ones by the phase of a
-  restart or a hot handover, in which they were lost. See [METRICS.md](METRICS.md#missing-messages).
+  restart or a hot handover, in which they were lost, and the messages, which it receives again or later, with what
+  became of them. See [METRICS.md](METRICS.md#missing-messages).
+* **Numbered TDLib instances in the log.** The log tag of the lines of a bot is `<bot id>.<n>`, where `<n>` numbers its
+  TDLib instances, so the lines of the old and the new instance of a restart differ. See
+  [RESTARTS.md](RESTARTS.md#log-messages).
 * **CPU and memory accounting by bots.** CPU time of each bot is estimated by sampling with `SIGPROF`; memory of each
   bot is estimated by sampling of memory allocations with a reported standard deviation. See [METRICS.md](METRICS.md).
 * **Access token of the statistics port.** The statistics page and `/metrics` are accessible only with the token

@@ -109,8 +109,9 @@ docker run --rm --entrypoint successor-key-test handover-harness:latest /data/sk
 ```
 
 `handover/run_tests.sh offline` runs all four. Expected: the wire test of td-patches 0003 and 0005 (real TDLib against a
-fake DC; S11 and S12 check td-patch 0005, which delivers a new message skipped after updates.getDifference, and without
-which only their 7 checks of the patch fail) ends with `baseline: 45 passed, 0 failed; patch: 23 passed, 0 failed` and
+fake DC; S11-S13 check td-patch 0005, which delivers a new message skipped after updates.getDifference and logs the
+outcome of every skipped update and a chain of PTS updates, which repeats some PTS and misses others, and without which
+only their 21 checks of the patch fail) ends with `baseline: 57 passed, 0 failed; patch: 37 passed, 0 failed` and
 `ALL OK (patched TDLib)`; the successor-key test of td-patch 0004 (real TDLib against a fake DC that runs the server
 side of the MTProto key exchange with a test RSA key, generated at every run, which TDLib trusts only with the test-only
 patch 0007 and the environment variable `XTEST_RSA_PUBLIC_KEY`; for the keys it creates the fake DC accepts only the

@@ -252,9 +252,11 @@ calls `kick()`) comes `>= timeout` after the previous one and the global verbosi
 "<name> timeout expired after X seconds" and `pthread_kill(thread, SIGRTMIN+2)`; the stuck thread prints its
 `LOG_TAG` and its stack trace with `signal_safe_write` (directly to fd 2, i.e. the `--log` file when it is used).
 `LOG_TAG` is the *ActorContext tag* of the running actor (`Scheduler::on_context_updated`), not the actor name:
-`Client::start_up` sets it to `bot_token_id_` (the bot user id, the token part before `:`); for actors without a tagged
-context it is empty and nothing is printed. Bot tokens appear in normal log lines through the actor *name*
-(`[!Client/<token>]`, `LOG_TAG2`), not through this dump. Which tag TDLib's own actors carry is unverified. With the
+`Client::start_up` sets it to `<bot_token_id_>.<instance_number_>` (the bot user id, the token part before `:`, and the
+number of its TDLib instance from `BotMetrics::add_instance`, [RESTARTS.md](../../RESTARTS.md#log-messages)); for
+actors without a tagged context it is empty and nothing is printed. Bot tokens appear in normal log lines through the
+actor *name* (`[!Client/<token>]`, `LOG_TAG2`), not through this dump. TDLib's actors inherit the tag:
+`ActorInfo::set_context` copies the current tag into the `Global` context of `Td` (`Td.cpp`, `set_context`). With the
 default `-v 0` the `LOG(ERROR)` "timeout expired" line goes only to the memory log (global level 3 >= ERROR, file
 sink filtered at 0), so the file shows just the tag and the stack trace. While the thread stays stuck this repeats
 every 0.25 s. Instances: `Watchdog` (main thread, kicked by the main loop after 600 s) and
@@ -557,7 +559,7 @@ TDLib uses RT signals). Avoid SIGPROF (owned by `CpuSampler`) and SIGUSR1/2 (log
 * Default logging still formats INFO messages for the memory log (`--memory-verbosity` 3); `Query` logs full
   arguments at INFO, and every log line of a bot carries its token in the actor name `[!Client/<token>]`, which also
   reaches crash dumps through the memory log (README "Security"); the watchdog stack-trace header itself prints only
-  the context tag (bot id).
+  the context tag (bot id and instance number).
 * Port conflicts are silent (`SO_REUSEPORT`; bind errors only at `-v >= 1`), and so are invalid ports: the listener
   retries every 5 s forever and the process never exits because of it.
 * The 256 KiB request-head limit is timing-dependent (see the limits table); code that indexes or copies headers must

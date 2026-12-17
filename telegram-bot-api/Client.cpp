@@ -9332,9 +9332,11 @@ void Client::start_up() {
 
   bot_token_with_dc_ = bot_token_ + (is_test_dc_ ? ":T" : "");
 
+  // every line of the Client and of its TDLib instance is tagged with the bot and the number of the instance
+  instance_number_ = metrics_->add_instance();
   auto context = std::make_shared<td::ActorContext>();
   set_context(context);
-  set_tag(bot_token_id_);
+  set_tag(PSTRING() << bot_token_id_ << '.' << instance_number_);
   cpu_contexts_.push_back(reinterpret_cast<td::uint64>(context.get()));
   metrics_->register_context(cpu_contexts_.back(), BotMetrics::CpuPart::Client, this);
 
@@ -10356,7 +10358,7 @@ void Client::on_update(object_ptr<td_api::Object> result) {
     last_tdlib_update_time_ = td::Time::now();
   }
   bool is_dropped = is_retired_ && is_dropped_by_retirement(*result);
-  track_message_id(*result, is_dropped);
+  auto repeat_mark = track_message_id(*result, is_dropped);
   if (is_dropped) {
     // the update is received by the new instance
     retired_dropped_update_counts_[result->get_id()]++;
@@ -10373,7 +10375,7 @@ void Client::on_update(object_ptr<td_api::Object> result) {
     }
     case td_api::updateNewMessage::ID: {
       auto update = move_object_as<td_api::updateNewMessage>(result);
-      add_new_message(std::move(update->message_), false);
+      add_new_message(std::move(update->message_), false, repeat_mark);
       break;
     }
     case td_api::updateMessageSendSucceeded::ID: {
@@ -19292,12 +19294,12 @@ class UpdateJsonable final : public td::VirtuallyJsonable {
 };
 
 template <class T>
-void Client::add_update(UpdateType update_type, const T &update, int32 timeout, int64 webhook_queue_id) {
-  add_update_impl(update_type, UpdateJsonable<T>(update), timeout, webhook_queue_id);
+td::int64 Client::add_update(UpdateType update_type, const T &update, int32 timeout, int64 webhook_queue_id) {
+  return add_update_impl(update_type, UpdateJsonable<T>(update), timeout, webhook_queue_id);
 }
 
-void Client::add_update_impl(UpdateType update_type, const td::VirtuallyJsonable &update, int32 timeout,
-                             int64 webhook_queue_id) {
+td::int64 Client::add_update_impl(UpdateType update_type, const td::VirtuallyJsonable &update, int32 timeout,
+                                  int64 webhook_queue_id) {
   update_last_synchronization_error_date();
   last_update_creation_time_ = td::Time::now();
 
@@ -19312,7 +19314,7 @@ void Client::add_update_impl(UpdateType update_type, const td::VirtuallyJsonable
     LOG(DEBUG) << "Skip disallowed update of the type " << static_cast<int32>(update_type)
                << ", allowed update mask is " << allowed_update_types_;
     metrics_->on_update(static_cast<int32>(update_type), BotMetrics::UpdateResult::Filtered);
-    return;
+    return 0;
   }
 
   send_closure(stat_actor_, &BotStatActor::add_event<ServerBotStat::Update>, ServerBotStat::Update{}, td::Time::now());
@@ -19326,7 +19328,7 @@ void Client::add_update_impl(UpdateType update_type, const td::VirtuallyJsonable
   if (jb.string_builder().is_error()) {
     LOG(ERROR) << "JSON buffer overflow";
     metrics_->on_update(static_cast<int32>(update_type), BotMetrics::UpdateResult::Failed);
-    return;
+    return 0;
   }
 
   auto update_slice = jb.string_builder().as_cslice();
@@ -19347,11 +19349,12 @@ void Client::add_update_impl(UpdateType update_type, const td::VirtuallyJsonable
     } else {
       wakeup_updates();
     }
-  } else {
-    LOG(DEBUG) << "Update failed to be added with error " << r_id.error() << " for " << timeout
-               << " seconds: " << update_slice;
-    metrics_->on_update(static_cast<int32>(update_type), BotMetrics::UpdateResult::Failed);
+    return id.value();
   }
+  LOG(DEBUG) << "Update failed to be added with error " << r_id.error() << " for " << timeout
+             << " seconds: " << update_slice;
+  metrics_->on_update(static_cast<int32>(update_type), BotMetrics::UpdateResult::Failed);
+  return 0;
 }
 
 void Client::wakeup_updates() {
@@ -19381,8 +19384,10 @@ bool Client::is_dropped_by_retirement(const td_api::Object &update) const {
 // updateMessageSendSucceeded, and by updateNewMessage in the other instance during a hot handover and as service
 // messages, which the server creates for actions of the bot (a pinned message, a changed title of a basic group); both
 // instances of a hot handover handle these messages, which HandoverDedup delivers once, so the source Dropped isn't
-// expected
-void Client::track_message_id(const td_api::Object &update, bool is_dropped) {
+// expected. A repeated message outside of the overlap and a recovered message are logged, at most
+// LogLineLimiter::MAX_LINES lines of the bot in LogLineLimiter::PERIOD seconds; the outcome of a repeated message is
+// counted, and logged if its repeat was logged, at once or, for updateNewMessage, when the message is handled
+Client::RepeatMark Client::track_message_id(const td_api::Object &update, bool is_dropped) {
   const td_api::message *message;
   auto source = MessageGapDetector::Source::SendSucceeded;
   switch (update.get_id()) {
@@ -19394,10 +19399,10 @@ void Client::track_message_id(const td_api::Object &update, bool is_dropped) {
       message = static_cast<const td_api::updateMessageSendSucceeded &>(update).message_.get();
       break;
     default:
-      return;
+      return RepeatMark::None;
   }
   if (message == nullptr || message->sending_state_ != nullptr) {
-    return;
+    return RepeatMark::None;
   }
   if (is_dropped) {
     source = MessageGapDetector::Source::Dropped;
@@ -19406,14 +19411,58 @@ void Client::track_message_id(const td_api::Object &update, bool is_dropped) {
   }
   auto message_id = as_client_message_id_unchecked(message->id_);
   if (message_id <= 0) {
-    return;  // not a server message
+    return RepeatMark::None;  // not a server message
   }
   auto chat_info = get_chat(message->chat_id_);
   if (chat_info == nullptr ||
       (chat_info->type != ChatInfo::Type::Private && chat_info->type != ChatInfo::Type::Group)) {
-    return;  // supergroups and channels have their own message boxes; secret chats have no server messages
+    // supergroups and channels have their own message boxes; secret chats have no server messages
+    return RepeatMark::None;
   }
-  metrics_->on_common_box_message(message_id, source, td::Time::now());
+  auto now = td::Time::now();
+  auto result = metrics_->on_common_box_message(message_id, source, instance_number_, now);
+  // during the overlap of a hot handover each message is usually received by both instances
+  bool is_repeat = result.is_repeated && result.phase != MessageGapDetector::Phase::Overlap;
+  if (!is_repeat && !result.is_recovered) {
+    return RepeatMark::None;
+  }
+  td::int64 suppressed_count = 0;
+  bool need_log = metrics_->allow_message_anomaly_line(now, suppressed_count);
+  if (need_log) {
+    LOG(WARNING) << (is_repeat
+                         ? MessageGapDetector::get_repeat_line(get_bot_label(), message_id, source,
+                                                               message->is_outgoing_, instance_number_, is_retired_,
+                                                               result, now, suppressed_count)
+                         : MessageGapDetector::get_recovered_line(get_bot_label(), message_id, source, instance_number_,
+                                                                  is_retired_, result, now, suppressed_count));
+  }
+  if (!is_repeat) {
+    return RepeatMark::None;
+  }
+  auto repeat_mark = need_log ? RepeatMark::Logged : RepeatMark::Counted;
+  switch (source) {
+    case MessageGapDetector::Source::SendSucceeded:
+      on_repeated_message_outcome(message_id, repeat_mark, MessageGapDetector::RepeatOutcome::NotUpdate, td::Slice(),
+                                  0);
+      return RepeatMark::None;
+    case MessageGapDetector::Source::Dropped:
+      on_repeated_message_outcome(message_id, repeat_mark, MessageGapDetector::RepeatOutcome::Dropped, td::Slice(), 0);
+      return RepeatMark::None;
+    default:
+      // the outcome is known, when the message is handled by process_new_message_queue
+      return repeat_mark;
+  }
+}
+
+void Client::on_repeated_message_outcome(int64 message_id, RepeatMark repeat_mark,
+                                         MessageGapDetector::RepeatOutcome outcome, td::Slice skip_reason,
+                                         int64 update_id) {
+  CHECK(repeat_mark != RepeatMark::None);
+  metrics_->on_repeated_message_outcome(outcome);
+  if (repeat_mark == RepeatMark::Logged) {
+    LOG(WARNING) << MessageGapDetector::get_outcome_line(get_bot_label(), static_cast<int32>(message_id),
+                                                         instance_number_, outcome, skip_reason, update_id);
+  }
 }
 
 bool Client::need_deduplicate_update(UpdateType update_type) const {
@@ -19422,7 +19471,7 @@ bool Client::need_deduplicate_update(UpdateType update_type) const {
          ((allowed_update_types_ >> static_cast<int32>(update_type)) & 1) != 0;
 }
 
-void Client::add_new_message(object_ptr<td_api::message> &&message, bool is_edited) {
+void Client::add_new_message(object_ptr<td_api::message> &&message, bool is_edited, RepeatMark repeat_mark) {
   CHECK(message != nullptr);
 
   if (message->sending_state_ != nullptr) {
@@ -19431,11 +19480,11 @@ void Client::add_new_message(object_ptr<td_api::message> &&message, bool is_edit
 
   auto chat_id = message->chat_id_;
   CHECK(chat_id != 0);
-  new_message_queues_[chat_id].queue_.emplace(create_message(std::move(message)), is_edited);
+  new_message_queues_[chat_id].queue_.emplace(create_message(std::move(message)), is_edited, repeat_mark);
   process_new_message_queue(chat_id, 0);
 }
 
-void Client::add_message_update(UpdateType update_type, const MessageInfo *message_info, int64 webhook_queue_id) {
+td::int64 Client::add_message_update(UpdateType update_type, const MessageInfo *message_info, int64 webhook_queue_id) {
   int32 message_date = message_info->edit_date == 0 ? message_info->date : message_info->edit_date;
   auto now = get_unix_time();
   auto update_delay_time = now - td::max(message_date, parameters_->shared_data_->get_unix_time(webhook_set_time_));
@@ -19471,8 +19520,8 @@ void Client::add_message_update(UpdateType update_type, const MessageInfo *messa
   auto left_time = message_date + 86400 - now;
 
   message_info->is_content_changed = false;
-  add_update(update_type, JsonMessage(message_info, true, get_update_type_name(update_type).str(), this), left_time,
-             webhook_queue_id);
+  return add_update(update_type, JsonMessage(message_info, true, get_update_type_name(update_type).str(), this),
+                    left_time, webhook_queue_id);
 }
 
 void Client::add_update_poll(object_ptr<td_api::updatePoll> &&update) {
@@ -19840,7 +19889,8 @@ td::int64 Client::choose_added_member_id(const td_api::messageChatAddMembers *me
   return message_add_members->member_user_ids_[0];
 }
 
-bool Client::need_skip_update_message(int64 chat_id, const MessageInfo *message_info, bool is_edited) const {
+bool Client::need_skip_update_message(int64 chat_id, const MessageInfo *message_info, bool is_edited,
+                                      td::Slice *skip_reason) const {
   const ChatInfo *chat;
   ChatInfo::Type chat_type;
   if (chat_id != 0) {
@@ -19884,6 +19934,9 @@ bool Client::need_skip_update_message(int64 chat_id, const MessageInfo *message_
         // don't skip
         break;
       default:
+        if (skip_reason != nullptr) {
+          *skip_reason = td::Slice("outgoing");
+        }
         return true;
     }
   }
@@ -19893,6 +19946,9 @@ bool Client::need_skip_update_message(int64 chat_id, const MessageInfo *message_
     // don't send messages received/edited more than 1 day ago
     LOG(DEBUG) << "Skip update about message with date " << message_date << ", because current date is "
                << get_unix_time();
+    if (skip_reason != nullptr) {
+      *skip_reason = td::Slice("older than a day");
+    }
     return true;
   }
 
@@ -20370,6 +20426,13 @@ void Client::process_new_message_queue(int64 chat_id, int state) {
     CHECK(state == 0);
   }
   if (logging_out_ || closing_) {
+    for (; !queue.queue_.empty(); queue.queue_.pop()) {
+      const auto &message = queue.queue_.front();
+      if (message.repeat_mark_ != RepeatMark::None) {
+        on_repeated_message_outcome(as_client_message_id_unchecked(message.message_info_->id), message.repeat_mark_,
+                                    MessageGapDetector::RepeatOutcome::Unknown, td::Slice(), 0);
+      }
+    }
     new_message_queues_.erase(chat_id);
     return;
   }
@@ -20403,9 +20466,15 @@ void Client::process_new_message_queue(int64 chat_id, int state) {
 
     const auto *message_info = add_message(std::move(message_info_ref), false);
     auto is_edited = queue.queue_.front().is_edited_;
+    auto repeat_mark = queue.queue_.front().repeat_mark_;
     queue.queue_.pop();
     state = 0;
-    if (need_skip_update_message(chat_id, message_info, is_edited)) {
+    td::Slice skip_reason("another filter");
+    if (need_skip_update_message(chat_id, message_info, is_edited, &skip_reason)) {
+      if (repeat_mark != RepeatMark::None) {
+        on_repeated_message_outcome(as_client_message_id_unchecked(message_id), repeat_mark,
+                                    MessageGapDetector::RepeatOutcome::Skipped, skip_reason, 0);
+      }
       continue;
     }
 
@@ -20422,10 +20491,20 @@ void Client::process_new_message_queue(int64 chat_id, int state) {
             dedup_instance_id_,
             get_message_dedup_key(chat_id, message_info->id, message_info->edit_date, message_info->content->get_id()),
             td::Time::now())) {
+      if (repeat_mark != RepeatMark::None) {
+        on_repeated_message_outcome(as_client_message_id_unchecked(message_id), repeat_mark,
+                                    MessageGapDetector::RepeatOutcome::Deduplicated, td::Slice(), 0);
+      }
       continue;  // messages of all chats can be received by both instances during a hot handover
     }
 
-    add_message_update(update_type, message_info, chat_id);
+    auto update_id = add_message_update(update_type, message_info, chat_id);
+    if (repeat_mark != RepeatMark::None) {
+      on_repeated_message_outcome(
+          as_client_message_id_unchecked(message_id), repeat_mark,
+          update_id != 0 ? MessageGapDetector::RepeatOutcome::Queued : MessageGapDetector::RepeatOutcome::NotQueued,
+          td::Slice(), update_id);
+    }
   }
   new_message_queues_.erase(chat_id);
 }

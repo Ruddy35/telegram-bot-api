@@ -639,7 +639,14 @@ class Client final : public WebhookActor::Callback {
 
   bool is_dropped_by_retirement(const td_api::Object &update) const;
 
-  void track_message_id(const td_api::Object &update, bool is_dropped);
+  // a message of updateNewMessage, which the instance received again outside of the overlap of a hot handover: its
+  // outcome is counted when it is handled and logged if its repeat was logged
+  enum class RepeatMark : td::int8 { None, Counted, Logged };
+
+  RepeatMark track_message_id(const td_api::Object &update, bool is_dropped);
+
+  void on_repeated_message_outcome(int64 message_id, RepeatMark repeat_mark, MessageGapDetector::RepeatOutcome outcome,
+                                   td::Slice skip_reason, int64 update_id);
 
   void on_connected();
 
@@ -1492,7 +1499,9 @@ class Client final : public WebhookActor::Callback {
 
   int64 choose_added_member_id(const td_api::messageChatAddMembers *message_add_members) const;
 
-  bool need_skip_update_message(int64 chat_id, const MessageInfo *message_info, bool is_edited) const;
+  // skip_reason, if not null, is set to "outgoing" or "older than a day", if the message is skipped for that reason
+  bool need_skip_update_message(int64 chat_id, const MessageInfo *message_info, bool is_edited,
+                                td::Slice *skip_reason = nullptr) const;
 
   void json_store_file(td::JsonObjectScope &object, const td_api::file *file, bool with_path = false) const;
 
@@ -1523,7 +1532,8 @@ class Client final : public WebhookActor::Callback {
 
   td::unique_ptr<MessageInfo> delete_message(int64 chat_id, int64 message_id, bool only_from_cache);
 
-  void add_new_message(object_ptr<td_api::message> &&message, bool is_edited);
+  void add_new_message(object_ptr<td_api::message> &&message, bool is_edited,
+                       RepeatMark repeat_mark = RepeatMark::None);
 
   void process_new_message_queue(int64 chat_id, int state);
 
@@ -1692,13 +1702,14 @@ class Client final : public WebhookActor::Callback {
 
   bool update_allowed_update_types(const Query *query);
 
+  // add_update, add_update_impl and add_message_update return the identifier of the added update, or 0
   template <class T>
-  void add_update(UpdateType update_type, const T &update, int32 timeout, int64 webhook_queue_id);
+  int64 add_update(UpdateType update_type, const T &update, int32 timeout, int64 webhook_queue_id);
 
-  void add_update_impl(UpdateType update_type, const td::VirtuallyJsonable &update, int32 timeout,
-                       int64 webhook_queue_id);
+  int64 add_update_impl(UpdateType update_type, const td::VirtuallyJsonable &update, int32 timeout,
+                        int64 webhook_queue_id);
 
-  void add_message_update(UpdateType update_type, const MessageInfo *message_info, int64 webhook_queue_id);
+  int64 add_message_update(UpdateType update_type, const MessageInfo *message_info, int64 webhook_queue_id);
 
   bool need_deduplicate_update(UpdateType update_type) const;
 
@@ -1803,6 +1814,7 @@ class Client final : public WebhookActor::Callback {
   td::string bot_token_;
   td::string bot_token_with_dc_;
   td::string bot_token_id_;
+  td::int32 instance_number_ = 0;  // of the TDLib instance of the bot, BotMetrics::add_instance; 0 before start_up
   bool is_test_dc_;
   int64 tqueue_id_;
   double start_time_ = 0;
@@ -1859,9 +1871,10 @@ class Client final : public WebhookActor::Callback {
   struct NewMessage {
     td::unique_ptr<MessageInfo> message_info_;
     bool is_edited_ = false;
+    RepeatMark repeat_mark_ = RepeatMark::None;
 
-    NewMessage(td::unique_ptr<MessageInfo> &&message_info, bool is_edited)
-        : message_info_(std::move(message_info)), is_edited_(is_edited) {
+    NewMessage(td::unique_ptr<MessageInfo> &&message_info, bool is_edited, RepeatMark repeat_mark)
+        : message_info_(std::move(message_info)), is_edited_(is_edited), repeat_mark_(repeat_mark) {
     }
   };
   struct NewMessageQueue {

@@ -269,6 +269,9 @@ void BotMetrics::declare_metrics(MetricsWriter &writer) {
                  "a later message, by phase and cause");
   writer.declare("tgbotapi_bot_recovered_messages_total", Type::Counter,
                  "Number of messages counted as missing, which were handled later, by phase and cause");
+  writer.declare("tgbotapi_bot_repeated_message_outcomes_total", Type::Counter,
+                 "Number of messages of private chats and basic groups, which a TDLib instance gave again outside of "
+                 "the overlap of a hot handover, by outcome");
 
   // downloads
   writer.declare("tgbotapi_bot_file_downloads_total", Type::Counter,
@@ -354,10 +357,10 @@ void BotMetrics::write_metrics(MetricsWriter &writer, td::Slice bot_label, doubl
   }
   writer.add("tgbotapi_bot_webhook_response_seconds_total", bot_label, webhook_response_time_);
   writer.add("tgbotapi_bot_webhook_dropped_updates_total", bot_label, webhook_dropped_updates_);
-  MessageGapDetector::write_counts(writer, "tgbotapi_bot_checked_messages_total",
-                                   "tgbotapi_bot_repeated_messages_total", "tgbotapi_bot_missing_messages_total",
-                                   "tgbotapi_bot_recovered_messages_total", bot_label, message_gaps_.get_counts(),
-                                   false);
+  MessageGapDetector::write_counts(
+      writer, "tgbotapi_bot_checked_messages_total", "tgbotapi_bot_repeated_messages_total",
+      "tgbotapi_bot_missing_messages_total", "tgbotapi_bot_recovered_messages_total",
+      "tgbotapi_bot_repeated_message_outcomes_total", bot_label, message_gaps_.get_counts(), false);
 
   // downloads
   for (std::size_t result = 0; result < DOWNLOAD_RESULT_COUNT; result++) {

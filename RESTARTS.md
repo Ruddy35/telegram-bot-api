@@ -133,10 +133,15 @@ Failed to restart TDLib instance of bot <id>: <message> (reason <reason>)
 Released free memory to the OS in <seconds> seconds
 ```
 
+The lines of the `Client` and of the TDLib instance of a bot have the log tag `[#<bot id>.<n>]` with the number of
+the instance ([Log messages](#log-messages)).
+
 Messages of private chats and basic groups, which the server didn't receive from TDLib during a restart, a hot
 handover or normal work, are counted by `tgbotapi_missing_messages_total` with the labels `phase` and `cause` and
 logged with the same verbosity as `Bot <id> is missing <N> messages <first>-<last> of private chats and basic groups:
-phase <phase>, cause <cause>, ...`; see [METRICS.md](METRICS.md#missing-messages).
+phase <phase>, cause <cause>, ...`; see [METRICS.md](METRICS.md#missing-messages). A message, which an instance
+received again outside of the overlap of a hot handover, and a missing message received later are logged with their
+first receipt and the outcome ([METRICS.md](METRICS.md#repeated-and-recovered-messages)).
 
 `<reason>` of `Failed to restart` is the value of the label `reason` of `tgbotapi_bot_tdlib_failed_restarts_total` and
 `tgbotapi_tdlib_failed_restarts_total`, under which the failure is counted, and `<message>` says what happened, for
@@ -333,11 +338,24 @@ database. `td-patches/0005-deliver-skipped-messages.patch` has no options: TDLib
 private chat or a basic group, which it skipped, because the answer of `updates.getDifference` moved the PTS past its
 update without the message, if TDLib knows the users and chats of the update; during the overlap both instances fill
 gaps in the updates, which the Telegram server splits between their main sessions, with `getDifference`. It relies on
-TDLib keeping messages in memory for `--message-unload-delay-seconds`, at least 60 seconds. It logs the warnings
-`Deliver skipped updateNewMessage ...` and, for an update with unknown users or chats, which stays lost, `Can't deliver
-skipped updateNewMessage ...: it has unknown users or chats`.
+TDLib keeping messages in memory for `--message-unload-delay-seconds`, at least 60 seconds, and doesn't deliver a
+message sent at least half of it ago. It logs the outcome of every such update: the warnings `Deliver skipped
+updateNewMessage ...: added`, `Can't deliver skipped updateNewMessage ...: it has unknown users or chats` and `Don't
+deliver skipped updateNewMessage ...: it is deleted` or `...: it is too old, ...`, and the counts of the frequent
+outcomes at most every 10 seconds; and the warning `Apply <n> updates with PTS from <a> to <b> in <function>, which
+repeat <n> PTS: ... and miss <n> PTS: ...`, when TDLib applies a chain of updates, which repeats an update and misses
+another one, so that the bot receives a message twice and loses another one, unless it is delivered later as a skipped
+update ([td-patches/README.md](td-patches/README.md)).
 
 ### Log messages
+
+Every line, which the `Client` of a bot or its TDLib instance writes, has the log tag `[#<bot id>.<n>]` after the
+location in the source, where `<n>` is the number of the TDLib instance of the bot: 1 for the first instance since the
+bot was added to the server, at its first request after the start of the server or after `close` or `logOut`, and 1
+more for each next instance, of a usual restart or of a hot handover (`BotMetrics::add_instance`). So the lines of the
+old and the new instance of a hot handover can be told apart, those of TDLib included, for example `[#123456789.3]`
+and `[#123456789.4]`. Lines of the `ClientManager`, which name the bot in the text as `bot <id>`, have no tag. Servers
+without the numbers wrote `[#<bot id>]`; `handover/server_test.py` reads both.
 
 With the verbosity level 2 (WARNING), in the order of a handover:
 
@@ -442,6 +460,15 @@ Restarts wait until no TDLib request of the bot is active. Without a patch of TD
 millions of requests, could never be restarted again; `container-test` checks the patch, see
 [VERIFICATION.md](VERIFICATION.md#overflow-of-generations-of-tdcontainer).
 
-The offline tests can't reproduce receiving of updates from Telegram, downloading and sending of files and
-`getDifference` after reopening of an instance; check them on test bots with a real load before using restarts in
-production.
+`test/restart/repeated_message_test.py` puts the fake DC of `handover/fake_dc.h` (`restart-test-fake-dc`) in front of
+the TDLib instances of a test bot, so that they receive pushed updates and the answer to `getDifference` after a
+restart offline; it checks the log tags of the instances and the lines and counters of repeated and recovered messages
+([METRICS.md](METRICS.md#repeated-and-recovered-messages)):
+
+```
+cmake --build <build dir> --target telegram-bot-api restart-test-fake-dc
+python3 test/restart/repeated_message_test.py <build dir>
+```
+
+The offline tests can't reproduce the traffic of real Telegram servers and downloading and sending of files; check
+them on test bots with a real load before using restarts in production.

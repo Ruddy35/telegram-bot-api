@@ -171,6 +171,10 @@ inline string tl_update_bot_stopped(int64 user_id, int32 date, int32 qts) {  // 
 inline string tl_update_delete_messages(int32 message_id, int32 pts) {  // an update with PTS
   return Tl().i32(0xa20db0e5).vec({Tl().i32(static_cast<uint32>(message_id)).s}).i32(static_cast<uint32>(pts)).i32(1).s;
 }
+// updateDeleteMessages without messages and with pts_count 0, which TDLib applies as a dummyUpdate, which moves the PTS
+inline string tl_update_delete_no_messages(int32 pts) {
+  return Tl().i32(0xa20db0e5).vec({}).i32(static_cast<uint32>(pts)).i32(0).s;
+}
 inline string tl_update_short(const string &update, int32 date) {
   return Tl().i32(0x78d4dec1).raw(update).i32(static_cast<uint32>(date)).s;
 }
@@ -212,8 +216,8 @@ inline string tl_message(int32 message_id, int64 user_id, int32 date, const stri
   return Tl().i32(0x7600b9d3).i32(0).i32(0).i32(static_cast<uint32>(message_id)).i32(0x59511722)
       .i64(static_cast<uint64>(user_id)).i32(static_cast<uint32>(date)).raw(tl_string(text)).s;
 }
-inline string tl_update_new_message(const string &message, int32 pts) {  // pts_count = 1
-  return Tl().i32(0x1f2b0afd).raw(message).i32(static_cast<uint32>(pts)).i32(1).s;
+inline string tl_update_new_message(const string &message, int32 pts, int32 pts_count = 1) {
+  return Tl().i32(0x1f2b0afd).raw(message).i32(static_cast<uint32>(pts)).i32(static_cast<uint32>(pts_count)).s;
 }
 // TL bytes of any length
 inline string tl_bytes(const string &x) {

@@ -132,9 +132,22 @@ class MessageGapDetector {
     Dropped,        // updateNewMessage, which the old instance of a hot handover drops; not expected: it handles them
     Size
   };
+  // what became of a message, which an instance received again outside of the overlap of a hot handover
+  // (Client::track_message_id); every such repeat gets one outcome
+  enum class RepeatOutcome : td::int8 {
+    Queued,        // its update was added to the update queue: the bot received a second update of the message
+    NotQueued,     // its update wasn't added: allowed_updates excludes it, or the update queue failed
+    Skipped,       // Client::need_skip_update_message skipped it, for example as an outgoing message
+    Deduplicated,  // HandoverDedup skipped it, because the other instance of a hot handover delivered it
+    NotUpdate,     // updateMessageSendSucceeded of a message sent by the bot, which is never an update
+    Dropped,       // the old instance of a hot handover dropped it
+    Unknown,       // the TDLib instance was closed before the message was handled
+    Size
+  };
   static constexpr std::size_t PHASE_COUNT = static_cast<std::size_t>(Phase::Size);
   static constexpr std::size_t CAUSE_COUNT = static_cast<std::size_t>(Cause::Size);
   static constexpr std::size_t SOURCE_COUNT = static_cast<std::size_t>(Source::Size);
+  static constexpr std::size_t OUTCOME_COUNT = static_cast<std::size_t>(RepeatOutcome::Size);
 
   static constexpr double TIMEOUT = 60.0;
   // declared missing identifiers are remembered for so long to count recovered messages; equal to
@@ -149,6 +162,8 @@ class MessageGapDetector {
   static constexpr std::size_t MAX_LOGGED_GAPS = 10;
   // maximum number of the other missing ranges of a check, which are listed in its summary line
   static constexpr std::size_t MAX_LISTED_GAPS = 100;
+  // the first receipts of so many last identifiers are remembered, 16 bytes each, from the first message of the bot
+  static constexpr std::size_t FIRST_RECEIPT_COUNT = 1024;
 
   struct Counts {
     // calls of on_message by source: a message received by both instances is counted twice
@@ -158,8 +173,30 @@ class MessageGapDetector {
     td::int64 repeated[PHASE_COUNT] = {};
     td::int64 missing[PHASE_COUNT][CAUSE_COUNT] = {};
     td::int64 recovered[PHASE_COUNT][CAUSE_COUNT] = {};
+    // repeated messages outside of the overlap by outcome, see on_repeat_outcome
+    td::int64 repeat_outcomes[OUTCOME_COUNT] = {};
 
     void add(const Counts &other);
+  };
+
+  // a receipt of a message by a TDLib instance of the bot
+  struct Receipt {
+    Source source = Source::SendSucceeded;
+    td::int32 instance = 0;  // the number of the instance, see BotMetrics::add_instance
+    double time = 0.0;
+  };
+
+  // what on_message found out about a message, for the log lines of anomalies
+  struct MessageResult {
+    Phase phase = Phase::Normal;     // the current phase, in which the message was counted
+    td::int64 max_id = 0;            // the highest received identifier
+    bool is_repeated = false;        // counted as repeated
+    bool has_first_receipt = false;  // a repeated message, whose first receipt is remembered
+    Receipt first_receipt;
+    bool is_recovered = false;          // the message was declared missing before and is counted as recovered
+    Phase range_phase = Phase::Normal;  // the labels, under which the message was counted as missing
+    Cause range_cause = Cause::Unseen;
+    double declared_time = 0.0;  // when the message was declared missing
   };
 
   // a range of identifiers declared missing
@@ -184,8 +221,12 @@ class MessageGapDetector {
   // the Bot API; with the source Dropped the old instance of a hot handover drops the message. An identifier above the
   // baseline, which was received before, is counted as repeated: during an overlap each message is usually received by
   // both instances, otherwise it is a repeated update of TDLib, or a message of a range, which was forgotten after
-  // DECLARED_TTL or because of MAX_RANGES
-  void on_message(td::int32 message_id, Source source, double now);
+  // DECLARED_TTL or because of MAX_RANGES. The first receipt of one of the last FIRST_RECEIPT_COUNT identifiers is
+  // remembered, never overwritten by a repeat; instance is the number of the receiving instance
+  MessageResult on_message(td::int32 message_id, Source source, double now, td::int32 instance = 0);
+
+  // counts the outcome of a repeated message, which was received outside of the overlap
+  void on_repeat_outcome(RepeatOutcome outcome);
 
   // declares missing the ranges, which are open for TIMEOUT, forgets old declared ranges and ends a kept phase
   CheckResult check(double now);
@@ -211,6 +252,11 @@ class MessageGapDetector {
     return ranges_.size();
   }
 
+  // memory of the remembered first receipts: 0 before the first message, then FIRST_RECEIPT_COUNT * 16 bytes
+  std::size_t get_first_receipt_memory() const {
+    return first_receipts_.capacity() * sizeof(FirstReceipt);
+  }
+
   // returns "<count> messages <from>-<to> of private chats and basic groups: phase <phase>, cause <cause>, noticed
   // <seconds> seconds after the last switch of a hot handover"
   td::string get_gap_description(const Gap &gap) const;
@@ -220,11 +266,33 @@ class MessageGapDetector {
   // identifier
   td::vector<td::string> get_log_lines(const CheckResult &result, td::Slice bot_label) const;
 
+  // the log lines of anomalies of a message of the bot bot_label, received by the instance with the number instance,
+  // which is the old instance of a hot handover if is_old_instance; suppressed_count is the number of such lines, which
+  // were suppressed before by the limit of the bot (LogLineLimiter), and is appended if it isn't 0:
+  // "Bot <id> received message <message_id> again: source <source>, instance <n> (<active|old>), <incoming|outgoing>,
+  // phase <phase>, highest message <max_id>; first receipt: source <source>, instance <n>, <seconds> seconds ago", or
+  // "...; first receipt unknown", and "; <count> earlier lines about repeated or recovered messages were suppressed"
+  static td::string get_repeat_line(td::Slice bot_label, td::int32 message_id, Source source, bool is_outgoing,
+                                    td::int32 instance, bool is_old_instance, const MessageResult &result, double now,
+                                    td::int64 suppressed_count);
+
+  // "Bot <id> received message <message_id> declared missing: phase <phase>, cause <cause>, declared <seconds> seconds
+  // ago; source <source>, instance <n> (<active|old>)"
+  static td::string get_recovered_line(td::Slice bot_label, td::int32 message_id, Source source, td::int32 instance,
+                                       bool is_old_instance, const MessageResult &result, double now,
+                                       td::int64 suppressed_count);
+
+  // "Bot <id> handled message <message_id> received again by instance <n>: <outcome>"; skip_reason is used by Skipped,
+  // update_id by Queued
+  static td::string get_outcome_line(td::Slice bot_label, td::int32 message_id, td::int32 instance,
+                                     RepeatOutcome outcome, td::Slice skip_reason, td::int64 update_id);
+
   // writes the counts after the labels, which may be empty: checked_name by source, repeated_name by phase,
-  // missing_name and recovered_name by phase and cause; with need_zeros also the counts, which are 0
+  // missing_name and recovered_name by phase and cause, outcome_name by outcome; with need_zeros also the counts, which
+  // are 0
   static void write_counts(MetricsWriter &writer, td::Slice checked_name, td::Slice repeated_name,
-                           td::Slice missing_name, td::Slice recovered_name, td::Slice labels, const Counts &counts,
-                           bool need_zeros);
+                           td::Slice missing_name, td::Slice recovered_name, td::Slice outcome_name, td::Slice labels,
+                           const Counts &counts, bool need_zeros);
 
   static td::Slice get_phase_name(Phase phase);
 
@@ -241,7 +309,18 @@ class MessageGapDetector {
     Cause cause = Cause::Unseen;
     bool is_declared = false;
   };
+  // a remembered first receipt; 16 bytes
+  struct FirstReceipt {
+    double time;
+    td::int32 message_id;        // 0 if none
+    td::uint32 instance_source;  // the number of the instance * 8 + the source
+  };
+  static_assert(SOURCE_COUNT <= 8, "");
+
   td::vector<Range> ranges_;  // sorted by from; not overlapping
+  // the first receipts of the identifiers from max_id_ - FIRST_RECEIPT_COUNT + 1 to max_id_ by identifier %
+  // FIRST_RECEIPT_COUNT; allocated at the first message
+  td::vector<FirstReceipt> first_receipts_;
   td::int64 max_id_ = 0;      // the highest received identifier; 0 if none
   td::int64 base_id_ = 0;     // the identifier before the first received one
   Phase phase_ = Phase::Normal;
@@ -254,6 +333,26 @@ class MessageGapDetector {
   void add_missing(const Range &range);
 
   void limit_range_count();
+
+  // remembers the first receipt of an identifier, which wasn't received before
+  void add_first_receipt(td::int64 id, Source source, td::int32 instance, double now);
+};
+
+// limits the log lines of anomalies of a bot, which are logged for each message: at most MAX_LINES lines in PERIOD
+// seconds; the number of suppressed lines is reported by the next logged line
+class LogLineLimiter {
+ public:
+  static constexpr int MAX_LINES = 10;
+  static constexpr double PERIOD = 60.0;
+
+  // returns false if the line must be suppressed; otherwise sets suppressed_count to the number of lines, which were
+  // suppressed since the last logged line
+  bool allow(double now, td::int64 &suppressed_count);
+
+ private:
+  double period_start_ = 0.0;
+  int line_count_ = 0;  // in the current period
+  td::int64 suppressed_count_ = 0;
 };
 
 // the error code of copy_database_and_switch, if the database was changed during the copy; other errors have the code
