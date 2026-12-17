@@ -89,10 +89,13 @@ old, if it comes later; it is then delivered by this patch, if its PTS is after 
 and lost otherwise (scenario S13 of the wire test shows both offline). Before such a chain is applied, TDLib logs the
 warning `Apply <n> updates with PTS from <a> to <b> in <function>, which repeat <n> PTS: <PTS> (<message>), ... and
 miss <n> PTS: <PTS>, ...` with at most 5 PTS of each kind and the message of a repeated `updateNewMessage`; how TDLib
-applies the chain doesn't change. A message, which the server receives twice in this way, is counted in
-`tgbotapi_repeated_messages_total{phase="normal"}` ([METRICS.md](../METRICS.md#missing-messages)), and the server logs
-it right after the chain with its first receipt and its outcome, for example `queued as update <update_id>`
-([METRICS.md](../METRICS.md#repeated-and-recovered-messages)).
+applies the chain doesn't change. An exact chain is recognized in one pass over the held updates, which are sorted by
+their last PTS. The PTS of an inexact chain are counted in the order of the first PTS of the updates, so that the
+counts are exact also for an update with several PTS, which contains another update, and for an update with
+`pts_count` 0, which moves the PTS past PTS, which it doesn't cover (the sub-cases of S13). A message, which the
+server receives twice in this way, is counted in `tgbotapi_repeated_messages_total{phase="normal"}`
+([METRICS.md](../METRICS.md#missing-messages)), and the server logs it right after the chain with its first receipt and
+its outcome, for example `queued as update <update_id>` ([METRICS.md](../METRICS.md#repeated-and-recovered-messages)).
 
 The patch also logs `updates.differenceTooLong`, after which TDLib never receives the updates between the old and the
 new PTS, as the warning `Receive differenceTooLong from PTS <a> to <b> with session_count = <n>`, if `session_count` >
@@ -141,7 +144,8 @@ would open more main sessions than a handover needs: for a bot with `session_cou
 server allows, which makes it invalidate the key of the bot (a bot with `session_count` 0 or 1 has 2 main sessions
 during a handover even with the patches, see [RESTARTS.md](../RESTARTS.md#when-it-applies)); deleting one of these
 patches makes the configuration fail. In the same way CMake requires the patch `0005`, without which the server works,
-but loses the messages described above silently. If changes in `td/` are reverted after
+but loses the messages described above silently; its lines, which CMake checks, are in its current version only, so a
+`td/` with a former version applied manually fails too. If changes in `td/` are reverted after
 the configuration, run CMake again; otherwise the build fails because of the missing `getMemoryObjectCounts`, or, for
 the patch `0002`, the build succeeds, but `container-test` fails; `test/run_all.sh` runs it.
 

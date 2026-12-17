@@ -460,6 +460,15 @@ Restarts wait until no TDLib request of the bot is active. Without a patch of TD
 millions of requests, could never be restarted again; `container-test` checks the patch, see
 [VERIFICATION.md](VERIFICATION.md#overflow-of-generations-of-tdcontainer).
 
-The offline tests can't reproduce receiving of updates from Telegram, downloading and sending of files and
-`getDifference` after reopening of an instance; check them on test bots with a real load before using restarts in
-production.
+`test/restart/repeated_message_test.py` puts the fake DC of `handover/fake_dc.h` (`restart-test-fake-dc`) in front of
+the TDLib instances of a test bot, so that they receive pushed updates and the answer to `getDifference` after a
+restart offline; it checks the log tags of the instances and the lines and counters of repeated and recovered messages
+([METRICS.md](METRICS.md#repeated-and-recovered-messages)):
+
+```
+cmake --build <build dir> --target telegram-bot-api restart-test-fake-dc
+python3 test/restart/repeated_message_test.py <build dir>
+```
+
+The offline tests can't reproduce the traffic of real Telegram servers and downloading and sending of files; check
+them on test bots with a real load before using restarts in production.

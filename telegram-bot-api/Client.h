@@ -1499,7 +1499,9 @@ class Client final : public WebhookActor::Callback {
 
   int64 choose_added_member_id(const td_api::messageChatAddMembers *message_add_members) const;
 
-  bool need_skip_update_message(int64 chat_id, const MessageInfo *message_info, bool is_edited) const;
+  // skip_reason, if not null, is set to "outgoing" or "older than a day", if the message is skipped for that reason
+  bool need_skip_update_message(int64 chat_id, const MessageInfo *message_info, bool is_edited,
+                                td::Slice *skip_reason = nullptr) const;
 
   void json_store_file(td::JsonObjectScope &object, const td_api::file *file, bool with_path = false) const;
 
@@ -1708,8 +1710,6 @@ class Client final : public WebhookActor::Callback {
                         int64 webhook_queue_id);
 
   int64 add_message_update(UpdateType update_type, const MessageInfo *message_info, int64 webhook_queue_id);
-
-  td::Slice get_repeated_message_skip_reason(const MessageInfo *message_info) const;
 
   bool need_deduplicate_update(UpdateType update_type) const;
 

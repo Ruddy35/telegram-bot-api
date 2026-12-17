@@ -1382,14 +1382,6 @@ void test_message_gap_names_and_counts() {
                  a.repeat_outcomes[0] == 60 && a.repeat_outcomes[1] == 0 && a.repeat_outcomes[6] == 37,
              "Counts::add");
   static_assert(MessageGapDetector::OUTCOME_COUNT == 7, "the outcomes documented in METRICS.md");
-  CHECK_TEST(MessageGapDetector::get_outcome_name(Outcome::Queued) == "queued" &&
-                 MessageGapDetector::get_outcome_name(Outcome::NotQueued) == "not_queued" &&
-                 MessageGapDetector::get_outcome_name(Outcome::Skipped) == "skipped" &&
-                 MessageGapDetector::get_outcome_name(Outcome::Deduplicated) == "deduplicated" &&
-                 MessageGapDetector::get_outcome_name(Outcome::NotUpdate) == "not_update" &&
-                 MessageGapDetector::get_outcome_name(Outcome::Dropped) == "dropped" &&
-                 MessageGapDetector::get_outcome_name(Outcome::Unknown) == "unknown",
-             "outcome names");
 
   // every call is checked by its source, also of old, repeated, dropped or invalid identifiers
   MessageGapDetector checked;
@@ -1693,6 +1685,14 @@ bool has_in_order(const std::string &text, std::initializer_list<const char *> p
   return !text.empty();
 }
 
+std::size_t count_substrings(const std::string &text, const std::string &part) {
+  std::size_t result = 0;
+  for (auto pos = text.find(part); pos != std::string::npos; pos = text.find(part, pos + 1)) {
+    result++;
+  }
+  return result;
+}
+
 // the detector gets every server message of the common box from the gate of Client::on_update, and the phase from all
 // transitions of ClientManager, and every repeated new message gets one outcome; offline only the messages of the fake
 // DC of test/restart/repeated_message_test.py reach a TDLib instance, so the other paths are checked in the sources
@@ -1855,10 +1855,10 @@ Client::RepeatMark Client::track_message_id(const td_api::Object &update, bool i
                                   "while (!queue.queue_.empty()) {",
                                   "auto repeat_mark = queue.queue_.front().repeat_mark_;",
                                   "queue.queue_.pop();",
-                                  "if (need_skip_update_message(chat_id, message_info, is_edited)) {",
+                                  "td::Slice skip_reason(\"another filter\");",
+                                  "if (need_skip_update_message(chat_id, message_info, is_edited, &skip_reason)) {",
                                   "if (repeat_mark != RepeatMark::None) {",
-                                  "RepeatOutcome::Skipped,",
-                                  "get_repeated_message_skip_reason(message_info), 0);",
+                                  "RepeatOutcome::Skipped, skip_reason, 0);",
                                   "continue;",
                                   "dedup_->is_duplicate(",
                                   "if (repeat_mark != RepeatMark::None) {",
@@ -1892,19 +1892,17 @@ Client::RepeatMark Client::track_message_id(const td_api::Object &update, bool i
                            "if (repeat_mark == RepeatMark::Logged) {",
                            "LOG(WARNING) << MessageGapDetector::get_outcome_line(get_bot_label(),"}),
              "the outcome of a repeat isn't counted or logged");
-  // the skip reason follows the first conditions of need_skip_update_message
-  CHECK_TEST(has_in_order(get_function_source(client,
-                                              "bool Client::need_skip_update_message(int64 chat_id, const "
-                                              "MessageInfo *message_info, bool is_edited) const {"),
-                          {"if (message_info->is_outgoing && chat_id != 0) {",
-                           "int32 message_date = message_info->edit_date == 0 ? message_info->date : "
-                           "message_info->edit_date;",
-                           "if (message_date <= get_unix_time() - 86400) {"}) &&
-                 has_in_order(get_function_source(client, "td::Slice Client::get_repeated_message_skip_reason("),
-                              {"int32 message_date = message_info->edit_date == 0 ? message_info->date : "
-                               "message_info->edit_date;",
-                               "if (message_date <= get_unix_time() - 86400) {", "\"older than a day\"",
-                               "if (message_info->is_outgoing) {", "\"outgoing\"", "\"another filter\""}),
+  // need_skip_update_message names the reason, for which it skips a message: "outgoing" only for an outgoing message,
+  // whose content isn't let through, and "older than a day" only for the date; every other return is another filter
+  auto need_skip = get_function_source(client,
+                                       "bool Client::need_skip_update_message(int64 chat_id, const MessageInfo "
+                                       "*message_info, bool is_edited,");
+  CHECK_TEST(has_in_order(need_skip, {"if (message_info->is_outgoing && chat_id != 0) {", "// don't skip", "break;",
+                                      "default:", "if (skip_reason != nullptr) {",
+                                      "*skip_reason = td::Slice(\"outgoing\");", "return true;",
+                                      "if (message_date <= get_unix_time() - 86400) {", "if (skip_reason != nullptr) {",
+                                      "*skip_reason = td::Slice(\"older than a day\");", "return true;"}) &&
+                 count_substrings(need_skip, "*skip_reason = ") == 2,
              "the skip reason of a repeated message doesn't follow need_skip_update_message");
   CHECK_TEST(has_in_order(get_function_source(bot_metrics,
                                               "void BotMetrics::check_message_gaps(double now, td::Slice bot_label) {"),
@@ -1933,7 +1931,7 @@ Client::RepeatMark Client::track_message_id(const td_api::Object &update, bool i
 void test_dedup_calls(const char *client_source_path) {
   auto client = read(client_source_path);
   auto queue = get_function_source(client, "void Client::process_new_message_queue(int64 chat_id, int state) {");
-  CHECK_TEST(has_in_order(queue, {"if (need_skip_update_message(chat_id, message_info, is_edited)) {",
+  CHECK_TEST(has_in_order(queue, {"if (need_skip_update_message(chat_id, message_info, is_edited, &skip_reason)) {",
                                   "if (need_deduplicate_update(update_type) &&", "dedup_->is_duplicate(",
                                   "get_message_dedup_key(chat_id, message_info->id, message_info->edit_date, "
                                   "message_info->content->get_id()),",

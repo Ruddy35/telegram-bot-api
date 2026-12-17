@@ -20,7 +20,8 @@
 // Commands, one per line:
 //   push <message> <pts>       updateNewMessage of a new incoming text message of the user 5000001 in the private
 //                              chat with the bot, with the server message identifier and the PTS, pts_count 1, to the
-//                              newest open connection of the session of the last query
+//                              newest open connection of the session of the last query; a message pushed again has the
+//                              date of its first push
 //   outgoing <message> <pts>   the same for an outgoing message of the bot to the user, with the date of the message
 //                              sent with this identifier
 //   sent <message> <pts>       the answer to the next messages.sendMessage
@@ -91,8 +92,8 @@ int main(int argc, char **argv) {
   std::mutex sent_mutex;
   td::int32 sent_message_id = 0;
   td::int32 sent_pts = 0;
-  std::map<td::int32, td::int32> sent_dates;  // message identifier -> the date of the sent message
-  dc.set_auto_service(true);  // pings are answered, so that TDLib keeps its connection during long waits
+  std::map<td::int32, td::int32> dates;  // message identifier -> the date of the sent or first pushed message
+  dc.set_auto_service(true);             // pings are answered, so that TDLib keeps its connection during long waits
   dc.set_query_handler([&](fake_dc::FakeDc &fake_dc, const fake_dc::WireMessage &m) {
     if (m.key != "main" || !m.is_query) {
       return;
@@ -113,7 +114,7 @@ int main(int argc, char **argv) {
       std::lock_guard<std::mutex> guard(sent_mutex);
       if (sent_message_id != 0) {
         answer = fake_dc::tl_short_sent_message(sent_message_id, sent_pts, date);
-        sent_dates[sent_message_id] = date;
+        dates[sent_message_id] = date;
         sent_message_id = 0;
       }
     }
@@ -157,11 +158,14 @@ int main(int argc, char **argv) {
     }
     auto date = static_cast<td::int32>(fake_dc::now());
     {
-      // a sent message has the date of its sending, otherwise TDLib logs an error about the changed date
+      // a message has the date of its sending or of its first push, like a repeated update of Telegram; otherwise TDLib
+      // logs an error about the changed date of a sent message
       std::lock_guard<std::mutex> guard(sent_mutex);
-      auto it = sent_dates.find(message_id);
-      if (it != sent_dates.end() && command == "outgoing") {
+      auto it = dates.find(message_id);
+      if (it != dates.end()) {
         date = it->second;
+      } else {
+        dates[message_id] = date;
       }
     }
     auto update =

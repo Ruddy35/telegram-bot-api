@@ -576,12 +576,6 @@ td::Slice MessageGapDetector::get_source_name(Source source) {
   return td::Slice(MESSAGE_SOURCE_NAMES[index]);
 }
 
-td::Slice MessageGapDetector::get_outcome_name(RepeatOutcome outcome) {
-  auto index = static_cast<std::size_t>(outcome);
-  CHECK(index < OUTCOME_COUNT);
-  return td::Slice(MESSAGE_OUTCOME_NAMES[index]);
-}
-
 void MessageGapDetector::add_missing(const Range &range) {
   counts_.missing[static_cast<std::size_t>(range.phase)][static_cast<std::size_t>(range.cause)] +=
       range.to - range.from + 1;

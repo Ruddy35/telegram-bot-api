@@ -1162,9 +1162,9 @@ int main(int argc, char **argv) {
       return tl_message(server_message_id, user_id, date, "message " + td::to_string(server_message_id));
     };
     int pushed = 0;
-    auto push_message = [&](int32 server_message_id, int32 pts) {
-      pushed += dc.send_push(
-          connection, tl_updates({tl_update_new_message(message(server_message_id), pts)}, date, {tl_user(user_id)}));
+    auto push_message = [&](int32 server_message_id, int32 pts, int32 pts_count = 1) {
+      pushed += dc.send_push(connection, tl_updates({tl_update_new_message(message(server_message_id), pts, pts_count)},
+                                                    date, {tl_user(user_id)}));
     };
 
     // pending updates: the update with PTS 102 is received twice, the one with PTS 101 isn't received; the sum of
@@ -1239,6 +1239,63 @@ int main(int argc, char **argv) {
           "the late update with PTS 105 is skipped as old, but its message is delivered by the patch from "
           "updateNewMessage: 34 x" +
               str(count(34)));
+
+    // an update with several PTS contains another one: from the PTS 106 the update with PTS 109 and the one with PTS
+    // 110 and pts_count 3 (108-110) have the sum 4 of the span, so TDLib applies both; in the order of their last PTS
+    // 108 would look missing and repeated, but only 109 is repeated and only 107 is missing
+    push_message(41, 109);
+    push_message(42, 110, 3);
+    driver.pump(0.5);
+    check('B', pushed == 9 && count(41) == 1 && count(42) == 1,
+          "the update with PTS 109 and the one with PTS 108-110 are applied: 41 x" + str(count(41)) + ", 42 x" +
+              str(count(42)));
+    auto log5 = get_log(inst.client, inst.start);
+    check('P',
+          count_log(log5, {"[ 2]",
+                           "Apply 2 updates with PTS from 106 to 110 in process_all_pending_pts_updates, "
+                           "which repeat 1 PTS: 109 (server message 41) and miss 1 PTS: 107"}) == 1,
+          "TDLib logs the warning \"Apply 2 updates with PTS from 106 to 110 ..., which repeat 1 PTS: 109 (server "
+          "message 41) and miss 1 PTS: 107\"");
+
+    // seven copies of one update: at most 5 PTS of each kind are listed
+    for (int i = 0; i < 7; i++) {
+      push_message(43, 117);
+    }
+    driver.pump(0.5);
+    check('B', pushed == 16 && count(43) == 7,
+          "seven copies of the update with PTS 117 from the PTS 110 are applied: 43 x" + str(count(43)));
+    auto log6 = get_log(inst.client, inst.start);
+    check('P',
+          count_log(log6, {"[ 2]",
+                           "Apply 7 updates with PTS from 110 to 117 in process_all_pending_pts_updates, which "
+                           "repeat 6 PTS: 117 (server message 43), 117 (server message 43), 117 (server message 43), "
+                           "117 (server message 43), 117 (server message 43), ... and miss 6 PTS: 111, 112, 113, 114, "
+                           "115, ..."}) == 1,
+          "TDLib logs the warning \"Apply 7 updates with PTS from 110 to 117 ..., which repeat 6 PTS: 117 (server "
+          "message 43), ... and miss 6 PTS: 111, ...\" with 5 PTS of each kind");
+
+    // an update with pts_count 0 moves the PTS past PTS, which it doesn't cover: from the PTS 117 updateDeleteMessages
+    // without messages with PTS 120 and three copies of the update with PTS 119 have the sum 3 of the span, so TDLib
+    // applies them, which repeats 119 twice and misses 118 and 120
+    pushed += dc.send_push(connection, tl_updates({tl_update_delete_no_messages(120)}, date));
+    for (int i = 0; i < 3; i++) {
+      push_message(44, 119);
+    }
+    driver.pump(0.5);
+    auto saved7 = copied_state(dir, work_dir + "/s13-copy7");
+    check('B', pushed == 20 && count(44) == 3 && saved7.first == "120",
+          "an update without messages with PTS 120 and three copies of the update with PTS 119 are applied: 44 x" +
+              str(count(44)) + ", the saved PTS is " + saved7.first);
+    auto log7 = get_log(inst.client, inst.start);
+    check('P',
+          count_log(log7, {"[ 2]",
+                           "Apply 4 updates with PTS from 117 to 120 in process_all_pending_pts_updates, which "
+                           "repeat 2 PTS: 119 (server message 44), 119 (server message 44) and miss 2 PTS: 118, "
+                           "120"}) == 1,
+          "TDLib logs the warning \"Apply 4 updates with PTS from 117 to 120 ..., which repeat 2 PTS: 119 (server "
+          "message 44), 119 (server message 44) and miss 2 PTS: 118, 120\"");
+    check('P', count_log(log7, {"[ 2]", " updates with PTS from ", ", which repeat "}) == 5,
+          "TDLib logs only the 5 inexact chains");
     close_instance(driver, inst);
     auto log = get_log(inst.client, inst.start);
     check('B', count_log(log, {"[ 1]"}) == 0, "TDLib logs no error");

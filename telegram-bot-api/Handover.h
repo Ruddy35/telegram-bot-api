@@ -300,8 +300,6 @@ class MessageGapDetector {
 
   static td::Slice get_source_name(Source source);
 
-  static td::Slice get_outcome_name(RepeatOutcome outcome);
-
  private:
   struct Range {
     td::int64 from = 0;

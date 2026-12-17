@@ -47,7 +47,9 @@ the bot and both fill gaps with getDifference about once a second.
   updateNewMessage of its message twice) and the update of the missing PTS is skipped as old, if it comes later. Before
   such a chain is applied, the warning "Apply <n> updates with PTS from <a> to <b> in <function>, which repeat <n> PTS:
   <PTS (message)>, ... and miss <n> PTS: <PTS>, ..." with at most 5 PTS of each kind is logged; how TDLib applies the
-  chain doesn't change.
+  chain doesn't change. An exact chain is recognized in one pass over the updates, which are sorted by their last PTS;
+  the PTS of an inexact one are counted in the order of the first PTS of the updates, so that an update with several
+  PTS, which contains another one, and an update with pts_count 0, which moves the PTS, are counted exactly.
 - updates.differenceTooLong, after which TDLib never receives the updates between the old and the new PTS, is logged
   as the warning "Receive differenceTooLong from PTS <a> to <b> with session_count = <n>" if session_count > 1; TDLib
   logs it as an error only if session_count <= 1.
@@ -143,10 +145,18 @@ index 06bcffb..10ecd33 100644
  
    FlatHashMap<MessageFullId, vector<Promise<Unit>>, MessageFullIdHash> awaited_message_full_ids_;
 diff --git a/td/telegram/UpdatesManager.cpp b/td/telegram/UpdatesManager.cpp
-index 5c15f68..314c455 100644
+index 5c15f68..1f9d949 100644
 --- a/td/telegram/UpdatesManager.cpp
 +++ b/td/telegram/UpdatesManager.cpp
-@@ -515,6 +515,7 @@ void UpdatesManager::run_get_difference(bool is_recursive, const char *source) {
+@@ -117,6 +117,7 @@
+ #include "td/utils/Time.h"
+ #include "td/utils/utf8.h"
+ 
++#include <algorithm>
+ #include <limits>
+ 
+ namespace td {
+@@ -515,6 +516,7 @@ void UpdatesManager::run_get_difference(bool is_recursive, const char *source) {
    if (!is_recursive) {
      min_postponed_update_pts_ = 0;
      min_postponed_update_qts_ = 0;
@@ -154,7 +164,7 @@ index 5c15f68..314c455 100644
    }
  
    auto promise = PromiseCreator::lambda([](Result<tl_object_ptr<telegram_api::updates_Difference>> result) {
-@@ -2172,11 +2173,15 @@ void UpdatesManager::on_get_difference(tl_object_ptr<telegram_api::updates_Diffe
+@@ -2172,11 +2174,15 @@ void UpdatesManager::on_get_difference(tl_object_ptr<telegram_api::updates_Diffe
        break;
      }
      case telegram_api::updates_differenceTooLong::ID: {
@@ -171,7 +181,7 @@ index 5c15f68..314c455 100644
        set_pts(difference->pts_, "differenceTooLong").set_value(Unit());
        get_difference("on updates_differenceTooLong");
        break;
-@@ -3424,8 +3429,48 @@ void UpdatesManager::process_qts_update(tl_object_ptr<telegram_api::Update> &&up
+@@ -3424,8 +3430,66 @@ void UpdatesManager::process_qts_update(tl_object_ptr<telegram_api::Update> &&up
    promise.set_value(Unit());
  }
  
@@ -179,9 +189,30 @@ index 5c15f68..314c455 100644
 +// which repeats some PTS and misses others: an update of a repeated PTS is applied again, of a missing one is lost
 +template <class IteratorT>
 +static void log_inexact_pts_chain(int32 from_pts, IteratorT begin, IteratorT end, const char *source) {
-+  constexpr int32 MAX_LISTED_PTS = 5;
++  // the updates are sorted by their last PTS; the chain is exact, if each one starts right after the previous one
 +  int32 pts = from_pts;
 +  int32 update_count = 0;
++  bool is_exact = true;
++  for (auto it = begin; it != end; ++it) {
++    update_count++;
++    is_exact &= it->pts - it->pts_count == pts;
++    pts = it->pts;
++  }
++  if (is_exact) {
++    return;
++  }
++  // in the order of their first PTS, an update repeats the PTS, which the previous ones reached, and misses the PTS
++  // before it, which they didn't reach; an update with pts_count 0 is an empty range, which can only miss PTS
++  vector<std::pair<int32, IteratorT>> ranges;
++  for (auto it = begin; it != end; ++it) {
++    ranges.emplace_back(it->pts - it->pts_count + 1, it);
++  }
++  std::stable_sort(ranges.begin(), ranges.end(),
++                   [](const std::pair<int32, IteratorT> &lhs, const std::pair<int32, IteratorT> &rhs) {
++                     return lhs.first < rhs.first;
++                   });
++  pts = from_pts;
++  constexpr int32 MAX_LISTED_PTS = 5;
 +  int32 counts[2] = {0, 0};  // repeated and missing PTS
 +  string lists[2];
 +  auto add = [&](int32 i, int32 first_pts, int32 last_pts, const string &suffix) {
@@ -190,12 +221,9 @@ index 5c15f68..314c455 100644
 +    }
 +    counts[i] += max(last_pts - first_pts + 1, 0);
 +  };
-+  for (auto it = begin; it != end; ++it) {
-+    update_count++;
-+    if (it->pts_count == 0) {
-+      continue;
-+    }
-+    auto first_pts = it->pts - it->pts_count + 1;
++  for (auto &range : ranges) {
++    auto it = range.second;
++    auto first_pts = range.first;
 +    add(1, pts + 1, first_pts - 1, string());
 +    string suffix;
 +    if (it->update->get_id() == telegram_api::updateNewMessage::ID) {
@@ -220,7 +248,7 @@ index 5c15f68..314c455 100644
    for (auto &update : pending_pts_updates_) {
      td_->messages_manager_->process_pts_update(std::move(update.update));
      update.promise.set_value(Unit());
-@@ -3508,6 +3553,7 @@ void UpdatesManager::process_postponed_pts_updates() {
+@@ -3508,6 +3572,7 @@ void UpdatesManager::process_postponed_pts_updates() {
        break;
      }
      CHECK(old_pts == new_pts - pts_count);

@@ -257,14 +257,15 @@ which the detector received before, is counted in `tgbotapi_bot_repeated_message
 `tgbotapi_repeated_messages_total` by the current `phase` (below). During the `overlap` of a hot handover most messages
 are repeated, because both instances receive them, and the deduplication delivers each one once (`HandoverDedup` in
 `telegram-bot-api/Handover.h`). With `phase="normal"` a repeat is a message, which TDLib gave twice to one instance, and
-which the server delivers twice, because the deduplication skips only a message delivered by the other instance: the
-metric of the safety of [td-patch 0005](td-patches/README.md) against duplicates, which is expected to stay 0. TDLib
-itself gives a message twice, when it applies a chain of PTS updates, which repeats the update of the message and
-misses another one; td-patch 0005 logs such a chain as the warning `Apply <n> updates with PTS from <a> to <b> in
-<function>, which repeat <n> PTS: ...` with the repeated message. A message of a range, which the detector forgot
-(after 3600 seconds or because of the limit of ranges, below), is counted as repeated too. Repeats outside of the
-overlap are logged with their first receipt and their outcome, see
-[Repeated and recovered messages](#repeated-and-recovered-messages).
+which the server may deliver twice, because the deduplication skips only a message delivered by the other instance;
+whether it did is the outcome of the repeat (below): only `outcome="queued"` means that the bot received the message
+twice, the metric of the safety of [td-patch 0005](td-patches/README.md) against duplicates. TDLib gives the bot's own
+sent message again as a new outgoing message, which the server never delivers, and it gives an incoming message twice,
+when it applies a chain of PTS updates, which repeats the update of the message and misses another one; td-patch 0005
+logs such a chain as the warning `Apply <n> updates with PTS from <a> to <b> in <function>, which repeat <n> PTS: ...`
+with the repeated message. A message of a range, which the detector forgot (after 3600 seconds or because of the limit
+of ranges, below), is counted as repeated too. Repeats outside of the overlap are logged with their first receipt and
+their outcome, see [Repeated and recovered messages](#repeated-and-recovered-messages).
 
 `tgbotapi_checked_messages_total` shows that the detector works: if it doesn't grow, while bots receive or send
 messages in private chats or basic groups, for example while `tgbotapi_bot_updates_total{type="message"}` grows for a
@@ -324,7 +325,7 @@ the baseline of losses and false positives outside restarts:
 sum by (phase, cause) (increase(tgbotapi_missing_messages_total[1d]) - increase(tgbotapi_recovered_messages_total[1d]))
 # messages, which the detector received in the last hour; 0 while bots receive messages means, that it is blind
 sum by (source) (increase(tgbotapi_checked_messages_total[1h]))
-# messages, which TDLib gave twice to one instance outside restarts; expected to be 0
+# messages, which TDLib gave twice to one instance outside restarts; whether a bot received them twice is below
 increase(tgbotapi_repeated_messages_total{phase="normal"}[1d])
 # repeated messages, which the bots received twice as updates; the other outcomes didn't reach the bots
 increase(tgbotapi_repeated_message_outcomes_total{outcome="queued"}[1d])
@@ -378,12 +379,14 @@ bot, which is also in the log tag of the line ([RESTARTS.md](RESTARTS.md#log-mes
 hot handover, `highest message` the highest number, which the detector received, and `first receipt` the first
 receipt of the number by any instance of the bot. The detector remembers the first receipts of the last 1024 numbers
 (`MessageGapDetector::FIRST_RECEIPT_COUNT`) in a table indexed by the number modulo 1024: a number, which no instance
-received before, writes its entry, a repeat never does, so `first receipt unknown` means a number more than 1024 below
+received before, writes its entry, a repeat never does, so `first receipt unknown` means a number 1024 or more below
 the highest one or one of a forgotten range. A message, which the old instance of a hot handover dropped, keeps the
 receipt of the drop. The phase and the cause of a recovered message are those, under which it was counted as missing.
 At most 10 such lines of a bot are logged in 60 seconds (`LogLineLimiter` in `telegram-bot-api/Handover.h`); the next
 logged line ends with `; <N> earlier lines about repeated or recovered messages were suppressed`. The metrics count
-every message, also the suppressed ones.
+every message, also the suppressed ones. Like every line of the `Client` of a bot, these lines start with the name of
+the actor `[!Client/<bot token>]`, which contains the token of the bot ([README.md](README.md#security)); their text
+has no token.
 
 Each repeated message with `phase` `normal` or `restart` gets one outcome, which is counted in
 `tgbotapi_bot_repeated_message_outcomes_total` and `tgbotapi_repeated_message_outcomes_total`, and logged as the last
@@ -394,7 +397,7 @@ the line can come after others; with `outcome="queued"` the line names the `upda
 |---|---|---|
 | `queued` | the server added its update to the update queue again: the bot received the message twice | `queued as update <update_id>` |
 | `not_queued` | the update wasn't added, because `allowed_updates` excludes it, or the update queue failed | `not queued: filtered by allowed_updates or failed` |
-| `skipped` | the server skips it like other updates of messages, which it doesn't deliver, with the first matching reason: `older than a day`, `outgoing` (a message of the bot, also one sent through another instance), or `another filter`, for example a message of an imported history | `skipped: <reason>` |
+| `skipped` | the server skips it like other updates of messages, which it doesn't deliver, with the reason, for which `Client::need_skip_update_message` skipped it: `outgoing` (an outgoing message, whose content isn't delivered, for example a message of the bot, also one sent through another instance), `older than a day`, or `another filter`, for example a message of an imported history or an outgoing service message, which isn't delivered for its content | `skipped: <reason>` |
 | `deduplicated` | the deduplication of a hot handover skipped it, because the other instance delivered it | `skipped as a duplicate of the other instance` |
 | `not_update` | `updateMessageSendSucceeded`, a message sent by the bot through this instance, which is never an update | `not an update: sent by the bot` |
 | `dropped` | the old instance of a hot handover dropped it | `dropped by the old instance` |

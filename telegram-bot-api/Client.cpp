@@ -19465,18 +19465,6 @@ void Client::on_repeated_message_outcome(int64 message_id, RepeatMark repeat_mar
   }
 }
 
-td::Slice Client::get_repeated_message_skip_reason(const MessageInfo *message_info) const {
-  // the first conditions of need_skip_update_message
-  int32 message_date = message_info->edit_date == 0 ? message_info->date : message_info->edit_date;
-  if (message_date <= get_unix_time() - 86400) {
-    return td::Slice("older than a day");
-  }
-  if (message_info->is_outgoing) {
-    return td::Slice("outgoing");
-  }
-  return td::Slice("another filter");
-}
-
 bool Client::need_deduplicate_update(UpdateType update_type) const {
   // only an update, which is added to the update queue now, is remembered, so that the other instance delivers the rest
   return dedup_ != nullptr && dedup_->is_active() &&
@@ -19901,7 +19889,8 @@ td::int64 Client::choose_added_member_id(const td_api::messageChatAddMembers *me
   return message_add_members->member_user_ids_[0];
 }
 
-bool Client::need_skip_update_message(int64 chat_id, const MessageInfo *message_info, bool is_edited) const {
+bool Client::need_skip_update_message(int64 chat_id, const MessageInfo *message_info, bool is_edited,
+                                      td::Slice *skip_reason) const {
   const ChatInfo *chat;
   ChatInfo::Type chat_type;
   if (chat_id != 0) {
@@ -19945,6 +19934,9 @@ bool Client::need_skip_update_message(int64 chat_id, const MessageInfo *message_
         // don't skip
         break;
       default:
+        if (skip_reason != nullptr) {
+          *skip_reason = td::Slice("outgoing");
+        }
         return true;
     }
   }
@@ -19954,6 +19946,9 @@ bool Client::need_skip_update_message(int64 chat_id, const MessageInfo *message_
     // don't send messages received/edited more than 1 day ago
     LOG(DEBUG) << "Skip update about message with date " << message_date << ", because current date is "
                << get_unix_time();
+    if (skip_reason != nullptr) {
+      *skip_reason = td::Slice("older than a day");
+    }
     return true;
   }
 
@@ -20474,11 +20469,11 @@ void Client::process_new_message_queue(int64 chat_id, int state) {
     auto repeat_mark = queue.queue_.front().repeat_mark_;
     queue.queue_.pop();
     state = 0;
-    if (need_skip_update_message(chat_id, message_info, is_edited)) {
+    td::Slice skip_reason("another filter");
+    if (need_skip_update_message(chat_id, message_info, is_edited, &skip_reason)) {
       if (repeat_mark != RepeatMark::None) {
         on_repeated_message_outcome(as_client_message_id_unchecked(message_id), repeat_mark,
-                                    MessageGapDetector::RepeatOutcome::Skipped,
-                                    get_repeated_message_skip_reason(message_info), 0);
+                                    MessageGapDetector::RepeatOutcome::Skipped, skip_reason, 0);
       }
       continue;
     }
