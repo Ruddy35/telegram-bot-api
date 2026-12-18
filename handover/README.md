@@ -114,13 +114,13 @@ fake DC; S11-S16 check td-patch 0005, which delivers a new message skipped after
 chain of PTS updates, which repeats some PTS and misses others, or an answer to the repair of a single PTS with another
 message, and logs the outcome of every skipped update and the updates lost at the close of an instance without their
 content, and without which only their 48 checks of the patch fail) ends with `baseline: 65 passed, 0 failed; patch: 64
-passed, 0 failed` and `ALL OK (patched TDLib)`; the successor-key test of td-patch 0004 (real TDLib against a fake DC that runs the server
-side of the MTProto key exchange with a test RSA key, generated at every run, which TDLib trusts only with the test-only
-patch 0007 and the environment variable `XTEST_RSA_PUBLIC_KEY`; for the keys it creates the fake DC accepts only the
-server salt of the key exchange and answers another salt with `bad_server_salt`, as a server does) ends with
-`baseline: 25 passed, 0 failed; patch: 38 passed, 0 failed` and `ALL OK (patched TDLib)`; the continuation test of the
-main sessions across a hot handover ends with `baseline: 27 passed, 0 failed; today: 2 passed, 0 failed` and `ALL OK`
-(below); `selftest: ALL OK (0 failed)`;
+passed, 0 failed` and `ALL OK (patched TDLib)`; the successor-key test of td-patch 0004 (real TDLib against a fake DC
+that runs the server side of the MTProto key exchange with a test RSA key, generated at every run, which TDLib trusts
+only with the test-only patch 0007 and the environment variable `XTEST_RSA_PUBLIC_KEY`; for the keys it creates the fake
+DC accepts only the server salt of the key exchange and answers another salt with `bad_server_salt`, as a server does)
+ends with `baseline: 25 passed, 0 failed; patch: 38 passed, 0 failed` and `ALL OK (patched TDLib)`; the continuation
+test of td-patch 0008 ends with `baseline: 60 passed, 0 failed; today: 11 passed, 0 failed; continuation: 38 passed, 0
+failed` and `ALL OK` (below); `selftest: ALL OK (0 failed)`;
 the dry run prints `dryrun: PASS ...` lines, `dryrun: 0 failed checks` and `RESULT: PASS`, with lines like
 
 ```
@@ -149,8 +149,9 @@ variable is set, so that a live run uses only Telegram's keys.
 
 ### Continuation test (`continuation_test.cpp`)
 
-The ground of session continuation: what Telegram holds for a main session of the retired instance is reachable only
-in that session (https://core.telegram.org/mtproto/description, "Session"). Its fake DC runs the MTProto session layer
+The test of td-patch 0008, which continues the main sessions of a closed instance in the next instance of the bot in
+the process: what Telegram holds for a main session of the retired instance is reachable only in that session
+(https://core.telegram.org/mtproto/description, "Session"). Its fake DC runs the MTProto session layer
 of a server (`FakeDc::set_session_layer` of `fake_dc.h`; without it the fake DC of the other tests is unchanged): per
 pair (key, session_id) a server `seq_no` and an outbox of content-related messages until `msgs_ack`, a queue for
 messages to a session without a connection, the re-send of the outbox with the original `msg_id`s on the next
@@ -159,16 +160,43 @@ connection of the session, `new_session_created` for an unknown or forgotten ses
 `AUTH_KEY_DUPLICATED` case, a failure of any test). `getDifference` is answered from a log of new messages, whose omit
 mode passes the PTS of a message without returning it, as Telegram's answers sometimes do.
 
+Every scenario runs its own fake bot with its own permanent key, and the instances set `xcontinue_main_sessions`
+before `setTdlibParameters`, as the server does. `[baseline]` checks hold with and without the option, `[today]` checks
+without it, `[continue]` checks with it.
+
 * C0 checks the session layer with a raw MTProto client without TDLib, with a positive control of the record of two
   live connections.
-* C1 documents today's loss: A, offline after the cut as the retired instance is before its close, has a callback
-  query Q2 and messages M2 (omitted by `getDifference`) and M3 queued for its main session S_2; A closes, and B grows
-  to 3 main sessions with new `session_id`s, which get `new_session_created`, so B runs `getDifference`. Q2 is never
-  delivered, M2 is lost, and M3 is delivered by B once (the `[today]` checks and a control). Before it the model is
-  checked against real TDLib: a callback query and a message queued for an offline session reach A once, when it
-  reconnects the same session.
+* C1, a hot handover with the option. Before it the model is checked against real TDLib: a callback query and a
+  message queued for an offline session reach A once, when it reconnects the same session. A prepares the key of B in
+  its session S_s, which it hands over; B's main session continues S_s (C4): the callback query Q4, which the fake DC
+  queued for S_s before B started, is re-sent and dropped by TDLib, because a bot ignores the updates received during
+  its first `getDifference` after its start, but Q4b, pushed later, reaches B. A receives a callback query Q0 and a
+  message M0 and goes offline before it acknowledges them (C3); Q2, a callback query Q2s in a container with `seq` 1,
+  M2 (omitted by `getDifference`) and M3 are queued for S_2, Q7 and M7 for S_0. A closes and hands over S_1 and S_2,
+  but not S_0, because B's main session #0 runs; B's `auth.dropTempAuthKeys` keeps K_1 and K_2 before B uses them and
+  drops K_0 (C6). B grows and continues S_1 with the key K_1, which it takes instead of another key K_1x of its copy
+  of the database and with which it sends `initConnection` again (C8), and S_2: no `new_session_created`, no
+  `bad_msg_notification`, B's first `msg_id` above A's last one, which ran 20 s ahead of the clock of the server, and
+  its `seq_no` at least A's (C2). Q2, M2 and M3 reach B once, Q0 again (the repeat, which the server must remove), M0
+  once, M7 through the `getDifference` after the first continued session; Q2s and Q7 are lost (documented limits).
+  The level-1 lines of A's and B's main sessions at their close carry their counters.
+* C7, the same without the option: today's behaviour: B opens new `session_id`s, which get `new_session_created`;
+  Q2, M2 and Q4b are lost, and B's `auth.dropTempAuthKeys` doesn't keep K_1 and K_2.
+* C5, the server forgot S_1 before B grows: "created anew", and `getDifference` returns the message queued for it;
+  C9, a strict server answers every message of S_2 with `bad_msg_notification` 32: "Give up" after 3 connection
+  errors, then a new `session_id`, which works.
+* LATE, B grows 11 s after A's close: no session is continued after 10 s ("Don't continue ..."); and level 2: an
+  update, which can't be parsed, is counted in the line about its session, which TDLib closes then.
+* C10, B grows while A is alive and offline: A hands over nothing, and A reconnects its sessions; C10b, A closes with
+  its network on, and B grows as soon as A handed over S_1. In every scenario no session has two live connections at
+  once.
+* C11, the session preparing the key of B fails after the bind (`bad_msg_notification` 17): it isn't handed over, and
+  B opens a new `session_id` on the key.
+* C12, two bots in one process with the same names of sessions are closed and started again: each continues its own
+  sessions only.
 
-Every check of the run must pass (`ALL OK`).
+Every check of the run must pass (`ALL OK`). `CONTINUATION_TEST_VERBOSITY=<n>` raises the verbosity of `tdlib.log` in
+the work directory for debugging.
 
 ## Stage 0
 

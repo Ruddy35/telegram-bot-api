@@ -34,7 +34,9 @@
 // A session arriving on a connection, while another connection, whose client didn't close it, still carries it, is
 // recorded as "duplicate": two live connections of one session, the AUTH_KEY_DUPLICATED case of the server
 // (https://core.telegram.org/api/errors), which a test must treat as a failure. session_events() and sessions() show
-// what happened.
+// what happened. For the continuation of sessions by td-patch 0008: reject_session() makes a strict server, which
+// answers every message of a session with a bad_msg_notification; set_time_offset() moves the clock of the server
+// msg_ids of the sessions of a key; send_result_and_bad_msg_to_session() answers a query and fails it in one container.
 #pragma once
 
 #include "td/telegram/net/Proxy.h"
@@ -228,8 +230,9 @@ inline string tl_update_delete_no_messages(int32 pts) {
 inline string tl_update_short(const string &update, int32 date) {
   return Tl().i32(0x78d4dec1).raw(update).i32(static_cast<uint32>(date)).s;
 }
-inline string tl_updates(const vector<string> &updates, int32 date, const vector<string> &users = {}) {
-  return Tl().i32(0x74ae4240).vec(updates).vec(users).vec({}).i32(static_cast<uint32>(date)).i32(0).s;
+inline string tl_updates(const vector<string> &updates, int32 date, const vector<string> &users = {}, int32 seq = 0) {
+  return Tl().i32(0x74ae4240).vec(updates).vec(users).vec({}).i32(static_cast<uint32>(date)).i32(
+      static_cast<uint32>(seq)).s;
 }
 inline string tl_updates_too_long() {
   return Tl().i32(0xe317af7e).s;
@@ -520,6 +523,43 @@ class FakeDc {
     sessions_.erase(it);
     return count;
   }
+  // a strict server: from now on every client message of the session is ignored and answered with
+  // bad_msg_notification with the code (0: the session is accepted again)
+  void reject_session(uint64 key_id, uint64 session_id, int32 code) {
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    rejected_sessions_[{key_id, session_id}] = code;
+  }
+  // from now on the msg_ids of the server messages in the sessions of the key are created `offset` seconds later
+  void set_time_offset(uint64 key_id, int32 offset) {
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    time_offsets_[key_id] = offset;
+  }
+  // answers a query of a live session and fails the session in the same container: rpc_result and
+  // bad_msg_notification with the code for the query
+  bool send_result_and_bad_msg_to_session(uint64 session_id, uint64 req_msg_id, const string &result, int32 code) {
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    for (auto &it : sessions_) {
+      if (it.first.second != session_id) {
+        continue;
+      }
+      auto &session = it.second;
+      auto answer_id = next_msg_id(true, it.first.first);
+      auto answer_seq_no = 2 * session.content_count++ + 1;
+      auto answer = Tl().i32(0xf35c6d01).i64(req_msg_id).raw(result).s;
+      auto bad_msg = Tl().i32(0xa7eff811).i64(req_msg_id).i32(0).i32(static_cast<uint32>(code)).s;
+      Tl container;
+      container.i32(0x73f1f8dc).i32(2);
+      container.i64(answer_id).i32(static_cast<uint32>(answer_seq_no)).i32(static_cast<uint32>(answer.size()));
+      container.raw(answer);
+      container.i64(next_msg_id(true, it.first.first)).i32(static_cast<uint32>(2 * session.content_count));
+      container.i32(static_cast<uint32>(bad_msg.size())).raw(bad_msg);
+      bool is_sent = write_to_session(it.first, session.connection, next_msg_id(false, it.first.first),
+                                      2 * session.content_count, container.s);
+      session.outbox.push_back({answer_id, answer_seq_no, answer, is_sent});
+      return is_sent;
+    }
+    return false;
+  }
   vector<SessionEvent> session_events() {
     std::lock_guard<std::mutex> guard(session_mutex_);
     return session_events_;
@@ -587,6 +627,8 @@ class FakeDc {
   std::mutex session_mutex_;
   std::map<SessionKey, ServerSession> sessions_;
   vector<SessionEvent> session_events_;
+  std::map<SessionKey, int32> rejected_sessions_;  // the code of bad_msg_notification for every client message
+  std::map<uint64, int32> time_offsets_;           // key id -> seconds added to the time of the server msg_ids
 
   // the state of a key exchange on a connection
   struct Exchange {
@@ -620,10 +662,16 @@ class FakeDc {
     return it == connections_.end() ? nullptr : it->second;
   }
 
-  // MTProto 2.0, server to client: msg_id is odd: 1 mod 4 for responses, 3 mod 4 for other messages
-  uint64 next_msg_id(bool is_response) {
-    return (static_cast<uint64>(td::Clocks::system()) << 32) | (static_cast<uint64>(++server_msg_counter_) << 2) |
-           (is_response ? 1 : 3);
+  // MTProto 2.0, server to client: msg_id is odd: 1 mod 4 for responses, 3 mod 4 for other messages; with the key of
+  // a session under session_mutex_ its time offset is added
+  uint64 next_msg_id(bool is_response, uint64 key_id = 0) {
+    int32 offset = 0;
+    if (key_id != 0) {
+      auto it = time_offsets_.find(key_id);
+      offset = it == time_offsets_.end() ? 0 : it->second;
+    }
+    return (static_cast<uint64>(td::Clocks::system() + offset) << 32) |
+           (static_cast<uint64>(++server_msg_counter_) << 2) | (is_response ? 1 : 3);
   }
 
   // without the session layer every message gets the next odd seq_no of the connection; with it the message goes to
@@ -716,7 +764,7 @@ class FakeDc {
   // message stays in the outbox until it is acknowledged, and is queued there, if it can't be sent now
   bool session_send(const SessionKey &key, ServerSession &session, const string &body, bool is_response,
                     bool is_content_related) {
-    auto msg_id = next_msg_id(is_response);
+    auto msg_id = next_msg_id(is_response, key.first);
     auto seq_no = is_content_related ? 2 * session.content_count++ + 1 : 2 * session.content_count;
     bool is_sent = write_to_session(key, session.connection, msg_id, seq_no, body);
     if (!is_content_related) {
@@ -759,7 +807,7 @@ class FakeDc {
       container.i32(static_cast<uint32>(message.body.size())).raw(message.body);
     }
     if (!session.outbox.empty() &&
-        write_to_session(key, id, next_msg_id(false), 2 * session.content_count, container.s)) {
+        write_to_session(key, id, next_msg_id(false, key.first), 2 * session.content_count, container.s)) {
       for (auto &message : session.outbox) {
         message.is_sent = true;
       }
@@ -780,7 +828,10 @@ class FakeDc {
     }
     auto &session = it->second;
     int32 code = 0;
-    if (session.last_msg_id != 0 && msg_id <= session.last_msg_id) {
+    auto rejected = rejected_sessions_.find(key);
+    if (rejected != rejected_sessions_.end() && rejected->second != 0) {
+      code = rejected->second;
+    } else if (session.last_msg_id != 0 && msg_id <= session.last_msg_id) {
       code = 16;  // msg_id too low
     } else if (session.last_msg_id != 0 && (seq_no < session.last_seq_no ||
                                             (seq_no == session.last_seq_no && (seq_no & 1) != 0))) {
@@ -1370,11 +1421,12 @@ class FakeDc {
 constexpr int32 BINLOG_PMC_MAGIC = 0x4327;  // LogEvent::HandlerType::BinlogPmcMagic
 constexpr int32 CONFIG_PMC_MAGIC = 0x1f18;  // LogEvent::HandlerType::ConfigPmcMagic
 
-inline uint64 main_key_id(int dc_id) {
-  return static_cast<uint64>(0x1234567890 + dc_id);
+// the permanent keys of the fake bot; another bot (bot > 0) has other keys
+inline uint64 main_key_id(int dc_id, int bot = 0) {
+  return static_cast<uint64>(0x1234567890 + dc_id + 0x100 * bot);
 }
-inline string main_key(int dc_id) {
-  return string(256, static_cast<char>('a' + dc_id));
+inline string main_key(int dc_id, int bot = 0) {
+  return string(256, static_cast<char>('a' + dc_id + 8 * bot));
 }
 
 struct TmpKey {
@@ -1423,16 +1475,17 @@ inline string serialize_proxy(int port) {
   return td::serialize(StoredProxy{td::Proxy::socks5("127.0.0.1", port, "", "")});
 }
 
-inline void create_fake_db(const string &dir, int session_count, const vector<TmpKey> &tmp_keys, int proxy_port) {
+inline void create_fake_db(const string &dir, int session_count, const vector<TmpKey> &tmp_keys, int proxy_port,
+                           int bot = 0) {
   td::rmrf(dir).ignore();
   td::mkpath(dir + "/").ensure();
   with_pmc(dir, [&](auto &pmc, auto &config) {
     pmc.set("auth", "ok");
     pmc.set("auth_is_bot", "true");
-    pmc.set("my_id", "123456");
+    pmc.set("my_id", td::to_string(123456 + bot));
     pmc.set("main_dc_id", "2");
     for (int dc_id = 1; dc_id <= 5; dc_id++) {
-      td::mtproto::AuthKey auth_key(main_key_id(dc_id), main_key(dc_id));
+      td::mtproto::AuthKey auth_key(main_key_id(dc_id, bot), main_key(dc_id, bot));
       auth_key.set_auth_flag(true);
       pmc.set("auth" + td::to_string(dc_id), td::serialize(auth_key));
       // valid server salts, so that queries are sent without waiting for get_future_salts

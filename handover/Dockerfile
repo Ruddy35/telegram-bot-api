@@ -1,15 +1,16 @@
 # Image of the live harness of hot handovers and of the offline tests of the TDLib patches of hot handovers (the wire
-# test of td-patch 0003, the successor-key test of td-patch 0004 and the continuation test of the main sessions across a
-# handover). Run from the root of a telegram-bot-api checkout whose submodule td is checked out (git submodule update
-# --init):
+# test of td-patch 0003, the successor-key test of td-patch 0004 and the continuation test of td-patch 0008, which
+# continues the main sessions across a handover). Run from the root of a telegram-bot-api checkout whose submodule td
+# is checked out (git submodule update --init):
 #
 #   docker build -f handover/Dockerfile -t handover-harness:latest .
 #
 # See handover/README.md for the experiments.
 #
-# TDLib in the image gets the td-patches of the repository (0001-0005, the hot handover patches 0003, 0004 and 0005
-# among them), as the server does, and the test-only patches handover/0006-test-only-fake-session-count.patch and
-# handover/0007-test-only-trust-test-rsa-key.patch after them; the server never gets 0006 or 0007.
+# TDLib in the image gets the td-patches of the repository (0001-0005 and 0008, the hot handover patches 0003, 0004,
+# 0005 and 0008 among them), as the server does, and the test-only patches
+# handover/0006-test-only-fake-session-count.patch and handover/0007-test-only-trust-test-rsa-key.patch, applied in the
+# order of the names; the server never gets 0006 or 0007.
 
 FROM debian:bookworm-slim AS build
 RUN apt-get update \

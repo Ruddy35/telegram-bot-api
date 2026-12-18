@@ -63,13 +63,17 @@ endif()
 
 # without td-patches 0003 and 0004 TDLib ignores the options of hot handovers, and two instances of a bot would open more
 # main sessions than the Telegram server allows; without 0005 messages skipped after updates.getDifference are lost
-# silently, most of all during hot handovers; so changed lines of these patches are checked, as for the patch 0002
+# silently, most of all during hot handovers; without 0008 the new instance of a hot handover doesn't continue the main
+# sessions of the old one, and what the Telegram server kept for them is lost silently; so changed lines of these
+# patches are checked, as for the patch 0002
 foreach (TD_HANDOVER_CHECK
          "0003-hot-handover-sessions|net/NetQueryDispatcher.cpp|\"xreserved_main_session_count\""
          "0003-hot-handover-sessions|UpdatesManager.cpp|retired_qts_"
          "0004-successor-temp-key|net/SessionProxy.cpp|\"tmp_auth_successor\""
          "0005-deliver-skipped-messages|MessagesManager.cpp|\"it is too old, sent \""
-         "0005-deliver-skipped-messages|UpdatesManager.cpp|static bool check_pts_chain(")
+         "0005-deliver-skipped-messages|UpdatesManager.cpp|static bool check_pts_chain("
+         "0008-continue-main-sessions|net/Session.cpp|\"xcontinue_main_sessions\""
+         "0008-continue-main-sessions|net/TempAuthKeyWatchdog.h|add_handed_over_tmp_auth_key_ids(")
   string(REPLACE "|" ";" TD_HANDOVER_CHECK "${TD_HANDOVER_CHECK}")
   list(GET TD_HANDOVER_CHECK 0 TD_HANDOVER_PATCH)
   list(GET TD_HANDOVER_CHECK 1 TD_HANDOVER_FILE)

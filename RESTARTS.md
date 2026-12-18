@@ -349,7 +349,12 @@ message twice and lose another one; it logs the warning `Refuse to apply <n> upd
 <PTS> with server message <id>, ...` and fills the gap with `getDifference`. The old instance of a hot handover logs
 the updates, which it loses at its close, without their content: `Drop pushed <kind> of <n>: ... after close from
 session with auth key <id>` for a push after `Td::clear` and `Drop held updates at close with current PTS <PTS>: ...`
-for updates held in a gap ([td-patches/README.md](td-patches/README.md)).
+for updates held in a gap ([td-patches/README.md](td-patches/README.md)). With the option `xcontinue_main_sessions`
+`td-patches/0008-continue-main-sessions.patch` makes the new instance continue the main sessions of the old one with
+their `session_id`, after the old instance closed, so that it receives what the Telegram server kept for them
+(`Hand over session_id ...` in the old instance, `Continue session_id ...` in the new one; the main session `#0` of the
+old instance isn't continued); and TDLib logs a line about each main session, which closes with its instance or fails,
+with the counters of its updates: `Close <new|continued> main session_id <id> ...: received <n> updates, ...`.
 
 ### Log messages
 
