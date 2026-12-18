@@ -107,6 +107,17 @@ void BotMetrics::on_update(td::int32 update_type, UpdateResult result) {
   updates_[update_type][static_cast<std::size_t>(result)]++;
 }
 
+void BotMetrics::on_repeated_query(td::int32 update_type) {
+  CHECK(0 <= update_type && static_cast<std::size_t>(update_type) < MAX_UPDATE_TYPES);
+  repeated_queries_[update_type]++;
+}
+
+void BotMetrics::add_repeated_query_counts(RepeatedQueryCounts &counts) const {
+  for (std::size_t type = 0; type < MAX_UPDATE_TYPES; type++) {
+    counts[type] += repeated_queries_[type];
+  }
+}
+
 void BotMetrics::on_updates_fetched(td::int64 count) {
   fetched_updates_ += count;
 }
@@ -271,7 +282,10 @@ void BotMetrics::declare_metrics(MetricsWriter &writer) {
                  "Number of messages counted as missing, which were handled later, by phase and cause");
   writer.declare("tgbotapi_bot_repeated_message_outcomes_total", Type::Counter,
                  "Number of messages of private chats and basic groups, which a TDLib instance gave again outside of "
-                 "the overlap of a hot handover, by outcome");
+                 "the overlap of a hot handover, by outcome; already_queued also during the overlap");
+  writer.declare("tgbotapi_bot_repeated_queries_total", Type::Counter,
+                 "Number of updates without a sequence, which a TDLib instance gave again after an instance of the "
+                 "bot had queued them, and which were skipped, by type; only with hot handovers");
 
   // downloads
   writer.declare("tgbotapi_bot_file_downloads_total", Type::Counter,
@@ -348,6 +362,13 @@ void BotMetrics::write_metrics(MetricsWriter &writer, td::Slice bot_label, doubl
                             << UPDATE_RESULT_NAMES[result] << '"',
                    updates_[type][result]);
       }
+    }
+  }
+  for (td::int32 type = 0; type < Client::get_update_type_count(); type++) {
+    if (repeated_queries_[type] != 0) {
+      writer.add("tgbotapi_bot_repeated_queries_total",
+                 PSLICE() << bot_label << ",type=\"" << Client::get_update_type_stat_name(type) << '"',
+                 repeated_queries_[type]);
     }
   }
   writer.add("tgbotapi_bot_fetched_updates_total", bot_label, fetched_updates_);

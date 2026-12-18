@@ -389,8 +389,15 @@ Retiring: setOption(xkeep_temp_auth_keys=true), setOption(xinvoke_without_update
           written); a changed database is copied once more after a new barrier
 commit:   is_retired_, state Closing, dedup start, log "Hand over bot ...", process_pending_updates() through the gate,
           webhook_id_.reset() (WebhookActor::hangup keeps the webhook), setNetworkType(Other), P2.ok
-retired:  check_retired_close every 50 ms from timeout_expired: can_close_for_restart() or 3600 s -> TDLib close;
-          finish_closing stops the Client; on_closed skips the rmrf and the webhook erase of logOut
+retired:  check_retired_close every 50 ms from timeout_expired: when requests go to the new instance and
+          can_close_for_restart() (with session continuation; without it closed with network at once),
+          setNetworkType(None) (RetiredCloseStep GoingOffline), the answer (Offline), 0.1 s
+          without TDLib updates (last_tdlib_update_time_ is refreshed while offline), then close_retired -> TDLib
+          close; busy again -> setNetworkType(Other) and a next round, at most RETIRED_CLOSE_MAX_ROUNDS = 3, the last
+          one closes offline; an error or 5 s without an answer: closed with network (a later answer enables the
+          network again); 3600 s: closed in any step;
+          finish_closing stops the Client; on_closed logs the closing drops (get_closing_drop_line), skips the rmrf and
+          the webhook erase of logOut
 cancel_restart (hot, before the commit): reset the options of TDLib (xinvoke and xkeep after the cut, always
           xprepare_successor_key), network on also after Retiring, replay pending_updates_ normally
 ```

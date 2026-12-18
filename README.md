@@ -108,7 +108,9 @@ If the new server doesn't support database slots, for example the original serve
   allows only 1 main session: such a bot uses 2 main sessions during a handover, one more than allowed. If Telegram
   enforces the limit, it invalidates the key of the bot, and the server deletes the database and files of the bot; the
   owner of the fork accepted this risk after live tests, in which it wasn't enforced
-  ([RESTARTS.md](RESTARTS.md#when-it-applies)). The option applies to all bots of the server. See
+  ([RESTARTS.md](RESTARTS.md#when-it-applies)). The option applies to all bots of the server. The new instance
+  continues the main sessions of the old one, so that it receives the updates, which Telegram kept for them, and the
+  server skips the queries, which an instance already queued ([RESTARTS.md](RESTARTS.md#session-continuation)). See
   [RESTARTS.md](RESTARTS.md#hot-handover).
 * **Metrics.** `GET http://<stat address>:<stat port>/metrics` returns metrics of every bot and of the server in the
   Prometheus text format: requests, updates, webhook deliveries, files, CPU time, memory, disk usage, objects in memory
@@ -116,7 +118,8 @@ If the new server doesn't support database slots, for example the original serve
 * **Missing messages.** The server always checks, that it receives every message of private chats and basic groups of
   each bot from TDLib, by the sequence of their identifiers, and counts and logs the missing ones by the phase of a
   restart or a hot handover, in which they were lost, and the messages, which it receives again or later, with what
-  became of them. See [METRICS.md](METRICS.md#missing-messages).
+  became of them; it queues such a message at most once, whichever instance and path of TDLib gave it again. See
+  [METRICS.md](METRICS.md#missing-messages).
 * **Numbered TDLib instances in the log.** The log tag of the lines of a bot is `<bot id>.<n>`, where `<n>` numbers its
   TDLib instances, so the lines of the old and the new instance of a restart differ. See
   [RESTARTS.md](RESTARTS.md#log-messages).
@@ -141,6 +144,7 @@ If the new server doesn't support database slots, for example the original serve
 | `--tdlib-restart-cooldown-seconds=<seconds>` | 10 | Minimum delay between starts of restarts |
 | `--malloc-trim` | disabled | Return free memory to the OS after restarts; only for glibc |
 | `--tdlib-restart-hot-handover` | disabled | Hand a bot over to a new TDLib instance during every restart: requests and updates pause for less than a second; a bot with 1 main session uses 2 during a handover, so Telegram may invalidate its key, and then its data is deleted; see [RESTARTS.md](RESTARTS.md#hot-handover) |
+| `--tdlib-restart-no-session-continuation` | disabled | With `--tdlib-restart-hot-handover`, don't let the new instance continue the main sessions of the old one; see [RESTARTS.md](RESTARTS.md#session-continuation) |
 | `--message-unload-delay-seconds=<seconds>` | TDLib default | Delay after which unused messages are unloaded from memory of TDLib instances |
 | `--cpu-sampling-rate-hz=<Hz>` | 100 | Samples per second of CPU time of a thread; 0 disables CPU accounting |
 | `--memory-sampling-interval-kib=<KiB>` | 64 | Mean size of allocated memory between samples; 0 disables memory accounting |

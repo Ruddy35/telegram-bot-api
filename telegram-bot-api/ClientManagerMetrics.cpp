@@ -167,7 +167,12 @@ void ClientManager::declare_metrics(MetricsWriter &writer) {
                  "which were removed");
   writer.declare("tgbotapi_repeated_message_outcomes_total", Type::Counter,
                  "Number of messages of private chats and basic groups, which a TDLib instance gave again outside of "
-                 "the overlap of a hot handover, by outcome; including bots, which were removed");
+                 "the overlap of a hot handover, by outcome; already_queued also during the overlap; including bots, "
+                 "which were removed");
+  writer.declare("tgbotapi_repeated_queries_total", Type::Counter,
+                 "Number of updates without a sequence, which a TDLib instance gave again after an instance of the "
+                 "bot had queued them, and which were skipped, by type; only with hot handovers; including bots, which "
+                 "were removed");
   writer.declare("tgbotapi_rejected_requests_total", Type::Counter,
                  "Number of requests, which weren't sent to a bot, by reason");
   writer.declare("tgbotapi_bots", Type::Gauge, "Number of bots by state: authorized or unauthorized");
@@ -306,6 +311,16 @@ void ClientManager::add_server_metrics(MetricsWriter &writer, double now, td::in
   MessageGapDetector::write_counts(writer, "tgbotapi_checked_messages_total", "tgbotapi_repeated_messages_total",
                                    "tgbotapi_missing_messages_total", "tgbotapi_recovered_messages_total",
                                    "tgbotapi_repeated_message_outcomes_total", td::Slice(), message_gaps, true);
+  auto repeated_queries = removed_bot_repeated_queries_;
+  for (auto id : clients_.ids()) {
+    clients_.get(id)->metrics_->add_repeated_query_counts(repeated_queries);
+  }
+  for (td::int32 type = 0; type < Client::get_update_type_count(); type++) {
+    if (Client::is_repeatable_update_type(type)) {
+      writer.add("tgbotapi_repeated_queries_total",
+                 PSLICE() << "type=\"" << Client::get_update_type_stat_name(type) << '"', repeated_queries[type]);
+    }
+  }
   static_assert(
       sizeof(REJECT_REASON_NAMES) / sizeof(REJECT_REASON_NAMES[0]) == static_cast<std::size_t>(RejectReason::Size), "");
   for (std::size_t reason = 0; reason < rejected_queries_.size(); reason++) {

@@ -69,7 +69,7 @@ Preparation:
                       port 80 by default: Telegram downloads URLs with a host name, for example <ip>.nip.io, on 80)
   prod-stage0 <container>  on the production host: read session_count from the logs of the server (read-only)
 Tests, in this order (each prints PASS or FAIL and appends to $STATUS):
-  offline             selftest, dry run, wire test and successor-key test; no tokens, no network
+  offline             selftest, dry run, wire test, successor-key test and continuation test; no tokens, no network
   stage0              the bot under test: session_count, PFS, channel posts (gate G0), 2 min
   overlap             E1: two instances for 10 min
   subscribe           E4: per-connection or per-session subscription, about 5 min, manual buttons b1-b3
@@ -459,6 +459,19 @@ cmd_offline() {
     grep -q 'ALL OK (patched TDLib)' "$out" || [ $rc != 0 ] || rc=1
     printf '%s\t%s\t%s\t-\t%s\n' "$(date '+%F %T')" successor-key-test "$rc" "successor-key-test" >> "$STATUS"
     [ $rc = 0 ] && info "successor-key-test: PASS" || info "successor-key-test: FAIL rc=$rc"
+  fi
+  if [ $rc = 0 ]; then
+    rm -rf "$HH_DATA/offline/cont"
+    local out
+    out="$CONSOLE/continuation-test-$(date +%Y%m%d-%H%M%S).out"
+    info "continuation-test (console: $out)"
+    docker run --rm --init --user "$(id -u):$(id -g)" -v "$HH_DATA/offline:/data" --entrypoint continuation-test \
+      "$HH_IMAGE" /data/cont /usr/local/share/handover/telegram_api.tl /usr/local/share/handover/mtproto_api.tl 2>&1 |
+      tee "$out"
+    rc=${PIPESTATUS[0]}
+    grep -q '^ALL OK' "$out" || [ $rc != 0 ] || rc=1
+    printf '%s\t%s\t%s\t-\t%s\n' "$(date '+%F %T')" continuation-test "$rc" "continuation-test" >> "$STATUS"
+    [ $rc = 0 ] && info "continuation-test: PASS" || info "continuation-test: FAIL rc=$rc"
   fi
   return $rc
 }

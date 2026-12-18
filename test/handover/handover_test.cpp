@@ -211,7 +211,7 @@ void test_dedup() {
   auto key_b = get_message_dedup_key(-1001234567890, 7 << 20, 1700000002, td_api::messageText::ID);
   CHECK_TEST(!dedup.is_duplicate(a, key_a, 4.0), "first delivery by the old instance");
   CHECK_TEST(!dedup.is_duplicate(b, key_b, 4.0), "first delivery by the new instance");
-  dedup.on_old_instance_closed(a);
+  dedup.on_old_instance_closed(a, 4.5);
   CHECK_TEST(dedup.size() == 1, "%zu entries after the old instance is closed", dedup.size());
   CHECK_TEST(dedup.is_duplicate(b, key_a, 5.0), "delivered by the old instance");
   CHECK_TEST(dedup.size() == 0 && !dedup.is_active(), "inactive after the tail");
@@ -281,7 +281,7 @@ void test_dedup() {
   // after the old instance is closed: a message, which it delivered, is skipped once by the new instance; a message,
   // which the new instance delivered, isn't remembered, so its repeat in the new instance is delivered again, as without
   // a hot handover
-  common.on_old_instance_closed(old_instance);
+  common.on_old_instance_closed(old_instance, 3.5);
   CHECK_TEST(common.size() == 2 && common.is_active(), "%zu entries after the close", common.size());
   CHECK_TEST(common.is_duplicate(new_instance, tail, 4.0), "the tail of the old instance");
   CHECK_TEST(!common.is_duplicate(new_instance, tail, 4.0), "the tail is skipped only once");
@@ -323,6 +323,56 @@ void test_dedup() {
   CHECK_TEST(!edited.is_duplicate(first, lost_second, 3.0), "the first edit");
   CHECK_TEST(edited.is_duplicate(second, lost_second, 3.1), "the second edit from the other instance is skipped");
   CHECK_TEST(edited.get_skipped_count() == 3, "%d skipped", static_cast<int>(edited.get_skipped_count()));
+
+  // the keys of updates without an identifier and of poll states, which the closed old instance leaves, expire
+  // CLOSED_CONTENT_KEY_TTL after its close: a later identical update is a new one; keys of messages are kept for a day
+  static_assert(HandoverDedup::CLOSED_CONTENT_KEY_TTL == 60.0, "the value documented in RESTARTS.md");
+  HandoverDedup content;
+  auto old_content = content.add_instance();
+  auto new_content = content.add_instance();
+  content.start();
+  const std::string chosen = "i123456789:result:inline:query";  // as Client::add_new_chosen_inline_result builds it
+  const std::string draft = "d123456789:0:5";
+  const std::string event = "e{\"a\":1}";
+  auto poll_state = get_poll_dedup_key(77, false, 1, {1, 0});
+  auto old_message = get_message_dedup_key(user_id, 30 << 20, 0, td_api::messageText::ID);
+  for (const auto *k : std::vector<const std::string *>{&chosen, &draft, &event, &poll_state, &old_message}) {
+    CHECK_TEST(!content.is_duplicate(old_content, *k, 1.0), "delivered by the old instance: %s", k->c_str());
+  }
+  content.on_old_instance_closed(old_content, 10.0);
+  CHECK_TEST(content.size() == 5 && content.is_active(), "%zu entries after the close", content.size());
+  // a copy, which the new instance receives in a continued session within the minute, is skipped
+  CHECK_TEST(content.is_duplicate(new_content, chosen, 10.0 + HandoverDedup::CLOSED_CONTENT_KEY_TTL - 1),
+             "a copy of the chosen inline result within CLOSED_CONTENT_KEY_TTL");
+  // later an identical update is a new one: a user chose the same result again, a draft identifier was reused, the
+  // same custom event came, a retracted vote made the state of the poll come back
+  for (const auto *k : std::vector<const std::string *>{&draft, &event, &poll_state}) {
+    CHECK_TEST(!content.is_duplicate(new_content, *k, 10.0 + HandoverDedup::CLOSED_CONTENT_KEY_TTL + 1),
+               "an identical update after CLOSED_CONTENT_KEY_TTL: %s", k->c_str());
+  }
+  CHECK_TEST(content.size() == 1, "%zu entries: the expired entries must be erased", content.size());
+  CHECK_TEST(content.is_duplicate(new_content, old_message, 3600.0), "a message is skipped for a day");
+  CHECK_TEST(content.size() == 0 && !content.is_active() && content.get_skipped_count() == 2, "%zu entries, %d skipped",
+             content.size(), static_cast<int>(content.get_skipped_count()));
+  // a key of an instance, which was closed earlier, keeps its earlier expiry
+  HandoverDedup early;
+  auto first_old = early.add_instance();
+  early.add_instance();
+  early.start();
+  CHECK_TEST(!early.is_duplicate(first_old, chosen, 1.0), "delivered");
+  early.on_old_instance_closed(first_old, HandoverDedup::ENTRY_TTL - 30.0);
+  CHECK_TEST(!early.is_duplicate(first_old + 1, chosen, HandoverDedup::ENTRY_TTL + 2.0),
+             "a day after the delivery, also if the close was later");
+  // a copy, which isn't remembered (can_remember false), is checked against the other instance, but never makes it
+  // skip its own copy
+  HandoverDedup not_remembered;
+  auto x = not_remembered.add_instance();
+  auto y = not_remembered.add_instance();
+  not_remembered.start();
+  CHECK_TEST(!not_remembered.is_duplicate(x, key, 1.0, false) && not_remembered.size() == 0, "not remembered");
+  CHECK_TEST(!not_remembered.is_duplicate(y, key, 1.1), "the other instance delivers its copy");
+  CHECK_TEST(not_remembered.is_duplicate(x, key, 1.2, false) && not_remembered.size() == 0,
+             "the copy of the other instance is found and erased");
 
   // keys don't depend on identifiers of objects of an instance, but differ by edit date, content type and voter counts
   CHECK_TEST(key != get_message_dedup_key(-1001234567890, 5 << 20, 1700000001, td_api::messageText::ID), "edit date");
@@ -1249,13 +1299,20 @@ void test_message_anomaly_lines() {
       {Outcome::Deduplicated, "skipped as a duplicate of the other instance"},
       {Outcome::NotUpdate, "not an update: sent by the bot"},
       {Outcome::Dropped, "dropped by the old instance"},
-      {Outcome::Unknown, "unknown: the instance was closed before the message was handled"}};
+      {Outcome::Unknown, "unknown: the instance was closed before the message was handled"},
+      {Outcome::AlreadyQueued, "skipped: already queued as a message update"}};
   static_assert(sizeof(outcomes) / sizeof(outcomes[0]) == MessageGapDetector::OUTCOME_COUNT, "");
   for (auto &outcome : outcomes) {
     line = MessageGapDetector::get_outcome_line("123", 130919955, 3, outcome.first, "outgoing", 456);
     auto expected = std::string("Bot 123 handled message 130919955 received again by instance 3: ") + outcome.second;
     CHECK_TEST(line == expected, "%s instead of %s", line.c_str(), expected.c_str());
   }
+  // an outcome line without a repeat line, during the overlap, reports the suppressed lines
+  line = MessageGapDetector::get_outcome_line("123", 41, 2, Outcome::AlreadyQueued, td::Slice(), 0, 3);
+  CHECK_TEST(line ==
+                 "Bot 123 handled message 41 received again by instance 2: skipped: already queued as a message "
+                 "update; 3 earlier lines about repeated or recovered messages were suppressed",
+             "%s", line.c_str());
 }
 
 void test_message_gaps_limits() {
@@ -1381,7 +1438,7 @@ void test_message_gap_names_and_counts() {
                  a.recovered[2][0] == 14 && a.missing[2][1] == 0 && b.missing[0][1] == 5 && b.checked[0] == 2 &&
                  a.repeat_outcomes[0] == 60 && a.repeat_outcomes[1] == 0 && a.repeat_outcomes[6] == 37,
              "Counts::add");
-  static_assert(MessageGapDetector::OUTCOME_COUNT == 7, "the outcomes documented in METRICS.md");
+  static_assert(MessageGapDetector::OUTCOME_COUNT == 8, "the outcomes documented in METRICS.md");
 
   // every call is checked by its source, also of old, repeated, dropped or invalid identifiers
   MessageGapDetector checked;
@@ -1463,7 +1520,8 @@ void test_message_gap_metrics_and_log_lines() {
           "# HELP outcomes O\n# TYPE outcomes counter\n"
           "outcomes{outcome=\"queued\"} 0\noutcomes{outcome=\"not_queued\"} 0\noutcomes{outcome=\"skipped\"} 0\n"
           "outcomes{outcome=\"deduplicated\"} 0\noutcomes{outcome=\"not_update\"} 0\n"
-          "outcomes{outcome=\"dropped\"} 0\noutcomes{outcome=\"unknown\"} 0\n",
+          "outcomes{outcome=\"dropped\"} 0\noutcomes{outcome=\"unknown\"} 0\n"
+          "outcomes{outcome=\"already_queued\"} 0\n",
       "server totals without messages:\n%s", write(counts, td::Slice(), true).c_str());
   counts.checked[static_cast<int>(Source::NewIncoming)] = 1000;
   counts.checked[static_cast<int>(Source::SendSucceeded)] = 20;
@@ -1518,7 +1576,8 @@ void test_message_gap_metrics_and_log_lines() {
           "# HELP outcomes O\n# TYPE outcomes counter\n"
           "outcomes{outcome=\"queued\"} 2\noutcomes{outcome=\"not_queued\"} 0\noutcomes{outcome=\"skipped\"} 0\n"
           "outcomes{outcome=\"deduplicated\"} 0\noutcomes{outcome=\"not_update\"} 3\n"
-          "outcomes{outcome=\"dropped\"} 0\noutcomes{outcome=\"unknown\"} 12\n",
+          "outcomes{outcome=\"dropped\"} 0\noutcomes{outcome=\"unknown\"} 12\n"
+          "outcomes{outcome=\"already_queued\"} 0\n",
       "server totals:\n%s", server_page.c_str());
 
   // the log lines: at most MAX_LOGGED_GAPS ranges, then the sum of the others, then the early count
@@ -1685,6 +1744,18 @@ bool has_in_order(const std::string &text, std::initializer_list<const char *> p
   return !text.empty();
 }
 
+bool has_in_order(const std::string &text, const std::vector<std::string> &parts) {
+  std::size_t pos = 0;
+  for (auto &part : parts) {
+    pos = text.find(part, pos);
+    if (pos == std::string::npos) {
+      return false;
+    }
+    pos++;
+  }
+  return !text.empty();
+}
+
 std::size_t count_substrings(const std::string &text, const std::string &part) {
   std::size_t result = 0;
   for (auto pos = text.find(part); pos != std::string::npos; pos = text.find(part, pos + 1)) {
@@ -1744,14 +1815,8 @@ Client::RepeatMark Client::track_message_id(const td_api::Object &update, bool i
   } else if (source == MessageGapDetector::Source::NewIncoming && message->is_outgoing_) {
     source = MessageGapDetector::Source::NewOutgoing;
   }
-  auto message_id = as_client_message_id_unchecked(message->id_);
-  if (message_id <= 0) {
-    return RepeatMark::None;  // not a server message
-  }
-  auto chat_info = get_chat(message->chat_id_);
-  if (chat_info == nullptr ||
-      (chat_info->type != ChatInfo::Type::Private && chat_info->type != ChatInfo::Type::Group)) {
-    // supergroups and channels have their own message boxes; secret chats have no server messages
+  auto message_id = get_common_box_message_id(message->chat_id_, message->id_);
+  if (message_id == 0) {
     return RepeatMark::None;
   }
   auto now = td::Time::now();
@@ -1789,6 +1854,23 @@ Client::RepeatMark Client::track_message_id(const td_api::Object &update, bool i
   })";
   CHECK_TEST(track == TRACK_MESSAGE_ID_SOURCE, "Client::track_message_id: %s",
              track.empty() ? "not found" : "changed; check it by a live run and copy it into handover_test.cpp");
+  // the predicate of the common message box, which the detector and the guard of process_new_message_queue share
+  static const char COMMON_BOX_SOURCE[] = R"(
+td::int32 Client::get_common_box_message_id(int64 chat_id, int64 message_id) const {
+  auto client_message_id = as_client_message_id_unchecked(message_id);
+  if (client_message_id <= 0) {
+    return 0;  // not a server message
+  }
+  auto chat_info = get_chat(chat_id);
+  if (chat_info == nullptr ||
+      (chat_info->type != ChatInfo::Type::Private && chat_info->type != ChatInfo::Type::Group)) {
+    // supergroups and channels have their own message boxes; secret chats have no server messages
+    return 0;
+  }
+  return client_message_id;)";
+  auto common_box = get_function_source(client, "td::int32 Client::get_common_box_message_id(");
+  CHECK_TEST(common_box == COMMON_BOX_SOURCE, "Client::get_common_box_message_id: %s",
+             common_box.empty() ? "not found" : "changed");
 
   CHECK_TEST(
       has_in_order(get_function_source(manager, "void ClientManager::start_restart("),
@@ -1860,11 +1942,21 @@ Client::RepeatMark Client::track_message_id(const td_api::Object &update, bool i
                                   "if (repeat_mark != RepeatMark::None) {",
                                   "RepeatOutcome::Skipped, skip_reason, 0);",
                                   "continue;",
+                                  "update_type == UpdateType::Message ? get_common_box_message_id(chat_id, "
+                                  "message_info->id) : 0;",
+                                  "bool is_already_queued = common_box_message_id != 0 && "
+                                  "metrics_->is_message_queued(common_box_message_id);",
                                   "dedup_->is_duplicate(",
+                                  "td::Time::now(), !is_already_queued)) {",
                                   "if (repeat_mark != RepeatMark::None) {",
                                   "RepeatOutcome::Deduplicated, td::Slice(), 0);",
                                   "continue;",
+                                  "if (is_already_queued) {",
+                                  "on_already_queued_message(common_box_message_id, repeat_mark);",
+                                  "continue;",
                                   "auto update_id = add_message_update(update_type, message_info, chat_id);",
+                                  "if (common_box_message_id != 0 && update_id != 0) {",
+                                  "metrics_->set_message_queued(common_box_message_id);",
                                   "if (repeat_mark != RepeatMark::None) {",
                                   "update_id != 0 ? MessageGapDetector::RepeatOutcome::Queued",
                                   ": MessageGapDetector::RepeatOutcome::NotQueued,",
@@ -1946,11 +2038,444 @@ void test_dedup_calls(const char *client_source_path) {
                                     "case RetiredUpdateAction::Drop:", "return true;"}) &&
                  dropped.find("get_chat(") == std::string::npos,
              "Client::is_dropped_by_retirement: %s", dropped.empty() ? "not found" : "changed");
-  CHECK_TEST(has_in_order(get_function_source(client, "void Client::check_retired_close() {"),
+  CHECK_TEST(has_in_order(get_function_source(client, "void Client::close_retired("),
                           {"Close retired TDLib instance of bot ",
                            "get_retired_drop_description(retired_dropped_update_counts_) << \", \"",
                            "retired_forwarded_update_count_ << \" forwarded, \"", " duplicates skipped\";"}),
              "the log line of the close of the old instance doesn't have the counts of dropped updates by type");
+}
+
+// the guard of process_new_message_queue: a common-box message is queued as a message update at most once, while the
+// first receipt of its identifier is remembered; the bit is stored in the 16-byte first receipt
+void test_message_queued_bit() {
+  auto same_receipt = [](const MessageGapDetector::MessageResult &r, Source source, td::int32 instance, double time) {
+    return r.is_repeated && r.has_first_receipt && r.first_receipt.source == source &&
+           r.first_receipt.instance == instance && r.first_receipt.time == time;
+  };
+  MessageGapDetector detector;
+  CHECK_TEST(!detector.is_queued(1000), "queued before the first message");
+  detector.set_queued(1000);  // no first receipts yet: nothing is remembered
+  CHECK_TEST(!detector.is_queued(1000) && detector.get_first_receipt_memory() == 0, "set before the first message");
+  detector.on_message(1000, INCOMING, 1.0, 1);  // the baseline is 999
+  detector.on_message(1001, Source::NewOutgoing, 2.0, 1000);
+  CHECK_TEST(!detector.is_queued(1000) && !detector.is_queued(1001), "received, but not queued");
+  CHECK_TEST(!detector.is_queued(999) && !detector.is_queued(1002) && !detector.is_queued(0) && !detector.is_queued(-1),
+             "unknown identifiers");
+  detector.set_queued(1001);
+  CHECK_TEST(detector.is_queued(1001) && !detector.is_queued(1000), "queued 1001");
+  // the bit doesn't change the first receipt, also of an instance with a big number
+  CHECK_TEST(same_receipt(detector.on_message(1001, INCOMING, 3.0, 2), Source::NewOutgoing, 1000, 2.0),
+             "the first receipt of a queued message");
+  CHECK_TEST(detector.is_queued(1001), "a repeat cleared the bit");
+  detector.set_queued(1001);
+  CHECK_TEST(detector.is_queued(1001), "set twice");
+  // a message before the baseline or above the highest one is never queued
+  detector.set_queued(999);
+  detector.set_queued(1005);
+  CHECK_TEST(!detector.is_queued(999) && !detector.is_queued(1005), "set outside of the received identifiers");
+  CHECK_TEST(detector.get_first_receipt_memory() == 16384, "%zu bytes of first receipts",
+             detector.get_first_receipt_memory());
+  // a late message of an open range gets the bit too
+  detector.on_message(1004, INCOMING, 4.0, 1);  // 1002-1003 are open
+  detector.set_queued(1003);
+  CHECK_TEST(!detector.is_queued(1003), "set for an open identifier");
+  detector.on_message(1003, INCOMING, 5.0, 2);
+  detector.set_queued(1003);
+  CHECK_TEST(detector.is_queued(1003) && !detector.is_queued(1002), "a late message");
+
+  // after 1024 newer identifiers the entry belongs to a newer identifier: the guard fails open
+  MessageGapDetector window;
+  for (td::int32 id = 1; id <= 1024; id++) {
+    window.on_message(id, INCOMING, 1.0, 1);
+    window.set_queued(id);
+  }
+  CHECK_TEST(window.is_queued(1) && window.is_queued(1024), "1024 queued identifiers");
+  window.on_message(1025, INCOMING, 2.0, 1);
+  CHECK_TEST(!window.is_queued(1) && window.is_queued(2) && !window.is_queued(1025), "the entry of 1 after 1025");
+  window.set_queued(1);  // 1024 below the highest identifier: its entry is the one of 1025
+  CHECK_TEST(!window.is_queued(1) && !window.is_queued(1025), "set for an identifier 1024 below the highest one");
+  // an entry, which a newer identifier took, isn't queued for the old identifier, even if the newer one isn't received
+  MessageGapDetector gap;
+  gap.on_message(10, INCOMING, 1.0, 1);
+  gap.set_queued(10);
+  gap.on_message(10 + 1024 + 5, INCOMING, 2.0, 1);  // 11-1038 are open; the entry of 10 is still 10, but too old
+  CHECK_TEST(!gap.is_queued(10), "an identifier, which is 1024 or more below the highest one");
+  gap.on_message(1034, INCOMING, 3.0, 1);  // the entry of 10 now belongs to 1034
+  gap.set_queued(1034);
+  CHECK_TEST(gap.is_queued(1034) && !gap.is_queued(10), "an overwritten entry");
+}
+
+// the call order of process_new_message_queue with the real HandoverDedup and detector: the queued bit, dedup, which
+// doesn't remember a copy with the bit, the guard, queue, set
+struct QueueSimulation {
+  HandoverDedup dedup;
+  MessageGapDetector detector;
+  td::int32 a = 0;  // the instances
+  td::int32 b = 0;
+  int queued = 0;
+  int already_queued = 0;
+  int deduplicated = 0;
+  int queued_edits = 0;
+  bool guard_first = false;      // a mutation: the guard before HandoverDedup
+  bool remember_queued = false;  // a mutation of stage 4: HandoverDedup remembers a copy, which the guard skips
+
+  QueueSimulation() {
+    a = dedup.add_instance();
+    b = dedup.add_instance();
+  }
+
+  // a message update; is_edit: an update of the type "edited_message", which the guard doesn't check
+  void receive(td::int32 instance, td::int32 message_id, double now, td::int32 edit_date = 0, bool is_edit = false) {
+    if (!is_edit) {
+      detector.on_message(message_id, INCOMING, now, instance);
+    }
+    auto key = telegram_bot_api::get_message_dedup_key(123456789, static_cast<td::int64>(message_id) << 20, edit_date,
+                                                       td_api::messageText::ID);
+    bool is_already_queued = !is_edit && detector.is_queued(message_id);
+    if (guard_first && is_already_queued) {
+      already_queued++;
+      return;
+    }
+    if (dedup.is_active() && dedup.is_duplicate(instance, key, now, !is_already_queued || remember_queued)) {
+      deduplicated++;
+      return;
+    }
+    if (!guard_first && is_already_queued) {
+      already_queued++;
+      return;
+    }
+    if (is_edit) {
+      queued_edits++;
+      return;
+    }
+    queued++;
+    detector.set_queued(message_id);
+  }
+};
+
+void test_queue_once_orders() {
+  // orders of the copies of message 31 during the overlap of a hot handover; before the guard AA, AAB, ABA and BAA
+  // queued it twice; HandoverDedup decides and counts as before
+  struct Order {
+    const char *name;
+    const char *instances;
+    int deduplicated;
+  };
+  const Order orders[] = {{"AA", "AA", 0},   {"AAB", "AAB", 1}, {"ABA", "ABA", 1},
+                          {"BAA", "BAA", 1}, {"AB", "AB", 1},   {"BA", "BA", 1}};
+  for (auto &order : orders) {
+    for (bool guard_first : {false, true}) {
+      QueueSimulation sim;
+      sim.guard_first = guard_first;
+      sim.receive(sim.a, 30, 0.5);  // the baseline
+      sim.dedup.start();
+      double now = 1.0;
+      for (const char *c = order.instances; *c != '\0'; c++) {
+        sim.receive(*c == 'A' ? sim.a : sim.b, 31, now);
+        now += 0.01;
+      }
+      int copies = static_cast<int>(std::string(order.instances).size());
+      if (!guard_first) {
+        CHECK_TEST(sim.queued == 2 && sim.already_queued == copies - 1 - order.deduplicated &&
+                       sim.deduplicated == order.deduplicated && sim.dedup.get_skipped_count() == order.deduplicated,
+                   "%s: %d queued (with 30), %d already queued, %d deduplicated, %lld skipped by HandoverDedup",
+                   order.name, sim.queued, sim.already_queued, sim.deduplicated,
+                   static_cast<long long>(sim.dedup.get_skipped_count()));
+      } else if (order.deduplicated != 0) {
+        // the mutation changes the decisions and the counts of HandoverDedup
+        CHECK_TEST(sim.dedup.get_skipped_count() != order.deduplicated, "%s: the guard before HandoverDedup",
+                   order.name);
+      }
+    }
+  }
+  // the edit of a message, which the guard skipped in the other instance: A queued message 31, B received it from
+  // getDifference after the user edited it, which the guard skipped, and A receives the edit as edited_message with
+  // the same key; it must be queued (it was lost, when HandoverDedup remembered B's skipped copy)
+  for (bool remember_queued : {false, true}) {
+    QueueSimulation edit;
+    edit.remember_queued = remember_queued;
+    edit.receive(edit.a, 30, 0.5);  // the baseline
+    edit.dedup.start();
+    edit.receive(edit.a, 31, 1.0);
+    edit.receive(edit.b, 31, 1.1, 1700000100);
+    edit.receive(edit.a, 31, 1.2, 1700000100, true);
+    if (!remember_queued) {
+      CHECK_TEST(
+          edit.queued == 2 && edit.already_queued == 1 && edit.queued_edits == 1 && edit.deduplicated == 0 &&
+              edit.dedup.get_skipped_count() == 0,
+          "the edit of a message, whose copy the guard skipped: %d queued, %d already, %d edits, %d deduplicated",
+          edit.queued, edit.already_queued, edit.queued_edits, edit.deduplicated);
+    } else {
+      CHECK_TEST(edit.queued_edits == 0 && edit.deduplicated == 1, "the mutation loses the edit");
+    }
+  }
+  // the edit from the other instance: B's copy of the edit is skipped as a copy of A's edit as before
+  QueueSimulation edit2;
+  edit2.receive(edit2.a, 30, 0.5);
+  edit2.dedup.start();
+  edit2.receive(edit2.a, 32, 1.0);
+  edit2.receive(edit2.a, 32, 1.1, 1700000200, true);
+  edit2.receive(edit2.b, 32, 1.2, 1700000200, true);
+  edit2.receive(edit2.b, 32, 1.3);
+  CHECK_TEST(edit2.queued == 2 && edit2.queued_edits == 1 && edit2.deduplicated == 2 && edit2.already_queued == 0,
+             "an edit, which both instances receive: %d queued, %d edits, %d deduplicated, %d already", edit2.queued,
+             edit2.queued_edits, edit2.deduplicated, edit2.already_queued);
+
+  // without a hot handover: a repeat by the next instance of a cold restart, and two copies in one instance
+  QueueSimulation cold;
+  cold.receive(1, 40, 1.0);
+  cold.receive(1, 41, 1.1);
+  cold.receive(1, 41, 1.2);
+  cold.receive(2, 40, 70.0);
+  CHECK_TEST(cold.queued == 2 && cold.already_queued == 2 && cold.deduplicated == 0, "cold: %d queued, %d already",
+             cold.queued, cold.already_queued);
+  // a message, which wasn't queued the first time (allowed_updates, a failed push, a drop while closing), is queued by
+  // its next copy
+  QueueSimulation filtered;
+  filtered.detector.on_message(50, INCOMING, 1.0, 1);  // received, not queued
+  filtered.receive(1, 50, 2.0);
+  CHECK_TEST(filtered.queued == 1 && filtered.already_queued == 0, "a copy of a message, which wasn't queued");
+}
+
+// the last queued queries and poll states, which HandoverDedup remembers for all instances of the bot
+void test_query_ring() {
+  using Kind = HandoverDedup::QueryKind;
+  static_assert(HandoverDedup::QUERY_RING_SIZE == 4096 && HandoverDedup::MAX_POLL_STATES == 4096 &&
+                    HandoverDedup::QUERY_KEEP_TIME == 120.0,
+                "the values documented in RESTARTS.md");
+  HandoverDedup dedup;
+  CHECK_TEST(!dedup.is_query_queued(Kind::CallbackQuery, 1) && dedup.get_query_count() == 0, "an unknown query");
+  dedup.on_query_queued(Kind::CallbackQuery, 1, 1.0);
+  CHECK_TEST(dedup.is_query_queued(Kind::CallbackQuery, 1), "a queued query");
+  // independent of the instance, of the overlap and of the deduplication of updates
+  CHECK_TEST(!dedup.is_active() && dedup.size() == 0, "the ring doesn't activate HandoverDedup");
+  // kinds are kept apart
+  for (auto kind : {Kind::InlineCallbackQuery, Kind::BusinessCallbackQuery, Kind::InlineQuery, Kind::ShippingQuery,
+                    Kind::PreCheckoutQuery, Kind::CustomQuery}) {
+    CHECK_TEST(!dedup.is_query_queued(kind, 1), "kind %d", static_cast<int>(kind));
+  }
+  dedup.on_query_queued(Kind::ShippingQuery, 1, 2.0);
+  dedup.on_query_queued(Kind::ShippingQuery, 1, 2.0);  // a repeat isn't added twice
+  dedup.on_query_queued(Kind::CustomQuery, 0, 2.0);    // a zero identifier is a key too
+  CHECK_TEST(dedup.is_query_queued(Kind::ShippingQuery, 1) && dedup.is_query_queued(Kind::CustomQuery, 0) &&
+                 !dedup.is_query_queued(Kind::CallbackQuery, 0) && dedup.get_query_count() == 3,
+             "%zu queries", dedup.get_query_count());
+  // a query is forgotten QUERY_KEEP_TIME after it was queued, by the next query or by the periodic call
+  dedup.on_query_queued(Kind::InlineQuery, 9, 1.0 + HandoverDedup::QUERY_KEEP_TIME);
+  CHECK_TEST(dedup.is_query_queued(Kind::CallbackQuery, 1) && dedup.get_query_count() == 4, "%zu queries at 121 s",
+             dedup.get_query_count());
+  dedup.on_query_queued(Kind::InlineQuery, 10, 1.5 + HandoverDedup::QUERY_KEEP_TIME);
+  CHECK_TEST(!dedup.is_query_queued(Kind::CallbackQuery, 1) && dedup.is_query_queued(Kind::ShippingQuery, 1) &&
+                 dedup.get_query_count() == 4,
+             "the query of 1 s after 121.5 s: %zu queries", dedup.get_query_count());
+  dedup.forget_old_queries(2.5 + HandoverDedup::QUERY_KEEP_TIME);
+  CHECK_TEST(!dedup.is_query_queued(Kind::ShippingQuery, 1) && dedup.is_query_queued(Kind::InlineQuery, 9) &&
+                 dedup.get_query_count() == 2,
+             "the queries of 2 s after 122.5 s: %zu queries", dedup.get_query_count());
+  dedup.forget_old_queries(10.0 + 2 * HandoverDedup::QUERY_KEEP_TIME);
+  CHECK_TEST(dedup.get_query_count() == 0 && !dedup.is_query_queued(Kind::InlineQuery, 10), "all forgotten");
+  // the oldest query is forgotten, when the ring is full
+  HandoverDedup ring;
+  for (td::int64 id = 1; id <= static_cast<td::int64>(HandoverDedup::QUERY_RING_SIZE); id++) {
+    ring.on_query_queued(Kind::CallbackQuery, id * 1000003, 1.0);
+  }
+  CHECK_TEST(ring.is_query_queued(Kind::CallbackQuery, 1000003) && ring.get_query_count() == 4096, "a full ring");
+  ring.on_query_queued(Kind::InlineQuery, -5, 1.0);
+  CHECK_TEST(!ring.is_query_queued(Kind::CallbackQuery, 1000003) &&
+                 ring.is_query_queued(Kind::CallbackQuery, 2000006) && ring.is_query_queued(Kind::InlineQuery, -5) &&
+                 ring.get_query_count() == 4096,
+             "the oldest query after 4097 queries");
+  for (td::int64 id = 1; id <= 5000; id++) {
+    ring.on_query_queued(Kind::PreCheckoutQuery, id, 2.0);
+  }
+  CHECK_TEST(ring.get_query_count() == 4096 && !ring.is_query_queued(Kind::PreCheckoutQuery, 904) &&
+                 ring.is_query_queued(Kind::PreCheckoutQuery, 905) &&
+                 ring.is_query_queued(Kind::PreCheckoutQuery, 5000),
+             "the last 4096 of 5000 queries");
+  // the memory of a full ring is freed after QUERY_KEEP_TIME without queries
+  ring.forget_old_queries(3.0 + HandoverDedup::QUERY_KEEP_TIME);
+  CHECK_TEST(ring.get_query_count() == 0, "%zu queries after a quiet period", ring.get_query_count());
+
+  // a poll: only the state of its last queued update is skipped, so a state, which comes back, is delivered
+  using telegram_bot_api::get_poll_dedup_key;
+  auto state1 = get_poll_dedup_key(7, false, 1, {1, 0});
+  auto state0 = get_poll_dedup_key(7, false, 0, {0, 0});
+  CHECK_TEST(!dedup.is_poll_state_queued(7, state1), "an unknown poll");
+  dedup.on_poll_state_queued(7, state1, 300.0);
+  CHECK_TEST(dedup.is_poll_state_queued(7, state1) && !dedup.is_poll_state_queued(7, state0) &&
+                 !dedup.is_poll_state_queued(8, state1),
+             "the state of the last update of the poll");
+  dedup.on_poll_state_queued(7, state0, 301.0);  // a retracted vote
+  CHECK_TEST(
+      !dedup.is_poll_state_queued(7, state1) && dedup.is_poll_state_queued(7, state0) && dedup.get_poll_count() == 1,
+      "the vote again after its retraction");
+  // the state of a poll is forgotten QUERY_KEEP_TIME after its last queued update
+  dedup.on_poll_state_queued(8, state1, 310.0);
+  dedup.forget_old_queries(300.5 + HandoverDedup::QUERY_KEEP_TIME);
+  CHECK_TEST(dedup.is_poll_state_queued(7, state0) && dedup.get_poll_count() == 2,
+             "the poll 7 with an update of 301 s after 420.5 s: %zu polls", dedup.get_poll_count());
+  dedup.forget_old_queries(301.5 + HandoverDedup::QUERY_KEEP_TIME);
+  CHECK_TEST(
+      !dedup.is_poll_state_queued(7, state0) && dedup.is_poll_state_queued(8, state1) && dedup.get_poll_count() == 1,
+      "the poll 7 after 421.5 s: %zu polls", dedup.get_poll_count());
+  HandoverDedup polls;
+  for (td::int64 id = 1; id <= 5000; id++) {
+    polls.on_poll_state_queued(id, "s", 1.0);
+  }
+  CHECK_TEST(polls.get_poll_count() == 4096 && !polls.is_poll_state_queued(904, "s") &&
+                 polls.is_poll_state_queued(905, "s") && polls.is_poll_state_queued(5000, "s"),
+             "%zu polls", polls.get_poll_count());
+  // 4096 updates of one poll keep only that poll; its state is that of the last update
+  for (int i = 0; i < 5000; i++) {
+    polls.on_poll_state_queued(42, td::to_string(i), 2.0);
+  }
+  CHECK_TEST(
+      polls.get_poll_count() == 1 && polls.is_poll_state_queued(42, "4999") && !polls.is_poll_state_queued(42, "0"),
+      "%zu polls after 5000 updates of one poll", polls.get_poll_count());
+  polls.forget_old_queries(3.0 + HandoverDedup::QUERY_KEEP_TIME);
+  CHECK_TEST(polls.get_poll_count() == 0, "%zu polls after a quiet period", polls.get_poll_count());
+
+  // the call order of Client::add_update_poll: a repeated state isn't remembered by HandoverDedup, so that the state,
+  // when it comes back after another one, isn't skipped by the other instance
+  for (bool remember_repeated : {false, true}) {
+    HandoverDedup both;
+    auto old_instance = both.add_instance();
+    auto new_instance = both.add_instance();
+    int delivered = 0;
+    auto receive = [&](td::int32 instance, const std::string &state, double now) {
+      bool is_state_queued = both.is_poll_state_queued(7, state);
+      if (both.is_active() && both.is_duplicate(instance, state, now, !is_state_queued || remember_repeated)) {
+        return;
+      }
+      if (is_state_queued) {
+        return;
+      }
+      delivered++;
+      both.on_poll_state_queued(7, state, now);
+    };
+    receive(old_instance, state0, 1.0);  // before the overlap
+    both.start();
+    receive(new_instance, state0, 2.0);  // B loads the poll: a repeated state
+    receive(old_instance, state1, 3.0);  // a vote
+    receive(new_instance, state1, 3.1);
+    receive(old_instance, state0, 4.0);  // its retraction
+    if (!remember_repeated) {
+      CHECK_TEST(delivered == 3, "the retracted vote of a poll: %d updates delivered", delivered);
+    } else {
+      CHECK_TEST(delivered == 2, "the mutation loses the retraction");
+    }
+  }
+}
+
+// every update without a sequence passes the ring or the cross-instance keys; the retired instance is closed with its
+// network disabled
+void test_query_and_close_calls(const char *client_source_path) {
+  auto client = read(client_source_path);
+  struct Call {
+    const char *function;
+    std::vector<std::string> parts;
+  };
+  const Call calls[] = {
+      {"void Client::add_new_inline_query(",
+       {"UpdateType::InlineQuery, HandoverDedup::QueryKind::InlineQuery, inline_query_id,"}},
+      {"void Client::add_new_chosen_inline_result(",
+       {"if (is_duplicate_query(UpdateType::ChosenInlineResult, [&] {", "return PSTRING() << 'i' << sender_user_id",
+        "return;", "add_update(UpdateType::ChosenInlineResult,"}},
+      {"void Client::process_new_callback_query_queue(",
+       {"add_query_update(UpdateType::CallbackQuery, HandoverDedup::QueryKind::CallbackQuery, query->id_,"}},
+      {"void Client::process_new_business_callback_query_queue(",
+       {"add_query_update(UpdateType::CallbackQuery, HandoverDedup::QueryKind::BusinessCallbackQuery, update->id_,"}},
+      {"void Client::add_new_inline_callback_query(",
+       {"add_query_update(UpdateType::CallbackQuery, HandoverDedup::QueryKind::InlineCallbackQuery, query->id_,"}},
+      {"void Client::add_new_shipping_query(",
+       {"add_query_update(UpdateType::ShippingQuery, HandoverDedup::QueryKind::ShippingQuery, query->id_,"}},
+      {"void Client::add_new_pre_checkout_query(",
+       {"add_query_update(UpdateType::PreCheckoutQuery, HandoverDedup::QueryKind::PreCheckoutQuery, query->id_,"}},
+      {"void Client::add_update_stopped_message_generation(",
+       {"if (is_duplicate_query(UpdateType::StopMessageDraft, [&] {", "return PSTRING() << 'd' << update->chat_id_",
+        "return;", "add_update(UpdateType::StopMessageDraft,"}},
+      {"void Client::add_new_custom_event(",
+       {"if (is_duplicate_query(UpdateType::CustomEvent, [&] { return PSTRING() << 'e' << event->event_; })) {",
+        "return;", "add_update(UpdateType::CustomEvent,"}},
+      // the key is built only after need_deduplicate_update
+      {"bool Client::is_duplicate_query(UpdateType update_type, F &&get_key) {",
+       {"if (!need_deduplicate_update(update_type) ||",
+        "!dedup_->is_duplicate(dedup_instance_id_, get_key(), td::Time::now())) {",
+        "on_repeated_query(update_type, 0);"}},
+      {"void Client::add_new_custom_query(",
+       {"add_query_update(UpdateType::CustomQuery, HandoverDedup::QueryKind::CustomQuery, query->id_,"}},
+      {"void Client::add_update_poll(",
+       {"bool is_state_queued = dedup_->is_poll_state_queued(poll->id_, state);",
+        "dedup_->is_duplicate(dedup_instance_id_, state, td::Time::now(), !is_state_queued)) {", "return;",
+        "if (is_state_queued) {", "return on_repeated_query(UpdateType::Poll, 0);",
+        "auto update_id = add_update(UpdateType::Poll,", "if (dedup_ != nullptr && update_id != 0) {",
+        "dedup_->on_poll_state_queued(poll->id_, std::move(state), td::Time::now());"}},
+      {"void Client::add_query_update(",
+       {"if (dedup_ != nullptr && dedup_->is_query_queued(query_kind, query_id)) {",
+        "return on_repeated_query(update_type, query_id);",
+        "auto update_id = add_update(update_type, update, timeout, webhook_queue_id);",
+        "if (dedup_ != nullptr && update_id != 0) {",
+        "dedup_->on_query_queued(query_kind, query_id, td::Time::now());"}},
+      {"void Client::on_repeated_query(",
+       {"metrics_->on_repeated_query(static_cast<int32>(update_type));",
+        "if (metrics_->allow_repeated_query_line(td::Time::now(), suppressed_count)) {", "Skip repeated ",
+        "LOG(WARNING) << sb.as_cslice();"}},
+      // the retired instance: network off when idle, quiet, close; at most RETIRED_CLOSE_MAX_ROUNDS rounds
+      {"void Client::check_retired_close() {",
+       {"if (!is_request_target_ && !is_expired && !is_retired_network_failed_ && is_session_continuation_enabled()) {",
+        "case RetiredCloseStep::Online:", "if (!is_idle) {", "retired_close_round_++;",
+        "Disable network of retired TDLib instance of bot ", "retired_close_step_ = RetiredCloseStep::GoingOffline;",
+        "make_object<td_api::networkTypeNone>()", "case RetiredCloseStep::GoingOffline:",
+        "on_retired_network_failed(PSLICE() << \"no answer in \"", "case RetiredCloseStep::Offline: {",
+        "auto quiet_time = td::max(retired_step_time_, last_tdlib_update_time_) + RESTART_HOT_QUIET_DELAY;",
+        "if (now < quiet_time) {", "if (!is_idle && retired_close_round_ < RETIRED_CLOSE_MAX_ROUNDS) {",
+        "make_object<td_api::networkTypeOther>()", "return close_retired(now, now - retired_step_time_,",
+        "if (is_request_target_ || (!is_idle && !is_expired)) {", "close_retired("}},
+      {"void Client::on_retired_network_disabled(",
+       {"if (is_retired_network_failed_) {", "if (is_ok) {", "make_object<td_api::networkTypeOther>()",
+        "return set_timeout_in(RESTART_CHECK_INTERVAL);", "if (!is_ok) {", "on_retired_network_failed(",
+        "retired_close_step_ = RetiredCloseStep::Offline;", "retired_step_time_ = td::Time::now();"}},
+      {"void Client::on_retired_network_failed(", {"; close it with network\";", "is_retired_network_failed_ = true;"}},
+      {"bool Client::is_session_continuation_enabled() const {",
+       {"return parameters_->tdlib_restart_hot_handover_ && parameters_->tdlib_restart_session_continuation_ &&",
+        "get_test_hook(\"disable_session_continuation\", 0) == 0;"}},
+      {"void Client::close_retired(",
+       {"Close retired TDLib instance of bot ", "\", offline for \"", "need_close_ = true;",
+        "make_object<td_api::close>()"}},
+      {"void Client::on_update(object_ptr<td_api::Object> result) {",
+       {"(is_retired_ && retired_close_step_ != RetiredCloseStep::Online)) &&",
+        "last_tdlib_update_time_ = td::Time::now();",
+        "bool is_dropped = is_retired_ && is_dropped_by_retirement(*result);"}},
+      {"void Client::on_closed() {",
+       {"td_client_.reset();", "auto closing_drop_line = get_closing_drop_line();",
+        "LOG(WARNING) << closing_drop_line;"}},
+  };
+  for (auto &call : calls) {
+    auto source = get_function_source(client, call.function);
+    CHECK_TEST(has_in_order(source, call.parts), "%s: %s", call.function, source.empty() ? "not found" : "changed");
+  }
+  static_assert(telegram_bot_api::RETIRED_CLOSE_MAX_ROUNDS == 3, "the value documented in RESTARTS.md");
+  // the options of hot handovers at every start: the continuation only with the flag and without the option against it
+  CHECK_TEST(has_in_order(get_function_source(client, "void Client::on_update_authorization_state() {"),
+                          {"set_handover_option(\"xsuccessor_key_ready\", false);",
+                           "set_handover_option(\"xcontinue_main_sessions\", is_session_continuation_enabled());",
+                           "setTdlibParameters"}),
+             "xcontinue_main_sessions isn't set at every start before setTdlibParameters");
+  // the queries and polls of old updates are forgotten every second for every bot, also without new updates
+  std::string client_manager_path = client_source_path;
+  client_manager_path.replace(client_manager_path.rfind("Client.cpp"), 10, "ClientManager.cpp");
+  auto periodic = get_function_source(read(client_manager_path), "void ClientManager::run_periodic_tasks() {");
+  CHECK_TEST(has_in_order(periodic, {"for (auto id : clients_.ids()) {", "if (client_info->dedup_ != nullptr) {",
+                                     "client_info->dedup_->forget_old_queries(now);"}),
+             "ClientManager::run_periodic_tasks doesn't forget old queries");
+  // the closing branches count what they drop
+  auto queue = get_function_source(client, "void Client::process_new_message_queue(int64 chat_id, int state) {");
+  CHECK_TEST(has_in_order(queue, {"if (logging_out_ || closing_) {", "on_closing_message_drop(", "return;"}),
+             "the closing branch of process_new_message_queue doesn't count dropped messages");
+  CHECK_TEST(
+      has_in_order(get_function_source(client, "void Client::process_new_callback_query_queue("),
+                   {"Ignore callback query while closing", "closing_dropped_callback_query_count_ +=", "return;"}),
+      "the closing branch of the callback query queue doesn't count dropped queries");
 }
 
 }  // namespace
@@ -1981,6 +2506,10 @@ int main(int argc, char **argv) {
   test_message_gap_metrics_and_log_lines();
   test_message_gap_calls(argv[1]);
   test_dedup_calls(argv[1]);
+  test_message_queued_bit();
+  test_queue_once_orders();
+  test_query_ring();
+  test_query_and_close_calls(argv[1]);
   test_message_gaps_performance();
 
   auto r_work = td::mkdtemp(td::get_temporary_dir(), "handover-test");

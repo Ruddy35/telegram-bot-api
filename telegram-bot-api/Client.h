@@ -31,6 +31,7 @@
 #include "td/utils/Status.h"
 #include "td/utils/WaitFreeHashMap.h"
 
+#include <array>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -129,6 +130,10 @@ class Client final : public WebhookActor::Callback {
   static td::int32 get_update_type_count();
 
   static td::Slice get_update_type_stat_name(td::int32 update_type);
+
+  // returns true for the types of updates without a sequence, which HandoverDedup removes, when an instance receives
+  // them again; see BotMetrics::on_repeated_query
+  static bool is_repeatable_update_type(td::int32 update_type);
 
   struct CacheStats {
     std::size_t message_count = 0;
@@ -645,12 +650,37 @@ class Client final : public WebhookActor::Callback {
 
   RepeatMark track_message_id(const td_api::Object &update, bool is_dropped);
 
+  // returns the Bot API identifier of a server message of a private chat or a basic group, which are in the common
+  // message box of the bot, or 0 for other messages
+  int32 get_common_box_message_id(int64 chat_id, int64 message_id) const;
+
   void on_repeated_message_outcome(int64 message_id, RepeatMark repeat_mark, MessageGapDetector::RepeatOutcome outcome,
                                    td::Slice skip_reason, int64 update_id);
+
+  // counts a repeated message of the type "message", which an instance of the bot queued before, and logs it, if it
+  // had no repeat mark, because it was received during the overlap of a hot handover; see process_new_message_queue
+  void on_already_queued_message(int32 message_id, RepeatMark repeat_mark);
+
+  // a received message was dropped, because the TDLib instance is closing; see get_closing_drop_line
+  void on_closing_message_drop(int32 message_id);
+
+  // returns "Dropped <n> received messages <ids> and <m> callback queries while closing" or an empty string
+  td::string get_closing_drop_line() const;
 
   void on_connected();
 
   void check_retired_close();
+
+  void on_retired_network_disabled(td::uint64 round, object_ptr<td_api::Object> result);
+
+  void on_retired_network_failed(td::Slice reason);
+
+  // returns true if the next instance continues the main sessions of this one (xcontinue_main_sessions of td-patch 0008)
+  bool is_session_continuation_enabled() const;
+
+  // closes the old instance of a hot handover; offline_time is the time since its network was disabled or 0, reason is
+  // empty for an idle instance
+  void close_retired(double now, double offline_time, td::Slice reason);
 
   void on_successor_single_session_cleared(td::uint64 restart_generation, object_ptr<td_api::Object> result);
 
@@ -1713,6 +1743,19 @@ class Client final : public WebhookActor::Callback {
 
   bool need_deduplicate_update(UpdateType update_type) const;
 
+  // adds the update of a query unless an instance of the bot queued it before (HandoverDedup::is_query_queued)
+  template <class T>
+  void add_query_update(UpdateType update_type, HandoverDedup::QueryKind query_kind, int64 query_id, const T &update,
+                        int32 timeout, int64 webhook_queue_id);
+
+  // returns true if the other instance of a hot handover delivered the update with the key, which get_key returns; then
+  // it is counted as a repeated query
+  template <class F>
+  bool is_duplicate_query(UpdateType update_type, F &&get_key);
+
+  // counts and logs an update without a sequence, which was skipped as repeated; query_id is 0 if it has none
+  void on_repeated_query(UpdateType update_type, int64 query_id);
+
   std::size_t get_pending_update_count() const;
 
   void update_last_synchronization_error_date();
@@ -1795,6 +1838,20 @@ class Client final : public WebhookActor::Callback {
   double retired_time_ = 0.0;
   td::FlatHashMap<td::int32, td::int64> retired_dropped_update_counts_;  // by the identifier of the TDLib update
   td::int64 retired_forwarded_update_count_ = 0;
+  // the close of the old instance after the switch, like the close of an ordinary restart (check_retired_close):
+  //  Online: waiting until requests go to the new instance and this one is idle;
+  //  GoingOffline: waiting for an answer to setNetworkType(networkTypeNone);
+  //  Offline: waiting RESTART_HOT_QUIET_DELAY without TDLib updates, then closing, if idle; otherwise the network is
+  //  enabled again, unless it is the last of RETIRED_CLOSE_MAX_ROUNDS rounds
+  enum class RetiredCloseStep : td::int8 { Online, GoingOffline, Offline };
+  RetiredCloseStep retired_close_step_ = RetiredCloseStep::Online;
+  int retired_close_round_ = 0;     // the number of times the network was disabled
+  double retired_step_time_ = 0.0;  // GoingOffline: when the network was being disabled; Offline: when it was disabled
+  bool is_retired_network_failed_ = false;  // the network wasn't disabled; the instance is closed with network
+  // received messages and callback queries dropped, because the instance was closing; see get_closing_drop_line
+  td::int64 closing_dropped_message_count_ = 0;
+  std::array<int32, 5> closing_dropped_message_ids_{};  // the first ones
+  td::int64 closing_dropped_callback_query_count_ = 0;
   std::shared_ptr<HandoverDedup> dedup_;  // nullptr without --tdlib-restart-hot-handover
   td::int32 dedup_instance_id_ = 0;
   td::ActorId<Client> successor_;

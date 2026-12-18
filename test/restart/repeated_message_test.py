@@ -8,18 +8,20 @@ and recovered messages") and of the log tag of TDLib instances (RESTARTS.md, "Lo
 TDLib receives updates from the fake DC of handover/fake_dc.h (restart-test-fake-dc), which writes the database of the
 test bot with fake keys and is its SOCKS5 proxy.
 
-The fake DC pushes the update with PTS 103 of message 31 twice and the update with PTS 102 never, so that TDLib applies
-both copies, because the sum of their pts_count is the span from the local PTS 101 (the mechanism of td-patch 0005's
-warning "Apply <n> updates ... which repeat ..."; handover/wire_test.cpp, S13), and gives the server the message twice.
-The test checks that the server logs the repeat with its first receipt and its outcome "queued as update <id>", where
-<id> is the update_id of the second copy, which getUpdates returns, and counts the outcome. 11 more copies of the
-message must be counted, but only 9 of them logged with their outcomes, because a bot logs at most 10 such lines in 60
-seconds, and the next logged line must report the 2 suppressed ones. Then a message, which is missing for 60 seconds
-and received later, must be logged as recovered; the bot's own message, which TDLib gives again as updateNewMessage of
-an outgoing message, must be logged with the first receipt send_succeeded and the outcome "skipped: outgoing"; after a
-restart the new TDLib instance must have the number 2 in its log tag and log a repeat of a message received by instance
-1 with that first receipt; and a repeat, whose update allowed_updates excludes, must get the outcome "not queued". It
-takes about 70 seconds.
+The fake DC pushes message 31 with PTS 102 and again with PTS 103, like a message pushed under two PTS, so that TDLib
+applies both copies in order and gives the server the message twice. (A copy with a repeated PTS, which hides a missing
+PTS, is no longer applied by TDLib with td-patch 0005: TDLib fills the gap with getDifference, handover/wire_test.cpp,
+S13.) The test checks that the server delivers the message once, logs the repeat with its first receipt and its outcome
+"skipped: already queued as a message update", and counts the outcome. 11 more copies of the message must be skipped
+and counted, but only 9 of them logged with their outcomes, because a bot logs at most 10 such lines in 60 seconds, and
+the next logged line must report the 2 suppressed ones. Then a message, which is missing for 60 seconds and received
+later, must be logged as recovered; the bot's own message, which TDLib gives again as updateNewMessage of an outgoing
+message, must be logged with the first receipt send_succeeded and the outcome "skipped: outgoing"; after a restart the
+new TDLib instance must have the number 2 in its log tag and log a repeat of a message received and queued by instance
+1 with that first receipt and the outcome "skipped: already queued as a message update"; a message, whose update
+allowed_updates excluded, isn't queued, so its repeat gets the outcome "not queued", and its next repeat with the
+default allowed_updates is delivered once; a callback query, which the instance still handles at the shutdown, is
+logged as dropped while closing. It takes about 70 seconds.
 
 Usage:
   cmake --build <build dir> --target telegram-bot-api restart-test-fake-dc
@@ -42,7 +44,8 @@ from testlib import BOT_ID, TOKEN, metric_by_label, metric_sum, wait_for  # noqa
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SCHEME = os.path.join(ROOT, 'td', 'td', 'generate', 'scheme')
-OUTCOMES = ['queued', 'not_queued', 'skipped', 'deduplicated', 'not_update', 'dropped', 'unknown']
+OUTCOMES = ['queued', 'not_queued', 'skipped', 'deduplicated', 'not_update', 'dropped', 'unknown', 'already_queued']
+ALREADY_QUEUED = ': skipped: already queued as a message update'
 checks = []
 
 
@@ -164,15 +167,11 @@ def main():
             check([m for _, m in updates] == [30], 'message 30 is delivered: %s' % updates)
             offset = updates[-1][0] + 1 if updates else 0
 
-            # the update with PTS 103 twice, the one with PTS 102 never: TDLib applies both copies
+            # message 31 with PTS 102 and again with PTS 103: TDLib applies both copies, and the server queues it once
+            dc.push(31, 102)
             dc.push(31, 103)
-            dc.push(31, 103)
-            updates = get_message_updates(server, offset, 2)
-            check([m for _, m in updates] == [31, 31], 'message 31 is delivered twice: %s' % updates)
-            chain = wait_line(server, 'Apply 2 updates with PTS from 101 to 103 in process_all_pending_pts_updates, '
-                                      'which repeat 1 PTS: 103 (server message 31) and miss 1 PTS: 102')
-            check(len(chain) == 1 and get_tag(chain[0]) == tag1,
-                  'TDLib logs the inexact chain with the tag of instance 1: %s' % chain)
+            updates = get_message_updates(server, offset, 2, timeout=3)
+            check([m for _, m in updates] == [31], 'message 31 is delivered once: %s' % updates)
             repeat = wait_line(server, 'Bot %d received message 31 again: ' % BOT_ID)
             expected = re.compile(r'\tBot %d received message 31 again: source new_incoming, instance 1 \(active\), '
                                   r'incoming, phase normal, highest message 31; first receipt: source new_incoming, '
@@ -180,15 +179,13 @@ def main():
             check(len(repeat) == 1 and expected.search(repeat[0]) and get_tag(repeat[0]) == tag1 and
                   repeat[0].startswith('[ 2]'), 'the repeat is logged as a warning of instance 1: %s' % repeat)
             outcome = wait_line(server, 'Bot %d handled message 31 received again by instance 1: ' % BOT_ID)
-            second_id = updates[1][0] if len(updates) == 2 else None
-            check(len(outcome) == 1 and outcome[0].endswith(': queued as update %s' % second_id) and
-                  get_tag(outcome[0]) == tag1,
-                  'the outcome is the update_id %s of the second copy: %s' % (second_id, outcome))
+            check(len(outcome) == 1 and outcome[0].endswith(ALREADY_QUEUED) and get_tag(outcome[0]) == tag1,
+                  'the second copy is skipped as already queued: %s' % outcome)
             values = server.metrics()
             check(metric_by_label(values, 'tgbotapi_bot_repeated_message_outcomes_total', 'outcome', bot=BOT_ID) ==
-                  {'queued': 1}, 'the outcome of the bot is counted')
+                  {'already_queued': 1}, 'the outcome of the bot is counted')
             check(metric_by_label(values, 'tgbotapi_repeated_message_outcomes_total', 'outcome') ==
-                  {outcome_name: 1 if outcome_name == 'queued' else 0 for outcome_name in OUTCOMES},
+                  {outcome_name: 1 if outcome_name == 'already_queued' else 0 for outcome_name in OUTCOMES},
                   'the server totals of outcomes')
             check(metric_by_label(values, 'tgbotapi_bot_repeated_messages_total', 'phase', bot=BOT_ID) ==
                   {'normal': 1} and metric_by_label(values, 'tgbotapi_bot_checked_messages_total', 'source',
@@ -197,25 +194,27 @@ def main():
             if updates:
                 offset = updates[-1][0] + 1
 
-            # 11 more copies with new PTS: the period of 60 seconds of the limit of 10 lines of a bot started with the
-            # repeat above, so the repeats of 9 copies and their outcomes are logged and 2 repeats are only counted
+            # 11 more copies with new PTS, as if the server pushed the message under 11 more PTS: the period of 60
+            # seconds of the limit of 10 lines of a bot started with the repeat above, so the repeats of 9 copies and
+            # their outcomes are logged and 2 repeats are only counted; no copy is delivered
             for pts in range(104, 115):
                 dc.push(31, pts)
-            updates = get_message_updates(server, offset, 11)
-            check([m for _, m in updates] == [31] * 11, 'the 11 copies of message 31 are delivered: %s' % updates)
-            offset = updates[-1][0] + 1 if updates else offset
             repeat_text = 'Bot %d received message 31 again: source new_incoming, instance 1 ' % BOT_ID
             outcome_text = 'Bot %d handled message 31 received again by instance 1: ' % BOT_ID
             wait_for(lambda: len(bot_lines(server, outcome_text)) >= 10, 15, '10 outcome lines')
-            values = server.metrics()  # the outcomes are counted, before getUpdates returns the copies
+            wait_for(lambda: metric_sum(server.metrics(), 'tgbotapi_bot_repeated_messages_total', bot=BOT_ID) >= 12, 15,
+                     '12 repeats')
+            values = server.metrics()
+            updates = get_message_updates(server, offset, 1, timeout=2)
+            check(updates == [], 'the 11 copies of message 31 aren\'t delivered: %s' % updates)
             repeats = bot_lines(server, repeat_text)
             outcomes = bot_lines(server, outcome_text)
-            check(len(repeats) == 10 and not any('suppressed' in line for line in repeats) and
-                  [line.rsplit(' ', 1)[-1] for line in outcomes[1:]] == [str(u) for u, _ in updates[:9]],
+            check(len(repeats) == 10 and not any('suppressed' in line for line in repeats) and len(outcomes) == 10 and
+                  all(line.endswith(ALREADY_QUEUED) for line in outcomes),
                   'the repeats of the first 9 copies are logged with their outcomes: %d repeat lines, %s' %
                   (len(repeats), [line.rsplit(': ', 1)[-1] for line in outcomes]))
             check(metric_by_label(values, 'tgbotapi_bot_repeated_message_outcomes_total', 'outcome', bot=BOT_ID) ==
-                  {'queued': 12} and
+                  {'already_queued': 12} and
                   metric_by_label(values, 'tgbotapi_bot_repeated_messages_total', 'phase', bot=BOT_ID) ==
                   {'normal': 12}, 'all 12 repeats and their outcomes are counted')
 
@@ -267,8 +266,6 @@ def main():
             check([get_tag(line) for line in logged_in] == [tag1, tag2],
                   'each instance logs in with its tag: %s' % logged_in)
             dc.push(31, 119)
-            updates = get_message_updates(server, offset, 1)
-            check([m for _, m in updates] == [31], 'message 31 is delivered again by instance 2: %s' % updates)
             repeat = wait_line(server, 'Bot %d received message 31 again: source new_incoming, instance 2' % BOT_ID)
             expected = re.compile(r'\tBot %d received message 31 again: source new_incoming, instance 2 \(active\), '
                                   r'incoming, phase restart, highest message 34; first receipt: source new_incoming, '
@@ -277,28 +274,35 @@ def main():
                   60 <= seconds_before(repeat[0], ' seconds ago') < 300,
                   'the repeat by instance 2 has the first receipt of instance 1: %s' % repeat)
             outcome = wait_line(server, 'Bot %d handled message 31 received again by instance 2: ' % BOT_ID)
-            check(len(outcome) == 1 and updates and outcome[0].endswith(': queued as update %d' % updates[0][0]),
-                  'the outcome of the repeat by instance 2: %s' % outcome)
-            offset = updates[-1][0] + 1 if updates else offset
+            check(len(outcome) == 1 and outcome[0].endswith(ALREADY_QUEUED) and get_tag(outcome[0]) == tag2,
+                  'the repeat by instance 2 of the message, which instance 1 queued, is skipped: %s' % outcome)
+            updates = get_message_updates(server, offset, 1, timeout=2)
+            check(updates == [], 'message 31 isn\'t delivered again by instance 2: %s' % updates)
 
-            # a repeat, whose update allowed_updates excludes, isn't queued; then the default allowed_updates again
+            # a message, whose update allowed_updates excludes, isn't queued, so its repeat isn't skipped as already
+            # queued: excluded again, it isn't queued; with the default allowed_updates it is queued once
             answer, _ = server.api('getUpdates', offset=offset, timeout=0, allowed_updates=['callback_query'])
             check(answer['ok'] and answer['result'] == [], 'allowed_updates excludes messages: %s' % answer)
-            dc.push(31, 120)
-            outcome = wait_line(server, 'Bot %d handled message 31 received again by instance 2: not ' % BOT_ID)
-            repeat = bot_lines(server, 'Bot %d received message 31 again: source new_incoming, instance 2' % BOT_ID)
-            check(len(outcome) == 1 and outcome[0].endswith(': not queued: filtered by allowed_updates or failed') and
-                  len(repeat) == 2, 'the outcome of the excluded repeat is "not queued": %s' % outcome)
-            last_phase = repeat[-1].split(', phase ', 1)[-1].split(',', 1)[0] if len(repeat) == 2 else None
+            dc.push(36, 120)
+            dc.push(36, 121)
+            outcome_36 = 'Bot %d handled message 36 received again by instance 2: ' % BOT_ID
+            outcome = wait_line(server, outcome_36)
+            check(len(outcome) == 1 and outcome[0].endswith(': not queued: filtered by allowed_updates or failed'),
+                  'the outcome of the excluded repeat is "not queued": %s' % outcome)
             answer, _ = server.api('getUpdates', offset=offset, timeout=0, allowed_updates=[])
-            check(answer['ok'] and answer['result'] == [], 'the excluded repeat isn\'t an update: %s' % answer)
-            dc.push(35, 121)
-            updates = get_message_updates(server, offset, 1)
-            check([m for _, m in updates] == [35], 'with the default allowed_updates message 35 is delivered: %s' %
-                  updates)
+            check(answer['ok'] and answer['result'] == [], 'the excluded message isn\'t an update: %s' % answer)
+            dc.push(36, 122)
+            updates = get_message_updates(server, offset, 2, timeout=3)
+            outcome = wait_for(lambda: bot_lines(server, outcome_36)[1:], 15, 'the second outcome of message 36')
+            check([m for _, m in updates] == [36] and outcome[0].endswith(': queued as update %d' % updates[0][0]),
+                  'with the default allowed_updates the repeat of message 36 is delivered once: %s, %s' %
+                  (updates, outcome))
+            repeat = bot_lines(server, 'Bot %d received message 36 again: source new_incoming, instance 2' % BOT_ID)
+            repeat_phases = [line.split(', phase ', 1)[-1].split(',', 1)[0] for line in repeat]
+            check(len(repeat) == 2, 'two repeats of message 36: %s' % repeat)
 
             values = server.metrics()
-            outcomes = {'queued': 13, 'not_queued': 1, 'skipped': 1}
+            outcomes = {'already_queued': 13, 'not_queued': 1, 'queued': 1, 'skipped': 1}
             check(metric_by_label(values, 'tgbotapi_bot_repeated_message_outcomes_total', 'outcome', bot=BOT_ID) ==
                   outcomes, 'the outcomes of the bot: %s' % metric_by_label(
                       values, 'tgbotapi_bot_repeated_message_outcomes_total', 'outcome', bot=BOT_ID))
@@ -306,14 +310,27 @@ def main():
                   {outcome_name: outcomes.get(outcome_name, 0) for outcome_name in OUTCOMES},
                   'the server totals of outcomes')
             phases = {'normal': 13, 'restart': 1}
-            if last_phase in phases:
-                phases[last_phase] += 1
+            for repeat_phase in repeat_phases:
+                phases[repeat_phase] = phases.get(repeat_phase, 0) + 1
             check(metric_by_label(values, 'tgbotapi_bot_repeated_messages_total', 'phase', bot=BOT_ID) == phases,
                   'the repeats by phase: %s' % phases)
             tags = set()
             for line in bot_lines(server, '[#'):
                 tags.add(get_tag(line))
             check(tags == {tag1, tag2}, 'every line of the bot has the tag of its instance: %s' % sorted(tags))
+
+            # a callback query, whose message the server requests from TDLib, which requests it from the fake DC, which
+            # never answers; at the shutdown the closing instance drops the query and logs it
+            dc.send('hold messages.getMessages')
+            dc.send('callback 2000')
+            event = dc.wait('push')
+            check(event == 'pushed callback 2000', 'callback query 2000 is pushed: %s' % event)
+            dc.wait('query messages.getMessages')
+            check(not bot_lines(server, 'while closing'), 'nothing is dropped while closing before the shutdown')
+        dropped = bot_lines(server, 'while closing')
+        check(len(dropped) == 1 and dropped[0].endswith('\tDropped 0 received messages and 1 callback queries of bot %d '
+                                                        'while closing' % BOT_ID) and get_tag(dropped[0]) == tag2,
+              'the closing instance logs the dropped callback query: %s' % dropped)
         check(server.proc.returncode == 0, 'the server exits with the code 0')
         errors = [line for line in bot_lines(server, '') if line.startswith(('[ 0]', '[ 1]'))]
         check(not errors, 'no errors are logged: %s' % errors[:5])

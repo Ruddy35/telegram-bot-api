@@ -76,7 +76,8 @@ def server_failed_reasons(values):
 MESSAGE_PHASES = ['normal', 'overlap', 'restart']
 MESSAGE_GAP_LABELS = {(phase, cause) for phase in MESSAGE_PHASES for cause in ['unseen', 'retired_drop']}
 MESSAGE_SOURCES = ['send_succeeded', 'new_incoming', 'new_outgoing', 'dropped']
-MESSAGE_OUTCOMES = ['queued', 'not_queued', 'skipped', 'deduplicated', 'not_update', 'dropped', 'unknown']
+MESSAGE_OUTCOMES = ['queued', 'not_queued', 'skipped', 'deduplicated', 'not_update', 'dropped', 'unknown',
+                    'already_queued']
 # the log tag of the lines of a bot: the bot and the number of its TDLib instance (RESTARTS.md, "Log messages")
 LOG_TAG = re.compile(r'^\[[^\t]*\]\[#([^\]]*)\]')
 

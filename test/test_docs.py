@@ -40,6 +40,8 @@ class DocsTest(unittest.TestCase):
         for tool in ['verify/latency_ab.py', 'verify/verify_memory_accuracy.py', 'test_docker.py']:
             options |= set(re.findall(r"add_argument\('--([a-z][a-z0-9-]+)'", read(os.path.join('test', tool))))
         options |= {'server-arg'}  # option of test/restart/restart_test.py
+        # options of restart-test-fake-dc (test/restart/fake_dc.cpp) and of test/restart/continuation_test.py
+        options |= {'handover', 'without-continuation'}
         options |= {'recursive', 'build', 'target', 'git', 'dry-run'}  # 'diff --git' is a header of patches
         options |= {'name', 'stop-timeout', 'build-arg', 'env-file'}  # options of docker
         for doc in DOCS:

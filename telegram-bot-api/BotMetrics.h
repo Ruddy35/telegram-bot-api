@@ -142,6 +142,27 @@ class BotMetrics {
     message_gaps_.on_repeat_outcome(outcome);
   }
 
+  // see MessageGapDetector::is_queued and set_queued
+  bool is_message_queued(td::int32 message_id) const {
+    return message_gaps_.is_queued(message_id);
+  }
+  void set_message_queued(td::int32 message_id) {
+    message_gaps_.set_queued(message_id);
+  }
+
+  // counts of updates without a sequence, which an instance of the bot received again and skipped, by update type
+  using RepeatedQueryCounts = std::array<td::int64, MAX_UPDATE_TYPES>;
+
+  // an update without a sequence, which an instance of the bot added to the update queue before, was skipped
+  void on_repeated_query(td::int32 update_type);
+
+  void add_repeated_query_counts(RepeatedQueryCounts &counts) const;
+
+  // returns false if a log line about a repeated update without a sequence must be suppressed; see LogLineLimiter
+  bool allow_repeated_query_line(double now, td::int64 &suppressed_count) {
+    return repeated_query_lines_.allow(now, suppressed_count);
+  }
+
   // returns false if a log line about a repeated or a recovered message must be suppressed, because too many such lines
   // of the bot were logged; see LogLineLimiter
   bool allow_message_anomaly_line(double now, td::int64 &suppressed_count) {
@@ -242,6 +263,8 @@ class BotMetrics {
 
   MessageGapDetector message_gaps_;
   LogLineLimiter message_anomaly_lines_;
+  RepeatedQueryCounts repeated_queries_{};
+  LogLineLimiter repeated_query_lines_;
   td::int32 instance_count_ = 0;
 
   std::array<td::int64, CPU_PART_COUNT> cpu_samples_{};

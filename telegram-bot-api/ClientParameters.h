@@ -131,6 +131,7 @@ struct ClientParameters {
   double tdlib_restart_cooldown_ = 10.0;       // minimum time between starts of restarts
   bool malloc_trim_ = false;                   // call malloc_trim after restarts
   bool tdlib_restart_hot_handover_ = false;    // hand bots over to a new TDLib instance during restarts
+  bool tdlib_restart_session_continuation_ = true;  // the new instance continues the main sessions of the old one
 
   // number of samples per second of CPU time of a thread used to estimate CPU time consumed by each bot; 0 if disabled
   td::int32 cpu_sampling_rate_ = 100;

@@ -63,13 +63,17 @@ endif()
 
 # without td-patches 0003 and 0004 TDLib ignores the options of hot handovers, and two instances of a bot would open more
 # main sessions than the Telegram server allows; without 0005 messages skipped after updates.getDifference are lost
-# silently, most of all during hot handovers; so changed lines of these patches are checked, as for the patch 0002
+# silently, most of all during hot handovers; without 0008 the new instance of a hot handover doesn't continue the main
+# sessions of the old one, and what the Telegram server kept for them is lost silently; so changed lines of these
+# patches are checked, as for the patch 0002
 foreach (TD_HANDOVER_CHECK
          "0003-hot-handover-sessions|net/NetQueryDispatcher.cpp|\"xreserved_main_session_count\""
          "0003-hot-handover-sessions|UpdatesManager.cpp|retired_qts_"
          "0004-successor-temp-key|net/SessionProxy.cpp|\"tmp_auth_successor\""
          "0005-deliver-skipped-messages|MessagesManager.cpp|\"it is too old, sent \""
-         "0005-deliver-skipped-messages|UpdatesManager.cpp|static void log_inexact_pts_chain(")
+         "0005-deliver-skipped-messages|UpdatesManager.cpp|static bool check_pts_chain("
+         "0008-continue-main-sessions|net/Session.cpp|\"xcontinue_main_sessions\""
+         "0008-continue-main-sessions|net/TempAuthKeyWatchdog.h|add_handed_over_tmp_auth_key_ids(")
   string(REPLACE "|" ";" TD_HANDOVER_CHECK "${TD_HANDOVER_CHECK}")
   list(GET TD_HANDOVER_CHECK 0 TD_HANDOVER_PATCH)
   list(GET TD_HANDOVER_CHECK 1 TD_HANDOVER_FILE)
@@ -201,7 +205,9 @@ target_link_libraries(restart-test-fake-updates PRIVATE tddb tdutils)
 # a fake DC, through which the server receives pushed updates offline: test/restart/repeated_message_test.py
 add_executable(restart-test-fake-dc EXCLUDE_FROM_ALL test/restart/fake_dc.cpp)
 target_include_directories(restart-test-fake-dc PRIVATE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>)
-target_link_libraries(restart-test-fake-dc PRIVATE tdcore tdmtproto tddb tdnet tdutils)
+target_include_directories(restart-test-fake-dc SYSTEM PRIVATE ${OPENSSL_INCLUDE_DIR})
+# the key exchange with a test RSA key of test/restart/continuation_test.py
+target_link_libraries(restart-test-fake-dc PRIVATE tdcore tdmtproto tddb tdnet tdutils ${OPENSSL_CRYPTO_LIBRARY})
 
 # verification of memory accounting: test/heap/heap_sampler_test.cpp
 add_executable(heap-sampler-test EXCLUDE_FROM_ALL test/heap/heap_sampler_test.cpp telegram-bot-api/HeapSampler.cpp)
@@ -212,6 +218,10 @@ target_link_libraries(heap-sampler-test PRIVATE tdactor tdutils ${CMAKE_DL_LIBS}
 # verification of td-patches/0002-container-retired-slots.patch: test/container/container_test.cpp
 add_executable(container-test EXCLUDE_FROM_ALL test/container/container_test.cpp)
 target_link_libraries(container-test PRIVATE tdutils)
+
+# the log tags of TDLib instances, td-patch 0009: test/log_tag/log_tag_test.cpp
+add_executable(log-tag-test EXCLUDE_FROM_ALL test/log_tag/log_tag_test.cpp)
+target_link_libraries(log-tag-test PRIVATE tdactor tdutils)
 
 # unit tests of hot handovers and of the detector of missing messages: test/handover/handover_test.cpp
 add_executable(handover-test EXCLUDE_FROM_ALL test/handover/handover_test.cpp telegram-bot-api/Handover.cpp

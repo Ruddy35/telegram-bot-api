@@ -1,0 +1,66 @@
+Patch of TDLib sources: TDLib no longer changes the log tag of an actor context, which actors on other threads share
+and read, while they write log lines. It is applied after the other patches and changes other lines of
+net/Session.cpp and Td.cpp than they do.
+
+All actors of a TDLib instance share one ActorContext (Global), and the actors of the client, which created the
+instance, share another one; every scheduler thread reads the tag of the context of the running actor through its
+thread-local LOG_TAG while it writes a log line. ActorInfo::set_context copies the tag of the current context into the
+context, which it sets. So:
+- GenAuthKeyActor::get_handshake_semaphore (net/Session.cpp), which runs before every creation of an auth key, set a
+  new context with an empty tag and then the old context again, which copied the empty tag into the shared Global and
+  then the old tag back. A line of the instance, which another thread wrote at that moment, had no tag or a torn one,
+  for example "[#\0087968824.2]" instead of "[#1087968824.2]"; a tag of 16 or more characters, which doesn't fit into
+  the string itself, was moved to a new buffer, and the old one, which other threads still read, was freed. The
+  semaphore of the thread is now created once with an empty context, which only the scheduler uses meanwhile, as
+  Scheduler::destroy_on_scheduler_impl does, and no context is changed.
+- Td::dec_stop_cnt set the context of the client again at the close of the instance, which copied the tag of Global into
+  it while the client's actors on another thread read it. The current context is now empty while it is set, so nothing
+  is copied.
+
+The client of this repository tags every line of a bot with "<bot id>.<n>" (td-patches/README.md, RESTARTS.md "Log
+messages"); without a tag nothing visible changed. The patch is applied automatically by CMake. See
+td-patches/README.md.
+
+diff --git a/td/telegram/net/Session.cpp b/td/telegram/net/Session.cpp
+--- a/td/telegram/net/Session.cpp
++++ b/td/telegram/net/Session.cpp
+@@ -240,11 +240,20 @@
+ 
+   static TD_THREAD_LOCAL Semaphore *semaphore_;
+   Semaphore &get_handshake_semaphore() {
+-    auto old_context = set_context(std::make_shared<ActorContext>());
+-    auto old_tag = set_tag(string());
+-    init_thread_local<Semaphore>(semaphore_, 50);
+-    set_context(std::move(old_context));
+-    set_tag(std::move(old_tag));
++    if (semaphore_ == nullptr) {
++      // td-patch 0009: the semaphore of the thread is created with an empty context and without a log tag, as
++      // Scheduler::destroy_on_scheduler_impl creates its actors; the context of this actor is shared by the actors of
++      // the instance on all threads, which read its log tag, so it must not be changed
++      auto empty_context = std::make_shared<ActorContext>();
++      empty_context->this_ptr_ = empty_context;
++      auto *current_context = Scheduler::context();
++      auto *current_tag = LOG_TAG;
++      Scheduler::context() = empty_context.get();
++      LOG_TAG = nullptr;
++      init_thread_local<Semaphore>(semaphore_, 50);
++      Scheduler::context() = current_context;
++      LOG_TAG = current_tag;
++    }
+     return *semaphore_;
+   }
+ 
+diff --git a/td/telegram/Td.cpp b/td/telegram/Td.cpp
+--- a/td/telegram/Td.cpp
++++ b/td/telegram/Td.cpp
+@@ -791,6 +791,10 @@
+   stop_cnt_--;
+   if (stop_cnt_ == 0) {
+     LOG(INFO) << "Stop Td";
++    // td-patch 0009: ActorInfo::set_context would copy the log tag of the current context into the old one, which the
++    // client's actors share on other threads, while they read it; with an empty current context nothing is copied
++    ActorContext empty_context;
++    Scheduler::context() = &empty_context;
+     set_context(std::move(old_context_));
+     stop();
+   }

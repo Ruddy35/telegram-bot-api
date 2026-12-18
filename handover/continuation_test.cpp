@@ -1,0 +1,1811 @@
+// Offline test of session continuation (td-patch 0008): the next TDLib instance of a bot in the process continues the
+// main sessions of a closed instance with their session_id, so that it gets what the server kept for them, through the
+// real TDLib code, without network.
+//
+// The fake DC (fake_dc.h) runs the MTProto session layer of a server (FakeDc::set_session_layer): a server seq_no and
+// an outbox of unacknowledged content-related messages per (key_id, session_id), a queue for messages to a session
+// without a connection, the re-send of the outbox on a new connection of the session, new_session_created for an
+// unknown session, the checks of the client's msg_id and seq_no, and a record of two live connections of one session.
+// As in successor_key_test.cpp all instances share one fake DC, which creates keys with a test RSA key, which TDLib
+// trusts through the test-only patch handover/0007-test-only-trust-test-rsa-key.patch. It answers pings, acknowledges
+// queries, answers help.getConfig (tmp_sessions = 4), getNearestDc, dropTempAuthKeys, bindTempAuthKey and
+// bots.setBotCommands, and answers getState and getDifference from a log of new messages with PTS. A message of the log
+// in the omit mode (M2) is covered by the PTS of a getDifference, but not returned by it: Telegram's answers of
+// getDifference sometimes omit a message, which was already pushed (docs/hot-handover/README.md, the losses "overlap"
+// and "unseen").
+//
+// N = 4 main sessions allowed (the policy "reserve 1": an instance runs 3; a successor starts with 1 and grows to 3
+// after its predecessor closed). The database of the first instance has saved bound temporary keys for #0-#3. The
+// instances set xcontinue_main_sessions of td-patch 0008 before setTdlibParameters, as the server does.
+//
+// C0, the model: a raw MTProto client without TDLib checks the session layer itself.
+// C1, a hot handover with the option: A runs S_0-S_2 on K_0-K_2; A's msg_ids on S_2 run 20 s ahead of the server's
+//   clock (C2); the model of an offline A, which reconnects S_1 and gets what was queued for it; A prepares the key of
+//   its successor in a separate session S_s, which A hands over, and a callback query Q4 is queued for S_s; the cut;
+//   B starts with one main session, which continues S_s (C4): Q4 is re-sent there, and TDLib drops it, because a bot
+//   ignores the updates received during its first getDifference after its start, but Q4b, pushed later, reaches B; A
+//   receives a callback query Q0 and a message M0 and goes offline before it acknowledges them (C3); Q2, a callback
+//   query Q2s in a container with seq 1, M2 (omitted by getDifference) and M3 are queued for S_2, Q7 and M7 for S_0; A
+//   closes and hands over S_1 and S_2, but not S_0, because B's session #0 runs (the orphan); B's
+//   auth.dropTempAuthKeys keeps K_1 and K_2 before B uses them and drops K_0 (C6); B grows and continues S_1, with the
+//   key K_1, which it adopts instead of the key of its copy of the database (C8), and S_2: no new_session_created, no
+//   bad_msg, B's first msg_id above A's last one, its seq_no at least A's (C2); Q2, M2 and M3 reach B once, Q0 again
+//   (the repeat, which the Bot API removes), M0 once, M7 through the forced getDifference after the first continued
+//   session; Q2s and Q7 are lost (documented limits).
+// C7, the same without the option: today's behaviour, unchanged by the patch: Q2, M2 and Q4b are lost, B opens new
+//   session_ids, and its auth.dropTempAuthKeys doesn't keep K_1 and K_2.
+// C5, the server forgot S_1 ("created anew", getDifference) and a strict server refuses S_2 with bad_msg_notification
+//   32 (C9: "Give up" after 3 connection errors, then a new session_id that works).
+// C9b, a strict server refuses the continued S_2 at once with bad_msg_notification 17: the session fails, and its
+//   replacement, created within the 10 seconds of the hand-over, opens a new session_id (the table gives a session to
+//   one Session only).
+// C13, the server sends again a 300 KiB answer to a query of the closed Session in the continued session: B
+//   acknowledges it and keeps the session, without "Too many dropped packets" and "Give up".
+// LATE, the next instance grows 11 seconds after the close: the sessions aren't continued after 10 s; and the counter
+//   of updates, which can't be parsed (level 2), in the line about the session.
+// C10, a successor, which grows while the old instance is alive and offline, doesn't continue its sessions, and the old
+//   instance reconnects them; C10b, the old instance closes with its network on, and the successor grows as soon as the
+//   old one handed over a session; never two live connections on one session in any scenario.
+// C11, a session that fails is never handed over: the session preparing the successor's key fails after the bind.
+// C12, two bots in one process, closed and started again, continue their own sessions only.
+//
+// Usage: continuation_test <work dir> <telegram_api.tl> <mtproto_api.tl> [--only=C0,C1,C7,C5,C9b,C13,LATE,C10,C11,C12]
+// Every check must pass: "baseline" checks hold with and without the option, "today" checks hold without it, and
+// "continuation" checks with it.
+
+#include "fake_dc.h"
+
+#include "td/telegram/Client.h"
+#include "td/telegram/td_api.h"
+
+#include "td/mtproto/RSA.h"
+
+#include "td/utils/common.h"
+#include "td/utils/filesystem.h"
+#include "td/utils/logging.h"
+#include "td/utils/misc.h"
+#include "td/utils/port/path.h"
+#include "td/utils/Slice.h"
+#include "td/utils/Time.h"
+
+#include <openssl/bio.h>
+#include <openssl/bn.h>
+#include <openssl/evp.h>
+#include <openssl/pem.h>
+#include <openssl/rsa.h>
+
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <map>
+#include <mutex>
+#include <set>
+#include <thread>
+#include <utility>
+
+namespace {
+
+using td::int32;
+using td::int64;
+using td::string;
+using td::uint32;
+using td::uint64;
+using td::vector;
+namespace td_api = td::td_api;
+
+using namespace fake_dc;
+
+// ---------------------------------------------------------------- TDLib log
+struct LogLine {
+  double time;
+  string text;
+};
+std::mutex log_mutex;
+vector<LogLine> log_lines;
+
+void on_log_message(int verbosity_level, const char *message) {
+  std::lock_guard<std::mutex> guard(log_mutex);
+  log_lines.push_back({now(), message});
+}
+
+// lines containing all parts, logged in [since, until]
+size_t count_log(std::initializer_list<const char *> parts, double since = 0, double until = 1e100) {
+  std::lock_guard<std::mutex> guard(log_mutex);
+  size_t result = 0;
+  for (auto &line : log_lines) {
+    bool ok = line.time >= since && line.time <= until;
+    for (auto part : parts) {
+      ok &= line.text.find(part) != string::npos;
+    }
+    result += ok;
+  }
+  return result;
+}
+
+uint64 parse_after(const string &text, const string &prefix) {
+  auto pos = text.find(prefix);
+  return pos == string::npos ? 0 : std::strtoull(text.c_str() + pos + prefix.size(), nullptr, 10);
+}
+
+// the session_ids of the lines "<prefix><session_id> ...<key_prefix><key_id> ... main DC2" logged since the time
+std::set<uint64> logged_sessions(const char *prefix, const char *key_prefix, uint64 key_id, double since,
+                                 double until = 1e100) {
+  std::lock_guard<std::mutex> guard(log_mutex);
+  std::set<uint64> result;
+  for (auto &line : log_lines) {
+    if (line.time >= since && line.time <= until && line.text.find(prefix) != string::npos &&
+        line.text.find("main DC2") != string::npos && (key_id == 0 || parse_after(line.text, key_prefix) == key_id)) {
+      result.insert(parse_after(line.text, prefix));
+    }
+  }
+  result.erase(0);
+  return result;
+}
+// the session_ids, which TDLib generated for main sessions with the temporary key since the time: "Generate new
+// session_id <session_id> for temp auth key <key_id> for main DC2" (Session.cpp)
+std::set<uint64> generated_sessions(uint64 key_id, double since, double until = 1e100) {
+  return logged_sessions("Generate new session_id ", "for temp auth key ", key_id, since, until);
+}
+// td-patch 0008: "Continue session_id <session_id> of temp auth key <key_id> for main DC2 handed over ..."
+std::set<uint64> continued_sessions(uint64 key_id, double since) {
+  return logged_sessions("Continue session_id ", "of temp auth key ", key_id, since);
+}
+// td-patch 0008: "Hand over session_id <session_id> of temp auth key <key_id> for main DC2 with seq_no <n>"
+std::set<uint64> handed_over_sessions(uint64 key_id, double since) {
+  return logged_sessions("Hand over session_id ", "of temp auth key ", key_id, since);
+}
+// the main sessions opened with the key since the time: new or continued
+std::set<uint64> opened_sessions(uint64 key_id, double since) {
+  auto result = generated_sessions(key_id, since);
+  for (auto session_id : continued_sessions(key_id, since)) {
+    result.insert(session_id);
+  }
+  return result;
+}
+// the lines, which contain the part and were logged since the time
+vector<string> log_with(const string &part, double since = 0) {
+  std::lock_guard<std::mutex> guard(log_mutex);
+  vector<string> result;
+  for (auto &line : log_lines) {
+    if (line.time >= since && line.text.find(part) != string::npos) {
+      result.push_back(line.text);
+    }
+  }
+  return result;
+}
+// td-patch 0008, level 1: the lines "Close <new|continued> main session_id <session_id> ..."
+vector<string> close_lines(uint64 session_id, double since) {
+  vector<string> result;
+  for (auto &line : log_with("main session_id " + td::to_string(session_id) + " of auth key", since)) {
+    if (line.find("Close ") != string::npos) {
+      result.push_back(line);
+    }
+  }
+  return result;
+}
+// the number just before the suffix in the text, -1 if there is none
+int64 number_before(const string &text, const string &suffix) {
+  auto pos = text.find(suffix);
+  if (pos == string::npos || pos == 0) {
+    return -1;
+  }
+  auto begin = pos;
+  while (begin > 0 && (std::isdigit(static_cast<unsigned char>(text[begin - 1])) || text[begin - 1] == '.')) {
+    begin--;
+  }
+  return begin == pos ? -1 : static_cast<int64>(std::strtod(text.c_str() + begin, nullptr));
+}
+
+// ---------------------------------------------------------------- TDLib driver
+struct Received {
+  double time;
+  int client;
+  int64 id;
+};
+
+class Driver {
+ public:
+  int create() {
+    return client_manager_.create_client_id();
+  }
+
+  uint64 send(int client, td_api::object_ptr<td_api::Function> f) {
+    auto request_id = next_request_id_++;
+    client_manager_.send(client, request_id, std::move(f));
+    return request_id;
+  }
+
+  td_api::object_ptr<td_api::Object> call(int client, td_api::object_ptr<td_api::Function> f, double timeout = 10) {
+    auto request_id = send(client, std::move(f));
+    auto end = now() + timeout;
+    while (now() < end) {
+      pump(0.005);
+      auto it = responses_.find(request_id);
+      if (it != responses_.end()) {
+        auto result = std::move(it->second);
+        responses_.erase(it);
+        return result;
+      }
+    }
+    return nullptr;
+  }
+
+  void pump(double seconds) {
+    auto end = now() + seconds;
+    do {
+      auto response = client_manager_.receive(0.002);
+      if (response.object == nullptr) {
+        continue;
+      }
+      auto id = response.object->get_id();
+      if (response.request_id != 0) {
+        responses_[response.request_id] = std::move(response.object);
+      } else if (id == td_api::updateAuthorizationState::ID) {
+        auto &update = static_cast<td_api::updateAuthorizationState &>(*response.object);
+        auth_state_[response.client_id] = update.authorization_state_->get_id();
+      } else if (id == td_api::updateOption::ID) {
+        auto &update = static_cast<td_api::updateOption &>(*response.object);
+        if (update.value_->get_id() == td_api::optionValueBoolean::ID) {
+          options_[response.client_id][update.name_].push_back(
+              {now(), static_cast<td_api::optionValueBoolean &>(*update.value_).value_ ? 1 : 0});
+        }
+      } else if (id == td_api::updateNewCallbackQuery::ID) {
+        callback_queries_.push_back(
+            {now(), response.client_id, static_cast<td_api::updateNewCallbackQuery &>(*response.object).id_});
+      } else if (id == td_api::updateNewMessage::ID) {
+        auto &update = static_cast<td_api::updateNewMessage &>(*response.object);
+        new_messages_.push_back({now(), response.client_id, update.message_->id_});
+      }
+    } while (now() < end);
+  }
+
+  bool wait_auth_state(int client, int32 state_id, double timeout) {
+    auto end = now() + timeout;
+    while (auth_state_[client] != state_id && now() < end) {
+      pump(0.01);
+    }
+    return auth_state_[client] == state_id;
+  }
+
+  // waits for an update of the boolean option to true after the time; returns its time or 0
+  double wait_option_true(int client, const string &name, double since, double timeout) {
+    auto end = now() + timeout;
+    while (true) {
+      for (auto &update : options_[client][name]) {
+        if (update.first >= since && update.second == 1) {
+          return update.first;
+        }
+      }
+      if (now() > end) {
+        return 0;
+      }
+      pump(0.005);
+    }
+  }
+
+  // updateNewCallbackQuery with the query identifier received by the client (0: by any client)
+  size_t callback_query_count(int client, int64 query_id) const {
+    return count(callback_queries_, client, query_id);
+  }
+  // updateNewMessage with the server message received by the client (0: by any client)
+  size_t new_message_count(int client, int32 server_message_id) const {
+    return count(new_messages_, client, static_cast<int64>(server_message_id) << 20);
+  }
+
+  // waits until the predicate holds
+  bool wait(const std::function<bool()> &predicate, double timeout) {
+    auto end = now() + timeout;
+    while (!predicate() && now() < end) {
+      pump(0.01);
+    }
+    return predicate();
+  }
+
+ private:
+  td::ClientManager client_manager_;
+  uint64 next_request_id_ = 1;
+  std::map<uint64, td_api::object_ptr<td_api::Object>> responses_;
+  std::map<int, int32> auth_state_;
+  std::map<int, std::map<string, vector<std::pair<double, int>>>> options_;
+  vector<Received> callback_queries_;
+  vector<Received> new_messages_;
+
+  static size_t count(const vector<Received> &received, int client, int64 id) {
+    size_t result = 0;
+    for (auto &r : received) {
+      result += (client == 0 || r.client == client) && r.id == id;
+    }
+    return result;
+  }
+};
+
+// ---------------------------------------------------------------- checks
+int baseline_passed = 0;
+int baseline_failed = 0;
+int today_passed = 0;
+int today_failed = 0;
+
+// a check of the model of the fake DC or of an invariant of today's TDLib
+void baseline(bool ok, const string &text) {
+  ok ? baseline_passed++ : baseline_failed++;
+  std::printf("  [baseline] %s  %s\n", ok ? "PASS" : "FAIL", text.c_str());
+}
+int continuation_passed = 0;
+int continuation_failed = 0;
+// a check of today's behaviour without the option xcontinue_main_sessions
+void today(bool ok, const string &text) {
+  ok ? today_passed++ : today_failed++;
+  std::printf("  [today]    %s  %s\n", ok ? "PASS" : "FAIL", text.c_str());
+}
+// a check of session continuation with the option
+void fix(bool ok, const string &text) {
+  ok ? continuation_passed++ : continuation_failed++;
+  std::printf("  [continue] %s  %s\n", ok ? "PASS" : "FAIL", text.c_str());
+}
+
+string hex(uint64 x) {
+  char buf[32];
+  std::snprintf(buf, sizeof(buf), "%llx", static_cast<unsigned long long>(x));
+  return buf;
+}
+string ids(const std::set<uint64> &values) {
+  string result;
+  for (auto value : values) {
+    result += (result.empty() ? "" : ",") + hex(value);
+  }
+  return "{" + result + "}";
+}
+
+// ---------------------------------------------------------------- test RSA key of the fake DC
+struct TestRsaKey {
+  td::BigNum n;
+  td::BigNum d;
+  string public_pem;
+};
+
+td::BigNum to_big_num(const BIGNUM *x) {
+  string binary(static_cast<size_t>(BN_num_bytes(x)), '\0');
+  BN_bn2bin(x, reinterpret_cast<unsigned char *>(&binary[0]));
+  return td::BigNum::from_binary(binary);
+}
+
+TestRsaKey generate_rsa_key() {
+  TestRsaKey result;
+  EVP_PKEY *key = EVP_RSA_gen(2048);
+  CHECK(key != nullptr);
+  BIGNUM *n = nullptr;
+  BIGNUM *d = nullptr;
+  CHECK(EVP_PKEY_get_bn_param(key, "n", &n) == 1 && EVP_PKEY_get_bn_param(key, "d", &d) == 1);
+  result.n = to_big_num(n);
+  result.d = to_big_num(d);
+  BN_free(n);
+  BN_clear_free(d);
+  BIO *bio = BIO_new(BIO_s_mem());
+  CHECK(PEM_write_bio_PUBKEY(bio, key) == 1);
+  char *data = nullptr;
+  auto size = BIO_get_mem_data(bio, &data);
+  result.public_pem = string(data, static_cast<size_t>(size));
+  BIO_free(bio);
+  EVP_PKEY_free(key);
+  return result;
+}
+
+// ---------------------------------------------------------------- the fake server
+const uint64 TMP_KEY_BASE = 0x7000000001;
+const int N = 4;  // tmp_sessions of the server
+const int64 USER_ID = 5000001;
+
+// the saved temporary keys of the fake bot; another bot (bot > 0) has other ones
+TmpKey tmp_key(int slot, int bot = 0) {
+  return {"SessionProxy:2:main#" + td::to_string(slot), TMP_KEY_BASE + static_cast<uint64>(slot + 0x100 * bot),
+          string(256, static_cast<char>('A' + slot + 8 * bot))};
+}
+vector<TmpKey> tmp_keys(int count, int bot = 0) {
+  vector<TmpKey> result;
+  for (int i = 0; i < count; i++) {
+    result.push_back(tmp_key(i, bot));
+  }
+  return result;
+}
+
+// an answered updates.getDifference
+struct Difference {
+  double time;
+  uint64 key_id;
+  uint64 session_id;
+  int32 pts;               // the PTS of the query
+  vector<int32> returned;  // the server message identifiers in the answer
+  int32 state_pts;         // the PTS of the answer
+};
+
+struct Server {
+  td::unique_ptr<FakeDc> dc;
+  int port = 0;
+  std::mutex mutex;
+  int32 date = static_cast<int32>(td::Clocks::system());
+  struct LoggedMessage {
+    int32 message_id;
+    int32 pts;
+    bool omit;  // M2: getDifference covers its PTS, but doesn't return it
+  };
+  vector<LoggedMessage> pts_log;  // new messages of the user in the private chat with the bot, by PTS
+  int32 state_pts = 100;
+  vector<Difference> differences;
+  std::map<string, vector<double>> answered;  // query name -> the times of its arrivals
+  bool fail_first_bind = false;               // C11: the first bindTempAuthKey is answered and fails its session
+  string hold_name;                           // C13: queries with the name are never answered by handle()
+  vector<WireMessage> held;
+
+  void handle(FakeDc &fake_dc, const WireMessage &m) {
+    if (m.key != "temp" && m.key != "main") {
+      return;
+    }
+    std::lock_guard<std::mutex> guard(mutex);
+    answered[m.name].push_back(m.time);
+    string answer;
+    if (!hold_name.empty() && m.name == hold_name) {
+      held.push_back(m);
+      return;
+    } else if (m.name == "auth.bindTempAuthKey" && fail_first_bind) {
+      // the answer and bad_msg_notification 17 (msg_id too high) in one container: the session fails after the bind
+      fail_first_bind = false;
+      fake_dc.send_result_and_bad_msg_to_session(m.session_id, m.msg_id, tl_bool_true(), 17);
+      return;
+    } else if (m.name == "auth.bindTempAuthKey" || m.name == "auth.dropTempAuthKeys" ||
+               m.name == "bots.setBotCommands") {
+      answer = tl_bool_true();
+    } else if (m.name == "help.getConfig") {
+      answer = tl_config(N, date);
+    } else if (m.name == "updates.getState") {
+      answer = tl_updates_state(state_pts, 50, date);
+    } else if (m.name == "updates.getDifference") {
+      Difference difference{m.time, m.key_id, m.session_id, m.int_args.empty() ? 0 : m.int_args[0], {}, state_pts};
+      vector<string> messages;
+      for (auto &logged : pts_log) {
+        if (logged.pts > difference.pts && !logged.omit) {
+          messages.push_back(message(logged.message_id));
+          difference.returned.push_back(logged.message_id);
+        }
+      }
+      answer = state_pts > difference.pts
+                   ? tl_difference(messages, {tl_user(USER_ID)}, tl_updates_state(state_pts, 50, date))
+                   : tl_difference_empty(date, 1);
+      differences.push_back(difference);
+    } else if (m.name == "help.getNearestDc") {
+      answer = tl_nearest_dc();
+    } else if (m.name == "users.getUsers") {
+      vector<string> users;
+      for (auto user_id : m.long_args) {
+        users.push_back(tl_user(user_id));
+      }
+      answer = Tl().vec(users).s;
+    } else {
+      answer = tl_rpc_error(400, "FAKE_DC_UNSUPPORTED");
+    }
+    fake_dc.send_result_to_session(m.session_id, m.msg_id, answer);
+  }
+
+  string message(int32 message_id) const {
+    return tl_message(message_id, USER_ID, date, "message " + td::to_string(message_id));
+  }
+  // a new message with the next PTS, logged for getDifference; returns the push of it
+  string new_message(int32 message_id, bool omit) {
+    std::lock_guard<std::mutex> guard(mutex);
+    pts_log.push_back({message_id, ++state_pts, omit});
+    return tl_updates({tl_update_new_message(message(message_id), state_pts)}, date, {tl_user(USER_ID)});
+  }
+  // seq > 0: in a container of updates with the seq
+  string callback_query(int64 query_id, int32 seq = 0) const {
+    return tl_updates({tl_update_bot_callback_query(query_id, USER_ID, 5, "q" + td::to_string(query_id))}, date,
+                      {tl_user(USER_ID)}, seq);
+  }
+  size_t answered_since(const string &name, double since) {
+    std::lock_guard<std::mutex> guard(mutex);
+    size_t result = 0;
+    for (auto time : answered[name]) {
+      result += time >= since;
+    }
+    return result;
+  }
+  vector<Difference> differences_since(double since) {
+    std::lock_guard<std::mutex> guard(mutex);
+    vector<Difference> result;
+    for (auto &difference : differences) {
+      if (difference.time >= since) {
+        result.push_back(difference);
+      }
+    }
+    return result;
+  }
+
+  vector<SessionEvent> events(const string &kind, uint64 session_id = 0, double since = 0) {
+    vector<SessionEvent> result;
+    for (auto &event : dc->session_events()) {
+      if (event.kind == kind && (session_id == 0 || event.session_id == session_id) && event.time >= since) {
+        result.push_back(event);
+      }
+    }
+    return result;
+  }
+  SessionInfo session(uint64 key_id, uint64 session_id) {
+    for (auto &info : dc->sessions()) {
+      if (info.key_id == key_id && info.session_id == session_id) {
+        return info;
+      }
+    }
+    return {};
+  }
+  // the queued messages of the session since the time, among msg_ids
+  size_t queued(uint64 session_id, double since, const std::set<uint64> &msg_ids) {
+    size_t result = 0;
+    for (auto &event : events("queue", session_id, since)) {
+      result += msg_ids.count(event.msg_id);
+    }
+    return result;
+  }
+  bool any_live(const std::set<uint64> &session_ids) {
+    for (auto &info : dc->sessions()) {
+      if (info.is_live && session_ids.count(info.session_id) != 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+  // the client queries of the session since the time, in the order of their arrival
+  vector<WireMessage> queries(uint64 key_id, uint64 session_id, double since) {
+    vector<WireMessage> result;
+    for (auto &m : dc->messages()) {
+      if (m.is_query && m.key_id == key_id && m.session_id == session_id && m.time >= since) {
+        result.push_back(m);
+      }
+    }
+    return result;
+  }
+  // the except lists of auth.dropTempAuthKeys since the time
+  vector<vector<int64>> drops(double since) {
+    vector<vector<int64>> result;
+    for (auto &m : dc->messages()) {
+      if (m.name == "auth.dropTempAuthKeys" && m.time >= since) {
+        result.push_back(m.long_args);
+      }
+    }
+    return result;
+  }
+};
+
+// a fake DC with the keys of the fake bot
+td::unique_ptr<Server> create_server(const TestRsaKey &rsa, int64 fingerprint, int bot = 0) {
+  auto server = td::make_unique<Server>();
+  std::map<uint64, std::pair<string, string>> key_map;
+  for (int dc_id = 1; dc_id <= 5; dc_id++) {
+    key_map[main_key_id(dc_id, bot)] = {"main", main_key(dc_id, bot)};
+  }
+  for (auto &key : tmp_keys(N, bot)) {
+    key_map[key.id] = {"temp", key.key};
+  }
+  server->dc = td::make_unique<FakeDc>(std::move(key_map));
+  server->dc->set_rsa_key(rsa.n.clone(), rsa.d.clone(), fingerprint);
+  server->dc->set_auto_service(true);
+  server->dc->set_session_layer(true);
+  auto *raw = server.get();
+  server->dc->set_query_handler([raw](FakeDc &dc, const WireMessage &m) { raw->handle(dc, m); });
+  server->port = server->dc->start();
+  return server;
+}
+
+// ---------------------------------------------------------------- a raw MTProto client
+// Just enough of a client for the self-test of the session layer (C0), without TDLib: SOCKS5, the obfuscated
+// intermediate transport and MTProto 2.0 messages encrypted with a key known to the fake DC; it never reads answers.
+class RawClient {
+ public:
+  RawClient(int port, uint64 key_id, string key) : key_id_(key_id), key_(std::move(key)) {
+    fd_ = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in addr;
+    std::memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = htons(static_cast<uint16_t>(port));
+    char reply[10];
+    ok_ = fd_ >= 0 && connect(fd_, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) == 0 &&
+          write_all(string("\x05\x01\x00", 3)) && read_exact(reply, 2) &&
+          write_all(string("\x05\x01\x00\x01\x7f\x00\x00\x01\x01\xbb", 10)) && read_exact(reply, 10);
+    // the header carries the tag 0xeeeeeeee of the intermediate transport and the DC, encrypted with its own bytes
+    string header(64, '\0');
+    td::Random::secure_bytes(td::MutableSlice(header));
+    std::memcpy(&header[56], "\xee\xee\xee\xee\x02\x00\x00\x00", 8);
+    output_.init(td::Slice(header).substr(8, 32), td::Slice(header).substr(40, 16));
+    string encrypted(64, '\0');
+    output_.encrypt(header, encrypted);
+    header.replace(56, 8, encrypted.substr(56, 8));
+    ok_ = ok_ && write_all(header);
+  }
+  RawClient(const RawClient &) = delete;
+  RawClient &operator=(const RawClient &) = delete;
+  ~RawClient() {
+    close();
+  }
+  bool ok() const {
+    return ok_;
+  }
+  void close() {
+    if (fd_ >= 0) {
+      ::close(fd_);
+      fd_ = -1;
+    }
+  }
+  // MTProto 2.0, client to server: x = 0
+  bool send(uint64 session_id, uint64 msg_id, int32 seq_no, const string &body) {
+    string plain = Tl().i64(0x5a17)
+                       .i64(session_id)
+                       .i64(msg_id)
+                       .i32(static_cast<uint32>(seq_no))
+                       .i32(static_cast<uint32>(body.size()))
+                       .raw(body)
+                       .s;
+    plain.append(12 + (16 - (plain.size() + 12) % 16) % 16, '\0');
+    string hash(32, '\0');
+    td::sha256(key_.substr(88, 32) + plain, hash);
+    td::UInt128 msg_key;
+    std::memcpy(msg_key.raw, hash.data() + 8, 16);
+    td::UInt256 aes_key;
+    td::UInt256 aes_iv;
+    td::mtproto::KDF2(key_, msg_key, 0, &aes_key, &aes_iv);
+    string encrypted(plain.size(), '\0');
+    td::aes_ige_encrypt(as_slice(aes_key), as_mutable_slice(aes_iv), plain, encrypted);
+    string packet = Tl().i64(key_id_).s + raw_bytes(msg_key.raw, 16) + encrypted;
+    string frame = Tl().i32(static_cast<uint32>(packet.size())).s + packet;
+    output_.encrypt(frame, frame);
+    return write_all(frame);
+  }
+
+ private:
+  int fd_ = -1;
+  bool ok_ = false;
+  uint64 key_id_;
+  string key_;
+  td::AesCtrState output_;
+
+  bool write_all(const string &data) {
+    return ::send(fd_, data.data(), data.size(), MSG_NOSIGNAL) == static_cast<ssize_t>(data.size());
+  }
+  bool read_exact(char *buf, size_t size) {
+    size_t done = 0;
+    while (done < size) {
+      auto r = ::read(fd_, buf + done, size - done);
+      if (r <= 0) {
+        return false;
+      }
+      done += static_cast<size_t>(r);
+    }
+    return true;
+  }
+};
+
+// waits without TDLib until the predicate holds
+bool wait_for(const std::function<bool()> &predicate, double timeout) {
+  auto end = now() + timeout;
+  while (!predicate() && now() < end) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  return predicate();
+}
+
+struct Opt {
+  string name;
+  char kind;  // 'b': boolean true, 'i': integer 1, 'e': empty
+};
+
+td_api::object_ptr<td_api::setOption> set_option(const Opt &opt) {
+  td_api::object_ptr<td_api::OptionValue> value;
+  if (opt.kind == 'b') {
+    value = td_api::make_object<td_api::optionValueBoolean>(true);
+  } else if (opt.kind == 'i') {
+    value = td_api::make_object<td_api::optionValueInteger>(1);
+  } else {
+    value = td_api::make_object<td_api::optionValueEmpty>();
+  }
+  return td_api::make_object<td_api::setOption>(opt.name, std::move(value));
+}
+
+struct Instance {
+  string dir;
+  int client = 0;
+  double start = 0;
+  bool ready = false;
+  bool closed = false;
+};
+
+// the x-options every instance sets before setTdlibParameters, as the server does at every start (0003 rule), with
+// xcontinue_main_sessions of td-patch 0008
+vector<Opt> start_options(bool is_successor, bool continue_sessions) {
+  return {{"xreserved_main_session_count", 'i'},
+          {"xsingle_main_session", is_successor ? 'b' : 'e'},
+          {"xkeep_temp_auth_keys", is_successor ? 'b' : 'e'},
+          {"xinvoke_without_updates", 'e'},
+          {"xprepare_successor_key", 'e'},
+          {"xsuccessor_key_ready", 'e'},
+          {"xcontinue_main_sessions", continue_sessions ? 'b' : 'e'}};
+}
+
+// with_db: a new fake database of the bot; otherwise the database in dir is used as it is
+td::unique_ptr<Instance> open_instance(Driver &driver, Server &server, const string &dir, bool with_db,
+                                       const vector<Opt> &options, int bot = 0) {
+  auto instance = td::make_unique<Instance>();
+  instance->dir = dir;
+  if (with_db) {
+    create_fake_db(dir, N, tmp_keys(N, bot), server.port, bot);
+  }
+  instance->client = driver.create();
+  for (auto &option : options) {
+    driver.send(instance->client, set_option(option));
+  }
+  auto parameters = td_api::make_object<td_api::setTdlibParameters>();
+  parameters->database_directory_ = dir;
+  parameters->files_directory_ = dir + "/files";
+  parameters->use_message_database_ = false;
+  parameters->api_id_ = 1;
+  parameters->api_hash_ = "0123456789abcdef0123456789abcdef";
+  parameters->system_language_code_ = "en";
+  parameters->device_model_ = "server";
+  parameters->application_version_ = "continuation-test";
+  instance->start = now();
+  driver.send(instance->client, std::move(parameters));
+  instance->ready = driver.wait_auth_state(instance->client, td_api::authorizationStateReady::ID, 15);
+  return instance;
+}
+
+bool close_instance(Driver &driver, Instance &instance) {
+  if (instance.closed) {
+    return true;
+  }
+  instance.closed = true;
+  driver.send(instance.client, td_api::make_object<td_api::close>());
+  return driver.wait_auth_state(instance.client, td_api::authorizationStateClosed::ID, 15);
+}
+
+bool set_network(Driver &driver, Instance &instance, bool is_online) {
+  td_api::object_ptr<td_api::NetworkType> type;
+  if (is_online) {
+    type = td_api::make_object<td_api::networkTypeOther>();
+  } else {
+    type = td_api::make_object<td_api::networkTypeNone>();
+  }
+  auto r = driver.call(instance.client, td_api::make_object<td_api::setNetworkType>(std::move(type)));
+  return r != nullptr && r->get_id() == td_api::ok::ID;
+}
+
+// the cut of a hot handover (0003): xkeep, xinvoke, binlog barrier, copy of the binlog
+void cut(Driver &driver, Instance &from, const string &to_dir) {
+  driver.call(from.client, set_option({"xkeep_temp_auth_keys", 'b'}));
+  driver.call(from.client, set_option({"xinvoke_without_updates", 'b'}));
+  driver.call(from.client, td_api::make_object<td_api::setDatabaseEncryptionKey>(string()));
+  td::rmrf(to_dir).ignore();
+  td::mkpath(to_dir + "/").ensure();
+  td::write_file(to_dir + "/td.binlog", td::read_file_str(from.dir + "/td.binlog").move_as_ok()).ensure();
+}
+
+bool want(const string &only, const char *scenario) {
+  return only.empty() || (string(",") + only + ",").find(string(",") + scenario + ",") != string::npos;
+}
+
+// ---------------------------------------------------------------- scenarios of td-patch 0008
+// Every scenario runs its own bot, with its own permanent key, so that the sessions, which an earlier scenario handed
+// over in the last 10 seconds, can't be continued by a later one.
+
+uint64 first_of(const std::set<uint64> &values) {
+  return values.empty() ? 0 : *values.begin();
+}
+string str(uint64 x) {
+  return td::to_string(x);
+}
+
+// an instance with its three main sessions S_0-S_2 on the keys #0-#2 of the bot
+struct Running {
+  td::unique_ptr<Instance> instance;
+  uint64 s[3] = {0, 0, 0};
+  bool ok = false;
+};
+
+Running start_three(Driver &driver, Server &server, const string &dir, bool with_db, const vector<Opt> &options,
+                    int bot = 0) {
+  Running result;
+  result.instance = open_instance(driver, server, dir, with_db, options, bot);
+  auto start = result.instance->start;
+  auto opened = [&] {
+    for (int i = 0; i < 3; i++) {
+      if (opened_sessions(tmp_key(i, bot).id, start).size() != 1) {
+        return false;
+      }
+    }
+    return true;
+  };
+  result.ok = result.instance->ready && driver.wait(opened, 10);
+  driver.pump(1.0);  // the start-up queries finish
+  for (int i = 0; i < 3; i++) {
+    result.s[i] = first_of(opened_sessions(tmp_key(i, bot).id, start));
+    result.ok &= result.s[i] != 0;
+  }
+  return result;
+}
+
+// td-patch 0004: A prepares the key of its successor in a separate session, which binds it
+struct Prepared {
+  double ready = 0;
+  uint64 key_id = 0;      // K_s
+  uint64 session_id = 0;  // S_s, the session, which bound K_s
+};
+
+Prepared prepare(Driver &driver, Server &server, Instance &a) {
+  Prepared result;
+  auto since = now();
+  driver.call(a.client, set_option({"xprepare_successor_key", 'b'}));
+  result.ready = driver.wait_option_true(a.client, "xsuccessor_key_ready", since, 15);
+  driver.pump(0.3);
+  for (auto &m : server.dc->messages()) {
+    if (m.name == "auth.bindTempAuthKey" && m.time >= since && result.session_id == 0) {
+      result.key_id = m.key_id;
+      result.session_id = m.session_id;
+    }
+  }
+  return result;
+}
+
+// the instance answers bots.setBotCommands on each of its main sessions: queries sent at once spread over them
+void send_queries(Driver &driver, Instance &instance, int count) {
+  for (int i = 0; i < count; i++) {
+    auto commands = vector<td_api::object_ptr<td_api::botCommand>>();
+    commands.push_back(td_api::make_object<td_api::botCommand>("c" + td::to_string(i), "command", false));
+    driver.send(instance.client, td_api::make_object<td_api::setCommands>(nullptr, string(), std::move(commands)));
+  }
+  driver.pump(1.0);
+}
+
+void check_no_duplicate(Server &server, const char *scenario) {
+  auto duplicates = server.events("duplicate");
+  string list;
+  for (auto &event : duplicates) {
+    list += " " + hex(event.session_id);
+  }
+  baseline(duplicates.empty(), string("C10 ") + scenario + ": no session had two live connections at once (" +
+                                   td::to_string(duplicates.size()) + " cases" + list + ")");
+}
+
+void print_events(Server &server) {
+  std::map<string, size_t> event_counts;
+  for (auto &event : server.dc->session_events()) {
+    event_counts[event.kind]++;
+  }
+  string summary;
+  for (auto &it : event_counts) {
+    summary += (summary.empty() ? "" : ", ") + it.first + " " + td::to_string(it.second);
+  }
+  std::printf("  session events of the fake DC: %s\n", summary.c_str());
+}
+
+size_t session_errors(double since) {
+  return count_log({"BUG! CALL FOR A DEVELOPER"}, since) + count_log({"Session failed"}, since) +
+         count_log({"Receive too old"}, since) + count_log({"MessageId is too"}, since);
+}
+
+// C1 with the option, C7 without it: a hot handover with the successor key of td-patch 0004
+void run_handover(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const string &work_dir,
+                  bool continue_sessions) {
+  const int bot = continue_sessions ? 0 : 1;
+  const uint64 K0 = tmp_key(0, bot).id;
+  const uint64 K1 = tmp_key(1, bot).id;
+  const uint64 K2 = tmp_key(2, bot).id;
+  auto server = create_server(rsa, fingerprint, bot);
+  auto &dc = *server->dc;
+  auto label = continue_sessions ? string("C1") : string("C7");
+  string dir_a = work_dir + "/" + label + "-a";
+  string dir_b = work_dir + "/" + label + "-b";
+  auto log_since = now();
+  if (continue_sessions) {
+    std::printf("C1 with xcontinue_main_sessions: B continues the main sessions of A and gets what the server kept\n");
+  } else {
+    std::printf("C7 without xcontinue_main_sessions: today's behaviour, unchanged by td-patch 0008\n");
+  }
+  auto a_run = start_three(driver, *server, dir_a, true, start_options(false, continue_sessions), bot);
+  auto &a = *a_run.instance;
+  td::unique_ptr<Instance> b;
+  // the callback queries and new messages received by A or B
+  auto queries = [&](int64 query_id) {
+    return driver.callback_query_count(a.client, query_id) +
+           (b == nullptr ? 0 : driver.callback_query_count(b->client, query_id));
+  };
+  auto messages = [&](int32 message_id) {
+    return driver.new_message_count(a.client, message_id) +
+           (b == nullptr ? 0 : driver.new_message_count(b->client, message_id));
+  };
+  auto S0 = a_run.s[0];
+  auto S1 = a_run.s[1];
+  auto S2 = a_run.s[2];
+  std::set<uint64> a_sessions{S0, S1, S2};
+  baseline(a_run.ok, "A runs main sessions S_0-S_2 on its saved keys K_0-K_2: " + ids(a_sessions));
+  send_queries(driver, a, 9);  // A gets answers on each session, so its keys don't need initConnection anymore
+
+  // C2: A's msg_ids on S_2 run 20 seconds ahead of the clock of the server: a push 20 s from the future moves the
+  // time difference of A's session S_2, then the server's clock is back and the pong to A's next ping resets it
+  dc.set_time_offset(K2, 20);
+  dc.push_to_session(K2, S2, server->callback_query(1020));
+  bool future = driver.wait([&] { return driver.callback_query_count(a.client, 1020) == 1; }, 5);
+  dc.set_time_offset(K2, 0);
+
+  std::printf("%s the model: A goes offline, Q1 and M1 are queued for S_1, A reconnects S_1 and gets both\n",
+              label.c_str());
+  auto t_off1 = now();
+  bool off1 = set_network(driver, a, false) && driver.wait([&] { return !server->any_live(a_sessions); }, 5);
+  auto q1 = dc.push_to_session(K1, S1, server->callback_query(1001));
+  auto m1 = dc.push_to_session(K1, S1, server->new_message(11, false));
+  bool queued1 = q1 != 0 && m1 != 0 && server->queued(S1, t_off1, {q1, m1}) == 2;
+  bool on1 = set_network(driver, a, true);
+  bool got1 = driver.wait(
+      [&] { return driver.callback_query_count(a.client, 1001) == 1 && driver.new_message_count(a.client, 11) == 1; },
+      10);
+  driver.pump(1.0);
+  baseline(future && off1 && queued1 && on1 && got1 && server->events("new_session", S1, t_off1).empty(),
+           "A got a push from 20 s in the future on S_2, went offline, Q1 and M1 were queued for S_1, and A got both "
+           "once after it reconnected S_1 without new_session_created");
+  auto a_ahead = static_cast<double>(server->session(K2, S2).last_msg_id >> 32) - td::Clocks::system();
+  baseline(a_ahead > 15, "A's msg_ids on S_2 run " + td::to_string(static_cast<int>(a_ahead)) +
+                             " s ahead of the server's clock after A's time difference was reset");
+
+  std::printf("%s the hot handover\n", label.c_str());
+  auto prepared = prepare(driver, *server, a);
+  auto Ks = prepared.key_id;
+  auto Ss = prepared.session_id;
+  baseline(prepared.ready != 0 && Ks != 0 && Ss != 0 && !server->any_live({Ss}),
+           "A prepared the key K_s of its successor in the session S_s " + hex(Ss) + ", which is closed");
+  if (continue_sessions) {
+    fix(handed_over_sessions(Ks, log_since) == std::set<uint64>{Ss}, "C4: A handed over S_s with K_s");
+  } else {
+    today(log_with("Hand over session_id", log_since).empty(), "C7: no session is handed over");
+  }
+  auto q4 = dc.push_to_session(Ks, Ss, server->callback_query(1004));
+  baseline(q4 != 0 && server->queued(Ss, prepared.ready, {q4}) == 1, "a callback query Q4 is queued for S_s");
+
+  cut(driver, a, dir_b);
+  // C8: B's copy of the database has another key K_1x of the session #1, as if A had renewed its key after the copy
+  const uint64 K1X = tmp_key(0x11, bot).id;
+  const string key1x(256, 'X');
+  dc.add_key(K1X, "temp", key1x);
+  with_pmc(dir_b, [&](auto &pmc, auto &config) {
+    td::mtproto::AuthKey auth_key(K1X, string(key1x));
+    auth_key.set_auth_flag(true);
+    auth_key.set_created_at(td::Time::now() - 100);
+    auth_key.set_expires_at(td::Time::now() + 80000);
+    pmc.set("tmp_authSessionProxy:2:main#1", td::serialize(auth_key));
+  });
+  auto t_b = now();
+  b = open_instance(driver, *server, dir_b, false, start_options(true, continue_sessions), bot);
+  driver.pump(1.5);  // B's first getDifference
+  baseline(b->ready && server->answered_since("auth.bindTempAuthKey", t_b) == 0,
+           "B started from the copy with the prepared key and bound no key");
+  baseline(queries(1004) == 0,
+           "C4: Q4 isn't delivered: a bot ignores the updates received during its first getDifference after the start "
+           "(TDLib's UpdatesManager::skipped_postponed_updates_after_start_), also a re-sent one (documented limit)");
+  auto q4b = dc.push_to_session(Ks, Ss, server->callback_query(1014));
+  driver.wait([&] { return driver.callback_query_count(b->client, 1014) > 0; }, 3);
+  if (continue_sessions) {
+    auto attach = server->events("attach", Ss, t_b);
+    fix(continued_sessions(Ks, t_b) == std::set<uint64>{Ss} && generated_sessions(Ks, t_b).empty(),
+        "C4: B's main session continues S_s of the key K_s, which A prepared");
+    fix(server->events("new_session", Ss, t_b).empty() && attach.size() == 1 && attach[0].value >= 2 &&
+            log_with("was created anew", t_b).empty(),
+        "C4: S_s came back on B's connection without new_session_created, and the fake DC re-sent its " +
+            td::to_string(attach.empty() ? 0 : attach[0].value) +
+            " unacknowledged messages there with Q4 and the new_session_created of A, which B ignored");
+    fix(q4b != 0 && driver.callback_query_count(b->client, 1014) == 1 && queries(1014) == 1,
+        "C4: B received Q4b, which was pushed to S_s later, once");
+  } else {
+    today(continued_sessions(Ks, t_b).empty() && generated_sessions(Ks, t_b).size() == 1,
+          "C7: B's main session opened a new session_id on K_s");
+    today(q4b != 0 && queries(1014) == 0 && server->queued(Ss, t_b, {q4b}) == 1,
+          "C7: Q4b, pushed to S_s later, is lost in the abandoned session");
+  }
+
+  // C3: A receives Q0 and M0 on S_1 and goes offline before it acknowledges them
+  auto t_q0 = td::Clocks::system();
+  auto q0 = dc.push_to_session(K1, S1, server->callback_query(1000));
+  auto m0 = dc.push_to_session(K1, S1, server->new_message(10, false));
+  bool got0 = driver.wait(
+      [&] { return driver.callback_query_count(a.client, 1000) == 1 && driver.new_message_count(a.client, 10) == 1; },
+      5);
+  auto t_off2 = now();
+  bool off2 = set_network(driver, a, false) && driver.wait([&] { return !server->any_live(a_sessions); }, 5);
+  auto unacked1 = server->session(K1, S1).unacked;
+  baseline(got0 && off2 && std::count(unacked1.begin(), unacked1.end(), q0) == 1 &&
+               std::count(unacked1.begin(), unacked1.end(), m0) == 1,
+           "C3: A received Q0 and M0 on S_1 and went offline before it acknowledged them");
+  auto q2 = dc.push_to_session(K2, S2, server->callback_query(2002));
+  auto q2s = dc.push_to_session(K2, S2, server->callback_query(2003, 1));
+  auto m2 = dc.push_to_session(K2, S2, server->new_message(12, true));
+  auto m3 = dc.push_to_session(K2, S2, server->new_message(13, false));
+  auto q7 = dc.push_to_session(K0, S0, server->callback_query(7007));
+  auto m7 = dc.push_to_session(K0, S0, server->new_message(17, false));
+  driver.pump(2.0);  // the messages wait in the queues
+  baseline(server->queued(S2, t_off2, {q2, q2s, m2, m3}) == 4 && server->queued(S0, t_off2, {q7, m7}) == 2,
+           "Q2, Q2s (in a container with seq 1), M2 (omitted by getDifference) and M3 were queued for S_2, Q7 and "
+           "M7 for S_0");
+
+  auto t_close = now();
+  bool a_closed = close_instance(driver, a);
+  auto a_last2 = server->session(K2, S2).last_msg_id;
+  auto a_seq2 = server->session(K2, S2).last_seq_no;
+  baseline(a_closed, "A closed with the network off");
+  if (continue_sessions) {
+    fix(handed_over_sessions(K1, t_close) == std::set<uint64>{S1} &&
+            handed_over_sessions(K2, t_close) == std::set<uint64>{S2},
+        "A handed over S_1 and S_2 after it had closed their connections");
+    fix(handed_over_sessions(K0, t_close).empty(),
+        "A didn't hand over S_0: B's main session #0 runs, so nothing would continue it");
+  } else {
+    today(log_with("Hand over session_id", t_close).empty(), "C7: A handed over no session");
+  }
+  // level 1: a line for each main session of A closed with the instance
+  auto lines1 = close_lines(S1, t_close);
+  baseline(lines1.size() == 1 && close_lines(S0, t_close).size() == 1 && close_lines(S2, t_close).size() == 1 &&
+               lines1[0].find("Close new main session_id " + str(S1) + " ") != string::npos &&
+               lines1[0].find(" with the instance: received ") != string::npos &&
+               number_before(lines1[0], " unacknowledged at the last close of a connection") >= 2,
+           "level 1: a line for each of A's 3 main sessions closed with the instance; S_1's tells about the " +
+               td::to_string(lines1.empty() ? -1 : number_before(lines1[0], " unacknowledged")) +
+               " unacknowledged messages at its last connection close (Q0, M0)");
+  if (!lines1.empty()) {
+    std::printf("  %s\n", lines1[0].c_str());
+  }
+
+  // C6: B's auth.dropTempAuthKeys, before B uses the keys of A
+  auto t_keep = now();
+  driver.call(b->client, set_option({"xkeep_temp_auth_keys", 'e'}));
+  bool dropped = driver.wait([&] { return !server->drops(t_keep).empty(); }, 8);
+  vector<int64> except = dropped ? server->drops(t_keep)[0] : vector<int64>();
+  auto excepts = [&](uint64 key) {
+    return std::find(except.begin(), except.end(), static_cast<int64>(key)) != except.end();
+  };
+  string except_text = "{";
+  for (auto key : except) {
+    except_text += (except_text.size() > 1 ? "," : "") + hex(static_cast<uint64>(key));
+  }
+  except_text += "}";
+  baseline(dropped && excepts(Ks) && !excepts(K0),
+           "C6: B's first auth.dropTempAuthKeys after A's close, before B grows, keeps K_s and drops K_0 of the "
+           "session #0, which nothing continues: except " +
+               except_text);
+  if (continue_sessions) {
+    fix(excepts(K1) && excepts(K2), "C6: it keeps K_1 and K_2 of the handed over sessions, before B uses them");
+  } else {
+    today(!excepts(K1) && !excepts(K2), "C7: it drops K_1 and K_2, which B uses after it grows");
+  }
+
+  double t_resend1 = 0;  // the system time of the re-send of S_1 to B
+  auto t_resize = now();
+  driver.call(b->client, set_option({"xsingle_main_session", 'e'}));
+  bool grown = driver.wait(
+      [&] {
+        return !opened_sessions(continue_sessions ? K1 : K1X, t_resize).empty() &&
+               !opened_sessions(K2, t_resize).empty();
+      },
+      10);
+  driver.pump(1.0);
+  send_queries(driver, *b, 9);  // the first query on each session after the resize
+  driver.pump(2.0);
+  auto b1 = opened_sessions(K1, t_resize);
+  auto b2 = opened_sessions(K2, t_resize);
+  if (continue_sessions) {
+    fix(grown && continued_sessions(K1, t_resize) == std::set<uint64>{S1} &&
+            continued_sessions(K2, t_resize) == std::set<uint64>{S2} && generated_sessions(K1, t_resize).empty() &&
+            generated_sessions(K2, t_resize).empty(),
+        "B grew to 3 main sessions and continued S_1 and S_2");
+    fix(log_with("Continue session_id " + str(S1) + " of temp auth key " + str(K1), t_resize).size() == 1 &&
+            log_with("instead of temp auth key " + str(K1X), t_resize).size() == 1,
+        "C8: B's session #1 adopted A's key K_1 instead of K_1x of its copy of the database");
+    auto queries1 = server->queries(K1, S1, t_resize);
+    bool init = !queries1.empty() && std::find(queries1[0].chain.begin(), queries1[0].chain.end(), "initConnection") !=
+                                         queries1[0].chain.end();
+    fix(init, "C8: B's first query on the adopted key initializes the connection again (" +
+                  (queries1.empty() ? string("no query") : queries1[0].name) + ")");
+    fix(server->events("new_session", S1, t_resize).empty() && server->events("new_session", S2, t_resize).empty(),
+        "C2: no new_session_created for S_1 and S_2");
+    auto attach1 = server->events("attach", S1, t_resize);
+    auto attach2 = server->events("attach", S2, t_resize);
+    t_resend1 = attach1.empty() ? 0 : td::Clocks::system() - (now() - attach1[0].time);
+    fix(attach1.size() == 1 && attach2.size() == 1 && attach2[0].value >= 4,
+        "C2: S_1 and S_2 came back on B's connections, and the fake DC re-sent their unacknowledged messages, " +
+            td::to_string(attach2.empty() ? 0 : attach2[0].value) + " of S_2");
+    fix(!attach2.empty() && attach2[0].msg_id > a_last2,
+        "C2: B's first msg_id on S_2 " + hex(attach2.empty() ? 0 : attach2[0].msg_id) + " is above A's last " +
+            hex(a_last2) + ", which ran 20 s ahead of the clock");
+    fix(server->session(K2, S2).last_seq_no >= a_seq2, "C2: B's seq_no on S_2 " +
+                                                           td::to_string(server->session(K2, S2).last_seq_no) +
+                                                           " is at least A's last " + td::to_string(a_seq2));
+    fix(driver.callback_query_count(b->client, 2002) == 1 && queries(2002) == 1,
+        "C1: B received Q2, which was queued for S_2, once");
+    fix(driver.new_message_count(b->client, 12) == 1 && messages(12) == 1,
+        "C1: B received M2, which getDifference omitted, once");
+    fix(driver.callback_query_count(a.client, 1000) == 1 && driver.callback_query_count(b->client, 1000) == 1,
+        "C3: B received Q0 again: A processed it, but didn't acknowledge it, so the server re-sent it in S_1; the "
+        "Bot API removes this repeat (stage 4)");
+    fix(driver.new_message_count(b->client, 10) == 1, "C3: B received M0 once");
+  } else {
+    b1 = opened_sessions(K1X, t_resize);  // the key of B's copy of the database
+    today(grown && b1.size() == 1 && b2.size() == 1 && b1.count(S1) == 0 && b2.count(S2) == 0 &&
+              continued_sessions(K1X, t_resize).empty() && continued_sessions(K2, t_resize).empty(),
+          "C7: B grew to 3 main sessions with new session_ids " + ids(b1) + " on K_1x and " + ids(b2) + " on K_2");
+    today(server->events("new_session", first_of(b1), t_resize).size() == 1 &&
+              server->events("new_session", first_of(b2), t_resize).size() == 1,
+          "C7: the fake DC answered both new sessions with new_session_created");
+    today(queries(2002) == 0, "C7: Q2 is lost");
+    today(messages(12) == 0, "C7: M2 is lost in the omit mode");
+    today(driver.callback_query_count(b->client, 1000) == 0, "C7: B didn't receive Q0, which A processed");
+  }
+  baseline(driver.new_message_count(b->client, 13) == 1 && messages(13) == 1, "M3 reached B once");
+  baseline(driver.new_message_count(b->client, 17) == 1,
+           "M7, queued for S_0, which nothing continues, reached B through getDifference after the growth");
+  baseline(queries(7007) == 0,
+           "Q7, queued for S_0, is lost: phase 1 doesn't continue the session #0 (documented limit)");
+  baseline(queries(2003) == 0,
+           "Q2s in a container with seq 1 is lost: TDLib applies only the updates with PTS or QTS of a container "
+           "with an old seq (UpdatesManager::on_pending_updates), also when it is re-sent (documented limit)");
+  baseline(server->events("bad_msg").empty(),
+           "the fake DC accepted every msg_id and seq_no: " + td::to_string(server->events("bad_msg").size()) +
+               " bad_msg_notification");
+  check_no_duplicate(*server, label.c_str());
+  baseline(session_errors(log_since) == 0, "TDLib logged no session error");
+
+  auto t_b_close = now();
+  // the time since the creation of Q0 and M0, which the server re-sent to B in S_1; TDLib takes the server time from
+  // whole seconds of msg_ids (S_2 isn't used: an old answer to a query of A, whose msg_ids ran ahead, makes TDLib reset
+  // the time difference of the session for a moment)
+  auto min_delay = static_cast<int64>(t_resend1 - t_q0) - 1;
+  close_instance(driver, *b);
+  auto lines1b = close_lines(S1, t_b_close);
+  if (continue_sessions) {
+    auto delay = lines1b.empty() ? -1 : number_before(lines1b[0], " seconds after their creation");
+    fix(lines1b.size() == 1 && lines1b[0].find("Close continued main session_id " + str(S1)) != string::npos &&
+            delay >= min_delay && min_delay >= 1 && close_lines(S2, t_b_close).size() == 1 &&
+            close_lines(Ss, t_b_close).size() == 1,
+        "level 1: B's lines about the continued S_s, S_1 and S_2; S_1 received updates " + td::to_string(delay) +
+            " s after their creation, at least " + td::to_string(min_delay));
+    if (!lines1b.empty()) {
+      std::printf("  %s\n", lines1b[0].c_str());
+    }
+    fix(log_with("Hand over session_id", log_since).size() == log_with("Continue session_id", log_since).size() + 3,
+        "'Hand over' lines: 3 of A (S_s, S_1, S_2) and 3 of B's close, 'Continue' lines: 3");
+  } else {
+    today(log_with("Continue session_id", log_since).empty() && log_with("Hand over session_id", log_since).empty(),
+          "C7: no 'Hand over' and no 'Continue' line");
+  }
+  print_events(*server);
+  dc.stop();
+}
+
+// C5 and C9: the server forgot S_1, and a strict server refuses S_2
+void run_forgotten_and_refused(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const string &work_dir) {
+  const int bot = 2;
+  const uint64 K1 = tmp_key(1, bot).id;
+  const uint64 K2 = tmp_key(2, bot).id;
+  auto server = create_server(rsa, fingerprint, bot);
+  auto &dc = *server->dc;
+  std::printf("C5 the server forgot S_1; C9 a strict server answers every message of S_2 with bad_msg 32\n");
+  auto a_run = start_three(driver, *server, work_dir + "/c5-a", true, start_options(false, true), bot);
+  auto &a = *a_run.instance;
+  auto S1 = a_run.s[1];
+  auto S2 = a_run.s[2];
+  std::set<uint64> a_sessions{a_run.s[0], S1, S2};
+  auto prepared = prepare(driver, *server, a);
+  cut(driver, a, work_dir + "/c5-b");
+  auto b = open_instance(driver, *server, work_dir + "/c5-b", false, start_options(true, true), bot);
+  driver.pump(1.0);
+  bool off = set_network(driver, a, false) && driver.wait([&] { return !server->any_live(a_sessions); }, 5);
+  auto q5 = dc.push_to_session(K1, S1, server->callback_query(5005));
+  auto m5 = dc.push_to_session(K1, S1, server->new_message(15, false));
+  auto t_close = now();
+  close_instance(driver, a);
+  baseline(a_run.ok && prepared.ready != 0 && b->ready && off && q5 != 0 && m5 != 0 &&
+               handed_over_sessions(K1, t_close).size() == 1 && handed_over_sessions(K2, t_close).size() == 1,
+           "A handed over S_1 and S_2 after Q5 and M5 were queued for S_1");
+  auto forgotten = dc.forget_session(K1, S1);
+  dc.reject_session(K2, S2, 32);
+  auto t_resize = now();
+  driver.call(b->client, set_option({"xkeep_temp_auth_keys", 'e'}));
+  driver.call(b->client, set_option({"xsingle_main_session", 'e'}));
+  string anew = "Continued session_id " + str(S1) + " was created anew by the server";
+  string give_up = "Give up continued session_id " + str(S2) + " after 3 connection errors";
+  bool created_anew = driver.wait([&] { return !log_with(anew, t_resize).empty(); }, 10);
+  bool gave_up = driver.wait([&] { return !log_with(give_up, t_resize).empty(); }, 40);
+  auto t_give_up = now();
+  bool renewed = driver.wait([&] { return !generated_sessions(K2, t_resize).empty(); }, 10);
+  auto new2 = first_of(generated_sessions(K2, t_resize));
+  // TDLib delays the next connection after connection errors
+  renewed &= driver.wait([&] { return !server->events("new_session", new2, t_resize).empty(); }, 30);
+  driver.pump(1.0);
+  fix(forgotten >= 2 && continued_sessions(K1, t_resize) == std::set<uint64>{S1} && created_anew &&
+          log_with(anew, t_resize).size() == 1 && server->events("new_session", S1, t_resize).size() == 1,
+      "C5: B continued S_1, which the server had forgotten with Q5 and M5, got new_session_created and logged '" +
+          anew + "'");
+  fix(driver.new_message_count(b->client, 15) == 1,
+      "C5: B received M5 once through getDifference after new_session_created");
+  fix(driver.callback_query_count(0, 5005) == 0, "C5: Q5 is lost with the forgotten session (documented limit)");
+  fix(gave_up && log_with("Give up continued session_id", t_resize).size() == 1 &&
+          server->events("bad_msg", S2, t_resize).size() >= 3,
+      "C9: B continued S_2, the server refused it with bad_msg_notification 32 " +
+          td::to_string(server->events("bad_msg", S2, t_resize).size()) + " times, and B logged '" + give_up + "'");
+  fix(renewed && new2 != 0 && new2 != S2 && server->events("new_session", new2, t_resize).size() == 1,
+      "C9: then B's session #2 opened a new session_id " + hex(new2) + ", which got new_session_created");
+  auto m6 = dc.push_to_session(K2, new2, server->new_message(16, false));
+  bool got6 = driver.wait([&] { return driver.new_message_count(b->client, 16) == 1; }, 10);
+  fix(m6 != 0 && got6, "C9: the new session works: B received M6 pushed to it");
+  auto lines2 = close_lines(S2, t_resize);
+  fix(lines2.size() == 1 && lines2[0].find("Close continued main session_id " + str(S2)) != string::npos &&
+          lines2[0].find(" after failure: ") != string::npos,
+      "level 1: B logged the line about the continued S_2, which failed");
+  fix(handed_over_sessions(K2, t_give_up).empty(), "C11: the failed S_2 wasn't handed over");
+  check_no_duplicate(*server, "C5");
+  dc.reject_session(K2, S2, 0);
+  close_instance(driver, *b);
+  print_events(*server);
+  dc.stop();
+}
+
+// C9b: a strict server refuses the continued S_2 at once with bad_msg_notification 17, so that its Session fails, and
+// its replacement with the same name is created within the 10 seconds, in which the hand-over is valid: the table gives
+// the session to one Session only, so the replacement opens a new session_id
+void run_refused_at_once(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const string &work_dir) {
+  const int bot = 9;
+  const uint64 K2 = tmp_key(2, bot).id;
+  auto server = create_server(rsa, fingerprint, bot);
+  auto &dc = *server->dc;
+  std::printf("C9b a strict server refuses the continued S_2 at once with bad_msg_notification 17\n");
+  auto a_run = start_three(driver, *server, work_dir + "/c9b-a", true, start_options(false, true), bot);
+  auto &a = *a_run.instance;
+  auto S2 = a_run.s[2];
+  auto prepared = prepare(driver, *server, a);
+  cut(driver, a, work_dir + "/c9b-b");
+  auto b = open_instance(driver, *server, work_dir + "/c9b-b", false, start_options(true, true), bot);
+  driver.pump(1.0);
+  auto t_close = now();
+  close_instance(driver, a);
+  baseline(a_run.ok && prepared.ready != 0 && b->ready && handed_over_sessions(K2, t_close) == std::set<uint64>{S2},
+           "A handed over S_2");
+  dc.reject_session(K2, S2, 17);
+  auto t_resize = now();
+  driver.call(b->client, set_option({"xkeep_temp_auth_keys", 'e'}));
+  driver.call(b->client, set_option({"xsingle_main_session", 'e'}));
+  bool failed = driver.wait([&] { return !log_with("MessageId is too high", t_resize).empty(); }, 10);
+  bool renewed = driver.wait([&] { return !generated_sessions(K2, t_resize).empty(); }, 10);
+  auto new2 = first_of(generated_sessions(K2, t_resize));
+  renewed &= driver.wait([&] { return !server->events("new_session", new2, t_resize).empty(); }, 10);
+  driver.pump(1.0);
+  auto t_renewed = now();
+  fix(failed && continued_sessions(K2, t_resize) == std::set<uint64>{S2} &&
+          log_with("Continue session_id " + str(S2), t_resize).size() == 1 &&
+          server->events("bad_msg", S2, t_resize).size() >= 1,
+      "C9b: B continued S_2 once, and the server refused it with bad_msg_notification 17 " +
+          td::to_string(server->events("bad_msg", S2, t_resize).size()) + " times");
+  fix(renewed && new2 != 0 && new2 != S2 && generated_sessions(K2, t_resize).size() == 1 && t_renewed - t_close < 10 &&
+          log_with("Don't continue session_id " + str(S2), t_resize).empty(),
+      "C9b: the replacement of the failed session opened a new session_id " + hex(new2) + " " +
+          td::to_string(static_cast<int>(t_renewed - t_close)) +
+          " s after the hand-over, within its validity, without considering S_2 again: the table gives a session to "
+          "one Session only");
+  fix(handed_over_sessions(K2, t_resize).empty(), "C11: the failed continued S_2 wasn't handed over");
+  auto m9 = dc.push_to_session(K2, new2, server->new_message(19, false));
+  bool got9 = driver.wait([&] { return driver.new_message_count(b->client, 19) == 1; }, 10);
+  fix(m9 != 0 && got9, "C9b: the new session works: B received M9 pushed to it");
+  check_no_duplicate(*server, "C9b");
+  dc.reject_session(K2, S2, 0);
+  close_instance(driver, *b);
+  dc.stop();
+}
+
+// C13: the server sends again a big answer to a query of the closed Session in the continued session; B acknowledges it
+// and keeps the session, instead of closing the connection for "Too many dropped packets" on every connection
+void run_big_answer(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const string &work_dir) {
+  const int bot = 10;
+  auto server = create_server(rsa, fingerprint, bot);
+  auto &dc = *server->dc;
+  std::printf("C13 the server sends a big answer to a query of A again in a continued session\n");
+  auto a_run = start_three(driver, *server, work_dir + "/c13-a", true, start_options(false, true), bot);
+  auto &a = *a_run.instance;
+  auto prepared = prepare(driver, *server, a);
+  cut(driver, a, work_dir + "/c13-b");
+  auto b = open_instance(driver, *server, work_dir + "/c13-b", false, start_options(true, true), bot);
+  driver.pump(1.0);
+  {
+    std::lock_guard<std::mutex> guard(server->mutex);
+    server->hold_name = "bots.setBotCommands";
+  }
+  send_queries(driver, a, 6);  // the queries spread over A's main sessions and are never answered
+  auto t_close = now();
+  close_instance(driver, a);
+  vector<WireMessage> held;
+  {
+    std::lock_guard<std::mutex> guard(server->mutex);
+    server->hold_name.clear();
+    held = server->held;
+  }
+  // a big answer to each held query of S_1 and S_2, queued for the session, which has no connection now
+  std::set<uint64> answered_sessions;
+  std::set<uint64> keys;
+  size_t answer_count = 0;
+  const string big_answer = Tl().i32(0x1cb5c415).i32(0).raw(string(300 * 1024, '\0')).s;  // more than 256 KiB
+  auto t_answer = now();
+  for (auto &m : held) {
+    for (int i = 1; i <= 2; i++) {
+      if (m.key_id == tmp_key(i, bot).id && m.session_id == a_run.s[i] &&
+          handed_over_sessions(m.key_id, t_close).count(m.session_id) != 0 &&
+          dc.send_result_to_session(m.session_id, m.msg_id, big_answer)) {
+        answered_sessions.insert(m.session_id);
+        keys.insert(m.key_id);
+        answer_count++;
+      }
+    }
+  }
+  std::set<uint64> queued_answers;
+  for (auto session_id : answered_sessions) {
+    for (auto &event : server->events("queue", session_id, t_answer)) {
+      queued_answers.insert(event.msg_id);
+    }
+  }
+  baseline(a_run.ok && prepared.ready != 0 && b->ready && !answered_sessions.empty() &&
+               queued_answers.size() == answer_count,
+           "A handed over its sessions with " + td::to_string(held.size()) +
+               " unanswered queries; a 300 KiB answer is " +
+               "queued for each one of S_1 and S_2: " + td::to_string(answer_count) + " in " + ids(answered_sessions));
+  auto t_resize = now();
+  driver.call(b->client, set_option({"xkeep_temp_auth_keys", 'e'}));
+  driver.call(b->client, set_option({"xsingle_main_session", 'e'}));
+  auto acknowledged = [&] {
+    for (auto session_id : answered_sessions) {
+      for (auto key_id : keys) {
+        for (auto msg_id : server->session(key_id, session_id).unacked) {
+          if (queued_answers.count(msg_id) != 0) {
+            return false;
+          }
+        }
+      }
+    }
+    return true;
+  };
+  bool acked = driver.wait(acknowledged, 15);
+  driver.pump(2.0);
+  std::set<uint64> continued;
+  for (auto key_id : keys) {
+    for (auto session_id : continued_sessions(key_id, t_resize)) {
+      continued.insert(session_id);
+    }
+  }
+  size_t attaches = 0;
+  for (auto session_id : answered_sessions) {
+    attaches += server->events("attach", session_id, t_resize).size();
+  }
+  fix(continued == answered_sessions && acked && attaches == answered_sessions.size(),
+      "C13: B continued " + ids(continued) + ", received the big answers once and acknowledged them (" +
+          td::to_string(attaches) + " connections of the sessions)");
+  fix(log_with("Too many dropped packets", t_resize).empty() && log_with("Give up continued", t_resize).empty() &&
+          session_errors(t_resize) == 0,
+      "C13: no \"Too many dropped packets\", no \"Give up continued session_id\" and no session error");
+  auto S = first_of(answered_sessions);
+  auto K = S == a_run.s[1] ? tmp_key(1, bot).id : tmp_key(2, bot).id;
+  auto m13 = dc.push_to_session(K, S, server->new_message(23, false));
+  bool got13 = driver.wait([&] { return driver.new_message_count(b->client, 23) == 1; }, 10);
+  fix(m13 != 0 && got13, "C13: the continued session works: B received M13 pushed to it");
+  check_no_duplicate(*server, "C13");
+  close_instance(driver, *b);
+  dc.stop();
+}
+
+// LATE: the successor grows 11 seconds after the close, and level 2: an update, which can't be parsed
+void run_late(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const string &work_dir) {
+  const int bot = 3;
+  const uint64 K0 = tmp_key(0, bot).id;
+  const uint64 K1 = tmp_key(1, bot).id;
+  const uint64 K2 = tmp_key(2, bot).id;
+  auto server = create_server(rsa, fingerprint, bot);
+  auto &dc = *server->dc;
+  std::printf("LATE the successor grows 11 seconds after the close; level 2: an update, which can't be parsed\n");
+  auto a_run = start_three(driver, *server, work_dir + "/late-a", true, start_options(false, true), bot);
+  auto &a = *a_run.instance;
+  // level 2: an update, which can't be parsed, makes the instance of a bot recreate its sessions (Td::on_update)
+  auto t_junk = now();
+  dc.push_to_session(K0, a_run.s[0], Tl().i32(0x0badf00d).i32(0).s);
+  bool recreated = driver.wait([&] { return !generated_sessions(K2, t_junk).empty(); }, 10);
+  driver.pump(1.0);
+  auto lines0 = close_lines(a_run.s[0], t_junk);
+  baseline(recreated && log_with("Failed to fetch update", t_junk).size() == 1 && lines0.size() == 1 &&
+               lines0[0].find(" after an unparsed update: ") != string::npos &&
+               number_before(lines0[0], " unparsed,") == 1 && close_lines(a_run.s[1], t_junk).empty(),
+           "level 2: the line about S_0, which an update, that couldn't be parsed, closed, counts 1 unparsed update");
+  if (!lines0.empty()) {
+    std::printf("  %s\n", lines0[0].c_str());
+  }
+  auto S1 = first_of(generated_sessions(K1, t_junk));
+  auto S2 = first_of(generated_sessions(K2, t_junk));
+  auto prepared = prepare(driver, *server, a);
+  cut(driver, a, work_dir + "/late-b");
+  auto b = open_instance(driver, *server, work_dir + "/late-b", false, start_options(true, true), bot);
+  driver.pump(1.0);
+  auto t_close = now();
+  close_instance(driver, a);
+  baseline(prepared.ready != 0 && b->ready && handed_over_sessions(K1, t_close) == std::set<uint64>{S1} &&
+               handed_over_sessions(K2, t_close) == std::set<uint64>{S2},
+           "A handed over its new S_1 and S_2");
+  driver.pump(11.0);
+  auto t_resize = now();
+  driver.call(b->client, set_option({"xsingle_main_session", 'e'}));
+  bool grown =
+      driver.wait([&] { return !opened_sessions(K1, t_resize).empty() && !opened_sessions(K2, t_resize).empty(); }, 10);
+  driver.pump(1.0);
+  auto b1 = generated_sessions(K1, t_resize);
+  auto b2 = generated_sessions(K2, t_resize);
+  fix(grown && continued_sessions(K1, t_resize).empty() && continued_sessions(K2, t_resize).empty() && b1.size() == 1 &&
+          b2.size() == 1 && b1.count(S1) == 0 && b2.count(S2) == 0,
+      "B, which grew " + td::to_string(static_cast<int>(t_resize - t_close)) +
+          " s after A's close, didn't continue S_1 and S_2: new session_ids");
+  fix(log_with("Don't continue session_id " + str(S1), t_resize).size() == 1 &&
+          log_with("Don't continue session_id " + str(S2), t_resize).size() == 1,
+      "'Don't continue session_id ...' for S_1 and S_2, handed over more than 10 s before");
+  baseline(server->events("new_session", first_of(b1), t_resize).size() == 1 &&
+               server->events("new_session", first_of(b2), t_resize).size() == 1 && session_errors(t_resize) == 0,
+           "the new sessions got new_session_created; no session error");
+  check_no_duplicate(*server, "LATE");
+  close_instance(driver, *b);
+  dc.stop();
+}
+
+// C10: the successor grows while the old instance is alive and offline, which reconnects its sessions later
+void run_early(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const string &work_dir) {
+  const int bot = 4;
+  const uint64 K1 = tmp_key(1, bot).id;
+  const uint64 K2 = tmp_key(2, bot).id;
+  auto server = create_server(rsa, fingerprint, bot);
+  auto &dc = *server->dc;
+  std::printf("C10 the successor grows while the old instance is alive and offline; then the old one reconnects\n");
+  // C10a
+  auto a_run = start_three(driver, *server, work_dir + "/c10-a", true, start_options(false, true), bot);
+  auto &a = *a_run.instance;
+  std::set<uint64> a_sessions{a_run.s[0], a_run.s[1], a_run.s[2]};
+  auto prepared = prepare(driver, *server, a);
+  cut(driver, a, work_dir + "/c10-b");
+  auto b = open_instance(driver, *server, work_dir + "/c10-b", false, start_options(true, true), bot);
+  driver.pump(1.0);
+  bool off = set_network(driver, a, false) && driver.wait([&] { return !server->any_live(a_sessions); }, 5);
+  auto t_resize = now();
+  driver.call(b->client, set_option({"xsingle_main_session", 'e'}));
+  bool grown =
+      driver.wait([&] { return !opened_sessions(K1, t_resize).empty() && !opened_sessions(K2, t_resize).empty(); }, 10);
+  driver.pump(1.0);
+  auto b1 = generated_sessions(K1, t_resize);
+  auto b2 = generated_sessions(K2, t_resize);
+  fix(prepared.ready != 0 && off && grown && continued_sessions(K1, t_resize).empty() &&
+          continued_sessions(K2, t_resize).empty() && b1.size() == 1 && b2.size() == 1 && b1.count(a_run.s[1]) == 0 &&
+          b2.count(a_run.s[2]) == 0,
+      "B grew while A was alive: no session of A was handed over, so B opened new session_ids");
+  auto t_on = now();
+  bool on = set_network(driver, a, true);
+  bool reattached = driver.wait(
+      [&] {
+        return !server->events("attach", a_run.s[1], t_on).empty() &&
+               !server->events("attach", a_run.s[2], t_on).empty();
+      },
+      10);
+  driver.pump(1.0);
+  baseline(on && reattached, "A came back online and reconnected S_1 and S_2");
+  auto t_close = now();
+  close_instance(driver, a);
+  fix(log_with("Hand over session_id", t_close).empty(),
+      "A handed over nothing at its close: B's sessions with the same names run");
+  check_no_duplicate(*server, "C10");
+  close_instance(driver, *b);
+  dc.stop();
+
+  // C10b: A closes with its network on, and B grows as soon as A handed over S_1, while A still closes
+  const int bot2 = 8;
+  const uint64 L1 = tmp_key(1, bot2).id;
+  auto server2 = create_server(rsa, fingerprint, bot2);
+  std::printf("C10b A closes with its network on, and B grows at once after A handed over S_1\n");
+  auto a2_run = start_three(driver, *server2, work_dir + "/c10b-a", true, start_options(false, true), bot2);
+  auto &a2 = *a2_run.instance;
+  auto prepared2 = prepare(driver, *server2, a2);
+  cut(driver, a2, work_dir + "/c10b-b");
+  auto bb = open_instance(driver, *server2, work_dir + "/c10b-b", false, start_options(true, true), bot2);
+  driver.pump(1.0);
+  auto t_close2 = now();
+  a2.closed = true;
+  driver.send(a2.client, td_api::make_object<td_api::close>());
+  string hand_over1 = "Hand over session_id " + str(a2_run.s[1]);
+  bool handed_over1 = driver.wait([&] { return !log_with(hand_over1, t_close2).empty(); }, 10);
+  auto t_resize2 = now();
+  driver.send(bb->client, set_option({"xsingle_main_session", 'e'}));
+  bool a2_closed = driver.wait_auth_state(a2.client, td_api::authorizationStateClosed::ID, 15);
+  bool grown2 = driver.wait([&] { return !opened_sessions(L1, t_resize2).empty(); }, 10);
+  driver.pump(1.0);
+  baseline(prepared2.ready != 0 && bb->ready && handed_over1 && a2_closed && grown2,
+           "A closed with its network on, and B grew as soon as A had handed over S_1");
+  fix(continued_sessions(L1, t_resize2) == std::set<uint64>{a2_run.s[1]} &&
+          server2->events("attach", a2_run.s[1], t_close2).size() == 1,
+      "C10b: B continued S_1, which A had closed before it handed it over");
+  check_no_duplicate(*server2, "C10b");
+  close_instance(driver, *bb);
+  server2->dc->stop();
+}
+
+// C11: the session, which prepares the key of the successor, fails after the bind
+void run_failed(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const string &work_dir) {
+  const int bot = 5;
+  auto server = create_server(rsa, fingerprint, bot);
+  auto &dc = *server->dc;
+  std::printf("C11 the session preparing the key of the successor fails after the bind; it isn't handed over\n");
+  auto a_run = start_three(driver, *server, work_dir + "/c11-a", true, start_options(false, true), bot);
+  auto &a = *a_run.instance;
+  server->fail_first_bind = true;
+  auto t_prep = now();
+  auto prepared = prepare(driver, *server, a);
+  auto Ks = prepared.key_id;
+  auto Sf = prepared.session_id;
+  baseline(prepared.ready != 0 && Ks != 0 && Sf != 0 && log_with("MessageId is too high", t_prep).size() >= 1,
+           "the session " + hex(Sf) + ", which bound K_s, failed with bad_msg_notification 17, and the key is ready");
+  fix(log_with("Hand over session_id " + str(Sf), t_prep).empty(), "C11: the failed session wasn't handed over");
+  auto lines = close_lines(Sf, t_prep);
+  fix(lines.size() == 1 && lines[0].find(" after failure: ") != string::npos,
+      "level 1: the line about the failed session");
+  cut(driver, a, work_dir + "/c11-b");
+  auto t_b = now();
+  auto b = open_instance(driver, *server, work_dir + "/c11-b", false, start_options(true, true), bot);
+  driver.pump(1.0);
+  fix(b->ready && continued_sessions(Ks, t_b).empty() && generated_sessions(Ks, t_b).size() == 1 &&
+          generated_sessions(Ks, t_b).count(Sf) == 0,
+      "C11: B's main session opened a new session_id on K_s instead of continuing the failed session");
+  check_no_duplicate(*server, "C11");
+  close_instance(driver, a);
+  close_instance(driver, *b);
+  dc.stop();
+}
+
+// C12: two bots in one process, closed and started again, continue their own sessions only
+void run_two_bots(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const string &work_dir) {
+  const int bot_x = 6;
+  const int bot_y = 7;
+  auto server = create_server(rsa, fingerprint, bot_x);
+  auto &dc = *server->dc;
+  std::printf("C12 two bots in one process with the same names of sessions\n");
+  for (int dc_id = 1; dc_id <= 5; dc_id++) {
+    dc.add_key(main_key_id(dc_id, bot_y), "main", main_key(dc_id, bot_y));
+  }
+  for (auto &key : tmp_keys(N, bot_y)) {
+    dc.add_key(key.id, "temp", key.key);
+  }
+  string dir_x = work_dir + "/c12-x";
+  string dir_y = work_dir + "/c12-y";
+  auto x = start_three(driver, *server, dir_x, true, start_options(false, true), bot_x);
+  auto y = start_three(driver, *server, dir_y, true, start_options(false, true), bot_y);
+  std::set<uint64> x_sessions{x.s[0], x.s[1], x.s[2]};
+  std::set<uint64> y_sessions{y.s[0], y.s[1], y.s[2]};
+  auto t_close = now();
+  close_instance(driver, *x.instance);
+  close_instance(driver, *y.instance);
+  std::set<uint64> handed_over;  // of both bots
+  for (auto session_id : handed_over_sessions(0, t_close)) {
+    handed_over.insert(session_id);
+  }
+  std::set<uint64> all = x_sessions;
+  all.insert(y_sessions.begin(), y_sessions.end());
+  baseline(x.ok && y.ok && all.size() == 6 && handed_over == all,
+           "bots X and Y ran 3 main sessions each and handed over all 6 at their close: X " + ids(x_sessions) + ", Y " +
+               ids(y_sessions));
+  auto t_start = now();
+  auto y2 = start_three(driver, *server, dir_y, false, start_options(false, true), bot_y);
+  auto x2 = start_three(driver, *server, dir_x, false, start_options(false, true), bot_x);
+  std::set<uint64> x_continued;
+  std::set<uint64> y_continued;
+  for (int i = 0; i < 3; i++) {
+    for (auto session_id : continued_sessions(tmp_key(i, bot_x).id, t_start)) {
+      x_continued.insert(session_id);
+    }
+    for (auto session_id : continued_sessions(tmp_key(i, bot_y).id, t_start)) {
+      y_continued.insert(session_id);
+    }
+  }
+  fix(y2.ok && x2.ok && y_continued == y_sessions && x_continued == x_sessions,
+      "C12: the new instance of Y continued Y's sessions " + ids(y_continued) + ", that of X X's " + ids(x_continued));
+  bool attached = true;
+  for (auto session_id : all) {
+    attached &= server->events("attach", session_id, t_start).size() == 1 &&
+                server->events("new_session", session_id, t_start).empty();
+  }
+  fix(attached, "C12: each of the 6 sessions came back once, without new_session_created");
+  check_no_duplicate(*server, "C12");
+  close_instance(driver, *x2.instance);
+  close_instance(driver, *y2.instance);
+  dc.stop();
+}
+
+}  // namespace
+
+int main(int argc, char **argv) {
+  if (argc < 4) {
+    std::printf(
+        "Usage: %s <work dir> <telegram_api.tl> <mtproto_api.tl> [--only=C0,C1,C7,C5,C9b,C13,LATE,C10,C11,C12]\n",
+        argv[0]);
+    return 2;
+  }
+  string work_dir = argv[1];
+  load_tl_names(argv[2], false);
+  load_tl_names(argv[3], true);
+  string only;
+  for (int i = 4; i < argc; i++) {
+    string arg = argv[i];
+    if (arg.substr(0, 7) == "--only=") {
+      only = arg.substr(7);
+    }
+  }
+  td::mkpath(work_dir + "/").ensure();
+
+  auto rsa = generate_rsa_key();
+  setenv("XTEST_RSA_PUBLIC_KEY", rsa.public_pem.c_str(), 1);
+  auto fingerprint = td::mtproto::RSA::from_pem_public_key(rsa.public_pem).move_as_ok().get_fingerprint();
+
+  td::ClientManager::execute(td_api::make_object<td_api::setLogStream>(
+      td_api::make_object<td_api::logStreamFile>(work_dir + "/tdlib.log", 1 << 30, false)));
+  // CONTINUATION_TEST_VERBOSITY: a higher verbosity of tdlib.log for debugging; the checks see the lines up to 2
+  auto verbosity = std::getenv("CONTINUATION_TEST_VERBOSITY");
+  td::ClientManager::execute(
+      td_api::make_object<td_api::setLogVerbosityLevel>(verbosity == nullptr ? 2 : std::atoi(verbosity)));
+  td::ClientManager::set_log_message_callback(2, on_log_message);
+
+  Driver driver;
+
+  // ================================================================== the model: the session layer of the fake DC
+  if (want(only, "C0")) {
+    auto server = create_server(rsa, fingerprint);
+    auto &dc = *server->dc;
+    std::printf("C0 the session layer of the fake DC against a raw MTProto client\n");
+    const uint64 RAW_KEY = 0x7100000001;
+    const string raw_key(256, 'R');
+    dc.add_key(RAW_KEY, "temp", raw_key);
+    const uint64 S = 0x5e5510a0001;
+    uint64 last_id = static_cast<uint64>(now()) << 32;
+    auto next_id = [&] {
+      return last_id += 4;
+    };
+    const string query = Tl().i32(0x1fb33026).s;  // help.getNearestDc, content-related
+    // ping_delay_disconnect ping_id:long disconnect_delay:int, the ping of TDLib, not content-related
+    auto ping = [](int64 ping_id) {
+      return Tl().i32(0xf3427b8c).i64(static_cast<uint64>(ping_id)).i32(75).s;
+    };
+    auto ack = [](const vector<uint64> &msg_ids) {
+      vector<string> items;
+      for (auto msg_id : msg_ids) {
+        items.push_back(Tl().i64(msg_id).s);
+      }
+      return Tl().i32(0x62d6b459).vec(items).s;
+    };
+    auto info = [&] {
+      return server->session(RAW_KEY, S);
+    };
+
+    auto c1 = td::make_unique<RawClient>(server->port, RAW_KEY, raw_key);
+    auto first = next_id();
+    bool sent = c1->ok() && c1->send(S, first, 1, query);
+    bool created = wait_for([&] { return info().content_count == 2; }, 5);
+    auto news = server->events("new_session", S);
+    baseline(sent && created && news.size() == 1 && news[0].msg_id == first && info().is_live &&
+                 info().unacked.size() == 2 && info().unsent == 0,
+             "the first message of a new session got new_session_created for its msg_id; it and the answer wait "
+             "in the outbox for an acknowledgment");
+    auto unacked = info().unacked;
+    c1->send(S, next_id(), 2, ack(unacked));
+    bool acked = wait_for([&] { return info().unacked.empty(); }, 5);
+    auto acks = server->events("ack", S);
+    baseline(acked && acks.size() == 1 && acks[0].value == 2, "msgs_ack removed both from the outbox");
+
+    // the checks of the client's messages; the last accepted message has seq_no 2
+    c1->send(S, first, 3, query);        // msg_id not above the last one
+    c1->send(S, next_id(), 1, query);    // seq_no below the last one
+    c1->send(S, next_id(), 4, query);    // a query with an even seq_no
+    c1->send(S, next_id(), 3, ack({}));  // msgs_ack with an odd seq_no
+    c1->send(S, next_id(), 2, ping(1));  // accepted: the same even seq_no
+    c1->send(S, next_id(), 3, query);    // accepted
+    c1->send(S, next_id(), 3, query);    // the same odd seq_no
+    c1->send(S, next_id(), 4, ping(2));  // accepted
+    bool checked = wait_for([&] { return server->events("bad_msg", S).size() >= 5 && info().last_seq_no == 4; }, 5);
+    vector<int32> codes;
+    for (auto &event : server->events("bad_msg", S)) {
+      codes.push_back(event.value);
+    }
+    string codes_text;
+    for (auto code : codes) {
+      codes_text += (codes_text.empty() ? "" : ",") + td::to_string(code);
+    }
+    size_t accepted_queries = 0;
+    for (auto &m : dc.messages()) {
+      accepted_queries += m.session_id == S && m.name == "help.getNearestDc";
+    }
+    baseline(checked && codes == vector<int32>{16, 32, 35, 34, 32} && accepted_queries == 2,
+             "bad_msg_notification 16 for a msg_id not above the last one, 32 for a lower seq_no, 35 for a query "
+             "with an even seq_no, 34 for msgs_ack with an odd seq_no and 32 for an equal odd seq_no; the bad "
+             "messages were ignored, the other ones accepted (codes " +
+                 codes_text + ", " + td::to_string(accepted_queries) + " accepted queries)");
+
+    auto live_push = dc.push_to_session(RAW_KEY, S, server->callback_query(1));
+    bool sent_live = live_push != 0 && server->events("queue", S).empty() && info().unsent == 0;
+    auto c1_connection = news.empty() ? 0 : news[0].connection;
+    c1->close();
+    bool closed = wait_for([&] { return !info().is_live; }, 5);
+    auto queued_push = dc.push_to_session(RAW_KEY, S, server->callback_query(2));
+    auto queue = server->events("queue", S);
+    baseline(sent_live && closed && queued_push != 0 && queue.size() == 1 && queue[0].msg_id == queued_push &&
+                 info().unsent == 1,
+             "a push to the live connection was sent at once; after the client closed it, a push was queued");
+    auto outbox = info().unacked;
+    auto c2 = td::make_unique<RawClient>(server->port, RAW_KEY, raw_key);
+    c2->send(S, next_id(), 4, ping(3));
+    bool attached = wait_for([&] { return !server->events("attach", S).empty(); }, 5);
+    auto attach = server->events("attach", S);
+    baseline(attached && attach.size() == 1 && attach[0].other_connection == c1_connection &&
+                 attach[0].value == static_cast<int32>(outbox.size()) && outbox.size() >= 2 && info().unsent == 0 &&
+                 info().unacked == outbox && server->events("new_session", S).size() == 1,
+             "the session on a new connection: the fake DC re-sent all " + td::to_string(outbox.size()) +
+                 " unacknowledged messages there, without new_session_created");
+    baseline(server->events("duplicate", S).empty(), "no duplicate: the client had closed the first connection");
+
+    auto c3 = td::make_unique<RawClient>(server->port, RAW_KEY, raw_key);
+    c3->send(S, next_id(), 4, ping(4));
+    bool duplicate = wait_for([&] { return !server->events("duplicate", S).empty(); }, 5);
+    auto duplicates = server->events("duplicate", S);
+    baseline(duplicate && duplicates.size() == 1 && !attach.empty() &&
+                 duplicates[0].other_connection == attach[0].connection,
+             "positive control: the session on a third connection, while the second one is open, is recorded as "
+             "two live connections of one session");
+
+    auto forgotten = dc.forget_session(RAW_KEY, S);
+    c3->send(S, next_id(), 4, ping(5));
+    bool renewed = wait_for([&] { return server->events("new_session", S).size() == 2; }, 5);
+    baseline(forgotten == outbox.size() && renewed && info().content_count == 1,
+             "the server forgot the session with its outbox; the next message got new_session_created again");
+    c2->close();
+    c3->close();
+    dc.stop();
+  }
+
+  // ================================================================== td-patch 0008
+  if (want(only, "C1")) {
+    run_handover(driver, rsa, fingerprint, work_dir, true);
+  }
+  if (want(only, "C7")) {
+    run_handover(driver, rsa, fingerprint, work_dir, false);
+  }
+  if (want(only, "C5")) {
+    run_forgotten_and_refused(driver, rsa, fingerprint, work_dir);
+  }
+  if (want(only, "C9b")) {
+    run_refused_at_once(driver, rsa, fingerprint, work_dir);
+  }
+  if (want(only, "C13")) {
+    run_big_answer(driver, rsa, fingerprint, work_dir);
+  }
+  if (want(only, "LATE")) {
+    run_late(driver, rsa, fingerprint, work_dir);
+  }
+  if (want(only, "C10")) {
+    run_early(driver, rsa, fingerprint, work_dir);
+  }
+  if (want(only, "C11")) {
+    run_failed(driver, rsa, fingerprint, work_dir);
+  }
+  if (want(only, "C12")) {
+    run_two_bots(driver, rsa, fingerprint, work_dir);
+  }
+
+  std::printf("baseline: %d passed, %d failed; today: %d passed, %d failed; continuation: %d passed, %d failed\n",
+              baseline_passed, baseline_failed, today_passed, today_failed, continuation_passed, continuation_failed);
+  bool ok = baseline_failed == 0 && today_failed == 0 && continuation_failed == 0 &&
+            baseline_passed + today_passed + continuation_passed > 0;
+  std::printf("%s\n", ok ? "ALL OK" : "FAILED");
+  std::fflush(stdout);
+  std::_Exit(ok ? 0 : 1);
+}
