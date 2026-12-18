@@ -36,3 +36,8 @@ target_link_libraries(wire-test PRIVATE ${HANDOVER_TD_LIBRARIES})
 # TDLib trusts it only with the test-only handover/0007-test-only-trust-test-rsa-key.patch.
 add_executable(successor-key-test successor_key_test.cpp fake_dc.h)
 target_link_libraries(successor-key-test PRIVATE ${HANDOVER_TD_LIBRARIES} OpenSSL::Crypto)
+
+# Offline test of the main sessions of a bot across a hot handover, the ground of session continuation, against a fake
+# DC with the MTProto session layer of a server; it creates keys like successor-key-test.
+add_executable(continuation-test continuation_test.cpp fake_dc.h)
+target_link_libraries(continuation-test PRIVATE ${HANDOVER_TD_LIBRARIES} OpenSSL::Crypto)

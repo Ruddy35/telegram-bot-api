@@ -1,6 +1,7 @@
 # Image of the live harness of hot handovers and of the offline tests of the TDLib patches of hot handovers (the wire
-# test of td-patch 0003 and the successor-key test of td-patch 0004). Run from the root of a telegram-bot-api checkout
-# whose submodule td is checked out (git submodule update --init):
+# test of td-patch 0003, the successor-key test of td-patch 0004 and the continuation test of the main sessions across a
+# handover). Run from the root of a telegram-bot-api checkout whose submodule td is checked out (git submodule update
+# --init):
 #
 #   docker build -f handover/Dockerfile -t handover-harness:latest .
 #
@@ -21,14 +22,15 @@ ARG BUILD_JOBS=2
 RUN test -f td/CMakeLists.txt || { echo "td is empty: run git submodule update --init"; exit 1; } \
   && cp handover/0006-test-only-fake-session-count.patch handover/0007-test-only-trust-test-rsa-key.patch td-patches/ \
   && cmake -S handover -B build -DCMAKE_BUILD_TYPE=Release \
-  && cmake --build build --target handover-harness wire-test successor-key-test -j "$BUILD_JOBS"
+  && cmake --build build --target handover-harness wire-test successor-key-test continuation-test -j "$BUILD_JOBS"
 
 FROM debian:bookworm-slim
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl libssl3 zlib1g \
   && rm -rf /var/lib/apt/lists/* \
   && useradd --system --create-home --home-dir /data harness
-COPY --from=build /src/build/handover-harness /src/build/wire-test /src/build/successor-key-test /usr/local/bin/
+COPY --from=build /src/build/handover-harness /src/build/wire-test /src/build/successor-key-test \
+  /src/build/continuation-test /usr/local/bin/
 COPY --from=build /src/td/td/generate/scheme/telegram_api.tl /src/td/td/generate/scheme/mtproto_api.tl /usr/local/share/handover/
 ENV HARNESS_DIR=/data
 USER harness

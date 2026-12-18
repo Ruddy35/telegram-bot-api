@@ -106,9 +106,10 @@ docker run --rm handover-harness:latest selftest
 docker run --rm --user "$(id -u):$(id -g)" -v /tmp/hh-dry:/data handover-harness:latest dryrun
 docker run --rm --entrypoint wire-test handover-harness:latest /data/wire /usr/local/share/handover/telegram_api.tl /usr/local/share/handover/mtproto_api.tl
 docker run --rm --entrypoint successor-key-test handover-harness:latest /data/sk /usr/local/share/handover/telegram_api.tl /usr/local/share/handover/mtproto_api.tl
+docker run --rm --entrypoint continuation-test handover-harness:latest /data/cont /usr/local/share/handover/telegram_api.tl /usr/local/share/handover/mtproto_api.tl
 ```
 
-`handover/run_tests.sh offline` runs all four. Expected: the wire test of td-patches 0003 and 0005 (real TDLib against a
+`handover/run_tests.sh offline` runs all five. Expected: the wire test of td-patches 0003 and 0005 (real TDLib against a
 fake DC; S11-S16 check td-patch 0005, which delivers a new message skipped after updates.getDifference, doesn't apply a
 chain of PTS updates, which repeats some PTS and misses others, or an answer to the repair of a single PTS with another
 message, and logs the outcome of every skipped update and the updates lost at the close of an instance without their
@@ -117,7 +118,9 @@ passed, 0 failed` and `ALL OK (patched TDLib)`; the successor-key test of td-pat
 side of the MTProto key exchange with a test RSA key, generated at every run, which TDLib trusts only with the test-only
 patch 0007 and the environment variable `XTEST_RSA_PUBLIC_KEY`; for the keys it creates the fake DC accepts only the
 server salt of the key exchange and answers another salt with `bad_server_salt`, as a server does) ends with
-`baseline: 25 passed, 0 failed; patch: 38 passed, 0 failed` and `ALL OK (patched TDLib)`; `selftest: ALL OK (0 failed)`;
+`baseline: 25 passed, 0 failed; patch: 38 passed, 0 failed` and `ALL OK (patched TDLib)`; the continuation test of the
+main sessions across a hot handover ends with `baseline: 27 passed, 0 failed; today: 2 passed, 0 failed` and `ALL OK`
+(below); `selftest: ALL OK (0 failed)`;
 the dry run prints `dryrun: PASS ...` lines, `dryrun: 0 failed checks` and `RESULT: PASS`, with lines like
 
 ```
@@ -143,6 +146,29 @@ local CPU times, not the network times of a live run. Its main sessions are name
 
 The dry run sets `XTEST_RSA_PUBLIC_KEY` itself, with a key it generates; the live modes refuse to run while the
 variable is set, so that a live run uses only Telegram's keys.
+
+### Continuation test (`continuation_test.cpp`)
+
+The ground of session continuation: what Telegram holds for a main session of the retired instance is reachable only
+in that session (https://core.telegram.org/mtproto/description, "Session"). Its fake DC runs the MTProto session layer
+of a server (`FakeDc::set_session_layer` of `fake_dc.h`; without it the fake DC of the other tests is unchanged): per
+pair (key, session_id) a server `seq_no` and an outbox of content-related messages until `msgs_ack`, a queue for
+messages to a session without a connection, the re-send of the outbox with the original `msg_id`s on the next
+connection of the session, `new_session_created` for an unknown or forgotten session, `bad_msg_notification` 16, 32,
+34 and 35 for a client's bad `msg_id` or `seq_no`, and a record of two live connections of one session (the
+`AUTH_KEY_DUPLICATED` case, a failure of any test). `getDifference` is answered from a log of new messages, whose omit
+mode passes the PTS of a message without returning it, as Telegram's answers sometimes do.
+
+* C0 checks the session layer with a raw MTProto client without TDLib, with a positive control of the record of two
+  live connections.
+* C1 documents today's loss: A, offline after the cut as the retired instance is before its close, has a callback
+  query Q2 and messages M2 (omitted by `getDifference`) and M3 queued for its main session S_2; A closes, and B grows
+  to 3 main sessions with new `session_id`s, which get `new_session_created`, so B runs `getDifference`. Q2 is never
+  delivered, M2 is lost, and M3 is delivered by B once (the `[today]` checks and a control). Before it the model is
+  checked against real TDLib: a callback query and a message queued for an offline session reach A once, when it
+  reconnects the same session.
+
+Every check of the run must pass (`ALL OK`).
 
 ## Stage 0
 
