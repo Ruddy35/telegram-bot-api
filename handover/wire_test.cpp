@@ -1662,6 +1662,44 @@ int main(int argc, char **argv) {
     check('P', count_log(log, {"[ 2]", "Drop the result of updates.getDifference after close"}) >= 1,
           "the result of the getDifference, which was running, is logged as \"Drop the result of "
           "updates.getDifference after close\"");
+    // the pushes, which the limit didn't log, are counted by the next line or at the end of the close; the dropped
+    // pushes have consecutive QTS from the first logged one, after the held ones (the pushes between them reached
+    // UpdatesManager, but were neither held nor logged; see VERIFICATION.md)
+    auto final_lines =
+        find_log(log, {"[ 2]", " more pushes dropped after close by TDLib instances of this thread weren't logged"});
+    int64 final_count = 0;
+    for (auto &line : final_lines) {
+      auto pos = line.text.rfind('\t');
+      final_count += std::atoll(line.text.c_str() + (pos == string::npos ? 0 : pos + 1));
+    }
+    int64 inline_count = 0;
+    int64 min_qts = 0;
+    int64 max_qts = 0;
+    for (auto &line : drops) {
+      inline_count += td::max(number_after(line.text, "; "), static_cast<int64>(0));
+      auto qts = number_after(line.text, "updateBotStopped with QTS ");
+      min_qts = min_qts == 0 ? qts : td::min(min_qts, qts);
+      max_qts = td::max(max_qts, qts);
+    }
+    auto dropped_count = static_cast<int64>(drops.size()) + inline_count + final_count;
+    auto held_pushes = held_count > 0 ? (held_count - 1) / 6 : -1;  // message 70 and 6 messages a push
+    auto sent_pushes = static_cast<int64>(pushed_ids.size() / 6);
+    std::printf(
+        "  %lld dropped pushes: %d logged, %lld counted in the lines, %lld counted at the close; QTS %lld-%lld "
+        "of the logged ones; %lld pushes between the %lld held ones and the first dropped one\n",
+        static_cast<long long>(dropped_count), static_cast<int>(drops.size()), static_cast<long long>(inline_count),
+        static_cast<long long>(final_count), static_cast<long long>(min_qts), static_cast<long long>(max_qts),
+        static_cast<long long>(min_qts - 51 - held_pushes), static_cast<long long>(held_pushes));
+    bool is_last = !final_lines.empty() && !drops.empty() && final_lines.back().time >= drops.back().time;
+    check(
+        'P',
+        drops.size() == 20 && final_lines.size() == 1 && final_count > 0 && is_last && held_pushes >= 0 &&
+            min_qts >= 51 + held_pushes && max_qts < min_qts + dropped_count &&
+            (min_qts - 51) + dropped_count <= sent_pushes,
+        "the dropped pushes, which the limit of 20 lines didn't log, are counted at the end of the close by \"<n> more "
+        "pushes dropped after close by TDLib instances of this thread weren't logged\"; the logged and the counted "
+        "pushes are the pushes after the held ones: " +
+            td::to_string(dropped_count));
   }
 
   // ------------------------------------------------------------------ S16: td-patch 0005, updates held at close

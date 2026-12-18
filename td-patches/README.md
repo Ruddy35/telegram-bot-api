@@ -132,7 +132,9 @@ costs nothing:
   <n> more after close from session with auth key <id>` with at most 5 of its updates: `updateNewMessage` and
   `updateEditMessage` with the server message identifier and the PTS, other updates with the PTS or the QTS, and
   callback, inline, shipping and pre-checkout queries with their kind only. At most 20 such warnings are logged a
-  second on a thread, which the instances of the bots of a server share; the next one tells, how many weren't logged.
+  second on a thread, which the instances of the bots of a server share; the next one tells, how many weren't logged,
+  and if none comes, the end of the close of an instance on the thread logs `<n> more pushes dropped after close by
+  TDLib instances of this thread weren't logged`.
   `Td::on_result` logs a result of `updates.getDifference`, which it drops after `Td::clear`, as `Drop the result of
   updates.getDifference after close`.
 - `UpdatesManager::hangup` destroys the updates, which TDLib holds at the close; if there are any, it logs the warning
@@ -180,7 +182,11 @@ return them. With the patch:
   DC<n> handed over <t> seconds ago with seq_no <n>`. A session handed over at least 10 seconds ago isn't continued
   (`Don't continue session_id ...`); the next instance of a hot handover continues them 0.1-0.3 seconds after they were
   handed over. The first continued session of a closed instance starts `getDifference`, as a new session does after
-  `new_session_created`. A `new_session_created` of the closed session, which it didn't acknowledge, is ignored; a new
+  `new_session_created`. An answer to a query of the closed session, which the server sends again, is acknowledged at
+  once and dropped without counting it as a dropped packet: `Session::on_message_result_ok` closes the connection after
+  256 KiB of answers to unknown queries, before their acknowledgement goes out, so the server would send them again on
+  every connection, until the session is given up. A `new_session_created` of the closed session, which it didn't
+  acknowledge, is ignored; a new
   one is logged as `Continued session_id <id> was created anew by the server ...` (the server forgot the session and its
   messages; `getDifference` follows). After 3 connection errors within 60 seconds the session fails with `Give up
   continued session_id <id> after 3 connection errors: <error>`, and a new `session_id` is used.
@@ -204,7 +210,7 @@ and updates, which can't be parsed), logged in one line, when the session closes
 after an update, which can't be parsed: `Close <new|continued|continued and created anew> main session_id <id> of auth
 key <id> for DC<n> <with the instance|after failure|after an unparsed update>: received <n> updates, at most <t>
 seconds after their creation, <n> repeated, <n> very old, <n> too old, <n> unparsed, <n> new_session_created, <n>
-unacknowledged at the last close of a connection`, at most 50 lines a second on a thread. The scenarios C0-C12 of the
+unacknowledged at the last close of a connection`, at most 50 lines a second on a thread. The scenarios C0-C13 of the
 offline test `continuation-test` of [handover/](../handover/README.md) check the patch with real TDLib against a fake
 DC with the session layer of a server, with and without the option.
 

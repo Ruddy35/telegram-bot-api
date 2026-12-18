@@ -13,6 +13,7 @@
 #include "td/utils/HashTableUtils.h"
 #include "td/utils/Slice.h"
 #include "td/utils/Status.h"
+#include "td/utils/VectorQueue.h"
 
 namespace telegram_bot_api {
 
@@ -90,11 +91,14 @@ class HandoverDedup {
     return is_overlap_ || !entries_.empty();
   }
 
-  // returns true if the update was delivered by another instance
-  bool is_duplicate(td::int32 instance_id, td::string key, double now);
+  // returns true if the update was delivered by another instance; with can_remember false a copy of an update, which
+  // isn't delivered for another reason, is checked, but not remembered, so that the other instance doesn't skip it
+  bool is_duplicate(td::int32 instance_id, td::string key, double now, bool can_remember = true);
 
-  // the old instance was closed; the updates it delivered are still skipped once by the new instance
-  void on_old_instance_closed(td::int32 old_instance_id);
+  // the old instance was closed; the updates it delivered are still skipped once by the new instance: a message for
+  // ENTRY_TTL, an update without an identifier (a poll state, a chosen inline result, a stopped draft, a custom event)
+  // for CLOSED_CONTENT_KEY_TTL, because a later identical update of such a kind is a new one
+  void on_old_instance_closed(td::int32 old_instance_id, double now);
 
   // returns the number of updates skipped since the last start
   td::int64 get_skipped_count() const {
@@ -105,19 +109,24 @@ class HandoverDedup {
     return entries_.size();
   }
 
-  // returns true if an update of the query was added to the update queue by an instance of the bot, unless more than
-  // QUERY_RING_SIZE other queries were queued since then
+  // returns true if an update of the query was added to the update queue by an instance of the bot in the last
+  // QUERY_KEEP_TIME seconds, unless QUERY_RING_SIZE other queries were queued since then
   bool is_query_queued(QueryKind kind, td::int64 query_id) const;
 
   // an update of the query was added to the update queue
-  void on_query_queued(QueryKind kind, td::int64 query_id);
+  void on_query_queued(QueryKind kind, td::int64 query_id, double now);
 
-  // returns true if the last update of the poll, which was added to the update queue by an instance of the bot, has the
-  // state; TDLib sends updatePoll only when the poll changes, so the same state again is a repeated update
+  // returns true if the last update of the poll, which was added to the update queue by an instance of the bot in the
+  // last QUERY_KEEP_TIME seconds, has the state; TDLib sends updatePoll only when the poll changes, so the same state
+  // again is a repeated update
   bool is_poll_state_queued(td::int64 poll_id, td::Slice state) const;
 
   // an update of the poll with the state was added to the update queue
-  void on_poll_state_queued(td::int64 poll_id, td::string state);
+  void on_poll_state_queued(td::int64 poll_id, td::string state, double now);
+
+  // forgets the queries and the updates of polls, which were queued more than QUERY_KEEP_TIME seconds ago, and frees
+  // their memory; called with every queued query or poll update and once a second for every bot
+  void forget_old_queries(double now);
 
   // the number of remembered queries and polls
   std::size_t get_query_count() const {
@@ -130,7 +139,16 @@ class HandoverDedup {
   // entries are kept for a day, which is the maximum lifetime of message updates in the update queue
   static constexpr double ENTRY_TTL = 86400.0;
   static constexpr double GC_PERIOD = 60.0;
-  // so many last queued queries and polls are remembered; about 23 minutes at 3 callback queries a second
+  // the entries of updates without an identifier of the closed old instance are kept so long after its close: the next
+  // instance receives the copies, which the old one didn't acknowledge, within HANDED_OVER_SESSION_TTL = 10 seconds of
+  // td-patch 0008, when it continues its sessions
+  static constexpr double CLOSED_CONTENT_KEY_TTL = 60.0;
+  // queries and updates of polls are remembered so long after they were queued: TDLib acknowledges a received message
+  // within 30 seconds, usually with its next ping within about 2 seconds, the next instance continues the sessions of
+  // the old one within 10 seconds after its close and gives a session up after 3 connection errors within 60 seconds
+  // (td-patch 0008)
+  static constexpr double QUERY_KEEP_TIME = 120.0;
+  // at most so many last queued queries and updates of polls are remembered
   static constexpr std::size_t QUERY_RING_SIZE = 4096;
   static constexpr std::size_t MAX_POLL_STATES = 4096;
 
@@ -152,15 +170,31 @@ class HandoverDedup {
       return td::combine_hashes(td::Hash<td::int64>()(key.id), td::Hash<td::int32>()(key.kind));
     }
   };
+  struct QueuedQuery {
+    QueryKey key;
+    double time = 0.0;
+  };
+  struct PollState {
+    td::string state;
+    td::uint64 update_number = 0;
+  };
+  struct QueuedPoll {
+    td::int64 poll_id = 0;
+    td::uint64 update_number = 0;
+    double time = 0.0;
+  };
+  // forgets a queued update of a poll; the state of the poll is forgotten with its last queued update
+  void forget_poll_update(const QueuedPoll &poll);
+
   td::FlatHashMap<td::string, Entry> entries_;
-  // the last queued queries; query_ring_ grows to QUERY_RING_SIZE, then its oldest entry is replaced
+  // the queries of the last QUERY_KEEP_TIME seconds, at most QUERY_RING_SIZE, in the order of their queueing
   td::FlatHashSet<QueryKey, QueryKeyHash> queued_queries_;
-  td::vector<QueryKey> query_ring_;
-  std::size_t query_ring_position_ = 0;
-  // the state of the last queued update of a poll by its identifier; poll_ring_ is the order of the first updates
-  td::FlatHashMap<td::int64, td::string> poll_states_;
-  td::vector<td::int64> poll_ring_;
-  std::size_t poll_ring_position_ = 0;
+  td::VectorQueue<QueuedQuery> query_queue_;
+  // the state of the last queued update of a poll by its identifier and the updates of polls of the last
+  // QUERY_KEEP_TIME seconds, at most MAX_POLL_STATES, in the order of their queueing
+  td::FlatHashMap<td::int64, PollState> poll_states_;
+  td::VectorQueue<QueuedPoll> poll_queue_;
+  td::uint64 poll_update_count_ = 0;
   td::int32 last_instance_id_ = 0;
   bool is_overlap_ = false;
   td::int64 skipped_count_ = 0;

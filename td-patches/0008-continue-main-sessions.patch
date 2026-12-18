@@ -37,6 +37,10 @@ handed over in the process (without it the patch only adds the sensor below):
   generated as before.
 - The first session continued from a closed instance starts getDifference with updatesTooLong, as a new session does
   after new_session_created, because a continued session gets no new_session_created.
+- An answer to a query of the closed Session, which the server sends again, is acknowledged at once and dropped without
+  being counted as a dropped packet: Session::on_message_result_ok closed the connection after 256 KiB of answers to
+  unknown queries, before their acknowledgement was sent, so the server would send them again on every connection,
+  until the session was given up.
 - new_session_created for the first message of the closed Session, which it didn't acknowledge, is re-sent by the
   server and ignored. A new one means that the server forgot the session with its messages: the warning "Continued
   session_id <id> was created anew by the server <t> seconds after it was continued", and getDifference as before.
@@ -159,7 +163,7 @@ index eb50e2b..e29ced5 100644
      return raw_connection_ == nullptr ? Slice() : raw_connection_->extra().debug_str;
    }
 diff --git a/td/telegram/net/Session.cpp b/td/telegram/net/Session.cpp
-index 0be77db..a47c70d 100644
+index 0be77db..3c7fc37 100644
 --- a/td/telegram/net/Session.cpp
 +++ b/td/telegram/net/Session.cpp
 @@ -46,12 +46,99 @@
@@ -521,6 +525,19 @@ index 0be77db..a47c70d 100644
    if (!use_pfs_ && !auth_data_.use_pfs()) {
      last_success_timestamp_ = Time::now();
    }
+@@ -881,6 +1153,12 @@ Status Session::on_message_result_ok(mtproto::MessageId message_id, BufferSlice
+     LOG(DEBUG) << "Drop result to " << message_id << tag("original_size", original_size)
+                << tag("response_tl", format::as_hex(response_tl_id));
+ 
++    if (is_continued_ && message_id <= continued_message_id_) {
++      // td-patch 0008: the server sent again the answer to a query of the closed Session; it isn't counted as a dropped
++      // packet, so that big answers don't close the connection before it is acknowledged, again on every connection
++      current_info_->connection_->force_ack();
++      return Status::OK();
++    }
+     if (original_size > 16 * 1024) {
+       dropped_size_ += original_size;
+       if (dropped_size_ > (256 * 1024)) {
 diff --git a/td/telegram/net/Session.h b/td/telegram/net/Session.h
 index 2c3eb9f..80bb78d 100644
 --- a/td/telegram/net/Session.h

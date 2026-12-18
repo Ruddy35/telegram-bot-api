@@ -53,8 +53,8 @@ Deviations of the release after v10.3.4, which continues the main sessions:
 
 | # | Design v2 | Implementation | Reason |
 |---|---|---|---|
-| V18 | B opens new main sessions; what Telegram kept for A's sessions is out of scope (section 6.8) | B continues A's main sessions with their `session_id` (td-patch 0008, option `xcontinue_main_sessions`, on with the flag unless `--tdlib-restart-no-session-continuation`); the server skips the updates without a sequence, which B receives again, by a ring of the last 4096 queued queries and the last state of 4096 polls, shared by the instances, and chosen inline results, stopped drafts and custom events by the cross-instance keys (`HandoverDedup`) | Telegram keeps the unacknowledged and queued messages of a session and sends them only in that session (doc https://core.telegram.org/mtproto/description, "Under no circumstances ..."); offline: `continuation-test` C1 and C7 (td-patch 0008), `BA/test/restart/continuation_test.py` (real server, harness build) |
-| V19 | A is closed when requests go to B and it is idle (section 5.2) | A disables its network, waits 0.1 s without TDLib updates and closes, at most 3 rounds, the last one offline; fallbacks close it with network | `Td::clear` dropped pushes on A's open sockets, whose acknowledgements could still go out (td-patch 0005, S15); A must acknowledge nothing it doesn't process, so that continuation re-sends it (code `BA/telegram-bot-api/Client.cpp`, `check_retired_close`); offline: `hot_retired_close` |
+| V18 | B opens new main sessions; what Telegram kept for A's sessions is out of scope (section 6.8) | B continues A's main sessions with their `session_id` (td-patch 0008, option `xcontinue_main_sessions`, on with the flag unless `--tdlib-restart-no-session-continuation`); the server skips the updates without a sequence, which B receives again, by the queries queued in the last 120 seconds (at most 4096) and the last state of each poll updated in the last 120 seconds, shared by the instances, and chosen inline results, stopped drafts and custom events by the cross-instance keys, kept 60 seconds after A's close (`HandoverDedup`) | Telegram keeps the unacknowledged and queued messages of a session and sends them only in that session (doc https://core.telegram.org/mtproto/description, "Under no circumstances ..."); offline: `continuation-test` C1 and C7 (td-patch 0008), `BA/test/restart/continuation_test.py` (real server, harness build) |
+| V19 | A is closed when requests go to B and it is idle (section 5.2) | With session continuation A disables its network, waits 0.1 s without TDLib updates and closes, at most 3 rounds, the last one offline; fallbacks close it with network, and a late answer enables the network again; without continuation A is closed with network as before | `Td::clear` dropped pushes on A's open sockets, whose acknowledgements could still go out (td-patch 0005, S15); A must acknowledge nothing it doesn't process, so that continuation re-sends it (code `BA/telegram-bot-api/Client.cpp`, `check_retired_close`); offline: `hot_retired_close` |
 | V20 | The deduplication skips only a copy, which the other instance delivered (section 6.3) | A message of the common box is queued at most once, by a bit in the first receipt of the detector, whichever instance and path of TDLib repeated it | Production v10.3.4 delivered 3 messages twice in phase normal (stage 17 of the investigation, not in the repository); offline: `handover-test` (orders AA/AAB/ABA/BAA/AB/BA), `BA/test/restart/repeated_message_test.py` |
 | V21 | — | td-patch 0009: TDLib no longer changes the log tag of a context, which other threads read | A line with the tag `\0087968824.2` in `hot_cold_without_flag`; `log-tag-test` reproduces it with the former sequence of `GenAuthKeyActor::get_handshake_semaphore` |
 
@@ -72,12 +72,40 @@ change of any decision; no content, only identifiers, PTS/QTS, counts, kinds, si
 |---|---|---|
 | 1, MTProto | `SessionConnection` and `Session` (the main-session thread) | td-patch 0008: per main session plain counters of received, repeated, very old and too old updates, the maximum delay and `new_session_created`, and the unacknowledged count at the last close of a connection, in one line `Close <new\|continued> main session_id ...` at its close with the instance, a failure or an unparsed update; `Hand over` / `Continue session_id ...` |
 | 2, parsing | `SessionCallback::on_update` in `TD/td/telegram/net/SessionProxy.cpp` (the same thread and stack as level 1; `SessionProxy` itself never sees pushes) | td-patch 0008: the count of updates, which can't be parsed; td-patch 0005: `Failed to fetch update: <error>, size <n>, constructor <0x...>` instead of a dump |
-| 2.5, the close of Td | `Td::on_update` and `Td::on_result` after `Td::clear` (the Td thread) | td-patch 0005: `Drop pushed <kind> of <n>: ... after close` and the dropped result of `getDifference`, at most 20 lines a second |
+| 2.5, the close of Td | `Td::on_update` and `Td::on_result` after `Td::clear` (the Td thread) | td-patch 0005: `Drop pushed <kind> of <n>: ... after close` and the dropped result of `getDifference`, at most 20 lines a second; the pushes, which weren't logged, are counted in the next line or at the end of the close (`<n> more pushes dropped after close ...`) |
 | 3, updates | `UpdatesManager` and `MessagesManager` (the Td thread) | td-patch 0005: the held updates at the close (`Drop held updates at close ...`), refused chains and repairs, skipped and delivered messages, and, with the tag `get_difference` at verbosity 2, the identifiers of `getDifference` and of a repair |
 | 4, Bot API | `Client` and `ClientManager` (the client scheduler) | the detector of missing messages with its first receipts and the queued bit (`already_queued`), repeated queries (`Skip repeated ...`), messages and callback queries dropped while closing (`Dropped ... while closing`), the close of A (`Disable network ...`, `offline for`) |
 
 Pushes, which Telegram routes to a session without a live connection, are invisible at every level; with continuation
 they are delivered, if the session is continued.
+
+#### Reading a missing message
+
+For a message of a private chat or a basic group with the client identifier X (server message id X / 2^20), which a
+bot didn't receive, the lines of all levels, with the tags `[#<bot id>.<n>]` of the old (`n`) and the new (`n + 1`)
+instance, are read in this order:
+
+1. Level 4: the line `Bot <id> is missing ...` of the detector names the range or X, its phase and cause
+   (`tgbotapi_missing_messages_total`, [METRICS.md](../../METRICS.md#missing-messages)); `Dropped <n> received messages (X, ...) ... while closing` of the old instance
+   means that it received X and dropped it at the close; an outcome line `Bot <id> handled message X received again by
+   instance <n>: ...` tells what became of a repeat.
+2. Level 2.5 of the old instance: `Drop pushed ... updateNewMessage with server message X ... after close` means that
+   the push came after the close started; `<n> more pushes dropped after close ...` counts those, which weren't logged.
+3. Level 3 of both instances: `Drop held updates at close ... server message X` (held, so the next `getDifference`
+   should return it), the lines of td-patch 0005 about the skipped message X, `Refuse to apply ... updates with PTS` and
+   `Reject repair of PTS ... with server message X`; with the tag `get_difference` at verbosity 2 the server message
+   ranges of every `getDifference` and repair (`In get difference receive <n> messages (server messages <a>-<b>,
+   ...)`), which show whether a `getDifference` covered X. The tag is enabled with the request
+   `GET <statistics port>/?v=2&tag=get_difference` (with the token of the statistics page) before the restart and
+   disabled with `?v=3&tag=get_difference`, its default verbosity INFO.
+4. Level 1 of both instances: `Close <new|continued> main session_id ...` with its counts of received, repeated and
+   too old updates and of unacknowledged messages at the last close of a connection, `Hand over session_id ...` and
+   `Continue session_id ...` (whether the sessions of the old instance were continued), and the loss lines `Continued
+   session_id ... was created anew`, `Don't continue session_id ...` and `Give up continued session_id ...`
+   ([RESTARTS.md](../../RESTARTS.md), "Log messages").
+
+A message, which no line names, was pushed to a session, which no instance received or continued (the invisible case
+above), or `getDifference` didn't return it.
 
 ---
 
@@ -707,7 +735,7 @@ See appendix A.
 - `telegram-bot-api/Handover.h/.cpp` and the hot handover code in `Client` and `ClientManager`: Stage 3; tests `test/restart/hot_handover_test.py` and `test/handover/handover_test.cpp`.
 - `handover/0006-test-only-fake-session-count.patch`: a test-only td-patch, applied in the harness image after the td-patches of the repository (before Stage 3: after `handover/0004-elastic-main-sessions.patch`, a copy of the draft in `evidence/elastic/patches/`) and never in the server; its current form is described in `handover/README.md`. Its option `xtest_session_count` makes an instance act as if the server allowed that many main sessions (the main session count, PFS and the file session counts), so that test bots whose server allows 1 can test the reserve-1 policy (`--sessions=reserve1 --fake-session-count=N`, with `--ignore-session-limit=1`).
 - `handover/wire_test.cpp` (S1-S16; S11-S16 check td-patch 0005) and `handover/fake_dc.h`: the offline wire test (real TDLib against a fake DC that answers and pushes), target `wire-test`.
-- `handover/continuation_test.cpp` (C0-C12): the offline test of td-patch 0008, which continues the main sessions of a closed instance in the next instance of the bot in the process, against the MTProto session layer of the fake DC (`FakeDc::set_session_layer`: per-session `seq_no`, outbox until `msgs_ack`, queue, re-send on a new connection, `new_session_created`, `bad_msg_notification`, a strict server, two live connections of one session); C7 documents that without the option a callback query, and a message omitted by `getDifference`, queued for a main session of the retired instance are lost, C1 that with it the next instance receives them; target `continuation-test`.
+- `handover/continuation_test.cpp` (C0-C13): the offline test of td-patch 0008, which continues the main sessions of a closed instance in the next instance of the bot in the process, against the MTProto session layer of the fake DC (`FakeDc::set_session_layer`: per-session `seq_no`, outbox until `msgs_ack`, queue, re-send on a new connection, `new_session_created`, `bad_msg_notification`, a strict server, two live connections of one session); C7 documents that without the option a callback query, and a message omitted by `getDifference`, queued for a main session of the retired instance are lost, C1 that with it the next instance receives them; target `continuation-test`.
 - `test/restart/continuation_test.py`: the same hot handover with the real server against `restart-test-fake-dc --handover`, which serves both instances with the session layer; built with the harness (`0007`): every message and callback query reaches the bot once, the repeats of the continued sessions are skipped by the query ring, and without continuation the updates queued for the old instance after its network-off are lost.
 - `handover/handover_harness.cpp`, `README.md`, `Dockerfile`, `CMakeLists.txt`, `slow_http.py`: the live harness.
 - `handover/run_tests.sh` and `handover/RUNBOOK.ru.md`: the runner of all live and offline steps and the complete procedure for the owner and a local agent.

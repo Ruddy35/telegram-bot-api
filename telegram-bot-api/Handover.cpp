@@ -128,7 +128,7 @@ void HandoverDedup::start() {
   skipped_count_ = 0;
 }
 
-bool HandoverDedup::is_duplicate(td::int32 instance_id, td::string key, double now) {
+bool HandoverDedup::is_duplicate(td::int32 instance_id, td::string key, double now, bool can_remember) {
   if (!is_active()) {
     return false;
   }
@@ -138,22 +138,31 @@ bool HandoverDedup::is_duplicate(td::int32 instance_id, td::string key, double n
   }
   auto it = entries_.find(key);
   if (it != entries_.end()) {
-    if (it->second.instance_id == instance_id) {
+    if (it->second.time < now - ENTRY_TTL) {
+      entries_.erase(it);  // expired, but not erased yet
+    } else if (it->second.instance_id == instance_id) {
       return false;
+    } else {
+      entries_.erase(it);
+      skipped_count_++;
+      return true;
     }
-    entries_.erase(it);
-    skipped_count_++;
-    return true;
   }
-  if (is_overlap_) {
+  if (is_overlap_ && can_remember) {
     entries_.emplace(std::move(key), Entry{instance_id, now});
   }
   return false;
 }
 
-void HandoverDedup::on_old_instance_closed(td::int32 old_instance_id) {
+void HandoverDedup::on_old_instance_closed(td::int32 old_instance_id, double now) {
   is_overlap_ = false;
   td::table_remove_if(entries_, [&](const auto &it) { return it.second.instance_id != old_instance_id; });
+  for (auto &it : entries_) {
+    if (it.first[0] != 'm') {
+      // an entry expires ENTRY_TTL after its time
+      it.second.time = td::min(it.second.time, now + CLOSED_CONTENT_KEY_TTL - ENTRY_TTL);
+    }
+  }
 }
 
 bool HandoverDedup::is_query_queued(QueryKind kind, td::int64 query_id) const {
@@ -161,40 +170,60 @@ bool HandoverDedup::is_query_queued(QueryKind kind, td::int64 query_id) const {
   return queued_queries_.count(QueryKey{query_id, static_cast<td::int32>(kind) + 1}) != 0;
 }
 
-void HandoverDedup::on_query_queued(QueryKind kind, td::int64 query_id) {
+void HandoverDedup::on_query_queued(QueryKind kind, td::int64 query_id, double now) {
   CHECK(kind < QueryKind::Size);
+  forget_old_queries(now);
   QueryKey key{query_id, static_cast<td::int32>(kind) + 1};
   if (!queued_queries_.insert(key).second) {
     return;
   }
-  if (query_ring_.size() < QUERY_RING_SIZE) {
-    query_ring_.push_back(key);
-    return;
+  if (query_queue_.size() >= QUERY_RING_SIZE) {
+    queued_queries_.erase(query_queue_.pop().key);
   }
-  queued_queries_.erase(query_ring_[query_ring_position_]);
-  query_ring_[query_ring_position_] = key;
-  query_ring_position_ = (query_ring_position_ + 1) % QUERY_RING_SIZE;
+  query_queue_.push(QueuedQuery{key, now});
 }
 
 bool HandoverDedup::is_poll_state_queued(td::int64 poll_id, td::Slice state) const {
   auto it = poll_states_.find(poll_id);
-  return it != poll_states_.end() && it->second == state;
+  return it != poll_states_.end() && it->second.state == state;
 }
 
-void HandoverDedup::on_poll_state_queued(td::int64 poll_id, td::string state) {
-  auto it = poll_states_.find(poll_id);
-  if (it != poll_states_.end()) {
-    it->second = std::move(state);
-    return;
+void HandoverDedup::on_poll_state_queued(td::int64 poll_id, td::string state, double now) {
+  forget_old_queries(now);
+  if (poll_queue_.size() >= MAX_POLL_STATES) {
+    forget_poll_update(poll_queue_.pop());
   }
-  if (poll_ring_.size() < MAX_POLL_STATES) {
-    poll_ring_.push_back(poll_id);
-  } else {
-    poll_states_.erase(poll_ring_[poll_ring_position_]);
-    poll_ring_[poll_ring_position_] = poll_id;
-    poll_ring_position_ = (poll_ring_position_ + 1) % MAX_POLL_STATES;
+  auto &poll_state = poll_states_[poll_id];
+  poll_state.state = std::move(state);
+  poll_state.update_number = ++poll_update_count_;
+  poll_queue_.push(QueuedPoll{poll_id, poll_update_count_, now});
+}
+
+void HandoverDedup::forget_poll_update(const QueuedPoll &poll) {
+  auto it = poll_states_.find(poll.poll_id);
+  if (it != poll_states_.end() && it->second.update_number == poll.update_number) {
+    poll_states_.erase(it);
   }
-  poll_states_.emplace(poll_id, std::move(state));
+}
+
+void HandoverDedup::forget_old_queries(double now) {
+  auto min_time = now - QUERY_KEEP_TIME;
+  if (!query_queue_.empty() && query_queue_.front().time < min_time) {
+    while (!query_queue_.empty() && query_queue_.front().time < min_time) {
+      queued_queries_.erase(query_queue_.pop().key);
+    }
+    if (query_queue_.empty()) {
+      td::reset_to_empty(query_queue_);  // frees the memory of the queue
+    }
+  }
+  if (!poll_queue_.empty() && poll_queue_.front().time < min_time) {
+    while (!poll_queue_.empty() && poll_queue_.front().time < min_time) {
+      forget_poll_update(poll_queue_.pop());
+    }
+    if (poll_queue_.empty()) {
+      td::reset_to_empty(poll_queue_);
+    }
+  }
 }
 
 namespace {

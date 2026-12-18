@@ -75,7 +75,9 @@ Updates lost by an instance at its close are logged without the content of messa
   <update>, ... and <n> more after close from session with auth key <id>" with at most 5 updates: updateNewMessage
   and updateEditMessage with the server message identifier and the PTS, other updates with the PTS or the QTS, and
   callback, inline, shipping and pre-checkout queries with the kind only; at most 20 such warnings a second are logged
-  on a thread, and the next one tells the number of the unlogged ones. Td::on_result logs a result of
+  on a thread, and the next one tells the number of the unlogged ones, or, if none comes, the end of the close of an
+  instance on the thread logs "<n> more pushes dropped after close by TDLib instances of this thread weren't
+  logged". Td::on_result logs a result of
   updates.getDifference, which it drops after Td::clear, as "Drop the result of updates.getDifference after close".
 - UpdatesManager::hangup destroys the held updates; if there are any, the warning "Drop held updates at close with
   current PTS <PTS>: <n> pending and <n> postponed PTS updates, <n> of them updateNewMessage: server message <id>
@@ -204,7 +206,7 @@ index 06bcffb..10ecd33 100644
  
    FlatHashMap<MessageFullId, vector<Promise<Unit>>, MessageFullIdHash> awaited_message_full_ids_;
 diff --git a/td/telegram/Td.cpp b/td/telegram/Td.cpp
-index 4cb107b..c8fe330 100644
+index 4cb107b..b139c14 100644
 --- a/td/telegram/Td.cpp
 +++ b/td/telegram/Td.cpp
 @@ -115,8 +115,13 @@
@@ -221,7 +223,7 @@ index 4cb107b..c8fe330 100644
  #include "td/utils/Timer.h"
  
  namespace td {
-@@ -391,8 +396,164 @@ std::shared_ptr<Td::ResultHandler> Td::extract_handler(uint64 id) {
+@@ -391,8 +396,176 @@ std::shared_ptr<Td::ResultHandler> Td::extract_handler(uint64 id) {
    return result;
  }
  
@@ -356,25 +358,37 @@ index 4cb107b..c8fe330 100644
 +  return string_builder;
 +}
 +
-+// td-patch 0005: at most 20 dropped pushes a second are logged on a thread, which TDLib instances share
++// td-patch 0005: at most 20 dropped pushes a second are logged on a thread, which TDLib instances share; the next line
++// or the end of the close of an instance tells, how many weren't logged
++static TD_THREAD_LOCAL double dropped_push_window_end_time;
++static TD_THREAD_LOCAL int32 dropped_push_line_count;
++static TD_THREAD_LOCAL int32 unlogged_dropped_push_count;
++
 +static void log_dropped_push(const telegram_api::Updates *updates, uint64 auth_key_id) {
 +  constexpr int32 MAX_LINES = 20;
-+  static TD_THREAD_LOCAL double window_end_time;
-+  static TD_THREAD_LOCAL int32 line_count;
-+  static TD_THREAD_LOCAL int32 unlogged_count;
 +  auto now = Time::now();
-+  if (now >= window_end_time) {
-+    window_end_time = now + 1;
-+    line_count = 0;
++  if (now >= dropped_push_window_end_time) {
++    dropped_push_window_end_time = now + 1;
++    dropped_push_line_count = 0;
 +  }
-+  if (++line_count > MAX_LINES) {
-+    unlogged_count++;
++  if (++dropped_push_line_count > MAX_LINES) {
++    unlogged_dropped_push_count++;
 +    return;
 +  }
 +  LOG(WARNING) << "Drop pushed " << DroppedPush{updates} << " after close from session with auth key " << auth_key_id
-+               << (unlogged_count > 0 ? PSTRING() << "; " << unlogged_count << " earlier dropped pushes weren't logged"
-+                                      : string());
-+  unlogged_count = 0;
++               << (unlogged_dropped_push_count > 0
++                       ? PSTRING() << "; " << unlogged_dropped_push_count << " earlier dropped pushes weren't logged"
++                       : string());
++  unlogged_dropped_push_count = 0;
++}
++
++// td-patch 0005: called at the end of the close of an instance, after which it receives no pushes
++static void log_unlogged_dropped_pushes() {
++  if (unlogged_dropped_push_count > 0) {
++    LOG(WARNING) << unlogged_dropped_push_count
++                 << " more pushes dropped after close by TDLib instances of this thread weren't logged";
++    unlogged_dropped_push_count = 0;
++  }
 +}
 +
  void Td::on_update(telegram_api::object_ptr<telegram_api::Updates> updates, uint64 auth_key_id) {
@@ -386,7 +400,7 @@ index 4cb107b..c8fe330 100644
      return;
    }
  
-@@ -416,6 +577,10 @@ void Td::on_result(NetQueryPtr query) {
+@@ -416,6 +589,10 @@ void Td::on_result(NetQueryPtr query) {
    query->debug("Td: received from DcManager");
    VLOG(net_query) << "Receive result of " << query;
    if (close_flag_ > 1) {
@@ -397,6 +411,16 @@ index 4cb107b..c8fe330 100644
      return;
    }
  
+@@ -608,6 +785,9 @@ void Td::on_closed() {
+ }
+ 
+ void Td::dec_stop_cnt() {
++  if (stop_cnt_ == 1) {
++    log_unlogged_dropped_pushes();  // td-patch 0005
++  }
+   stop_cnt_--;
+   if (stop_cnt_ == 0) {
+     LOG(INFO) << "Stop Td";
 diff --git a/td/telegram/UpdatesManager.cpp b/td/telegram/UpdatesManager.cpp
 index 5c15f68..f0bef9e 100644
 --- a/td/telegram/UpdatesManager.cpp

@@ -18,7 +18,8 @@ A uses the main sessions #0-#2 with the bound temporary keys of the database (k0
 - M1 (31) to A's session #1 after the switch; B's getDifference returns it too;
 - M3 (33) twice to A's session #1, under two PTS, and once to B's session #0 (the S13 double push across instances);
 - Q2 (1002) and M2 (32) to A's session #2 after A disabled its network before its close (td-patch 0008 isn't needed for
-  that); getDifference never returns M2.
+  that); getDifference never returns M2; without continuation A doesn't disable its network, so they are pushed to it
+  before the held request is released.
 A request held by the fake DC keeps A online after the switch, until the pushes of the overlap are made. Then A is
 closed, B continues A's sessions #1 and #2, and the fake DC sends again what A didn't acknowledge (Q0, Q1) and what it
 queued for them (Q2, M2). Checks: getUpdates returns every message and query exactly once; B skips Q0 and Q1, which A
@@ -26,12 +27,14 @@ queued, by the query ring of the server, and tgbotapi_bot_repeated_queries_total
 lines of the hand-over and the continuation; the fake DC sees no second live connection of a session (the model of
 AUTH_KEY_DUPLICATED) and B keeps the session_ids of A's sessions #1 and #2; no error is logged.
 
-With --without-continuation (the test hook disable_session_continuation) B opens new sessions: Q2 and M2 are lost, and
-nothing is repeated, which shows what the continuation fixes.
+With --without-continuation (the test hook disable_session_continuation) B opens new sessions, A is closed with network
+as before (an update, which Telegram pushes to A's sessions after its close, is lost; continuation-test C7 shows it),
+and nothing is repeated.
 
 Usage:
   python3 test/restart/continuation_test.py <build dir with telegram-bot-api and restart-test-fake-dc>
-      [--without-continuation]
+      [--without-continuation] [--fail-if-skipped]
+--fail-if-skipped makes a build without the test-only patch a failure (test/run_all.sh with a harness build).
 """
 import os
 import re
@@ -180,7 +183,8 @@ def line_time(line):
 
 def main():
     args = [arg for arg in sys.argv[1:] if not arg.startswith('--')]
-    if len(args) != 1 or any(arg not in ('--without-continuation',) for arg in sys.argv[1:] if arg.startswith('--')):
+    if len(args) != 1 or any(arg not in ('--without-continuation', '--fail-if-skipped')
+                             for arg in sys.argv[1:] if arg.startswith('--')):
         print(__doc__)
         sys.exit(2)
     with_continuation = '--without-continuation' not in sys.argv
@@ -190,7 +194,7 @@ def main():
         if b'XTEST_RSA_PUBLIC_KEY' not in f.read():
             print('SKIPPED: %s isn\'t built with the test-only patch handover/0007-test-only-trust-test-rsa-key.patch; '
                   'build the harness of handover/ (handover/README.md, "Offline tests")' % binary)
-            sys.exit(0)
+            sys.exit(1 if '--fail-if-skipped' in sys.argv else 0)
     work = tempfile.mkdtemp(prefix='telegram-bot-api-continuation-test-')
     bot_dir = os.path.join(work, TOKEN)
     os.makedirs(bot_dir)
@@ -256,24 +260,40 @@ def main():
             check(updates.wait([('callback_query', 1001), ('message', 31), ('message', 33)]),
                   'Q1, M1 and M3 are delivered: %s' % updates.received)
 
-            # Q2 and M2 to A's session #2, when A disables its network before its close
-            dc.send('qpush-offline k2 1002')
-            dc.send('mpush-offline k2 32 omit')
+            if with_continuation:
+                # Q2 and M2 to A's session #2, when A disables its network before its close
+                dc.send('qpush-offline k2 1002')
+                dc.send('mpush-offline k2 32 omit')
+            else:
+                # without continuation A stays online until its close, as before: Q2 and M2 are pushed to A's session
+                # #2 before the held request is released, and A delivers them
+                dc.send('qpush k2 1002')
+                dc.send('mpush k2 32 omit')
+                check(updates.wait([('callback_query', 1002), ('message', 32)]),
+                      'A delivers Q2 and M2: %s' % updates.received)
             dc.send('release')
             dc.wait('released ')
             thread.join(30)
             log('the held request was answered: %s' % held.get('result'))
             q2_time, q2 = dc.wait('qpushed 1002 ', 30)
             _, m2 = dc.wait('mpushed 32 ', 30)
-            check(q2.endswith(' offline') and m2.endswith(' offline') and str(sessions_a['k2']) in q2 and
-                  str(sessions_a['k2']) in m2, 'Q2 and M2 are queued for A\'s session #2: %s, %s' % (q2, m2))
+            check(q2.endswith(' offline') == with_continuation and m2.endswith(' offline') == with_continuation and
+                  str(sessions_a['k2']) in q2 and str(sessions_a['k2']) in m2,
+                  'Q2 and M2 are %s A\'s session #2: %s, %s' %
+                  ('queued for' if with_continuation else 'pushed to', q2, m2))
             closes = wait_for(lambda: server_lines(server, 'Close retired TDLib instance of bot'), 30, 'the close of A')
             offline = server_lines(server, 'Disable network of retired TDLib instance of bot')
-            check(len(offline) == 1 and len(closes) == 1 and get_tag(offline[0]) == tag_a and
-                  line_time(offline[0]) <= q2_time + 0.001 and ', offline for ' in closes[0],
-                  'A disabled its network before Q2 was pushed, and closed offline: %s %s' % (offline, closes))
-            log('Q2 was pushed %.3f seconds after A disabled its network and %.3f seconds before A closed' %
-                (q2_time - line_time(offline[0]), line_time(closes[0]) - q2_time))
+            if with_continuation:
+                check(len(offline) == 1 and len(closes) == 1 and get_tag(offline[0]) == tag_a and
+                      line_time(offline[0]) <= q2_time + 0.001 and ', offline for ' in closes[0],
+                      'A disabled its network before Q2 was pushed, and closed offline: %s %s' % (offline, closes))
+                log('Q2 was pushed %.3f seconds after A disabled its network and %.3f seconds before A closed' %
+                    (q2_time - line_time(offline[0]), line_time(closes[0]) - q2_time))
+            else:
+                check(not offline and len(closes) == 1 and get_tag(closes[0]) == tag_a and
+                      ', offline for ' not in closes[0],
+                      'without continuation A didn\'t disable its network and closed with network: %s %s' %
+                      (offline, closes))
             wait_for(lambda: server_lines(server, 'Previous TDLib instance of bot'), 30, 'B after the close of A')
 
             expected = [('message', m) for m in (30, 31, 32, 33)] + [('callback_query', q) for q in (1000, 1001, 1002)]
@@ -281,13 +301,8 @@ def main():
             time.sleep(2)  # repeats would come now
             updates.fetch(1)
             received = updates.received
-            if with_continuation:
-                check(delivered and sorted(received) == sorted(expected),
-                      'getUpdates returns every message and query exactly once: %s' % received)
-            else:
-                lost = [('message', 32), ('callback_query', 1002)]
-                check(sorted(received) == sorted(item for item in expected if item not in lost),
-                      'without continuation Q2 and M2 are lost, and the rest is returned once: %s' % received)
+            check(delivered and sorted(received) == sorted(expected),
+                  'getUpdates returns every message and query exactly once: %s' % received)
 
             values = server.metrics()
             repeated = metric_by_label(values, 'tgbotapi_bot_repeated_queries_total', 'type', bot=BOT_ID)

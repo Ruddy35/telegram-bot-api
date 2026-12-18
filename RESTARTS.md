@@ -250,15 +250,18 @@ accepts the options, whose names begin with `x`, without checks except that a na
    boosts, message reactions, business connections and messages, purchased paid media, managed bots, guest queries,
    user subscriptions): it acknowledges them only up to the cut (td-patch 0003), so the new instance receives them in
    its `getDifference`, usually within about a second, but later for an update pushed shortly before the old instance
-   is closed (see [Limits](#limits)). When requests go to the new instance and it has no work left, it is closed like
-   the instance of an ordinary restart: it disables its network (`setNetworkType(networkTypeNone)`), waits 0.1 seconds
-   without TDLib updates, so that it handles every update it received, and closes; so it never acknowledges to the
-   Telegram server an update, which it drops at the close. If it has work again after the wait, because an update,
-   which it received before its network was disabled, needs network to be handled, it enables the network again and
-   starts the next round, when it is idle again; the third round closes it with the network disabled also if it is
-   busy. If the network isn't disabled in 5 seconds or TDLib answers with an error, it is closed with network as
-   before. In any case it is closed after 3600 seconds; then its remaining requests fail. With [session
-   continuation](#session-continuation) the new instance then continues its main sessions. Its work includes uploads, which it delays by
+   is closed (see [Limits](#limits)). When requests go to the new instance and it has no work left, it is closed. With
+   [session continuation](#session-continuation) it is closed like the instance of an ordinary restart: it disables
+   its network (`setNetworkType(networkTypeNone)`), waits 0.1 seconds without TDLib updates, so that it handles every
+   update it received, and closes; so it never acknowledges to the Telegram server an update, which it drops at the
+   close, and the new instance, which continues its main sessions, receives the rest. If it has work again after the
+   wait, because an update, which it received before its network was disabled, needs network to be handled, it enables
+   the network again and starts the next round, when it is idle again; the third round closes it with the network
+   disabled also if it is busy. If the network isn't disabled in 5 seconds or TDLib answers with an error, it is closed
+   with network as before; if TDLib answers after the 5 seconds, the network is enabled again. Without session
+   continuation it is closed with network, as before, because nothing would receive what the Telegram server queued
+   for its sessions while it was offline. In any case it is closed after 3600 seconds; then its remaining requests
+   fail. Its work includes uploads, which it delays by
    less than 6 seconds, when files of the same size are sent in a burst. After that the new instance uses all its main
    sessions, and free memory is returned to the OS with `--malloc-trim`. Its memory is released only when it is closed,
    so meanwhile `--tdlib-restart-memory-limit-mib` doesn't restart other bots.
@@ -386,9 +389,11 @@ The new instance receives again the updates, which the old instance received, bu
 about the last second of them (est.: TDLib sends acknowledgements with its pings and queries,
 `td/td/mtproto/SessionConnection.cpp`). Messages and other updates with PTS or QTS are
 skipped by TDLib or by the deduplication of messages; updates without a sequence are skipped by the server by the
-identifiers of what it queued for any instance of the bot: the last 4096 queries, the state of the last update of each
-of the last 4096 polls, and, for chosen inline results, stopped drafts and custom events, which have no identifier, the
-copies of the other instance ([METRICS.md](METRICS.md#repeated-queries)).
+identifiers of what it queued for any instance of the bot in the last 120 seconds: the queries (at most 4096), the state
+of the last update of each poll (at most 4096 poll updates), and, for chosen inline results, stopped drafts and custom
+events, which have no identifier, the copies of the other instance until 60 seconds after the old instance was closed
+([METRICS.md](METRICS.md#repeated-queries)). An answer to a query of the old instance, which the server sends again in a
+continued session, is acknowledged and dropped by TDLib.
 
 A session never has two live connections at once, which the Telegram server would answer with `AUTH_KEY_DUPLICATED`,
 invalidating the key: the old instance hands a session over only after its connections are closed, by the `Session`,
@@ -397,7 +402,8 @@ after the old instance was closed. The offline test `continuation-test` of `hand
 records any second live connection of a session, also against mutations of the order ([VERIFICATION.md](VERIFICATION.md)).
 
 `--tdlib-restart-no-session-continuation` (`TELEGRAM_TDLIB_RESTART_NO_SESSION_CONTINUATION=true` in the Docker image)
-turns it off: the server resets the option at every start, and the new instance opens new sessions as before.
+turns it off: the server resets the option at every start, the new instance opens new sessions, and the old instance is
+closed with its network on, as before.
 
 ### Log messages
 
@@ -424,15 +430,19 @@ Handed over bot <id> to a new TDLib instance for restart in <seconds> seconds; h
 Route requests of bot <id> to the new TDLib instance <seconds> seconds after the switch: <connected|timeout>
 Disable network of retired TDLib instance of bot <id> after <seconds> seconds, round <k>
 Enable network of retired TDLib instance of bot <id> back, because it has unhandled updates
-Failed to disable network of retired TDLib instance of bot <id>: <error>; close it with network
+Failed to disable network of retired TDLib instance of bot <id>: <error|no answer in 5 seconds>; close it with network
+Enable network of retired TDLib instance of bot <id> back, because it was disabled after the timeout
 Close retired TDLib instance of bot <id> after <seconds> seconds[, offline for <seconds> seconds][, busy after the last round offline|, because of the lifetime limit]: <d> updates dropped[ (<type> <count>, ...)], <f> forwarded, <k> duplicates skipped
 Dropped <n> received messages[ (<message_id>, ...)] and <m> callback queries of bot <id> while closing
 Previous TDLib instance of bot <id> was closed
 ```
 
-The lines from `Disable network` to `Dropped` are written by the old instance, with its tag. `offline for` is the time
-from the answer to `setNetworkType(networkTypeNone)` to the close, at least 0.1 seconds; it is missing, if the
-instance was closed with network. `Enable network ... back` starts a next round, at most twice. `Dropped` counts the
+The lines from `Disable network` to `Dropped` are written by the old instance, with its tag; `Disable network` and the
+next three lines only with session continuation. `offline for` is the time from the answer to
+`setNetworkType(networkTypeNone)` to the close, at least 0.1 seconds; it is missing, if the instance was closed with
+network. `Enable network ... back, because it has unhandled updates` starts a next round, at most twice; `Enable
+network ... back, because it was disabled after the timeout` follows `Failed to disable network ...: no answer in 5
+seconds`, when the answer comes later. `Dropped` counts the
 messages and callback queries, which the instance received, but dropped, because it was closing, with at most 5
 numbers of the messages ([METRICS.md](METRICS.md#missing-messages)); it is logged by every instance, also of an
 ordinary restart, and only if anything was dropped. With session continuation the old instance logs the warnings `Hand
@@ -469,17 +479,36 @@ Lines, which must never appear, because they mean that the bot loses or may lose
 `AUTH_KEY_`, `Logging out`, `Destroy auth key`, `Invalidate main key`, `Truncate`, `CRC`,
 `from on updates_differenceTooLong`, `from updatePtsChanged`, `PTS changes from` and `PTS decreases from`.
 
+Lines, which mean that updates were or may have been lost, and should be rare; the identifiers in them lead to the
+other lines about the same update ([docs/hot-handover/README.md](docs/hot-handover/README.md), "Reading a missing
+message"):
+
+| Line | Meaning |
+|---|---|
+| `Dropped <n> received messages (<id>, ...) and <m> callback queries of bot <id> while closing` | The closing instance dropped these messages and callback queries, which it had received; a message, which no other instance delivered, is counted by `tgbotapi_missing_messages_total` |
+| `Drop pushed <kind> ... after close` (td-patch 0005) | A push, which TDLib received after the close started, was dropped: an update without a sequence (a callback, inline, shipping or pre-checkout query, `updateBotWebhookJSON...`) in it is lost, unless a continued session gets it again; a message or another update with PTS or QTS is received again by the `getDifference` of the next instance |
+| `<n> more pushes dropped after close by TDLib instances of this thread weren't logged` (td-patch 0005) | More such pushes, which the limit of 20 lines a second didn't log |
+| `Drop the result of updates.getDifference after close` (td-patch 0005) | The updates of this `getDifference` are received again by the next instance |
+| `Drop held updates at close ...` (td-patch 0005) | Alone not a loss: the next `getDifference` returns the held updates |
+| `Continued session_id <id> was created anew by the server ...` (td-patch 0008) | The server forgot the session with what it kept for it: its updates without a sequence are lost; messages come with `getDifference` |
+| `Don't continue session_id <id> ...` and `Give up continued session_id <id> ...` (td-patch 0008) | The session isn't continued or is given up, so what the server kept for it is lost, as without continuation |
+| `Failed to disable network of retired TDLib instance of bot <id>: ...; close it with network` | The old instance is closed with network, as before session continuation: updates pushed to it at the close can be lost |
+| `Close retired TDLib instance of bot <id> ..., busy after the last round offline` or `, because of the lifetime limit` | The old instance was closed with unhandled work; what it dropped is logged by `Dropped ... while closing` |
+
 ### Limits
 
 * A bot with `session_count` 0 or 1 has 2 main sessions during a handover, one more than Telegram allows it; see
   "When it applies".
 * The deduplication compares a message by its chat, identifier, edit date and type of content, so the copies of the
   two instances match only if both received the message in the same state, and `getDifference` returns a message as it
-  is now. During the overlap a message, which is edited before the second instance receives it, can be delivered twice
-  as `message`, the second time with the edit, without the `edited_message` of the edit; and of two edits of a message
-  with the same type of content in the same second, the second one can be delivered twice or not at all. This applies
-  to messages of all chats, since the old instance delivers messages of private chats and basic groups too (est. rare:
-  the edit must come within about a second after the message is pushed to one instance).
+  is now. During the overlap a message of a supergroup or a channel, which is edited before the second instance
+  receives it, can be delivered twice as `message`, the second time with the edit, without the `edited_message` of the
+  edit. A message of a private chat or a basic group is delivered as `message` once (`already_queued`), and its edit as
+  `edited_message` by the instance, which receives the update of the edit; if only the second instance received the
+  message after the edit, and the first one is closed before it receives the edit, the edit isn't delivered. Of two
+  edits of a message with the same type of content in the same second, the second one can be delivered twice or not at
+  all. This applies to messages of all chats, since the old instance delivers messages of private chats and basic groups
+  too (est. rare: the edit must come within about a second after the message is pushed to one instance).
 * Updates without a sequence (callback, inline, shipping and pre-checkout queries, custom events and queries), which
   Telegram pushed to the main session `#0` of the old instance shortly before it closed, or to any main session of the
   old instance without session continuation, and which the old instance didn't receive or acknowledge, are lost; so are
@@ -496,7 +525,9 @@ Lines, which must never appear, because they mean that the bot loses or may lose
   about once a second).
 * The deduplication keeps a key of every message, which only one instance delivered during the overlap; the keys of
   the old instance are kept after it is closed, until the new instance delivers the same message or for a day, which
-  is about 1-2 thousand keys per handover of a busy bot (est.).
+  is about 1-2 thousand keys per handover of a busy bot (est.). The keys of poll states, chosen inline results, stopped
+  drafts and custom events of the old instance are kept for 60 seconds after its close, because a later identical
+  update of these kinds is a new one.
 * Both instances use the files directory of the bot during the drain.
 * The metrics of restarts count a hot handover as a restart when its new instance is authorized (see
   [Memory and metrics](#memory-and-metrics)); updates, which the old instance doesn't deliver, aren't counted, because

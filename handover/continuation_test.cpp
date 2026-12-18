@@ -36,6 +36,11 @@
 //   session_ids, and its auth.dropTempAuthKeys doesn't keep K_1 and K_2.
 // C5, the server forgot S_1 ("created anew", getDifference) and a strict server refuses S_2 with bad_msg_notification
 //   32 (C9: "Give up" after 3 connection errors, then a new session_id that works).
+// C9b, a strict server refuses the continued S_2 at once with bad_msg_notification 17: the session fails, and its
+//   replacement, created within the 10 seconds of the hand-over, opens a new session_id (the table gives a session to
+//   one Session only).
+// C13, the server sends again a 300 KiB answer to a query of the closed Session in the continued session: B
+//   acknowledges it and keeps the session, without "Too many dropped packets" and "Give up".
 // LATE, the next instance grows 11 seconds after the close: the sessions aren't continued after 10 s; and the counter
 //   of updates, which can't be parsed (level 2), in the line about the session.
 // C10, a successor, which grows while the old instance is alive and offline, doesn't continue its sessions, and the old
@@ -44,7 +49,7 @@
 // C11, a session that fails is never handed over: the session preparing the successor's key fails after the bind.
 // C12, two bots in one process, closed and started again, continue their own sessions only.
 //
-// Usage: continuation_test <work dir> <telegram_api.tl> <mtproto_api.tl> [--only=C0,C1,C7,C5,LATE,C10,C11,C12]
+// Usage: continuation_test <work dir> <telegram_api.tl> <mtproto_api.tl> [--only=C0,C1,C7,C5,C9b,C13,LATE,C10,C11,C12]
 // Every check must pass: "baseline" checks hold with and without the option, "today" checks hold without it, and
 // "continuation" checks with it.
 
@@ -431,6 +436,8 @@ struct Server {
   vector<Difference> differences;
   std::map<string, vector<double>> answered;  // query name -> the times of its arrivals
   bool fail_first_bind = false;               // C11: the first bindTempAuthKey is answered and fails its session
+  string hold_name;                           // C13: queries with the name are never answered by handle()
+  vector<WireMessage> held;
 
   void handle(FakeDc &fake_dc, const WireMessage &m) {
     if (m.key != "temp" && m.key != "main") {
@@ -439,7 +446,10 @@ struct Server {
     std::lock_guard<std::mutex> guard(mutex);
     answered[m.name].push_back(m.time);
     string answer;
-    if (m.name == "auth.bindTempAuthKey" && fail_first_bind) {
+    if (!hold_name.empty() && m.name == hold_name) {
+      held.push_back(m);
+      return;
+    } else if (m.name == "auth.bindTempAuthKey" && fail_first_bind) {
       // the answer and bad_msg_notification 17 (msg_id too high) in one container: the session fails after the bind
       fail_first_bind = false;
       fake_dc.send_result_and_bad_msg_to_session(m.session_id, m.msg_id, tl_bool_true(), 17);
@@ -1241,6 +1251,154 @@ void run_forgotten_and_refused(Driver &driver, const TestRsaKey &rsa, int64 fing
   dc.stop();
 }
 
+// C9b: a strict server refuses the continued S_2 at once with bad_msg_notification 17, so that its Session fails, and
+// its replacement with the same name is created within the 10 seconds, in which the hand-over is valid: the table gives
+// the session to one Session only, so the replacement opens a new session_id
+void run_refused_at_once(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const string &work_dir) {
+  const int bot = 9;
+  const uint64 K2 = tmp_key(2, bot).id;
+  auto server = create_server(rsa, fingerprint, bot);
+  auto &dc = *server->dc;
+  std::printf("C9b a strict server refuses the continued S_2 at once with bad_msg_notification 17\n");
+  auto a_run = start_three(driver, *server, work_dir + "/c9b-a", true, start_options(false, true), bot);
+  auto &a = *a_run.instance;
+  auto S2 = a_run.s[2];
+  auto prepared = prepare(driver, *server, a);
+  cut(driver, a, work_dir + "/c9b-b");
+  auto b = open_instance(driver, *server, work_dir + "/c9b-b", false, start_options(true, true), bot);
+  driver.pump(1.0);
+  auto t_close = now();
+  close_instance(driver, a);
+  baseline(a_run.ok && prepared.ready != 0 && b->ready && handed_over_sessions(K2, t_close) == std::set<uint64>{S2},
+           "A handed over S_2");
+  dc.reject_session(K2, S2, 17);
+  auto t_resize = now();
+  driver.call(b->client, set_option({"xkeep_temp_auth_keys", 'e'}));
+  driver.call(b->client, set_option({"xsingle_main_session", 'e'}));
+  bool failed = driver.wait([&] { return !log_with("MessageId is too high", t_resize).empty(); }, 10);
+  bool renewed = driver.wait([&] { return !generated_sessions(K2, t_resize).empty(); }, 10);
+  auto new2 = first_of(generated_sessions(K2, t_resize));
+  renewed &= driver.wait([&] { return !server->events("new_session", new2, t_resize).empty(); }, 10);
+  driver.pump(1.0);
+  auto t_renewed = now();
+  fix(failed && continued_sessions(K2, t_resize) == std::set<uint64>{S2} &&
+          log_with("Continue session_id " + str(S2), t_resize).size() == 1 &&
+          server->events("bad_msg", S2, t_resize).size() >= 1,
+      "C9b: B continued S_2 once, and the server refused it with bad_msg_notification 17 " +
+          td::to_string(server->events("bad_msg", S2, t_resize).size()) + " times");
+  fix(renewed && new2 != 0 && new2 != S2 && generated_sessions(K2, t_resize).size() == 1 && t_renewed - t_close < 10 &&
+          log_with("Don't continue session_id " + str(S2), t_resize).empty(),
+      "C9b: the replacement of the failed session opened a new session_id " + hex(new2) + " " +
+          td::to_string(static_cast<int>(t_renewed - t_close)) +
+          " s after the hand-over, within its validity, without considering S_2 again: the table gives a session to "
+          "one Session only");
+  fix(handed_over_sessions(K2, t_resize).empty(), "C11: the failed continued S_2 wasn't handed over");
+  auto m9 = dc.push_to_session(K2, new2, server->new_message(19, false));
+  bool got9 = driver.wait([&] { return driver.new_message_count(b->client, 19) == 1; }, 10);
+  fix(m9 != 0 && got9, "C9b: the new session works: B received M9 pushed to it");
+  check_no_duplicate(*server, "C9b");
+  dc.reject_session(K2, S2, 0);
+  close_instance(driver, *b);
+  dc.stop();
+}
+
+// C13: the server sends again a big answer to a query of the closed Session in the continued session; B acknowledges it
+// and keeps the session, instead of closing the connection for "Too many dropped packets" on every connection
+void run_big_answer(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const string &work_dir) {
+  const int bot = 10;
+  auto server = create_server(rsa, fingerprint, bot);
+  auto &dc = *server->dc;
+  std::printf("C13 the server sends a big answer to a query of A again in a continued session\n");
+  auto a_run = start_three(driver, *server, work_dir + "/c13-a", true, start_options(false, true), bot);
+  auto &a = *a_run.instance;
+  auto prepared = prepare(driver, *server, a);
+  cut(driver, a, work_dir + "/c13-b");
+  auto b = open_instance(driver, *server, work_dir + "/c13-b", false, start_options(true, true), bot);
+  driver.pump(1.0);
+  {
+    std::lock_guard<std::mutex> guard(server->mutex);
+    server->hold_name = "bots.setBotCommands";
+  }
+  send_queries(driver, a, 6);  // the queries spread over A's main sessions and are never answered
+  auto t_close = now();
+  close_instance(driver, a);
+  vector<WireMessage> held;
+  {
+    std::lock_guard<std::mutex> guard(server->mutex);
+    server->hold_name.clear();
+    held = server->held;
+  }
+  // a big answer to each held query of S_1 and S_2, queued for the session, which has no connection now
+  std::set<uint64> answered_sessions;
+  std::set<uint64> keys;
+  size_t answer_count = 0;
+  const string big_answer = Tl().i32(0x1cb5c415).i32(0).raw(string(300 * 1024, '\0')).s;  // more than 256 KiB
+  auto t_answer = now();
+  for (auto &m : held) {
+    for (int i = 1; i <= 2; i++) {
+      if (m.key_id == tmp_key(i, bot).id && m.session_id == a_run.s[i] &&
+          handed_over_sessions(m.key_id, t_close).count(m.session_id) != 0 &&
+          dc.send_result_to_session(m.session_id, m.msg_id, big_answer)) {
+        answered_sessions.insert(m.session_id);
+        keys.insert(m.key_id);
+        answer_count++;
+      }
+    }
+  }
+  std::set<uint64> queued_answers;
+  for (auto session_id : answered_sessions) {
+    for (auto &event : server->events("queue", session_id, t_answer)) {
+      queued_answers.insert(event.msg_id);
+    }
+  }
+  baseline(a_run.ok && prepared.ready != 0 && b->ready && !answered_sessions.empty() &&
+               queued_answers.size() == answer_count,
+           "A handed over its sessions with " + td::to_string(held.size()) +
+               " unanswered queries; a 300 KiB answer is " +
+               "queued for each one of S_1 and S_2: " + td::to_string(answer_count) + " in " + ids(answered_sessions));
+  auto t_resize = now();
+  driver.call(b->client, set_option({"xkeep_temp_auth_keys", 'e'}));
+  driver.call(b->client, set_option({"xsingle_main_session", 'e'}));
+  auto acknowledged = [&] {
+    for (auto session_id : answered_sessions) {
+      for (auto key_id : keys) {
+        for (auto msg_id : server->session(key_id, session_id).unacked) {
+          if (queued_answers.count(msg_id) != 0) {
+            return false;
+          }
+        }
+      }
+    }
+    return true;
+  };
+  bool acked = driver.wait(acknowledged, 15);
+  driver.pump(2.0);
+  std::set<uint64> continued;
+  for (auto key_id : keys) {
+    for (auto session_id : continued_sessions(key_id, t_resize)) {
+      continued.insert(session_id);
+    }
+  }
+  size_t attaches = 0;
+  for (auto session_id : answered_sessions) {
+    attaches += server->events("attach", session_id, t_resize).size();
+  }
+  fix(continued == answered_sessions && acked && attaches == answered_sessions.size(),
+      "C13: B continued " + ids(continued) + ", received the big answers once and acknowledged them (" +
+          td::to_string(attaches) + " connections of the sessions)");
+  fix(log_with("Too many dropped packets", t_resize).empty() && log_with("Give up continued", t_resize).empty() &&
+          session_errors(t_resize) == 0,
+      "C13: no \"Too many dropped packets\", no \"Give up continued session_id\" and no session error");
+  auto S = first_of(answered_sessions);
+  auto K = S == a_run.s[1] ? tmp_key(1, bot).id : tmp_key(2, bot).id;
+  auto m13 = dc.push_to_session(K, S, server->new_message(23, false));
+  bool got13 = driver.wait([&] { return driver.new_message_count(b->client, 23) == 1; }, 10);
+  fix(m13 != 0 && got13, "C13: the continued session works: B received M13 pushed to it");
+  check_no_duplicate(*server, "C13");
+  close_instance(driver, *b);
+  dc.stop();
+}
+
 // LATE: the successor grows 11 seconds after the close, and level 2: an update, which can't be parsed
 void run_late(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const string &work_dir) {
   const int bot = 3;
@@ -1470,8 +1628,9 @@ void run_two_bots(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, cons
 
 int main(int argc, char **argv) {
   if (argc < 4) {
-    std::printf("Usage: %s <work dir> <telegram_api.tl> <mtproto_api.tl> [--only=C0,C1,C7,C5,LATE,C10,C11,C12]\n",
-                argv[0]);
+    std::printf(
+        "Usage: %s <work dir> <telegram_api.tl> <mtproto_api.tl> [--only=C0,C1,C7,C5,C9b,C13,LATE,C10,C11,C12]\n",
+        argv[0]);
     return 2;
   }
   string work_dir = argv[1];
@@ -1622,6 +1781,12 @@ int main(int argc, char **argv) {
   }
   if (want(only, "C5")) {
     run_forgotten_and_refused(driver, rsa, fingerprint, work_dir);
+  }
+  if (want(only, "C9b")) {
+    run_refused_at_once(driver, rsa, fingerprint, work_dir);
+  }
+  if (want(only, "C13")) {
+    run_big_answer(driver, rsa, fingerprint, work_dir);
   }
   if (want(only, "LATE")) {
     run_late(driver, rsa, fingerprint, work_dir);

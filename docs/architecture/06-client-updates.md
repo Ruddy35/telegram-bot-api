@@ -226,11 +226,16 @@ Hot handovers (fork, `--tdlib-restart-hot-handover`, `telegram-bot-api/Handover.
   events go through the same cross-instance keys (`is_duplicate_query`).
 * Queued at most once: after the dedup and before `add_message_update` a `message` of a private chat or a basic group
   (`get_common_box_message_id`, the predicate of the detector) is skipped as `already_queued`, if the bit of its first
-  receipt in `MessageGapDetector` says that an instance queued it; the bit is set only after a successful push.
+  receipt in `MessageGapDetector` says that an instance queued it; the bit is read before the dedup, which doesn't
+  remember such a copy (`can_remember` false), so that it doesn't make the other instance skip a later update with
+  the same key, for example the edit; the bit is set only after a successful push.
 * Queries: callback (also inline and business), inline, shipping, pre-checkout and custom queries pass
-  `add_query_update`, which skips a query in the ring of the last 4096 queued queries of `HandoverDedup`, shared by
+  `add_query_update`, which skips a query queued in the last 120 seconds (at most 4096, `HandoverDedup`), shared by
   the instances and independent of the overlap, and remembers a query after a successful push; `add_update_poll`
-  skips the state of the last queued update of a poll (`is_poll_state_queued`); skips are counted by
+  skips the state of the last queued update of a poll (`is_poll_state_queued`), and doesn't let the dedup remember it;
+  `ClientManager::run_periodic_tasks` forgets older entries every second; the keys of chosen inline results, stopped
+  drafts and custom events are built only when the dedup is active and expire 60 seconds after the old instance
+  closed; skips are counted by
   `BotMetrics::on_repeated_query` and logged as `Skip repeated ...` (only with `--tdlib-restart-hot-handover`, which
   creates `HandoverDedup`).
 

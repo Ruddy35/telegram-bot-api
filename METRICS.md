@@ -447,11 +447,18 @@ let TDLib skip them, so the server skips them by what it queued, for all instanc
 
 | Updates | Key | Kept |
 |---|---|---|
-| callback queries (also of inline and business messages), inline queries, shipping and pre-checkout queries, custom queries | the kind and the identifier of the query | the last 4096 queued queries of the bot, about 23 minutes at 3 callback queries a second |
-| polls | the state of the last queued update of the poll: TDLib sends `updatePoll` only when the poll changes, so the same state again is a repeat; a state, which comes back after another one, is delivered | the last 4096 polls of the bot |
-| chosen inline results, stopped drafts, custom events, which have no identifier | the user, query, result and inline message; the chat, topic and draft; the data | only a copy, which the other instance delivered during the overlap or after it, like the messages of a hot handover |
+| callback queries (also of inline and business messages), inline queries, shipping and pre-checkout queries, custom queries | the kind and the identifier of the query | 120 seconds after it was queued, at most the last 4096 queued queries of the bot |
+| polls | the state of the last queued update of the poll: TDLib sends `updatePoll` only when the poll changes, so the same state again is a repeat; a state, which comes back after another one, is delivered | 120 seconds after the last queued update of the poll, at most the last 4096 queued poll updates of the bot |
+| chosen inline results, stopped drafts, custom events, which have no identifier | the user, query, result and inline message; the chat, topic and draft; the data | only a copy, which the other instance delivered during the overlap or within 60 seconds after the old instance closed; a later identical update is a new one |
 
-A query, which wasn't queued, for example, because `allowed_updates` excluded it, isn't remembered. A skipped update
+The Telegram server sends an update again only within seconds after the close of the old instance: TDLib acknowledges a
+received message within 30 seconds (`ACK_DELAY` of `td/td/mtproto/SessionConnection.h`), usually with its next ping
+within about 2 seconds (`ping_must_delay` of an online connection is `rtt()`, at least 2 seconds), the old instance
+receives nothing after it disabled its network before its close, and the new instance continues the sessions within 10
+seconds after the close and gives a session up after 3 connection errors within 60 seconds. So 120 seconds keep every
+update, which can come again, and the memory of a bot is that of its queries of the last 2 minutes, about 50 bytes each
+(est.), and nothing for a quiet bot: old entries are forgotten with the next queued query and once a second. A query, which wasn't queued, for example, because `allowed_updates` excluded it, isn't
+remembered. A skipped update
 is counted in `tgbotapi_bot_repeated_queries_total` and `tgbotapi_repeated_queries_total` by its type and logged with
 the verbosity level 2 (WARNING), at most 10 lines of a bot in 60 seconds, like the lines of repeated messages:
 

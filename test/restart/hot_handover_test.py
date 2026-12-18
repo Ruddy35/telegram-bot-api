@@ -351,7 +351,8 @@ def scenario_hot_retired_close():
     the old one is idle, it disables its network, waits 0.1 seconds without TDLib updates and closes, so that TDLib never
     acknowledges an update to the server, which it drops at the close. If it is busy after the wait, it enables the
     network again, at most twice; the third round closes it with the network disabled. If the network can't be
-    disabled, it is closed with network as before."""
+    disabled, it is closed with network as before; if TDLib answers after the timeout, the network is enabled again.
+    Without session continuation it is closed with network as before."""
     with HotServer('hot_retired_close') as server:
         assert server.api('getMe')[0]['ok']
         server.request_restart()
@@ -404,6 +405,36 @@ def scenario_hot_retired_close():
         assert failed[0].endswith(': test hook; close it with network'), failed
         assert line_time(offline[0]) <= line_time(failed[0]) <= line_time(closes[0]), (offline, failed, closes)
         assert offline_seconds(closes[0]) is None and 'lifetime' not in closes[0], closes
+        assert server.api('getMe')[0]['ok']
+
+    # the answer comes after the timeout: the network is enabled again, and the instance is closed with network
+    with HotServer('hot_retired_close_late', hooks=HOOKS + ',late_retired_network_answer=1') as server:
+        assert server.api('getMe')[0]['ok']
+        server.request_restart()
+        server.wait_handovers(1)
+        server.wait_retired_closed(1)
+        steps = [line for line in server.log_lines()
+                 if RETIRED_OFFLINE in line or RETIRED_FAILED in line or RETIRED_ONLINE in line or L5 in line]
+        log('late answer: %s' % [line.split('\t')[-1] for line in steps])
+        assert len(steps) == 4 and RETIRED_OFFLINE in steps[0] and RETIRED_FAILED in steps[1] and \
+            RETIRED_ONLINE in steps[2] and L5 in steps[3], steps
+        assert re.search(r': no answer in 5(\.0*)? seconds; close it with network$', steps[1]), steps
+        assert steps[2].endswith(' back, because it was disabled after the timeout'), steps
+        assert offline_seconds(steps[3]) is None and 'lifetime' not in steps[3], steps
+        assert server.api('getMe')[0]['ok']
+
+    # without session continuation the old instance is closed with network, as before: the updates, which the Telegram
+    # server queued for its sessions while it was offline, would be lost
+    with HotServer('hot_retired_close_without_continuation', hooks=HOOKS + ',disable_session_continuation=1') as server:
+        assert server.api('getMe')[0]['ok']
+        server.request_restart()
+        server.wait_handovers(1)
+        server.wait_retired_closed(1)
+        closes = server.lines(L5)
+        log(closes[0].split('\t')[-1])
+        assert len(closes) == 1 and offline_seconds(closes[0]) is None and 'lifetime' not in closes[0], closes
+        for text in (RETIRED_OFFLINE, RETIRED_ONLINE, RETIRED_FAILED):
+            assert server.count(text) == 0, server.lines(text)
         assert server.api('getMe')[0]['ok']
 
 

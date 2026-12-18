@@ -673,6 +673,11 @@ class Client final : public WebhookActor::Callback {
 
   void on_retired_network_disabled(td::uint64 round, object_ptr<td_api::Object> result);
 
+  void on_retired_network_failed(td::Slice reason);
+
+  // returns true if the next instance continues the main sessions of this one (xcontinue_main_sessions of td-patch 0008)
+  bool is_session_continuation_enabled() const;
+
   // closes the old instance of a hot handover; offline_time is the time since its network was disabled or 0, reason is
   // empty for an idle instance
   void close_retired(double now, double offline_time, td::Slice reason);
@@ -1743,9 +1748,10 @@ class Client final : public WebhookActor::Callback {
   void add_query_update(UpdateType update_type, HandoverDedup::QueryKind query_kind, int64 query_id, const T &update,
                         int32 timeout, int64 webhook_queue_id);
 
-  // returns true if the other instance of a hot handover delivered the update with the key; then it is counted as a
-  // repeated query
-  bool is_duplicate_query(UpdateType update_type, td::string key);
+  // returns true if the other instance of a hot handover delivered the update with the key, which get_key returns; then
+  // it is counted as a repeated query
+  template <class F>
+  bool is_duplicate_query(UpdateType update_type, F &&get_key);
 
   // counts and logs an update without a sequence, which was skipped as repeated; query_id is 0 if it has none
   void on_repeated_query(UpdateType update_type, int64 query_id);

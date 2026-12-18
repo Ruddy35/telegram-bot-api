@@ -5,14 +5,22 @@
 #
 # Runs all tests of the changes of the fork; see VERIFICATION.md. Exits with a non-zero code on the first failure.
 #
-# Usage: test/run_all.sh <build dir>
+# Usage: test/run_all.sh <build dir> [<harness build dir>]
+#
+# <harness build dir> is a build of handover/CMakeLists.txt from the same sources (handover/README.md, "Offline tests"),
+# whose TDLib trusts the test RSA key of the fake DC; with it the end-to-end test of a hot handover with session
+# continuation, test/restart/continuation_test.py, runs too, with and without continuation.
 #
 set -e
-if [ $# -ne 1 ]; then
-  echo "Usage: $0 <build dir>"
+if [ $# -ne 1 ] && [ $# -ne 2 ]; then
+  echo "Usage: $0 <build dir> [<harness build dir>]"
   exit 2
 fi
 build=$(cd "$1" && pwd)
+harness=
+if [ $# -eq 2 ]; then
+  harness=$(cd "$2" && pwd)
+fi
 cd "$(dirname "$0")/.."
 
 cmake --build "$build" --target telegram-bot-api heap-sampler-test container-test handover-test log-tag-test \
@@ -53,6 +61,16 @@ echo "=== hot handovers"
 python3 test/restart/hot_handover_test.py "$build"
 echo "=== repeated and recovered messages, which TDLib gives the server, through a fake DC; the log tag of instances"
 python3 test/restart/repeated_message_test.py "$build"
+
+if [ -n "$harness" ]; then
+  cmake --build "$harness" --target telegram-bot-api restart-test-fake-dc
+  echo "=== a hot handover with session continuation: the real server and both TDLib instances against the fake DC"
+  python3 test/restart/continuation_test.py "$harness/bot-api" --fail-if-skipped
+  echo "=== the same without session continuation"
+  python3 test/restart/continuation_test.py "$harness/bot-api" --fail-if-skipped --without-continuation
+else
+  echo "=== SKIPPED: test/restart/continuation_test.py, because no harness build dir is given"
+fi
 
 echo "=== entrypoint of the Docker image; test the image itself with: test/test_docker.py <build dir> --image <image>"
 python3 test/test_docker.py "$build"

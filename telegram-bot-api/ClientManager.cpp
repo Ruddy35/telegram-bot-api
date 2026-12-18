@@ -227,8 +227,8 @@ void ClientManager::schedule_periodic_tasks() {
       .release();
 }
 
-// checks restarts and missing messages, updates statistics of TDLib instances and returns free memory to the OS; called
-// every second
+// checks restarts and missing messages, forgets old queued queries, updates statistics of TDLib instances and returns
+// free memory to the OS; called every second
 void ClientManager::run_periodic_tasks() {
   if (close_flag_) {
     return;
@@ -244,6 +244,9 @@ void ClientManager::run_periodic_tasks() {
     CHECK(client_info != nullptr);
     if (client_info->metrics_->need_message_gap_check()) {
       client_info->metrics_->check_message_gaps(now, get_bot_label(*client_info));
+    }
+    if (client_info->dedup_ != nullptr) {
+      client_info->dedup_->forget_old_queries(now);
     }
     if ((id + periodic_task_count_) % TDLIB_STATISTICS_PERIOD != 0) {
       continue;

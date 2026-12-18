@@ -113,13 +113,13 @@ docker run --rm --entrypoint continuation-test handover-harness:latest /data/con
 fake DC; S11-S16 check td-patch 0005, which delivers a new message skipped after updates.getDifference, doesn't apply a
 chain of PTS updates, which repeats some PTS and misses others, or an answer to the repair of a single PTS with another
 message, and logs the outcome of every skipped update and the updates lost at the close of an instance without their
-content, and without which only their 48 checks of the patch fail) ends with `baseline: 65 passed, 0 failed; patch: 64
+content, and without which only their 49 checks of the patch fail) ends with `baseline: 65 passed, 0 failed; patch: 65
 passed, 0 failed` and `ALL OK (patched TDLib)`; the successor-key test of td-patch 0004 (real TDLib against a fake DC
 that runs the server side of the MTProto key exchange with a test RSA key, generated at every run, which TDLib trusts
 only with the test-only patch 0007 and the environment variable `XTEST_RSA_PUBLIC_KEY`; for the keys it creates the fake
 DC accepts only the server salt of the key exchange and answers another salt with `bad_server_salt`, as a server does)
 ends with `baseline: 25 passed, 0 failed; patch: 38 passed, 0 failed` and `ALL OK (patched TDLib)`; the continuation
-test of td-patch 0008 ends with `baseline: 60 passed, 0 failed; today: 11 passed, 0 failed; continuation: 38 passed, 0
+test of td-patch 0008 ends with `baseline: 64 passed, 0 failed; today: 11 passed, 0 failed; continuation: 45 passed, 0
 failed` and `ALL OK` (below); `selftest: ALL OK (0 failed)`;
 the dry run prints `dryrun: PASS ...` lines, `dryrun: 0 failed checks` and `RESULT: PASS`, with lines like
 
@@ -185,6 +185,11 @@ without it, `[continue]` checks with it.
 * C5, the server forgot S_1 before B grows: "created anew", and `getDifference` returns the message queued for it;
   C9, a strict server answers every message of S_2 with `bad_msg_notification` 32: "Give up" after 3 connection
   errors, then a new `session_id`, which works.
+* C9b, a strict server answers the continued S_2 at once with `bad_msg_notification` 17: the session fails, and its
+  replacement, created within the 10 seconds of the hand-over, opens a new `session_id`, because the table gives a
+  session to one Session only.
+* C13, the fake DC answers queries of A, which it held, after A's close with 300 KiB each, queued for S_1 and S_2: B
+  continues them, acknowledges the answers and keeps the sessions, without `Too many dropped packets` and "Give up".
 * LATE, B grows 11 s after A's close: no session is continued after 10 s ("Don't continue ..."); and level 2: an
   update, which can't be parsed, is counted in the line about its session, which TDLib closes then.
 * C10, B grows while A is alive and offline: A hands over nothing, and A reconnects its sessions; C10b, A closes with
@@ -207,7 +212,8 @@ and Q1, which the old instance queued, but didn't acknowledge, are sent again to
 sessions and skipped by the server (`tgbotapi_bot_repeated_queries_total{type="callback_query"}` 2); Q2 and M2, which
 were queued for a main session of the old instance after it disabled its network before its close, are delivered by
 the new one; a message pushed twice to the old instance and once to the new one is delivered once. With
-`--without-continuation` (the test hook `disable_session_continuation`) Q2 and M2 are lost, as before the release:
+`--without-continuation` (the test hook `disable_session_continuation`) the old instance is closed with its network
+on, as before the release, and delivers Q2 and M2, which are pushed to it before its close:
 
 ```
 cmake --build <harness build dir> --target telegram-bot-api restart-test-fake-dc
@@ -215,8 +221,10 @@ python3 test/restart/continuation_test.py <harness build dir>/bot-api
 python3 test/restart/continuation_test.py <harness build dir>/bot-api --without-continuation
 ```
 
-The image of `handover/Dockerfile` doesn't contain the server, so `handover/run_tests.sh offline` doesn't run it; with
-the build directory of the server (without `0007`) the test reports that it was skipped.
+`test/run_all.sh <build dir> <harness build dir>` builds both targets in the harness build and runs both commands with
+`--fail-if-skipped`, so a build without `0007` fails instead of being skipped. The image of `handover/Dockerfile`
+doesn't contain the server, so `handover/run_tests.sh offline` doesn't run it; with the build directory of the server
+(without `0007`) the test reports that it was skipped.
 
 ## Stage 0
 
