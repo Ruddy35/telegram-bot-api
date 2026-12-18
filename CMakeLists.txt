@@ -205,7 +205,9 @@ target_link_libraries(restart-test-fake-updates PRIVATE tddb tdutils)
 # a fake DC, through which the server receives pushed updates offline: test/restart/repeated_message_test.py
 add_executable(restart-test-fake-dc EXCLUDE_FROM_ALL test/restart/fake_dc.cpp)
 target_include_directories(restart-test-fake-dc PRIVATE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>)
-target_link_libraries(restart-test-fake-dc PRIVATE tdcore tdmtproto tddb tdnet tdutils)
+target_include_directories(restart-test-fake-dc SYSTEM PRIVATE ${OPENSSL_INCLUDE_DIR})
+# the key exchange with a test RSA key of test/restart/continuation_test.py
+target_link_libraries(restart-test-fake-dc PRIVATE tdcore tdmtproto tddb tdnet tdutils ${OPENSSL_CRYPTO_LIBRARY})
 
 # verification of memory accounting: test/heap/heap_sampler_test.cpp
 add_executable(heap-sampler-test EXCLUDE_FROM_ALL test/heap/heap_sampler_test.cpp telegram-bot-api/HeapSampler.cpp)
@@ -216,6 +218,10 @@ target_link_libraries(heap-sampler-test PRIVATE tdactor tdutils ${CMAKE_DL_LIBS}
 # verification of td-patches/0002-container-retired-slots.patch: test/container/container_test.cpp
 add_executable(container-test EXCLUDE_FROM_ALL test/container/container_test.cpp)
 target_link_libraries(container-test PRIVATE tdutils)
+
+# the log tags of TDLib instances, td-patch 0009: test/log_tag/log_tag_test.cpp
+add_executable(log-tag-test EXCLUDE_FROM_ALL test/log_tag/log_tag_test.cpp)
+target_link_libraries(log-tag-test PRIVATE tdactor tdutils)
 
 # unit tests of hot handovers and of the detector of missing messages: test/handover/handover_test.cpp
 add_executable(handover-test EXCLUDE_FROM_ALL test/handover/handover_test.cpp telegram-bot-api/Handover.cpp

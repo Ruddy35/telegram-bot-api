@@ -462,6 +462,23 @@ td::Slice Client::get_update_type_stat_name(td::int32 update_type) {
   return get_update_type_name(static_cast<UpdateType>(update_type));
 }
 
+bool Client::is_repeatable_update_type(td::int32 update_type) {
+  switch (static_cast<UpdateType>(update_type)) {
+    case UpdateType::InlineQuery:
+    case UpdateType::ChosenInlineResult:
+    case UpdateType::CallbackQuery:
+    case UpdateType::CustomEvent:
+    case UpdateType::CustomQuery:
+    case UpdateType::ShippingQuery:
+    case UpdateType::PreCheckoutQuery:
+    case UpdateType::Poll:
+    case UpdateType::StopMessageDraft:
+      return true;
+    default:
+      return false;
+  }
+}
+
 Client::CacheStats Client::get_cache_stats() const {
   CacheStats result;
   result.message_count = messages_.calc_size();
@@ -9166,14 +9183,107 @@ void Client::process_pending_updates() {
 void Client::check_retired_close() {
   auto now = td::Time::now();
   bool is_idle = can_close_for_restart();
-  if (is_request_target_ ||
-      (!is_idle && now < retired_time_ + get_test_hook("retired_lifetime_seconds", RETIRED_INSTANCE_MAX_LIFETIME))) {
+  bool is_expired = now >= retired_time_ + get_test_hook("retired_lifetime_seconds", RETIRED_INSTANCE_MAX_LIFETIME);
+  if (!is_request_target_ && !is_expired && !is_retired_network_failed_) {
+    // the instance is closed like for an ordinary restart: it receives no new updates and handles the received ones
+    // before the close, so that it never acknowledges to the Telegram server an update, which it drops at the close
+    switch (retired_close_step_) {
+      case RetiredCloseStep::Online:
+        if (!is_idle) {
+          break;
+        }
+        retired_close_round_++;
+        LOG(WARNING) << "Disable network of retired TDLib instance of bot " << get_bot_label() << " after "
+                     << (now - retired_time_) << " seconds, round " << retired_close_round_;
+        retired_close_step_ = RetiredCloseStep::GoingOffline;
+        retired_step_time_ = now;
+        set_timeout_at(now + RESTART_NETWORK_TIMEOUT);
+        return do_send_request(
+            make_object<td_api::setNetworkType>(make_object<td_api::networkTypeNone>()),
+            td::make_unique<TdOnRestartStepCallback>(this, static_cast<td::uint64>(retired_close_round_),
+                                                     &Client::on_retired_network_disabled));
+      case RetiredCloseStep::GoingOffline:
+        if (now < retired_step_time_ + RESTART_NETWORK_TIMEOUT) {
+          return set_timeout_at(retired_step_time_ + RESTART_NETWORK_TIMEOUT);
+        }
+        LOG(WARNING) << "Failed to disable network of retired TDLib instance of bot " << get_bot_label()
+                     << ": no answer in " << RESTART_NETWORK_TIMEOUT << " seconds; close it with network";
+        is_retired_network_failed_ = true;
+        break;
+      case RetiredCloseStep::Offline: {
+        // updates received before the network was disabled are handled before the close
+        auto quiet_time = td::max(retired_step_time_, last_tdlib_update_time_) + RESTART_HOT_QUIET_DELAY;
+        if (now < quiet_time) {
+          return set_timeout_at(quiet_time);
+        }
+        if (is_idle && retired_close_round_ <= get_test_hook("retired_busy_rounds", 0)) {
+          // test only: as if an update received before the network was disabled needed network to be handled
+          LOG(WARNING) << "Take retired TDLib instance for busy because of a test hook";
+          is_idle = false;
+        }
+        if (!is_idle && retired_close_round_ < RETIRED_CLOSE_MAX_ROUNDS) {
+          LOG(WARNING) << "Enable network of retired TDLib instance of bot " << get_bot_label()
+                       << " back, because it has unhandled updates";
+          retired_close_step_ = RetiredCloseStep::Online;
+          send_request(make_object<td_api::setNetworkType>(make_object<td_api::networkTypeOther>()),
+                       td::make_unique<TdOnOkCallback>());
+          return set_timeout_in(RESTART_CHECK_INTERVAL);
+        }
+        // the last round closes the instance with the network disabled also if it is busy; its unhandled updates are
+        // dropped and logged by on_closed
+        return close_retired(now, now - retired_step_time_,
+                             is_idle ? td::Slice() : td::Slice("busy after the last round offline"));
+      }
+      default:
+        UNREACHABLE();
+    }
+  }
+  if (is_request_target_ || (!is_idle && !is_expired)) {
     return set_timeout_in(RESTART_CHECK_INTERVAL);
   }
+  close_retired(
+      now,
+      retired_close_step_ == RetiredCloseStep::Offline && !is_retired_network_failed_ ? now - retired_step_time_ : 0.0,
+      is_idle ? td::Slice() : td::Slice("because of the lifetime limit"));
+}
+
+void Client::on_retired_network_disabled(td::uint64 round, object_ptr<td_api::Object> result) {
+  if (round != static_cast<td::uint64>(retired_close_round_) || retired_close_step_ != RetiredCloseStep::GoingOffline ||
+      need_close_) {
+    return;
+  }
+  bool is_ok = result->get_id() != td_api::error::ID;
+  if (is_ok && get_test_hook("fail_disable_retired_network", 0) > 0) {
+    // test only: as if TDLib failed to disable network
+    LOG(WARNING) << "Fail to disable network of retired TDLib instance because of a test hook";
+    is_ok = false;
+  }
+  if (!is_ok) {
+    // the instance is closed as before, with network
+    LOG(WARNING) << "Failed to disable network of retired TDLib instance of bot " << get_bot_label() << ": "
+                 << (result->get_id() == td_api::error::ID
+                         ? td::oneline(static_cast<const td_api::error *>(result.get())->message_)
+                         : td::string("test hook"))
+                 << "; close it with network";
+    is_retired_network_failed_ = true;
+    return set_timeout_in(RESTART_CHECK_INTERVAL);
+  }
+  retired_close_step_ = RetiredCloseStep::Offline;
+  retired_step_time_ = td::Time::now();
+  set_timeout_at(retired_step_time_ + RESTART_HOT_QUIET_DELAY);
+}
+
+void Client::close_retired(double now, double offline_time, td::Slice reason) {
   // active requests, which weren't finished in time, fail
-  LOG(WARNING) << "Close retired TDLib instance of bot " << get_bot_label() << " after " << (now - retired_time_)
-               << " seconds" << (is_idle ? "" : ", because of the lifetime limit") << ": "
-               << get_retired_drop_description(retired_dropped_update_counts_) << ", "
+  td::StringBuilder sb;
+  sb << "Close retired TDLib instance of bot " << get_bot_label() << " after " << (now - retired_time_) << " seconds";
+  if (offline_time > 0.0) {
+    sb << ", offline for " << offline_time << " seconds";
+  }
+  if (!reason.empty()) {
+    sb << ", " << reason;
+  }
+  LOG(WARNING) << sb.as_cslice() << ": " << get_retired_drop_description(retired_dropped_update_counts_) << ", "
                << retired_forwarded_update_count_ << " forwarded, "
                << (dedup_ == nullptr ? 0 : dedup_->get_skipped_count()) << " duplicates skipped";
   need_close_ = true;
@@ -10228,6 +10338,10 @@ void Client::on_update_authorization_state() {
         set_handover_option("xinvoke_without_updates", false);
         set_handover_option("xprepare_successor_key", false);
         set_handover_option("xsuccessor_key_ready", false);
+        // the next instance of the bot continues the main sessions of this one, when it is closed (td-patch 0008)
+        set_handover_option("xcontinue_main_sessions", parameters_->tdlib_restart_hot_handover_ &&
+                                                           parameters_->tdlib_restart_session_continuation_ &&
+                                                           get_test_hook("disable_session_continuation", 0) == 0);
         if (get_test_hook("fail_hot_option", 0) > 0) {
           // test only: TDLib refuses an option, whose name is longer than 255 characters
           set_handover_option(td::string(256, 'x'), false);
@@ -10353,7 +10467,8 @@ void Client::on_update(object_ptr<td_api::Object> result) {
     pending_updates_.push_back(std::move(result));
     return;
   }
-  if (is_hot_restart_ && (restart_state_ == RestartState::GoingOffline || restart_state_ == RestartState::Offline) &&
+  if (((is_hot_restart_ && (restart_state_ == RestartState::GoingOffline || restart_state_ == RestartState::Offline)) ||
+       (is_retired_ && retired_close_step_ != RetiredCloseStep::Online)) &&
       result->get_id() != td_api::updateConnectionState::ID && result->get_id() != td_api::updateFile::ID) {
     last_tdlib_update_time_ = td::Time::now();
   }
@@ -10814,6 +10929,10 @@ void Client::on_closed() {
   CHECK(logging_out_ || closing_);
   CHECK(!td_client_.empty());
   td_client_.reset();
+  auto closing_drop_line = get_closing_drop_line();
+  if (!closing_drop_line.empty()) {
+    LOG(WARNING) << closing_drop_line;
+  }
   if (is_retired_ && dedup_ != nullptr) {
     dedup_->on_old_instance_closed(dedup_instance_id_);
   }
@@ -19409,14 +19528,8 @@ Client::RepeatMark Client::track_message_id(const td_api::Object &update, bool i
   } else if (source == MessageGapDetector::Source::NewIncoming && message->is_outgoing_) {
     source = MessageGapDetector::Source::NewOutgoing;
   }
-  auto message_id = as_client_message_id_unchecked(message->id_);
-  if (message_id <= 0) {
-    return RepeatMark::None;  // not a server message
-  }
-  auto chat_info = get_chat(message->chat_id_);
-  if (chat_info == nullptr ||
-      (chat_info->type != ChatInfo::Type::Private && chat_info->type != ChatInfo::Type::Group)) {
-    // supergroups and channels have their own message boxes; secret chats have no server messages
+  auto message_id = get_common_box_message_id(message->chat_id_, message->id_);
+  if (message_id == 0) {
     return RepeatMark::None;
   }
   auto now = td::Time::now();
@@ -19454,6 +19567,62 @@ Client::RepeatMark Client::track_message_id(const td_api::Object &update, bool i
   }
 }
 
+td::int32 Client::get_common_box_message_id(int64 chat_id, int64 message_id) const {
+  auto client_message_id = as_client_message_id_unchecked(message_id);
+  if (client_message_id <= 0) {
+    return 0;  // not a server message
+  }
+  auto chat_info = get_chat(chat_id);
+  if (chat_info == nullptr ||
+      (chat_info->type != ChatInfo::Type::Private && chat_info->type != ChatInfo::Type::Group)) {
+    // supergroups and channels have their own message boxes; secret chats have no server messages
+    return 0;
+  }
+  return client_message_id;
+}
+
+void Client::on_already_queued_message(int32 message_id, RepeatMark repeat_mark) {
+  if (repeat_mark != RepeatMark::None) {
+    return on_repeated_message_outcome(message_id, repeat_mark, MessageGapDetector::RepeatOutcome::AlreadyQueued,
+                                       td::Slice(), 0);
+  }
+  // a copy received during the overlap of a hot handover has no repeat line, so only its outcome is logged
+  metrics_->on_repeated_message_outcome(MessageGapDetector::RepeatOutcome::AlreadyQueued);
+  td::int64 suppressed_count = 0;
+  if (metrics_->allow_message_anomaly_line(td::Time::now(), suppressed_count)) {
+    LOG(WARNING) << MessageGapDetector::get_outcome_line(get_bot_label(), message_id, instance_number_,
+                                                         MessageGapDetector::RepeatOutcome::AlreadyQueued, td::Slice(),
+                                                         0, suppressed_count);
+  }
+}
+
+void Client::on_closing_message_drop(int32 message_id) {
+  if (closing_dropped_message_count_ < static_cast<td::int64>(closing_dropped_message_ids_.size())) {
+    closing_dropped_message_ids_[static_cast<std::size_t>(closing_dropped_message_count_)] = message_id;
+  }
+  closing_dropped_message_count_++;
+}
+
+td::string Client::get_closing_drop_line() const {
+  if (closing_dropped_message_count_ == 0 && closing_dropped_callback_query_count_ == 0) {
+    return td::string();
+  }
+  // the detector counted the messages as received, so they are never reported as missing; only identifiers and counts
+  td::StringBuilder sb;
+  sb << "Dropped " << closing_dropped_message_count_ << " received messages";
+  auto listed_count =
+      td::min(closing_dropped_message_count_, static_cast<td::int64>(closing_dropped_message_ids_.size()));
+  for (td::int64 i = 0; i < listed_count; i++) {
+    sb << (i == 0 ? " (" : ", ") << closing_dropped_message_ids_[static_cast<std::size_t>(i)];
+  }
+  if (listed_count != 0) {
+    sb << (closing_dropped_message_count_ > listed_count ? ", ...)" : ")");
+  }
+  sb << " and " << closing_dropped_callback_query_count_ << " callback queries of bot " << get_bot_label()
+     << " while closing";
+  return sb.as_cslice().str();
+}
+
 void Client::on_repeated_message_outcome(int64 message_id, RepeatMark repeat_mark,
                                          MessageGapDetector::RepeatOutcome outcome, td::Slice skip_reason,
                                          int64 update_id) {
@@ -19469,6 +19638,47 @@ bool Client::need_deduplicate_update(UpdateType update_type) const {
   // only an update, which is added to the update queue now, is remembered, so that the other instance delivers the rest
   return dedup_ != nullptr && dedup_->is_active() &&
          ((allowed_update_types_ >> static_cast<int32>(update_type)) & 1) != 0;
+}
+
+template <class T>
+void Client::add_query_update(UpdateType update_type, HandoverDedup::QueryKind query_kind, int64 query_id,
+                              const T &update, int32 timeout, int64 webhook_queue_id) {
+  // the next instance of a hot handover gets again the queries, which the old instance received, but didn't
+  // acknowledge, in the main sessions, which it continues (td-patch 0008); the queue is shared, so whichever instance
+  // queues a query first wins
+  if (dedup_ != nullptr && dedup_->is_query_queued(query_kind, query_id)) {
+    return on_repeated_query(update_type, query_id);
+  }
+  auto update_id = add_update(update_type, update, timeout, webhook_queue_id);
+  if (dedup_ != nullptr && update_id != 0) {
+    dedup_->on_query_queued(query_kind, query_id);
+  }
+}
+
+bool Client::is_duplicate_query(UpdateType update_type, td::string key) {
+  if (!need_deduplicate_update(update_type) ||
+      !dedup_->is_duplicate(dedup_instance_id_, std::move(key), td::Time::now())) {
+    return false;
+  }
+  on_repeated_query(update_type, 0);
+  return true;
+}
+
+void Client::on_repeated_query(UpdateType update_type, int64 query_id) {
+  metrics_->on_repeated_query(static_cast<int32>(update_type));
+  td::int64 suppressed_count = 0;
+  if (metrics_->allow_repeated_query_line(td::Time::now(), suppressed_count)) {
+    td::StringBuilder sb;
+    sb << "Skip repeated " << get_update_type_name(update_type);
+    if (query_id != 0) {
+      sb << ' ' << query_id;
+    }
+    sb << " of bot " << get_bot_label() << ", received again by instance " << instance_number_;
+    if (suppressed_count != 0) {
+      sb << "; " << suppressed_count << " earlier lines about repeated queries were suppressed";
+    }
+    LOG(WARNING) << sb.as_cslice();
+  }
 }
 
 void Client::add_new_message(object_ptr<td_api::message> &&message, bool is_edited, RepeatMark repeat_mark) {
@@ -19526,20 +19736,28 @@ td::int64 Client::add_message_update(UpdateType update_type, const MessageInfo *
 
 void Client::add_update_poll(object_ptr<td_api::updatePoll> &&update) {
   CHECK(update != nullptr);
-  if (need_deduplicate_update(UpdateType::Poll)) {
-    // poll updates can be received by both instances during a hot handover
-    const auto &poll = update->poll_;
+  const auto &poll = update->poll_;
+  td::string state;
+  if (dedup_ != nullptr) {
     td::vector<int32> voter_counts;
     for (const auto &option : poll->options_) {
       voter_counts.push_back(option->voter_count_);
     }
-    if (dedup_->is_duplicate(dedup_instance_id_,
-                             get_poll_dedup_key(poll->id_, poll->is_closed_, poll->total_voter_count_, voter_counts),
-                             td::Time::now())) {
+    state = get_poll_dedup_key(poll->id_, poll->is_closed_, poll->total_voter_count_, voter_counts);
+    // poll updates can be received by both instances during a hot handover
+    if (need_deduplicate_update(UpdateType::Poll) && dedup_->is_duplicate(dedup_instance_id_, state, td::Time::now())) {
       return;
     }
+    // TDLib sends updatePoll only when the poll changes, so the state of the last queued update of the poll again is a
+    // repeated update, which the next instance of a hot handover gets in a continued main session
+    if (dedup_->is_poll_state_queued(poll->id_, state)) {
+      return on_repeated_query(UpdateType::Poll, 0);
+    }
   }
-  add_update(UpdateType::Poll, JsonPoll(update->poll_.get(), nullptr, nullptr, this), 86400, update->poll_->id_);
+  auto update_id = add_update(UpdateType::Poll, JsonPoll(poll.get(), nullptr, nullptr, this), 86400, poll->id_);
+  if (dedup_ != nullptr && update_id != 0) {
+    dedup_->on_poll_state_queued(poll->id_, std::move(state));
+  }
 }
 
 void Client::add_update_poll_answer(object_ptr<td_api::updatePollAnswer> &&update) {
@@ -19550,14 +19768,20 @@ void Client::add_update_poll_answer(object_ptr<td_api::updatePollAnswer> &&updat
 void Client::add_new_inline_query(int64 inline_query_id, int64 sender_user_id, object_ptr<td_api::location> location,
                                   object_ptr<td_api::ChatType> chat_type, const td::string &query,
                                   const td::string &offset) {
-  add_update(UpdateType::InlineQuery,
-             JsonInlineQuery(inline_query_id, sender_user_id, location.get(), chat_type.get(), query, offset, this), 30,
-             sender_user_id + (static_cast<int64>(1) << 33));
+  add_query_update(
+      UpdateType::InlineQuery, HandoverDedup::QueryKind::InlineQuery, inline_query_id,
+      JsonInlineQuery(inline_query_id, sender_user_id, location.get(), chat_type.get(), query, offset, this), 30,
+      sender_user_id + (static_cast<int64>(1) << 33));
 }
 
 void Client::add_new_chosen_inline_result(int64 sender_user_id, object_ptr<td_api::location> location,
                                           const td::string &query, const td::string &result_id,
                                           const td::string &inline_message_id) {
+  // the update has no identifier, so only a copy, which the other instance of a hot handover delivered, is skipped
+  if (is_duplicate_query(UpdateType::ChosenInlineResult, PSTRING() << 'i' << sender_user_id << ':' << result_id << ':'
+                                                                   << inline_message_id << ':' << query)) {
+    return;
+  }
   add_update(UpdateType::ChosenInlineResult,
              JsonChosenInlineResult(sender_user_id, location.get(), query, result_id, inline_message_id, this), 600,
              sender_user_id + (static_cast<int64>(2) << 33));
@@ -19587,6 +19811,7 @@ void Client::process_new_callback_query_queue(int64 user_id, int state) {
   }
   if (logging_out_ || closing_) {
     LOG(INFO) << "Ignore callback query while closing for user " << user_id;
+    closing_dropped_callback_query_count_ += static_cast<td::int64>(queue.queue_.size());
     new_callback_query_queues_.erase(user_id);
     return;
   }
@@ -19633,10 +19858,10 @@ void Client::process_new_callback_query_queue(int64 user_id, int state) {
 
     CHECK(user_id == query->sender_user_id_);
     if (message_info != nullptr || as_tdlib_message_id(as_client_message_id_unchecked(message_id)) == message_id) {
-      add_update(UpdateType::CallbackQuery,
-                 JsonCallbackQuery(query->id_, user_id, chat_id, message_id, message_info, query->chat_instance_,
-                                   query->payload_.get(), this),
-                 150, user_id + (static_cast<int64>(3) << 33));
+      add_query_update(UpdateType::CallbackQuery, HandoverDedup::QueryKind::CallbackQuery, query->id_,
+                       JsonCallbackQuery(query->id_, user_id, chat_id, message_id, message_info, query->chat_instance_,
+                                         query->payload_.get(), this),
+                       150, user_id + (static_cast<int64>(3) << 33));
     }
     queue.queue_.pop();
     state = 0;
@@ -19671,6 +19896,7 @@ void Client::process_new_business_callback_query_queue(int64 user_id, int state)
   }
   if (logging_out_ || closing_) {
     LOG(INFO) << "Ignore business callback query while closing for user " << user_id;
+    closing_dropped_callback_query_count_ += static_cast<td::int64>(queue.queue_.size());
     new_business_callback_query_queues_.erase(user_id);
     return;
   }
@@ -19693,10 +19919,10 @@ void Client::process_new_business_callback_query_queue(int64 user_id, int state)
 
     auto update = std::move(query.update_);
     CHECK(user_id == update->sender_user_id_);
-    add_update(UpdateType::CallbackQuery,
-               JsonCallbackQuery(update->id_, user_id, 0, 0, query.message_info_.get(), update->chat_instance_,
-                                 update->payload_.get(), this),
-               150, user_id + (static_cast<int64>(3) << 33));
+    add_query_update(UpdateType::CallbackQuery, HandoverDedup::QueryKind::BusinessCallbackQuery, update->id_,
+                     JsonCallbackQuery(update->id_, user_id, 0, 0, query.message_info_.get(), update->chat_instance_,
+                                       update->payload_.get(), this),
+                     150, user_id + (static_cast<int64>(3) << 33));
     queue.queue_.pop();
     state = 0;
   }
@@ -19705,22 +19931,23 @@ void Client::process_new_business_callback_query_queue(int64 user_id, int state)
 
 void Client::add_new_inline_callback_query(object_ptr<td_api::updateNewInlineCallbackQuery> &&query) {
   CHECK(query != nullptr);
-  add_update(UpdateType::CallbackQuery,
-             JsonInlineCallbackQuery(query->id_, query->sender_user_id_, query->inline_message_id_,
-                                     query->chat_instance_, query->payload_.get(), this),
-             150, query->sender_user_id_ + (static_cast<int64>(3) << 33));
+  add_query_update(UpdateType::CallbackQuery, HandoverDedup::QueryKind::InlineCallbackQuery, query->id_,
+                   JsonInlineCallbackQuery(query->id_, query->sender_user_id_, query->inline_message_id_,
+                                           query->chat_instance_, query->payload_.get(), this),
+                   150, query->sender_user_id_ + (static_cast<int64>(3) << 33));
 }
 
 void Client::add_new_shipping_query(object_ptr<td_api::updateNewShippingQuery> &&query) {
   CHECK(query != nullptr);
-  add_update(UpdateType::ShippingQuery, JsonShippingQuery(query.get(), this), 150,
-             query->sender_user_id_ + (static_cast<int64>(4) << 33));
+  add_query_update(UpdateType::ShippingQuery, HandoverDedup::QueryKind::ShippingQuery, query->id_,
+                   JsonShippingQuery(query.get(), this), 150, query->sender_user_id_ + (static_cast<int64>(4) << 33));
 }
 
 void Client::add_new_pre_checkout_query(object_ptr<td_api::updateNewPreCheckoutQuery> &&query) {
   CHECK(query != nullptr);
-  add_update(UpdateType::PreCheckoutQuery, JsonPreCheckoutQuery(query.get(), this), 150,
-             query->sender_user_id_ + (static_cast<int64>(4) << 33));
+  add_query_update(UpdateType::PreCheckoutQuery, HandoverDedup::QueryKind::PreCheckoutQuery, query->id_,
+                   JsonPreCheckoutQuery(query.get(), this), 150,
+                   query->sender_user_id_ + (static_cast<int64>(4) << 33));
 }
 
 void Client::add_update_purchased_paid_media(object_ptr<td_api::updatePaidMediaPurchased> &&query) {
@@ -19743,19 +19970,28 @@ void Client::add_update_subscription(object_ptr<td_api::updateUserSubscription> 
 
 void Client::add_update_stopped_message_generation(object_ptr<td_api::updateStopMessageDraft> &&update) {
   CHECK(update != nullptr);
+  if (is_duplicate_query(UpdateType::StopMessageDraft, PSTRING()
+                                                           << 'd' << update->chat_id_ << ':' << update->forum_topic_id_
+                                                           << ':' << update->draft_id_)) {
+    return;
+  }
   add_update(UpdateType::StopMessageDraft, JsonMessageGenerationStopped(update.get(), this), 150,
              update->chat_id_ + (static_cast<int64>(15) << 33));
 }
 
 void Client::add_new_custom_event(object_ptr<td_api::updateNewCustomEvent> &&event) {
   CHECK(event != nullptr);
+  if (is_duplicate_query(UpdateType::CustomEvent, PSTRING() << 'e' << event->event_)) {
+    return;
+  }
   add_update(UpdateType::CustomEvent, JsonCustomJson(event->event_), 600, 0);
 }
 
 void Client::add_new_custom_query(object_ptr<td_api::updateNewCustomQuery> &&query) {
   CHECK(query != nullptr);
   int32 timeout = query->timeout_ <= 0 ? 86400 : query->timeout_;
-  add_update(UpdateType::CustomQuery, JsonCustomJson(query->data_), timeout, 0);
+  add_query_update(UpdateType::CustomQuery, HandoverDedup::QueryKind::CustomQuery, query->id_,
+                   JsonCustomJson(query->data_), timeout, 0);
 }
 
 void Client::add_update_chat_member(object_ptr<td_api::updateChatMember> &&update) {
@@ -20428,6 +20664,7 @@ void Client::process_new_message_queue(int64 chat_id, int state) {
   if (logging_out_ || closing_) {
     for (; !queue.queue_.empty(); queue.queue_.pop()) {
       const auto &message = queue.queue_.front();
+      on_closing_message_drop(as_client_message_id_unchecked(message.message_info_->id));
       if (message.repeat_mark_ != RepeatMark::None) {
         on_repeated_message_outcome(as_client_message_id_unchecked(message.message_info_->id), message.repeat_mark_,
                                     MessageGapDetector::RepeatOutcome::Unknown, td::Slice(), 0);
@@ -20498,7 +20735,20 @@ void Client::process_new_message_queue(int64 chat_id, int state) {
       continue;  // messages of all chats can be received by both instances during a hot handover
     }
 
+    // a message of the common message box is queued at most once, whichever instance of the bot received it again and
+    // whatever TDLib path repeated it, while the detector remembers its first receipt; checked after HandoverDedup, so
+    // that its decisions and counts don't change
+    auto common_box_message_id =
+        update_type == UpdateType::Message ? get_common_box_message_id(chat_id, message_info->id) : 0;
+    if (common_box_message_id != 0 && metrics_->is_message_queued(common_box_message_id)) {
+      on_already_queued_message(common_box_message_id, repeat_mark);
+      continue;
+    }
+
     auto update_id = add_message_update(update_type, message_info, chat_id);
+    if (common_box_message_id != 0 && update_id != 0) {
+      metrics_->set_message_queued(common_box_message_id);
+    }
     if (repeat_mark != RepeatMark::None) {
       on_repeated_message_outcome(
           as_client_message_id_unchecked(message_id), repeat_mark,

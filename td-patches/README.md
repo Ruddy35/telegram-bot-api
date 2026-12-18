@@ -11,6 +11,7 @@ and the patches are applied to it when the build is configured.
 | `0004-successor-temp-key.patch` | Options `xprepare_successor_key` and `xsuccessor_key_ready`: before a hot handover the old instance creates, binds and saves the temporary key of the only main session of the new instance in a separate short-lived session, so that the new instance connects without creating one; the key is saved with its server salts, so that the first message of the new instance has a valid salt and needs no `bad_server_salt` round trip; the new instance saves the key under the name of its main session `#0` for its later starts, and while it has `xsingle_main_session` its main sessions don't load the keys saved under their names, which the old instance uses |
 | `0005-deliver-skipped-messages.patch` | A bot receives a new message of a private chat or a basic group, whose update TDLib held after a gap of PTS and then skipped as old, because the answer of `updates.getDifference` moved the PTS past the update without returning the message; without the patch the message is lost. Logs the outcome of every such skipped update. A chain of PTS updates, which repeats some PTS and misses others, and an answer to the repair of a single missing PTS, which contains a later message or one the chat has, aren't applied, so that a bot doesn't receive a message twice and doesn't lose the update of the missing PTS; `getDifference` fills the gap instead. Logs, without the content of messages, the updates, which an instance loses at its close, and names messages by their identifiers instead of their content in the lines `Filling gap`, `Failed to fetch update` and of the log tag `get_difference`. Also logs `updates.differenceTooLong` as a warning, if `session_count` > 1. Needed most of all by hot handovers, during whose overlap both instances of a bot fill gaps with `getDifference`, see below |
 | `0008-continue-main-sessions.patch` | With the option `xcontinue_main_sessions` the next instance of a bot in the process continues the main sessions of a closed instance with their `session_id`, so that it receives the updates, which the Telegram server kept for them, instead of opening new sessions, whose loss of callback, inline, shipping and pre-checkout queries and of messages, which `getDifference` doesn't return, it fixes; and a sensor of the updates of every main session, a line at its close. Needed by hot handovers, see below; the numbers `0006` and `0007` belong to the test-only patches of [handover/](../handover/README.md), which its tests copy to `td-patches/` |
+| `0009-shared-log-tag.patch` | TDLib no longer changes the log tag of an actor context, which actors on other threads share and read, while they write log lines: before the creation of every auth key and at the close of an instance. Without it a line of a bot could have no tag, a torn one, for example `[#\0087968824.2]`, or, with a tag of 16 or more characters, one read from freed memory, see below |
 
 The patch `0001` only reads sizes of containers and maintains a counter of loaded messages. Except for allowing
 `getStorageStatisticsFast` for bots, it doesn't change behavior of TDLib. The patch `0002` changes only
@@ -207,6 +208,26 @@ unacknowledged at the last close of a connection`, at most 50 lines a second on 
 offline test `continuation-test` of [handover/](../handover/README.md) check the patch with real TDLib against a fake
 DC with the session layer of a server, with and without the option.
 
+The patch `0009` fixes a data race of TDLib, which the log tag `<bot id>.<n>` of the server (since v10.3.4) made
+visible. All actors of a TDLib instance share one `ActorContext` (`Global`), and the actors of the client, which
+created it, share another one; every scheduler thread reads the tag of the context of its running actor through its
+thread-local `LOG_TAG`, while it writes a line. `ActorInfo::set_context` copies the tag of the current context into the
+context, which it sets. `GenAuthKeyActor::get_handshake_semaphore` (`net/Session.cpp`), which runs before the creation
+of every auth key, set a new context with an empty tag and then the old one again: the empty tag was copied into the
+shared `Global` and the old tag back, so a line of another thread at that moment had no tag or a torn one, and a tag of
+16 or more characters, which `std::string` keeps on the heap, moved to a new buffer, while other threads read the freed
+one. `Td::dec_stop_cnt` (`Td.cpp`) set the client's context again at the close, which moved such a tag of the client's
+context too. With the patch the semaphore of a thread is created once with an empty context, which only the scheduler
+uses meanwhile, as `Scheduler::destroy_on_scheduler_impl` does, and the close sets the client's context from an empty
+current context, so nothing is copied. `log-tag-test` runs the former and the new sequences with the real
+`ActorInfo::set_context` against a context, which an actor on another thread logs with: with the former sequence about
+10% of the lines get a wrong tag, some of them exactly `[#\0087968824.2]` (the tag of `hot_cold_without_flag` of
+`test/restart/hot_handover_test.py`, which failed once), with the patch none; it also checks the sources. Production
+v10.3.4 is affected by the visible part: bots with `session_count` 2 or more create temporary keys at every start, at
+every change of the number of main sessions and once a day, and a few of their lines lose the tag then; a tag of 16 or
+more characters needs an instance number of 5 digits for a bot identifier of 10 digits. Updates and requests aren't
+affected.
+
 The patch `0003` contains the former drafts `0003-hot-handover-sessions.patch` and `0004-elastic-main-sessions.patch`
 of `handover/`, merged because the second one changes lines added by the first one, so the reverse check of the first
 one, which makes CMake skip an applied patch, failed after both were applied. The patch `0004` is the successor key,
@@ -221,7 +242,8 @@ applied to an existing build directory recompiles most of TDLib: with TDLib 1.8.
 none of the server: 16.7 minutes of CPU time, 4.6 minutes with 4 jobs. Its other changes are in `.cpp` files only. The
 patch `0008` changes `mtproto/AuthData.h`, `mtproto/SessionConnection.h`, `net/Session.h` and
 `net/TempAuthKeyWatchdog.h`, so the first build after it is applied recompiles 19 files of TDLib (15 of `tdcore`, 4 of
-`tdmtproto`) and none of the server: about 3 minutes of CPU time.
+`tdmtproto`) and none of the server: about 3 minutes of CPU time. The patch `0009` changes `net/Session.cpp` and
+`Td.cpp` only.
 
 ## How the patches are applied
 
@@ -303,8 +325,9 @@ that checkout before `docker build`, also before `handover/run_tests.sh build` o
    The patch `0005` changes `MessagesManager.cpp/.h` of `0001`, `UpdatesManager.cpp/.h` of `0003` and
    `net/SessionProxy.cpp` of `0004`, so recreate it in the same way after `0004`, outside the changed lines of `0001`,
    `0003` and `0004` and their 3 lines of context. The patch `0008` changes `net/Session.cpp` and
-   `net/TempAuthKeyWatchdog.h` of `0003` and `net/SessionProxy.cpp` of `0004` and `0005`, so recreate it last, outside
-   the changed lines of these patches and their 3 lines of context.
+   `net/TempAuthKeyWatchdog.h` of `0003` and `net/SessionProxy.cpp` of `0004` and `0005`, so recreate it after them,
+   outside the changed lines of these patches and their 3 lines of context. The patch `0009` changes `net/Session.cpp`
+   of `0003` and `0008` and `Td.cpp` of `0005`, so recreate it last in the same way.
 
    If `0002-container-retired-slots.patch` can't be applied because TDLib changed `Container.h`, check first whether
    TDLib fixed the error itself: delete the patch, which also disables the check of `Container.h` by CMake, run CMake,

@@ -9,6 +9,8 @@
 
 #include "td/utils/common.h"
 #include "td/utils/FlatHashMap.h"
+#include "td/utils/FlatHashSet.h"
+#include "td/utils/HashTableUtils.h"
 #include "td/utils/Slice.h"
 #include "td/utils/Status.h"
 
@@ -26,6 +28,9 @@ constexpr double RESTART_HOT_CUT_TIMEOUT = 2.0;
 constexpr double RETIRED_INSTANCE_MAX_LIFETIME = 3600.0;
 // maximum time after the switch, during which requests are sent to the old instance until the new one is connected
 constexpr double RESTART_SUCCESSOR_CONNECT_TIMEOUT = 5.0;
+// maximum number of times the old instance disables its network before its close; after the first rounds it enables
+// the network again, if it received updates, which need it, and the last round closes it with the network disabled
+constexpr int RETIRED_CLOSE_MAX_ROUNDS = 3;
 
 // test only: the value of <name> in the environment variable TELEGRAM_BOT_API_TEST_HOOKS, a comma-separated list of
 // <name>=<value>, or default_value, which is the production value; see VERIFICATION.md for the names
@@ -59,9 +64,22 @@ td::string get_poll_dedup_key(td::int64 poll_id, bool is_closed, td::int32 total
                               const td::vector<td::int32> &voter_counts);
 
 // one per bot, shared by its instances, which run on the same scheduler; an update delivered by one instance is
-// skipped by the other one
+// skipped by the other one; it also remembers the last queued queries of the bot, whatever instance queued them
 class HandoverDedup {
  public:
+  // updates without a sequence, which have a unique identifier; the Telegram server sends one again in a main session,
+  // which the next instance continues (td-patch 0008), if the old instance didn't acknowledge its receipt
+  enum class QueryKind : td::int8 {
+    CallbackQuery,
+    InlineCallbackQuery,
+    BusinessCallbackQuery,
+    InlineQuery,
+    ShippingQuery,
+    PreCheckoutQuery,
+    CustomQuery,
+    Size
+  };
+
   // returns a new identifier for an instance
   td::int32 add_instance();
 
@@ -87,16 +105,62 @@ class HandoverDedup {
     return entries_.size();
   }
 
+  // returns true if an update of the query was added to the update queue by an instance of the bot, unless more than
+  // QUERY_RING_SIZE other queries were queued since then
+  bool is_query_queued(QueryKind kind, td::int64 query_id) const;
+
+  // an update of the query was added to the update queue
+  void on_query_queued(QueryKind kind, td::int64 query_id);
+
+  // returns true if the last update of the poll, which was added to the update queue by an instance of the bot, has the
+  // state; TDLib sends updatePoll only when the poll changes, so the same state again is a repeated update
+  bool is_poll_state_queued(td::int64 poll_id, td::Slice state) const;
+
+  // an update of the poll with the state was added to the update queue
+  void on_poll_state_queued(td::int64 poll_id, td::string state);
+
+  // the number of remembered queries and polls
+  std::size_t get_query_count() const {
+    return queued_queries_.size();
+  }
+  std::size_t get_poll_count() const {
+    return poll_states_.size();
+  }
+
   // entries are kept for a day, which is the maximum lifetime of message updates in the update queue
   static constexpr double ENTRY_TTL = 86400.0;
   static constexpr double GC_PERIOD = 60.0;
+  // so many last queued queries and polls are remembered; about 23 minutes at 3 callback queries a second
+  static constexpr std::size_t QUERY_RING_SIZE = 4096;
+  static constexpr std::size_t MAX_POLL_STATES = 4096;
 
  private:
   struct Entry {
     td::int32 instance_id = 0;
     double time = 0.0;
   };
+  // a query; kind is QueryKind + 1, so that no key is empty
+  struct QueryKey {
+    td::int64 id = 0;
+    td::int32 kind = 0;
+    bool operator==(const QueryKey &other) const {
+      return id == other.id && kind == other.kind;
+    }
+  };
+  struct QueryKeyHash {
+    td::uint32 operator()(const QueryKey &key) const {
+      return td::combine_hashes(td::Hash<td::int64>()(key.id), td::Hash<td::int32>()(key.kind));
+    }
+  };
   td::FlatHashMap<td::string, Entry> entries_;
+  // the last queued queries; query_ring_ grows to QUERY_RING_SIZE, then its oldest entry is replaced
+  td::FlatHashSet<QueryKey, QueryKeyHash> queued_queries_;
+  td::vector<QueryKey> query_ring_;
+  std::size_t query_ring_position_ = 0;
+  // the state of the last queued update of a poll by its identifier; poll_ring_ is the order of the first updates
+  td::FlatHashMap<td::int64, td::string> poll_states_;
+  td::vector<td::int64> poll_ring_;
+  std::size_t poll_ring_position_ = 0;
   td::int32 last_instance_id_ = 0;
   bool is_overlap_ = false;
   td::int64 skipped_count_ = 0;
@@ -135,13 +199,14 @@ class MessageGapDetector {
   // what became of a message, which an instance received again outside of the overlap of a hot handover
   // (Client::track_message_id); every such repeat gets one outcome
   enum class RepeatOutcome : td::int8 {
-    Queued,        // its update was added to the update queue: the bot received a second update of the message
-    NotQueued,     // its update wasn't added: allowed_updates excludes it, or the update queue failed
-    Skipped,       // Client::need_skip_update_message skipped it, for example as an outgoing message
-    Deduplicated,  // HandoverDedup skipped it, because the other instance of a hot handover delivered it
-    NotUpdate,     // updateMessageSendSucceeded of a message sent by the bot, which is never an update
-    Dropped,       // the old instance of a hot handover dropped it
-    Unknown,       // the TDLib instance was closed before the message was handled
+    Queued,         // its update was added to the update queue: the bot received a second update of the message
+    NotQueued,      // its update wasn't added: allowed_updates excludes it, or the update queue failed
+    Skipped,        // Client::need_skip_update_message skipped it, for example as an outgoing message
+    Deduplicated,   // HandoverDedup skipped it, because the other instance of a hot handover delivered it
+    NotUpdate,      // updateMessageSendSucceeded of a message sent by the bot, which is never an update
+    Dropped,        // the old instance of a hot handover dropped it
+    Unknown,        // the TDLib instance was closed before the message was handled
+    AlreadyQueued,  // skipped, because an instance of the bot added an update of the message to the update queue before
     Size
   };
   static constexpr std::size_t PHASE_COUNT = static_cast<std::size_t>(Phase::Size);
@@ -225,8 +290,17 @@ class MessageGapDetector {
   // remembered, never overwritten by a repeat; instance is the number of the receiving instance
   MessageResult on_message(td::int32 message_id, Source source, double now, td::int32 instance = 0);
 
-  // counts the outcome of a repeated message, which was received outside of the overlap
+  // counts the outcome of a repeated message, which was received outside of the overlap; AlreadyQueued is counted also
+  // during the overlap
   void on_repeat_outcome(RepeatOutcome outcome);
+
+  // returns true if an update of the message was added to the update queue as an update of the type "message"; only
+  // one of the last FIRST_RECEIPT_COUNT identifiers, whose first receipt is remembered, can be queued
+  bool is_queued(td::int32 message_id) const;
+
+  // the update of the message of type "message" was added to the update queue; nothing is remembered for a message
+  // without a remembered first receipt
+  void set_queued(td::int32 message_id);
 
   // declares missing the ranges, which are open for TIMEOUT, forgets old declared ranges and ends a kept phase
   CheckResult check(double now);
@@ -283,9 +357,10 @@ class MessageGapDetector {
                                        td::int64 suppressed_count);
 
   // "Bot <id> handled message <message_id> received again by instance <n>: <outcome>"; skip_reason is used by Skipped,
-  // update_id by Queued
+  // update_id by Queued; suppressed_count is appended as by get_repeat_line, if it isn't 0
   static td::string get_outcome_line(td::Slice bot_label, td::int32 message_id, td::int32 instance,
-                                     RepeatOutcome outcome, td::Slice skip_reason, td::int64 update_id);
+                                     RepeatOutcome outcome, td::Slice skip_reason, td::int64 update_id,
+                                     td::int64 suppressed_count = 0);
 
   // writes the counts after the labels, which may be empty: checked_name by source, repeated_name by phase,
   // missing_name and recovered_name by phase and cause, outcome_name by outcome; with need_zeros also the counts, which
@@ -313,9 +388,13 @@ class MessageGapDetector {
   struct FirstReceipt {
     double time;
     td::int32 message_id;        // 0 if none
-    td::uint32 instance_source;  // the number of the instance * 8 + the source
+    td::uint32 instance_source;  // the number of the instance * 16 + QUEUED_BIT if queued + the source
   };
   static_assert(SOURCE_COUNT <= 8, "");
+  static constexpr td::uint32 QUEUED_BIT = 8;
+
+  // returns the index of the remembered first receipt of the identifier in first_receipts_, or FIRST_RECEIPT_COUNT
+  std::size_t find_first_receipt(td::int64 id) const;
 
   td::vector<Range> ranges_;  // sorted by from; not overlapping
   // the first receipts of the identifiers from max_id_ - FIRST_RECEIPT_COUNT + 1 to max_id_ by identifier %

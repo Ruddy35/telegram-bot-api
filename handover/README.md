@@ -198,6 +198,26 @@ without it, `[continue]` checks with it.
 Every check of the run must pass (`ALL OK`). `CONTINUATION_TEST_VERBOSITY=<n>` raises the verbosity of `tdlib.log` in
 the work directory for debugging.
 
+The same handover with the real server: `test/restart/continuation_test.py` runs `telegram-bot-api` with
+`--tdlib-restart-hot-handover` against `restart-test-fake-dc --handover`, the fake DC of `fake_dc.h` with the session
+layer, which serves both instances of the bot and creates the key of the new instance with the test RSA key, so both
+need TDLib with `0007` and are built in the build directory of the harness (`bot-api/` in it), where `CMakeLists.txt`
+of `handover/` includes the server. `getUpdates` must return every pushed message and callback query exactly once: Q0
+and Q1, which the old instance queued, but didn't acknowledge, are sent again to the new instance in the continued
+sessions and skipped by the server (`tgbotapi_bot_repeated_queries_total{type="callback_query"}` 2); Q2 and M2, which
+were queued for a main session of the old instance after it disabled its network before its close, are delivered by
+the new one; a message pushed twice to the old instance and once to the new one is delivered once. With
+`--without-continuation` (the test hook `disable_session_continuation`) Q2 and M2 are lost, as before the release:
+
+```
+cmake --build <harness build dir> --target telegram-bot-api restart-test-fake-dc
+python3 test/restart/continuation_test.py <harness build dir>/bot-api
+python3 test/restart/continuation_test.py <harness build dir>/bot-api --without-continuation
+```
+
+The image of `handover/Dockerfile` doesn't contain the server, so `handover/run_tests.sh offline` doesn't run it; with
+the build directory of the server (without `0007`) the test reports that it was skipped.
+
 ## Stage 0
 
 Production bot, from the logs of the running server (zero risk; the server must run with verbosity 2 or more):

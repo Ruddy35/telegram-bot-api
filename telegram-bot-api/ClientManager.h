@@ -150,6 +150,8 @@ class ClientManager final : public td::Actor {
   std::array<td::int64, static_cast<std::size_t>(RestartFailReason::Size)> total_failed_restarts_{};
   // missing and recovered messages of bots, which were removed with their BotMetrics
   MessageGapDetector::Counts removed_bot_message_gaps_;
+  // repeated updates without a sequence of bots, which were removed with their BotMetrics
+  BotMetrics::RepeatedQueryCounts removed_bot_repeated_queries_{};
 
   td::uint64 periodic_task_count_ = 0;
   static constexpr td::uint64 TDLIB_STATISTICS_PERIOD = 60;  // in PERIODIC_TASK_PERIOD

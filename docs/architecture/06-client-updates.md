@@ -222,7 +222,17 @@ Hot handovers (fork, `--tdlib-restart-hot-handover`, `telegram-bot-api/Handover.
   queue at that moment (`need_deduplicate_update` checks its own `allowed_update_types_`), so an update, which the old
   instance filters out with stale `allowed_updates` or never finishes, is delivered by the new one. Keys contain only
   fields, which don't depend on the instance: `m<chat_id>:<message_id>:<edit_date>:<content type>` and
-  `p<poll_id>:<is_closed>:<total_voter_count>:<voter counts>`.
+  `p<poll_id>:<is_closed>:<total_voter_count>:<voter counts>`; chosen inline results, stopped drafts and custom
+  events go through the same cross-instance keys (`is_duplicate_query`).
+* Queued at most once: after the dedup and before `add_message_update` a `message` of a private chat or a basic group
+  (`get_common_box_message_id`, the predicate of the detector) is skipped as `already_queued`, if the bit of its first
+  receipt in `MessageGapDetector` says that an instance queued it; the bit is set only after a successful push.
+* Queries: callback (also inline and business), inline, shipping, pre-checkout and custom queries pass
+  `add_query_update`, which skips a query in the ring of the last 4096 queued queries of `HandoverDedup`, shared by
+  the instances and independent of the overlap, and remembers a query after a successful push; `add_update_poll`
+  skips the state of the last queued update of a poll (`is_poll_state_queued`); skips are counted by
+  `BotMetrics::on_repeated_query` and logged as `Skip repeated ...` (only with `--tdlib-restart-hot-handover`, which
+  creates `HandoverDedup`).
 
 `process_new_message_queue(chat_id, state)` (~L19781) - per-chat FIFO, one outstanding request per chat
 (`has_active_request_`); a call with state 0 while a request is active returns, so later messages wait behind:

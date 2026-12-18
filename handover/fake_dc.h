@@ -510,6 +510,12 @@ class FakeDc {
     }
     return it->second.outbox.back().msg_id;
   }
+  // the acknowledgements of the message are lost, so that it stays in the outbox and is sent again on every new
+  // connection of its session, as if the client never acknowledged it before its connection closed
+  void lose_acks(uint64 msg_id) {
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    lost_ack_msg_ids_.insert(msg_id);
+  }
   // the server forgets the session with its outbox; returns the number of the messages forgotten with it
   size_t forget_session(uint64 key_id, uint64 session_id) {
     std::lock_guard<std::mutex> guard(session_mutex_);
@@ -628,6 +634,7 @@ class FakeDc {
   std::map<SessionKey, ServerSession> sessions_;
   vector<SessionEvent> session_events_;
   std::map<SessionKey, int32> rejected_sessions_;  // the code of bad_msg_notification for every client message
+  std::set<uint64> lost_ack_msg_ids_;              // see lose_acks
   std::map<uint64, int32> time_offsets_;           // key id -> seconds added to the time of the server msg_ids
 
   // the state of a key exchange on a connection
@@ -873,7 +880,8 @@ class FakeDc {
     auto old_size = outbox.size();
     outbox.erase(std::remove_if(outbox.begin(), outbox.end(),
                                 [&](const OutboxMessage &message) {
-                                  return message.is_sent && acked.count(message.msg_id) != 0;
+                                  return message.is_sent && acked.count(message.msg_id) != 0 &&
+                                         lost_ack_msg_ids_.count(message.msg_id) == 0;
                                 }),
                  outbox.end());
     add_session_event("ack", base.connection, 0, key, 0, static_cast<int32>(old_size - outbox.size()));

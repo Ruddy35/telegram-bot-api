@@ -306,6 +306,11 @@ int main(int argc, char *argv[]) {
                      "session, uses 2 of them during a handover, so Telegram may invalidate its key, and then its data "
                      "is deleted; see RESTARTS.md",
                      [&] { parameters->tdlib_restart_hot_handover_ = true; });
+  options.add_option('\0', "tdlib-restart-no-session-continuation",
+                     "with --tdlib-restart-hot-handover, don't let the new TDLib instance of a bot continue the main "
+                     "sessions of the old one; then the updates, which the Telegram server kept for them, are lost as "
+                     "before; see RESTARTS.md",
+                     [&] { parameters->tdlib_restart_session_continuation_ = false; });
   options.add_option('\0', "malloc-trim",
                      "return free memory to the OS using malloc_trim 10 seconds after the last restart of a TDLib "
                      "instance; works only with the glibc memory allocator",

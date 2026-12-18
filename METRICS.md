@@ -100,7 +100,8 @@ Values of `reason`:
 | `tgbotapi_bot_repeated_messages_total` | `phase` | Messages of `tgbotapi_bot_checked_messages_total`, which the detector had received before, by the phase of the repeat; see [Missing messages](#missing-messages); a phase has a series from its first repeat |
 | `tgbotapi_bot_missing_messages_total` | `phase`, `cause` | Messages of private chats and basic groups, which the server didn't receive from TDLib or dropped, counted 60 seconds after a later message; see [Missing messages](#missing-messages); a pair of labels has a series from its first missing message |
 | `tgbotapi_bot_recovered_messages_total` | `phase`, `cause` | Messages counted as missing, which were received later, by the labels, under which they were counted |
-| `tgbotapi_bot_repeated_message_outcomes_total` | `outcome` | Repeated messages of `tgbotapi_bot_repeated_messages_total` with `phase` `normal` or `restart` by what became of them; see [Repeated and recovered messages](#repeated-and-recovered-messages); an outcome has a series from its first message |
+| `tgbotapi_bot_repeated_message_outcomes_total` | `outcome` | Repeated messages of `tgbotapi_bot_repeated_messages_total` with `phase` `normal` or `restart` by what became of them, and with `outcome="already_queued"` also those of the `overlap`; see [Repeated and recovered messages](#repeated-and-recovered-messages); an outcome has a series from its first message |
+| `tgbotapi_bot_repeated_queries_total` | `type` | Updates without a sequence (`callback_query`, `inline_query`, `shipping_query`, `pre_checkout_query`, `custom_query`, `poll`, `chosen_inline_result`, `custom_event`, `stopped_message_generation`), which a TDLib instance gave again after an instance of the bot had queued them, and which the server skipped; only with `--tdlib-restart-hot-handover`; see [Repeated queries](#repeated-queries); a type has a series from its first repeat |
 
 ### File downloads by `getFile`
 
@@ -192,6 +193,7 @@ The numbers are sizes of containers of TDLib, so they are cheap to get. They nee
 | `tgbotapi_repeated_messages_total` | `phase` | Repeated messages by the labels of `tgbotapi_bot_repeated_messages_total`, including those of bots, which were removed with their metrics; every `phase` is exported, also with 0 |
 | `tgbotapi_missing_messages_total`, `tgbotapi_recovered_messages_total` | `phase`, `cause` | Missing and recovered messages of private chats and basic groups by the labels of `tgbotapi_bot_missing_messages_total`, including those of bots, which were removed with their metrics; every `phase` and `cause` is exported, also with 0 |
 | `tgbotapi_repeated_message_outcomes_total` | `outcome` | Outcomes of repeated messages by the labels of `tgbotapi_bot_repeated_message_outcomes_total`, including those of bots, which were removed with their metrics; every `outcome` is exported, also with 0 |
+| `tgbotapi_repeated_queries_total` | `type` | Skipped repeated updates without a sequence by the labels of `tgbotapi_bot_repeated_queries_total`, including those of bots, which were removed with their metrics; every `type` is exported, also with 0 |
 | `tgbotapi_tdlib_retired_instances` | | Old instances of hot handovers, which aren't closed yet; while it is above 0, `--tdlib-restart-memory-limit-mib` doesn't restart bots ([RESTARTS.md](RESTARTS.md#hot-handover)) |
 | `tgbotapi_rejected_requests_total` | `reason` | Requests, which weren't passed to a bot: `invalid_token`, `misdirected_token` (the token doesn't belong to the server), `closed_bot` (`close` of a bot, which isn't running), `ip_flood_limit` and `global_flood_limit` (too many new bots), `closing` (the server is closing) |
 | `tgbotapi_bots` | `state` | Bot tokens in use: `authorized` or `unauthorized` |
@@ -256,10 +258,15 @@ A number from the starting number to the highest received one, which isn't in an
 which the detector received before, is counted in `tgbotapi_bot_repeated_messages_total` and
 `tgbotapi_repeated_messages_total` by the current `phase` (below). During the `overlap` of a hot handover most messages
 are repeated, because both instances receive them, and the deduplication delivers each one once (`HandoverDedup` in
-`telegram-bot-api/Handover.h`). With `phase="normal"` a repeat is a message, which TDLib gave twice to one instance, and
-which the server may deliver twice, because the deduplication skips only a message delivered by the other instance;
-whether it did is the outcome of the repeat (below): only `outcome="queued"` means that the bot received the message
-twice, the metric of the safety of [td-patch 0005](td-patches/README.md) against duplicates. TDLib gives the bot's own
+`telegram-bot-api/Handover.h`). With `phase="normal"` a repeat is a message, which TDLib gave twice to one instance.
+The server queues a message of a private chat or a basic group as an update of the type `message` at most once,
+whichever instance received it again and whatever path of TDLib repeated it, while the detector remembers its first
+receipt, that is, for the last 1024 numbers (a bit of the first receipt, set only after the update was added to the
+update queue; `MessageGapDetector::is_queued`): another copy ends with `outcome="already_queued"`, also during the
+`overlap`, where it is counted, but only its outcome line is logged. A copy, whose first copy wasn't queued, for
+example, because `allowed_updates` excluded it or the instance was closing, is queued as before. So
+`outcome="queued"` means that the bot received the message twice: a repeat 1024 numbers or more below the highest one,
+whose first receipt is forgotten, or an edited message, which the server doesn't check. TDLib gives the bot's own
 sent message again as a new outgoing message, which the server never delivers, and it gives an incoming message twice,
 for example, when the Telegram server pushes it with two PTS. With td-patch 0005 TDLib no longer applies a chain of PTS
 updates, which repeats the update of the message and misses another one, or an answer to the repair of a missing PTS,
@@ -331,6 +338,8 @@ sum by (source) (increase(tgbotapi_checked_messages_total[1h]))
 increase(tgbotapi_repeated_messages_total{phase="normal"}[1d])
 # repeated messages, which the bots received twice as updates; the other outcomes didn't reach the bots
 increase(tgbotapi_repeated_message_outcomes_total{outcome="queued"}[1d])
+# second copies of messages, which the server didn't queue again, also during the overlap of hot handovers
+increase(tgbotapi_repeated_message_outcomes_total{outcome="already_queued"}[1d])
 # missing messages per restart, which can be compared with the normal rate per hour
 sum(increase(tgbotapi_missing_messages_total{phase!="normal"}[1d])) / sum(increase(tgbotapi_tdlib_restarts_total[1d]))
 sum(increase(tgbotapi_missing_messages_total{phase="normal"}[1d])) / 24
@@ -404,17 +413,53 @@ the line can come after others; with `outcome="queued"` the line names the `upda
 | `not_update` | `updateMessageSendSucceeded`, a message sent by the bot through this instance, which is never an update | `not an update: sent by the bot` |
 | `dropped` | the old instance of a hot handover dropped it | `dropped by the old instance` |
 | `unknown` | the TDLib instance was closed before the server handled the message | `unknown: the instance was closed before the message was handled` |
+| `already_queued` | an instance of the bot added an update of the type `message` of the message to the update queue before, so the server skips it; counted also during the `overlap`, where only this line is logged, for the copy received second by either instance | `skipped: already queued as a message update` |
 
 How to read them: a repeat of the bot's own message, for example `source new_outgoing` with the first receipt
 `source send_succeeded`, ends as `skipped: outgoing` and never reaches the bot. A repeat of an incoming message, which
-TDLib applied twice, for example because the Telegram server pushed it with two PTS, ends as `queued as update
-<update_id>`: the bot received a second update. A chain of PTS updates, which repeats an update and misses another one,
+TDLib applied twice, for example because the Telegram server pushed it with two PTS, ends as `skipped: already queued as
+a message update`: the bot received it once; until v10.3.4 it ended as `queued as update <update_id>`, and the bot
+received a second update. A chain of PTS updates, which repeats an update and misses another one,
 and an answer to the repair of a missing PTS with a later message gave such repeats before td-patch 0005 refused them
 (the warnings `Refuse to apply <n> updates ...` and `Reject repair of PTS ...` with the same tag;
 [td-patches/README.md](td-patches/README.md)). A missing message, which td-patch 0005 delivers later, is logged as
 `Deliver skipped updateNewMessage with server message <number> ...` and with the recovered line, if it came after 60
 seconds. The lines and the counts of each outcome are checked offline with a real server, whose TDLib receives these
 updates from a fake DC (`test/restart/repeated_message_test.py`, [VERIFICATION.md](VERIFICATION.md#missing-messages)).
+
+A message, which a TDLib instance received, but dropped, because it was closing, isn't missing for the detector, which
+counted it as received. The `Client` logs such drops once, when its instance is closed, with at most 5 numbers:
+
+```
+Dropped <n> received messages (<message_id>, ..., ...) and <m> callback queries of bot <id> while closing
+```
+
+The old instance of a hot handover disables its network before its close, so that it receives nothing it drops then
+([RESTARTS.md](RESTARTS.md#phases)), so this line means a message lost by the close.
+
+### Repeated queries
+
+With `--tdlib-restart-hot-handover` the new instance of a hot handover continues the main sessions of the old one
+([RESTARTS.md](RESTARTS.md#session-continuation)), and the Telegram server sends it again the updates, which the old
+instance received, but didn't acknowledge before it closed. Updates without a sequence carry no PTS or QTS, which would
+let TDLib skip them, so the server skips them by what it queued, for all instances of the bot (`HandoverDedup` in
+`telegram-bot-api/Handover.h`):
+
+| Updates | Key | Kept |
+|---|---|---|
+| callback queries (also of inline and business messages), inline queries, shipping and pre-checkout queries, custom queries | the kind and the identifier of the query | the last 4096 queued queries of the bot, about 23 minutes at 3 callback queries a second |
+| polls | the state of the last queued update of the poll: TDLib sends `updatePoll` only when the poll changes, so the same state again is a repeat; a state, which comes back after another one, is delivered | the last 4096 polls of the bot |
+| chosen inline results, stopped drafts, custom events, which have no identifier | the user, query, result and inline message; the chat, topic and draft; the data | only a copy, which the other instance delivered during the overlap or after it, like the messages of a hot handover |
+
+A query, which wasn't queued, for example, because `allowed_updates` excluded it, isn't remembered. A skipped update
+is counted in `tgbotapi_bot_repeated_queries_total` and `tgbotapi_repeated_queries_total` by its type and logged with
+the verbosity level 2 (WARNING), at most 10 lines of a bot in 60 seconds, like the lines of repeated messages:
+
+```
+Skip repeated <type>[ <query id>] of bot <id>, received again by instance <n>[; <N> earlier lines about repeated queries were suppressed]
+```
+
+A few repeated callback queries per hot handover are expected; without hot handovers the series stay 0.
 
 ## CPU accounting
 

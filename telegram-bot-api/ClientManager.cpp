@@ -1226,6 +1226,7 @@ void ClientManager::hangup_shared() {
   }
 
   info->metrics_->add_message_gap_counts(removed_bot_message_gaps_);
+  info->metrics_->add_repeated_query_counts(removed_bot_repeated_queries_);
 
   token_to_id_.erase(info->token_);
   clients_.erase(id);

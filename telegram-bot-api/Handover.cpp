@@ -156,13 +156,54 @@ void HandoverDedup::on_old_instance_closed(td::int32 old_instance_id) {
   td::table_remove_if(entries_, [&](const auto &it) { return it.second.instance_id != old_instance_id; });
 }
 
+bool HandoverDedup::is_query_queued(QueryKind kind, td::int64 query_id) const {
+  CHECK(kind < QueryKind::Size);
+  return queued_queries_.count(QueryKey{query_id, static_cast<td::int32>(kind) + 1}) != 0;
+}
+
+void HandoverDedup::on_query_queued(QueryKind kind, td::int64 query_id) {
+  CHECK(kind < QueryKind::Size);
+  QueryKey key{query_id, static_cast<td::int32>(kind) + 1};
+  if (!queued_queries_.insert(key).second) {
+    return;
+  }
+  if (query_ring_.size() < QUERY_RING_SIZE) {
+    query_ring_.push_back(key);
+    return;
+  }
+  queued_queries_.erase(query_ring_[query_ring_position_]);
+  query_ring_[query_ring_position_] = key;
+  query_ring_position_ = (query_ring_position_ + 1) % QUERY_RING_SIZE;
+}
+
+bool HandoverDedup::is_poll_state_queued(td::int64 poll_id, td::Slice state) const {
+  auto it = poll_states_.find(poll_id);
+  return it != poll_states_.end() && it->second == state;
+}
+
+void HandoverDedup::on_poll_state_queued(td::int64 poll_id, td::string state) {
+  auto it = poll_states_.find(poll_id);
+  if (it != poll_states_.end()) {
+    it->second = std::move(state);
+    return;
+  }
+  if (poll_ring_.size() < MAX_POLL_STATES) {
+    poll_ring_.push_back(poll_id);
+  } else {
+    poll_states_.erase(poll_ring_[poll_ring_position_]);
+    poll_ring_[poll_ring_position_] = poll_id;
+    poll_ring_position_ = (poll_ring_position_ + 1) % MAX_POLL_STATES;
+  }
+  poll_states_.emplace(poll_id, std::move(state));
+}
+
 namespace {
 // label values of the enumerations of MessageGapDetector in the order of their values
 const char *const MESSAGE_PHASE_NAMES[] = {"normal", "overlap", "restart"};
 const char *const MESSAGE_CAUSE_NAMES[] = {"unseen", "retired_drop"};
 const char *const MESSAGE_SOURCE_NAMES[] = {"send_succeeded", "new_incoming", "new_outgoing", "dropped"};
 const char *const MESSAGE_OUTCOME_NAMES[] = {"queued",     "not_queued", "skipped", "deduplicated",
-                                             "not_update", "dropped",    "unknown"};
+                                             "not_update", "dropped",    "unknown", "already_queued"};
 static_assert(sizeof(MESSAGE_PHASE_NAMES) / sizeof(MESSAGE_PHASE_NAMES[0]) == MessageGapDetector::PHASE_COUNT, "");
 static_assert(sizeof(MESSAGE_CAUSE_NAMES) / sizeof(MESSAGE_CAUSE_NAMES[0]) == MessageGapDetector::CAUSE_COUNT, "");
 static_assert(sizeof(MESSAGE_SOURCE_NAMES) / sizeof(MESSAGE_SOURCE_NAMES[0]) == MessageGapDetector::SOURCE_COUNT, "");
@@ -270,8 +311,8 @@ MessageGapDetector::MessageResult MessageGapDetector::on_message(td::int32 messa
       const auto &receipt = first_receipts_[static_cast<std::size_t>(id % FIRST_RECEIPT_COUNT)];
       if (receipt.message_id == id) {
         result.has_first_receipt = true;
-        result.first_receipt.source = static_cast<Source>(receipt.instance_source % 8);
-        result.first_receipt.instance = static_cast<td::int32>(receipt.instance_source / 8);
+        result.first_receipt.source = static_cast<Source>(receipt.instance_source % QUEUED_BIT);
+        result.first_receipt.instance = static_cast<td::int32>(receipt.instance_source / (2 * QUEUED_BIT));
         result.first_receipt.time = receipt.time;
       }
     }
@@ -350,12 +391,33 @@ void MessageGapDetector::add_first_receipt(td::int64 id, Source source, td::int3
   }
   receipt.time = now;
   receipt.message_id = static_cast<td::int32>(id);
-  receipt.instance_source = static_cast<td::uint32>(instance) * 8 + static_cast<td::uint32>(source);
+  receipt.instance_source = static_cast<td::uint32>(instance) * (2 * QUEUED_BIT) + static_cast<td::uint32>(source);
 }
 
 void MessageGapDetector::on_repeat_outcome(RepeatOutcome outcome) {
   CHECK(outcome < RepeatOutcome::Size);
   counts_.repeat_outcomes[static_cast<std::size_t>(outcome)]++;
+}
+
+std::size_t MessageGapDetector::find_first_receipt(td::int64 id) const {
+  if (id <= 0 || id > max_id_ || id <= max_id_ - static_cast<td::int64>(FIRST_RECEIPT_COUNT) ||
+      first_receipts_.empty()) {
+    return FIRST_RECEIPT_COUNT;
+  }
+  auto index = static_cast<std::size_t>(id % FIRST_RECEIPT_COUNT);
+  return first_receipts_[index].message_id == id ? index : FIRST_RECEIPT_COUNT;
+}
+
+bool MessageGapDetector::is_queued(td::int32 message_id) const {
+  auto index = find_first_receipt(message_id);
+  return index != FIRST_RECEIPT_COUNT && (first_receipts_[index].instance_source & QUEUED_BIT) != 0;
+}
+
+void MessageGapDetector::set_queued(td::int32 message_id) {
+  auto index = find_first_receipt(message_id);
+  if (index != FIRST_RECEIPT_COUNT) {
+    first_receipts_[index].instance_source |= QUEUED_BIT;
+  }
 }
 
 MessageGapDetector::CheckResult MessageGapDetector::check(double now) {
@@ -486,7 +548,8 @@ td::string MessageGapDetector::get_recovered_line(td::Slice bot_label, td::int32
 }
 
 td::string MessageGapDetector::get_outcome_line(td::Slice bot_label, td::int32 message_id, td::int32 instance,
-                                                RepeatOutcome outcome, td::Slice skip_reason, td::int64 update_id) {
+                                                RepeatOutcome outcome, td::Slice skip_reason, td::int64 update_id,
+                                                td::int64 suppressed_count) {
   td::StringBuilder sb;
   sb << "Bot " << bot_label << " handled message " << message_id << " received again by instance " << instance << ": ";
   switch (outcome) {
@@ -511,9 +574,13 @@ td::string MessageGapDetector::get_outcome_line(td::Slice bot_label, td::int32 m
     case RepeatOutcome::Unknown:
       sb << "unknown: the instance was closed before the message was handled";
       break;
+    case RepeatOutcome::AlreadyQueued:
+      sb << "skipped: already queued as a message update";
+      break;
     default:
       UNREACHABLE();
   }
+  append_suppressed_count(sb, suppressed_count);
   return sb.as_cslice().str();
 }
 

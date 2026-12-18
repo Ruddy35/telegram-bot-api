@@ -250,8 +250,15 @@ accepts the options, whose names begin with `x`, without checks except that a na
    boosts, message reactions, business connections and messages, purchased paid media, managed bots, guest queries,
    user subscriptions): it acknowledges them only up to the cut (td-patch 0003), so the new instance receives them in
    its `getDifference`, usually within about a second, but later for an update pushed shortly before the old instance
-   is closed (see [Limits](#limits)). It is closed when requests go to the new instance and it has
-   no work left, or after 3600 seconds; then its remaining requests fail. Its work includes uploads, which it delays by
+   is closed (see [Limits](#limits)). When requests go to the new instance and it has no work left, it is closed like
+   the instance of an ordinary restart: it disables its network (`setNetworkType(networkTypeNone)`), waits 0.1 seconds
+   without TDLib updates, so that it handles every update it received, and closes; so it never acknowledges to the
+   Telegram server an update, which it drops at the close. If it has work again after the wait, because an update,
+   which it received before its network was disabled, needs network to be handled, it enables the network again and
+   starts the next round, when it is idle again; the third round closes it with the network disabled also if it is
+   busy. If the network isn't disabled in 5 seconds or TDLib answers with an error, it is closed with network as
+   before. In any case it is closed after 3600 seconds; then its remaining requests fail. With [session
+   continuation](#session-continuation) the new instance then continues its main sessions. Its work includes uploads, which it delays by
    less than 6 seconds, when files of the same size are sent in a burst. After that the new instance uses all its main
    sessions, and free memory is returned to the OS with `--malloc-trim`. Its memory is released only when it is closed,
    so meanwhile `--tdlib-restart-memory-limit-mib` doesn't restart other bots.
@@ -353,8 +360,44 @@ for updates held in a gap ([td-patches/README.md](td-patches/README.md)). With t
 `td-patches/0008-continue-main-sessions.patch` makes the new instance continue the main sessions of the old one with
 their `session_id`, after the old instance closed, so that it receives what the Telegram server kept for them
 (`Hand over session_id ...` in the old instance, `Continue session_id ...` in the new one; the main session `#0` of the
-old instance isn't continued); and TDLib logs a line about each main session, which closes with its instance or fails,
-with the counters of its updates: `Close <new|continued> main session_id <id> ...: received <n> updates, ...`.
+old instance isn't continued; see [Session continuation](#session-continuation)); and TDLib logs a line about each main
+session, which closes with its instance or fails, with the counters of its updates: `Close <new|continued> main
+session_id <id> ...: received <n> updates, ...`. `td-patches/0009-shared-log-tag.patch` keeps TDLib from changing the log
+tag of a context, which actors of other threads share, so that every line has the tag of its instance (below).
+
+### Session continuation
+
+With `--tdlib-restart-hot-handover` the new instance of a hot handover continues the main sessions of the old one, when
+the old one is closed: the server sets the option `xcontinue_main_sessions` of
+`td-patches/0008-continue-main-sessions.patch` at every start of an instance. The Telegram server keeps the updates of a
+session (a temporary key and a `session_id`), which the client didn't acknowledge, and those it couldn't send yet, and
+sends them only in that session, also on a new connection ("Under no circumstances can a message meant for one session
+be sent into a different session", https://core.telegram.org/mtproto/description). Without continuation the new
+instance opened new sessions, so these updates were lost: callback, inline, shipping and pre-checkout queries for good,
+messages, when `getDifference` didn't return them. With it, when the old instance closes, each of its main sessions with
+a temporary key hands its state over in the process (the temporary key, `session_id`, `seq_no`, the last `msg_id`, the
+server time difference and salts), after both of its connections are closed, and the new instance continues it, when it
+grows to all its main sessions 0.1-0.3 seconds later, so the server sends the kept updates to the new instance. The main
+session `#0` of the old instance isn't continued, because the new instance runs its own `#0` already; the new `#0`
+continues the session, which prepared its key. Session continuation applies to bots with `session_count` 2 or more,
+whose main sessions use temporary keys.
+
+The new instance receives again the updates, which the old instance received, but didn't acknowledge before it closed,
+about the last second of them (est.: TDLib sends acknowledgements with its pings and queries,
+`td/td/mtproto/SessionConnection.cpp`). Messages and other updates with PTS or QTS are
+skipped by TDLib or by the deduplication of messages; updates without a sequence are skipped by the server by the
+identifiers of what it queued for any instance of the bot: the last 4096 queries, the state of the last update of each
+of the last 4096 polls, and, for chosen inline results, stopped drafts and custom events, which have no identifier, the
+copies of the other instance ([METRICS.md](METRICS.md#repeated-queries)).
+
+A session never has two live connections at once, which the Telegram server would answer with `AUTH_KEY_DUPLICATED`,
+invalidating the key: the old instance hands a session over only after its connections are closed, by the `Session`,
+which is destroyed right after it, the table gives the session to one `Session` only, and the new instance grows only
+after the old instance was closed. The offline test `continuation-test` of `handover/` checks it with a fake DC, which
+records any second live connection of a session, also against mutations of the order ([VERIFICATION.md](VERIFICATION.md)).
+
+`--tdlib-restart-no-session-continuation` (`TELEGRAM_TDLIB_RESTART_NO_SESSION_CONTINUATION=true` in the Docker image)
+turns it off: the server resets the option at every start, and the new instance opens new sessions as before.
 
 ### Log messages
 
@@ -363,7 +406,10 @@ location in the source, where `<n>` is the number of the TDLib instance of the b
 bot was added to the server, at its first request after the start of the server or after `close` or `logOut`, and 1
 more for each next instance, of a usual restart or of a hot handover (`BotMetrics::add_instance`). So the lines of the
 old and the new instance of a hot handover can be told apart, those of TDLib included, for example `[#123456789.3]`
-and `[#123456789.4]`. Lines of the `ClientManager`, which name the bot in the text as `bot <id>`, have no tag. Servers
+and `[#123456789.4]`. Before `td-patches/0009-shared-log-tag.patch` TDLib emptied the tag of an instance for a moment,
+before it created an auth key, so that a line, which another thread wrote at that moment, had no tag or a torn one,
+for example `[#\0087968824.2]`, and moved a tag of 16 or more characters to a new buffer, while other threads read the
+old one (v10.3.4; `log-tag-test`). Lines of the `ClientManager`, which name the bot in the text as `bot <id>`, have no tag. Servers
 without the numbers wrote `[#<bot id>]`; `handover/server_test.py` reads both.
 
 With the verbosity level 2 (WARNING), in the order of a handover:
@@ -376,9 +422,24 @@ Failed to prepare temporary key for the next TDLib instance of bot <id> in <seco
 Hand over bot <id> to a new TDLib instance: cut in <seconds> seconds, copied <bytes> bytes of the database
 Handed over bot <id> to a new TDLib instance for restart in <seconds> seconds; have <N> delayed queries
 Route requests of bot <id> to the new TDLib instance <seconds> seconds after the switch: <connected|timeout>
-Close retired TDLib instance of bot <id> after <seconds> seconds[, because of the lifetime limit]: <d> updates dropped[ (<type> <count>, ...)], <f> forwarded, <k> duplicates skipped
+Disable network of retired TDLib instance of bot <id> after <seconds> seconds, round <k>
+Enable network of retired TDLib instance of bot <id> back, because it has unhandled updates
+Failed to disable network of retired TDLib instance of bot <id>: <error>; close it with network
+Close retired TDLib instance of bot <id> after <seconds> seconds[, offline for <seconds> seconds][, busy after the last round offline|, because of the lifetime limit]: <d> updates dropped[ (<type> <count>, ...)], <f> forwarded, <k> duplicates skipped
+Dropped <n> received messages[ (<message_id>, ...)] and <m> callback queries of bot <id> while closing
 Previous TDLib instance of bot <id> was closed
 ```
+
+The lines from `Disable network` to `Dropped` are written by the old instance, with its tag. `offline for` is the time
+from the answer to `setNetworkType(networkTypeNone)` to the close, at least 0.1 seconds; it is missing, if the
+instance was closed with network. `Enable network ... back` starts a next round, at most twice. `Dropped` counts the
+messages and callback queries, which the instance received, but dropped, because it was closing, with at most 5
+numbers of the messages ([METRICS.md](METRICS.md#missing-messages)); it is logged by every instance, also of an
+ordinary restart, and only if anything was dropped. With session continuation the old instance logs the warnings `Hand
+over session_id <id> of temp auth key <id> for main DC<n> with seq_no <n>` and the new one `Continue session_id <id> of
+temp auth key <id> for main DC<n> handed over <t> seconds ago with seq_no <n>` ([td-patches/README.md](td-patches/README.md));
+updates without a sequence, which the new instance receives again, are logged as `Skip repeated <type> <id> of bot
+<id>, received again by instance <n>` ([METRICS.md](METRICS.md#repeated-queries)).
 
 `<id>` has the suffix `_test` for bots of the test DC. `Skip temporary key` replaces `Prepared temporary key` and
 `Failed to prepare temporary key` for a bot with `session_count` 0 or 1, whose instances use its permanent key, and if
@@ -419,6 +480,12 @@ Lines, which must never appear, because they mean that the bot loses or may lose
   with the same type of content in the same second, the second one can be delivered twice or not at all. This applies
   to messages of all chats, since the old instance delivers messages of private chats and basic groups too (est. rare:
   the edit must come within about a second after the message is pushed to one instance).
+* Updates without a sequence (callback, inline, shipping and pre-checkout queries, custom events and queries), which
+  Telegram pushed to the main session `#0` of the old instance shortly before it closed, or to any main session of the
+  old instance without session continuation, and which the old instance didn't receive or acknowledge, are lost; so are
+  messages among them, which the `getDifference` of the new instance doesn't return. A bot drops the updates, which it
+  receives during its first `getDifference` after its start, so what the Telegram server queued for the session, which
+  prepared the key of the new instance, before the new instance started, is lost too (td-patch 0008).
 * Chat member updates, poll answers, join requests, reactions and the other updates of the QTS sequence, which
   Telegram pushes to a session of the old instance, aren't lost: the new instance receives them with its next
   `getDifference`. During the overlap that is within about a second (est.), but an update pushed shortly before the old
@@ -478,6 +545,11 @@ restart offline; it checks the log tags of the instances and the lines and count
 cmake --build <build dir> --target telegram-bot-api restart-test-fake-dc
 python3 test/restart/repeated_message_test.py <build dir>
 ```
+
+`test/restart/continuation_test.py` runs a whole hot handover with session continuation against the same fake DC in its
+mode for both instances, with the MTProto session layer of a server; it needs the build of the harness of `handover/`,
+whose TDLib trusts the test RSA key of the fake DC ([handover/README.md](handover/README.md)). `log-tag-test` checks
+td-patch 0009 (see Log messages).
 
 The offline tests can't reproduce the traffic of real Telegram servers and downloading and sending of files; check
 them on test bots with a real load before using restarts in production.
