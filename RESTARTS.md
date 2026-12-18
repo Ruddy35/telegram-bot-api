@@ -342,10 +342,14 @@ TDLib keeping messages in memory for `--message-unload-delay-seconds`, at least 
 message sent at least half of it ago. It logs the outcome of every such update: the warnings `Deliver skipped
 updateNewMessage ...: added`, `Can't deliver skipped updateNewMessage ...: it has unknown users or chats` and `Don't
 deliver skipped updateNewMessage ...: it is deleted` or `...: it is too old, ...`, and the counts of the frequent
-outcomes at most every 10 seconds; and the warning `Apply <n> updates with PTS from <a> to <b> in <function>, which
-repeat <n> PTS: ... and miss <n> PTS: ...`, when TDLib applies a chain of updates, which repeats an update and misses
-another one, so that the bot receives a message twice and loses another one, unless it is delivered later as a skipped
-update ([td-patches/README.md](td-patches/README.md)).
+outcomes at most every 10 seconds. TDLib doesn't apply a chain of updates, which repeats an update and misses another
+one, or an answer to the repair of a missing PTS, which contains a later or a known message, which would give the bot a
+message twice and lose another one; it logs the warning `Refuse to apply <n> updates with PTS from <a> to <b> in
+<function>, which repeat <n> PTS: ... and miss <n> PTS: ...; fill the gap with getDifference` or `Reject repair of PTS
+<PTS> with server message <id>, ...` and fills the gap with `getDifference`. The old instance of a hot handover logs
+the updates, which it loses at its close, without their content: `Drop pushed <kind> of <n>: ... after close from
+session with auth key <id>` for a push after `Td::clear` and `Drop held updates at close with current PTS <PTS>: ...`
+for updates held in a gap ([td-patches/README.md](td-patches/README.md)).
 
 ### Log messages
 

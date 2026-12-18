@@ -8,10 +8,10 @@ and recovered messages") and of the log tag of TDLib instances (RESTARTS.md, "Lo
 TDLib receives updates from the fake DC of handover/fake_dc.h (restart-test-fake-dc), which writes the database of the
 test bot with fake keys and is its SOCKS5 proxy.
 
-The fake DC pushes the update with PTS 103 of message 31 twice and the update with PTS 102 never, so that TDLib applies
-both copies, because the sum of their pts_count is the span from the local PTS 101 (the mechanism of td-patch 0005's
-warning "Apply <n> updates ... which repeat ..."; handover/wire_test.cpp, S13), and gives the server the message twice.
-The test checks that the server logs the repeat with its first receipt and its outcome "queued as update <id>", where
+The fake DC pushes message 31 with PTS 102 and again with PTS 103, like a message pushed under two PTS, so that TDLib
+applies both copies in order and gives the server the message twice. (A copy with a repeated PTS, which hides a missing
+PTS, is no longer applied by TDLib with td-patch 0005: TDLib fills the gap with getDifference, handover/wire_test.cpp,
+S13.) The test checks that the server logs the repeat with its first receipt and its outcome "queued as update <id>", where
 <id> is the update_id of the second copy, which getUpdates returns, and counts the outcome. 11 more copies of the
 message must be counted, but only 9 of them logged with their outcomes, because a bot logs at most 10 such lines in 60
 seconds, and the next logged line must report the 2 suppressed ones. Then a message, which is missing for 60 seconds
@@ -164,15 +164,11 @@ def main():
             check([m for _, m in updates] == [30], 'message 30 is delivered: %s' % updates)
             offset = updates[-1][0] + 1 if updates else 0
 
-            # the update with PTS 103 twice, the one with PTS 102 never: TDLib applies both copies
-            dc.push(31, 103)
+            # message 31 with PTS 102 and again with PTS 103: TDLib applies both copies
+            dc.push(31, 102)
             dc.push(31, 103)
             updates = get_message_updates(server, offset, 2)
             check([m for _, m in updates] == [31, 31], 'message 31 is delivered twice: %s' % updates)
-            chain = wait_line(server, 'Apply 2 updates with PTS from 101 to 103 in process_all_pending_pts_updates, '
-                                      'which repeat 1 PTS: 103 (server message 31) and miss 1 PTS: 102')
-            check(len(chain) == 1 and get_tag(chain[0]) == tag1,
-                  'TDLib logs the inexact chain with the tag of instance 1: %s' % chain)
             repeat = wait_line(server, 'Bot %d received message 31 again: ' % BOT_ID)
             expected = re.compile(r'\tBot %d received message 31 again: source new_incoming, instance 1 \(active\), '
                                   r'incoming, phase normal, highest message 31; first receipt: source new_incoming, '

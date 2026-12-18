@@ -9,7 +9,7 @@ and the patches are applied to it when the build is configured.
 | `0002-container-retired-slots.patch` | Fixes `td::Container`: a slot, which isn't reused anymore because its 32-bit generation overflowed after 16777215 releases, was counted by `size()` and `empty()` and listed by `ids()` and `for_each` forever. Needed for graceful restarts, which wait for `Client::handlers_.empty()`, and for webhook connections, which are opened while `WebhookActor::connections_.size()` is below the needed number |
 | `0003-hot-handover-sessions.patch` | Options for hot handovers ([RESTARTS.md](../RESTARTS.md#hot-handover)): `xsingle_main_session` (one main session per DC), `xreserved_main_session_count` (main sessions left to the other instance of the bot), `xkeep_temp_auth_keys` (no `auth.dropTempAuthKeys` while the other instance uses its keys) and `xinvoke_without_updates` (the retired instance: its connections aren't subscribed to updates, its update state isn't saved anymore and the QTS acknowledged to the server is capped at the saved one). Main sessions are numbered and save their temporary keys as for `session_count`, also while an instance uses fewer of them. Also changes the number of main sessions of a running instance gracefully, see below |
 | `0004-successor-temp-key.patch` | Options `xprepare_successor_key` and `xsuccessor_key_ready`: before a hot handover the old instance creates, binds and saves the temporary key of the only main session of the new instance in a separate short-lived session, so that the new instance connects without creating one; the key is saved with its server salts, so that the first message of the new instance has a valid salt and needs no `bad_server_salt` round trip; the new instance saves the key under the name of its main session `#0` for its later starts, and while it has `xsingle_main_session` its main sessions don't load the keys saved under their names, which the old instance uses |
-| `0005-deliver-skipped-messages.patch` | A bot receives a new message of a private chat or a basic group, whose update TDLib held after a gap of PTS and then skipped as old, because the answer of `updates.getDifference` moved the PTS past the update without returning the message; without the patch the message is lost. Logs the outcome of every such skipped update and a chain of PTS updates, which TDLib applies, although it repeats some PTS and misses others. Also logs `updates.differenceTooLong` as a warning, if `session_count` > 1. Needed most of all by hot handovers, during whose overlap both instances of a bot fill gaps with `getDifference`, see below |
+| `0005-deliver-skipped-messages.patch` | A bot receives a new message of a private chat or a basic group, whose update TDLib held after a gap of PTS and then skipped as old, because the answer of `updates.getDifference` moved the PTS past the update without returning the message; without the patch the message is lost. Logs the outcome of every such skipped update. A chain of PTS updates, which repeats some PTS and misses others, and an answer to the repair of a single missing PTS, which contains a later message or one the chat has, aren't applied, so that a bot doesn't receive a message twice and doesn't lose the update of the missing PTS; `getDifference` fills the gap instead. Logs, without the content of messages, the updates, which an instance loses at its close, and names messages by their identifiers instead of their content in the lines `Filling gap`, `Failed to fetch update` and of the log tag `get_difference`. Also logs `updates.differenceTooLong` as a warning, if `session_count` > 1. Needed most of all by hot handovers, during whose overlap both instances of a bot fill gaps with `getDifference`, see below |
 
 The patch `0001` only reads sizes of containers and maintains a counter of loaded messages. Except for allowing
 `getStorageStatisticsFast` for bots, it doesn't change behavior of TDLib. The patch `0002` changes only
@@ -26,8 +26,10 @@ change of `use_pfs` or the destruction of the auth key still recreates all sessi
 these patches explicitly at every start of an instance, also without `--tdlib-restart-hot-handover`, because TDLib
 saves options in its database.
 
-The patch `0005` changes behavior of TDLib only for bots and only for an `updateNewMessage` of a private chat or a basic
-group with a server message identifier, which TDLib skips as old, because the PTS has passed it
+The patch `0005` changes behavior of TDLib in three cases: an `updateNewMessage` of a bot, which TDLib skips (this and
+the next paragraphs), a chain of PTS updates, which repeats some PTS and misses others, and an answer to the repair of a
+single missing PTS (below). The first case is an `updateNewMessage` of a private chat or a basic group with a server
+message identifier, which TDLib skips as old, because the PTS has passed it
 (`MessagesManager::skip_old_pending_pts_update`, called by `UpdatesManager::add_pending_pts_update` and
 `process_postponed_pts_updates`). TDLib holds an update after a gap of PTS and fills the gap with `getDifference`; when
 the answer moved the PTS past the held update without the message, TDLib dropped the update with a DEBUG line, if it
@@ -72,30 +74,80 @@ delivered one:
   of the last `getDifference` and known (the chat has the message, usually from the answer of `getDifference`). The
   counts are logged as the warning `Don't deliver skipped updateNewMessage since the previous summary: <n> known, <n>
   with PTS up to the start of getDifference, <n> before the first getDifference` at most every 10 seconds, at the next
-  such update, so the last counts of a quiet bot stay unlogged until its next such update. Each TDLib instance has its
-  own counts (members of `MessagesManager`), also when instances of the bots of a server share a thread.
+  such update, and at the close of the instance (`MessagesManager::hangup`), if a count isn't 0, so no count is lost.
+  Each TDLib instance has its own counts (members of `MessagesManager`), also when instances of the bots of a server
+  share a thread.
 
 These lines carry the log tag `[#<bot id>.<n>]` of their TDLib instance, like every line of TDLib written for a bot,
 where `<n>` is the number of the instance, so the lines of the old and the new instance of a hot handover differ
 ([RESTARTS.md](../RESTARTS.md#log-messages)).
 
-The patch also logs a chain of PTS updates, which TDLib applies, although it repeats some PTS and misses others.
+The patch doesn't apply a chain of PTS updates, which repeats some PTS and misses others.
 `UpdatesManager::process_all_pending_pts_updates` and `process_postponed_pts_updates` apply held updates, as soon as
 the sum of their `pts_count` is the span from the current PTS; they don't check that the updates follow each other. If
-an update is received twice, for example, through two main sessions, and another one isn't received, the sum matches:
-the repeated update is applied twice, and for a bot `add_message_to_dialog` sends `updateNewMessage` of an existing
-message again, so the server receives the message twice, and the PTS moves past the missing update, which is skipped as
-old, if it comes later; it is then delivered by this patch, if its PTS is after the start of the last `getDifference`,
-and lost otherwise (scenario S13 of the wire test shows both offline). Before such a chain is applied, TDLib logs the
-warning `Apply <n> updates with PTS from <a> to <b> in <function>, which repeat <n> PTS: <PTS> (<message>), ... and
-miss <n> PTS: <PTS>, ...` with at most 5 PTS of each kind and the message of a repeated `updateNewMessage`; how TDLib
-applies the chain doesn't change. An exact chain is recognized in one pass over the held updates, which are sorted by
+an update is received twice, for example, through two main sessions, or once pushed and once as the result of a
+request of the instance, and another one isn't received, the sum matches: the repeated update was applied twice, and
+for a bot `add_message_to_dialog` sends `updateNewMessage` of an existing message again, so the server received the
+message twice, and the PTS moved past the missing update, which was skipped as old, if it came later, and lost, unless
+it was a new message delivered as a skipped one (above). With the patch such a chain is a gap: TDLib logs the warning
+`Refuse to apply <n> updates with PTS from <a> to <b> in <function>, which repeat <n> PTS: <PTS> (<message>), ... and
+miss <n> PTS: <PTS>, ...; fill the gap with getDifference` with at most 5 PTS of each kind and the message of a
+repeated `updateNewMessage`, and fills the gap with `getDifference`: `process_all_pending_pts_updates` moves the held
+updates to the postponed ones and starts `getDifference` after 0.001 seconds, as `add_pending_pts_update` does, when
+the `pts_count` of held updates exceeds the span; `process_postponed_pts_updates` leaves them postponed, and the
+running `getDifference` continues. Its answer contains the update of the missing PTS, and the held copies are skipped
+as old after it: a message, which the chat has, isn't delivered again and is counted as known (above). This costs one
+`getDifference` per inexact chain; if the answer doesn't move the PTS past the chain, TDLib requests `getDifference`
+again, as for every other gap. An exact chain is recognized in one pass over the held updates, which are sorted by
 their last PTS. The PTS of an inexact chain are counted in the order of the first PTS of the updates, so that the
 counts are exact also for an update with several PTS, which contains another update, and for an update with
-`pts_count` 0, which moves the PTS past PTS, which it doesn't cover (the sub-cases of S13). A message, which the
-server receives twice in this way, is counted in `tgbotapi_repeated_messages_total{phase="normal"}`
-([METRICS.md](../METRICS.md#missing-messages)), and the server logs it right after the chain with its first receipt and
-its outcome, for example `queued as update <update_id>` ([METRICS.md](../METRICS.md#repeated-and-recovered-messages)).
+`pts_count` 0, which moves the PTS past PTS, which it doesn't cover. Scenario S13 of the wire test shows all of it
+offline: with the patch each copied message is delivered once and the message of the missing PTS from the answer of
+`getDifference`; without it the copies are delivered twice or more often and the missing message is lost.
+
+The patch doesn't apply an answer to the repair of a single missing PTS, which contains another message. When TDLib
+holds updates after a gap of one PTS, `UpdatesManager::repair_pts_gap` requests that PTS with `updates.getDifference`
+with `pts_limit` = 1 after 0.05 seconds, and `on_get_pts_update` applied the only update of the answer as the update
+with that PTS without a check. If the answer contains a later message, for example, because the update of the PTS was
+pushed already, the bot received the later message twice, from the answer and from its own push, and the update of the
+PTS was skipped as old. With the patch TDLib of a bot rejects an answer with `updateNewMessage`, if the chat has the
+message, or if its server message identifier isn't less than the identifier of the first held `updateNewMessage` with
+a greater PTS, logs the warning `Reject repair of PTS <PTS> with server message <id>, which the chat has|which isn't
+before the held server message <id> with PTS <PTS>; fill the gap with getDifference` at most 10 times a second (for
+all instances of a thread), and fills the gap with `getDifference` 0.7 seconds after the held updates were received,
+as without a repair. Scenario S14 of the wire test shows it with a later message, a known message, the held message
+itself and, as a control, the missing message, which is applied.
+
+A message, which the server receives twice nevertheless, for example, because the Telegram server pushes it with two
+PTS, is counted in `tgbotapi_repeated_messages_total{phase="normal"}` ([METRICS.md](../METRICS.md#missing-messages)),
+and the server logs it with its first receipt and its outcome, for example `queued as update <update_id>`
+([METRICS.md](../METRICS.md#repeated-and-recovered-messages)).
+
+The patch logs the updates, which an instance loses at its close, without the content of messages; before the close it
+costs nothing:
+- `Td::on_update` drops every push after `Td::clear`, which starts the close, while the connections of the instance are
+  still open for a short time. Each dropped push is logged as the warning `Drop pushed <kind> of <n>: <update>, ... and
+  <n> more after close from session with auth key <id>` with at most 5 of its updates: `updateNewMessage` and
+  `updateEditMessage` with the server message identifier and the PTS, other updates with the PTS or the QTS, and
+  callback, inline, shipping and pre-checkout queries with their kind only. At most 20 such warnings are logged a
+  second on a thread, which the instances of the bots of a server share; the next one tells, how many weren't logged.
+  `Td::on_result` logs a result of `updates.getDifference`, which it drops after `Td::clear`, as `Drop the result of
+  updates.getDifference after close`.
+- `UpdatesManager::hangup` destroys the updates, which TDLib holds at the close; if there are any, it logs the warning
+  `Drop held updates at close with current PTS <PTS>: <n> pending and <n> postponed PTS updates, <n> of them
+  updateNewMessage: server message <id> in|out PTS <PTS>, ...; <n> postponed update chunks, <n> seq and <n> QTS
+  updates` with at most 5 messages before.
+- the remaining counts of skipped messages are logged at the close (above).
+
+Scenarios S15 and S16 of the wire test check these lines and their bounds. Other lines name messages by their server
+identifiers instead of their content, which a log mustn't contain: the warning `Filling gap in PTS from <a> to
+<b>(-<pts_count>)-<c> <kind> with server message <id> by running getDifference ...` names the first held update by
+its kind instead of the whole update (S13 and S14); the lines of the log tag `get_difference`, which are logged after
+the request `?v=2&tag=get_difference` of the statistics page
+([docs/architecture/01-process-http.md](../docs/architecture/01-process-http.md)), `Repair update with PTS <PTS>:
+<kind> with server message <id>` and `In get difference receive <n> messages (server messages <a>-<b>, <c>, ...),
+...` with at most 16 ranges name the messages (S14); and the error `Failed to fetch update: <error>, size <n>,
+constructor <0x...>` describes an update, which TDLib can't parse, instead of dumping it (S16).
 
 The patch also logs `updates.differenceTooLong`, after which TDLib never receives the updates between the old and the
 new PTS, as the warning `Receive differenceTooLong from PTS <a> to <b> with session_count = <n>`, if `session_count` >
@@ -112,7 +164,7 @@ reserved main session the new instance never uses the keys of the old one while 
 applied to an existing build directory recompiles most of TDLib: with TDLib 1.8.67 (bc9c263) 207 files of `tdcore` and
 8 files of the server, about 30 minutes of CPU time in a Release build with GCC 13. The patch `0005` changes
 `MessagesManager.h` and `UpdatesManager.h`, so the first build after it is applied recompiles 71 files of `tdcore` and
-none of the server: 16.7 minutes of CPU time, 4.6 minutes with 4 jobs.
+none of the server: 16.7 minutes of CPU time, 4.6 minutes with 4 jobs. Its other changes are in `.cpp` files only.
 
 ## How the patches are applied
 
@@ -189,8 +241,9 @@ that checkout before `docker build`, also before `handover/run_tests.sh build` o
    followed by `git diff` of its commit. A change of `0004` must stay outside the changed lines of `0003` and their 3
    lines of context; otherwise the reverse check of `0003` fails, and a second run of CMake on the same tree fails
    with "Failed to apply ... 0003-hot-handover-sessions.patch". Run CMake twice on a fresh copy of `td/` to check it.
-   The patch `0005` changes `MessagesManager.cpp/.h` of `0001` and `UpdatesManager.cpp/.h` of `0003`, so recreate it in
-   the same way after `0004`, outside the changed lines of `0001` and `0003` and their 3 lines of context.
+   The patch `0005` changes `MessagesManager.cpp/.h` of `0001`, `UpdatesManager.cpp/.h` of `0003` and
+   `net/SessionProxy.cpp` of `0004`, so recreate it in the same way after `0004`, outside the changed lines of `0001`,
+   `0003` and `0004` and their 3 lines of context.
 
    If `0002-container-retired-slots.patch` can't be applied because TDLib changed `Container.h`, check first whether
    TDLib fixed the error itself: delete the patch, which also disables the check of `Container.h` by CMake, run CMake,
@@ -199,4 +252,4 @@ that checkout before `docker build`, also before `handover/run_tests.sh build` o
    what matters: after 16777215 releases of a slot `size()`, `empty()`, `ids()` and `for_each` must not count or list
    it, and its identifiers must find nothing.
 4. Run `test/run_all.sh <build dir>`; for the patches `0003`, `0004` and `0005` also run the offline tests of
-   `handover/` (`handover/README.md`): the scenarios S11-S13 of the wire test check `0005`.
+   `handover/` (`handover/README.md`): the scenarios S11-S16 of the wire test check `0005`.

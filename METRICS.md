@@ -261,11 +261,13 @@ which the server may deliver twice, because the deduplication skips only a messa
 whether it did is the outcome of the repeat (below): only `outcome="queued"` means that the bot received the message
 twice, the metric of the safety of [td-patch 0005](td-patches/README.md) against duplicates. TDLib gives the bot's own
 sent message again as a new outgoing message, which the server never delivers, and it gives an incoming message twice,
-when it applies a chain of PTS updates, which repeats the update of the message and misses another one; td-patch 0005
-logs such a chain as the warning `Apply <n> updates with PTS from <a> to <b> in <function>, which repeat <n> PTS: ...`
-with the repeated message. A message of a range, which the detector forgot (after 3600 seconds or because of the limit
-of ranges, below), is counted as repeated too. Repeats outside of the overlap are logged with their first receipt and
-their outcome, see [Repeated and recovered messages](#repeated-and-recovered-messages).
+for example, when the Telegram server pushes it with two PTS. With td-patch 0005 TDLib no longer applies a chain of PTS
+updates, which repeats the update of the message and misses another one, or an answer to the repair of a missing PTS,
+which contains a later message, which gave a message twice before; it logs the warnings `Refuse to apply <n> updates
+with PTS from <a> to <b> in <function>, which repeat <n> PTS: ...` and `Reject repair of PTS <PTS> with server message
+<id>, ...` instead and fills the gap with `getDifference`. A message of a range, which the detector forgot (after 3600
+seconds or because of the limit of ranges, below), is counted as repeated too. Repeats outside of the overlap are logged
+with their first receipt and their outcome, see [Repeated and recovered messages](#repeated-and-recovered-messages).
 
 `tgbotapi_checked_messages_total` shows that the detector works: if it doesn't grow, while bots receive or send
 messages in private chats or basic groups, for example while `tgbotapi_bot_updates_total{type="message"}` grows for a
@@ -405,11 +407,12 @@ the line can come after others; with `outcome="queued"` the line names the `upda
 
 How to read them: a repeat of the bot's own message, for example `source new_outgoing` with the first receipt
 `source send_succeeded`, ends as `skipped: outgoing` and never reaches the bot. A repeat of an incoming message, which
-TDLib applied twice, for example because a chain of PTS updates repeated its update and missed another one (td-patch
-0005 logs `Apply <n> updates with PTS from <a> to <b> in <function>, which repeat ...` just before with the same tag;
-[td-patches/README.md](td-patches/README.md)), ends as `queued as update <update_id>`: the bot received a second update,
-and the number missed by the chain is then counted as missing, unless td-patch 0005 delivers it later, which logs
-`Deliver skipped updateNewMessage with server message <number> ...` and the recovered line, if it came after 60
+TDLib applied twice, for example because the Telegram server pushed it with two PTS, ends as `queued as update
+<update_id>`: the bot received a second update. A chain of PTS updates, which repeats an update and misses another one,
+and an answer to the repair of a missing PTS with a later message gave such repeats before td-patch 0005 refused them
+(the warnings `Refuse to apply <n> updates ...` and `Reject repair of PTS ...` with the same tag;
+[td-patches/README.md](td-patches/README.md)). A missing message, which td-patch 0005 delivers later, is logged as
+`Deliver skipped updateNewMessage with server message <number> ...` and with the recovered line, if it came after 60
 seconds. The lines and the counts of each outcome are checked offline with a real server, whose TDLib receives these
 updates from a fake DC (`test/restart/repeated_message_test.py`, [VERIFICATION.md](VERIFICATION.md#missing-messages)).
 

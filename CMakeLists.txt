@@ -69,7 +69,7 @@ foreach (TD_HANDOVER_CHECK
          "0003-hot-handover-sessions|UpdatesManager.cpp|retired_qts_"
          "0004-successor-temp-key|net/SessionProxy.cpp|\"tmp_auth_successor\""
          "0005-deliver-skipped-messages|MessagesManager.cpp|\"it is too old, sent \""
-         "0005-deliver-skipped-messages|UpdatesManager.cpp|static void log_inexact_pts_chain(")
+         "0005-deliver-skipped-messages|UpdatesManager.cpp|static bool check_pts_chain(")
   string(REPLACE "|" ";" TD_HANDOVER_CHECK "${TD_HANDOVER_CHECK}")
   list(GET TD_HANDOVER_CHECK 0 TD_HANDOVER_PATCH)
   list(GET TD_HANDOVER_CHECK 1 TD_HANDOVER_FILE)
