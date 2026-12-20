@@ -23,7 +23,7 @@ if [ $# -eq 2 ]; then
 fi
 cd "$(dirname "$0")/.."
 
-cmake --build "$build" --target telegram-bot-api heap-sampler-test container-test handover-test log-tag-test \
+cmake --build "$build" --target telegram-bot-api heap-sampler-test container-test handover-test log-tag-test relay-test \
   restart-test-fake-auth restart-test-fake-updates restart-test-fake-dc
 
 echo "=== td::Container after an overflow of the generation of a slot"
@@ -31,6 +31,9 @@ echo "=== td::Container after an overflow of the generation of a slot"
 
 echo "=== parts of hot handovers: the update gate, deduplication, test hooks, the copy; the detector of missing messages"
 "$build/handover-test" telegram-bot-api/Client.cpp
+
+echo "=== the relay of pushes of a hot handover (td-patch 0008): the journal, the subscription, publications on threads"
+"$build/relay-test"
 
 echo "=== the log tags of TDLib instances: TDLib doesn't change the tag of a context, which other threads read"
 "$build/log-tag-test" td/td/telegram

@@ -8,7 +8,8 @@
 # without a patch or without a patch file fails; a tree patched manually configures with
 # -DTELEGRAM_BOT_API_APPLY_TD_PATCHES=OFF, unless it has a former version of 0005: of the release v10.3.3 (the commit
 # 8d8eea1), v10.3.4 (the commit b5ac5d7) or v10.3.5 (the commit 5df0847), the former version of 0003 or 0008 of v10.3.5, or
-# the version of 0008 of the first step of RC2 (the commit 392f2b7), which must be in the history of the repository. Only
+# the version of 0008 of the first or the second step of RC2 (the commits 392f2b7 and 11e6d5b), which must be in the
+# history of the repository. Only
 # CMake runs, nothing is built.
 #
 # Usage: test/handover/guard_check.sh <unpatched TDLib directory> <empty work directory>
@@ -79,6 +80,7 @@ check v10.3.5-0005-applied-manually "0001 0002 0003 0004 0005" "" 0005-deliver-s
 check v10.3.5-0008-applied-manually "0001 0002 0003 0004 0005 0008" "" 0008-continue-main-sessions 5df0847 0008
 check v10.3.5-0003-applied-manually "0001 0002 0003 0004 0005 0008" "" 0003-hot-handover-sessions 5df0847 0003
 check step1-0008-applied-manually "0001 0002 0003 0004 0005 0008" "" 0008-continue-main-sessions 392f2b7 0008
+check step2-0008-applied-manually "0001 0002 0003 0004 0005 0008" "" 0008-continue-main-sessions 11e6d5b 0008
 check deleted-0003-file "" 0003 0003-hot-handover-sessions
 check deleted-0004-file "" 0004 0004-successor-temp-key
 check deleted-0005-file "" 0005 0005-deliver-skipped-messages

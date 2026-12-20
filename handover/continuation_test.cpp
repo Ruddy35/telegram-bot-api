@@ -63,16 +63,25 @@
 //   again, and B's #0 is intact (W25).
 // R8 (W8), a cancel after the release: A's new #0 continues S_0 and gets what was queued for it; a cancel during the
 //   release (held by the test-only hold point) opens no new #0, before S_0 is published.
+// R3 (report RC2, step 3), the relay of pushes: its clean point waits for a push held in a gap (W1); the copies of
+//   pushes, which A received after the start, are kept in the journal and taken by B at its start and sent to it later
+//   (W14); B copies its own pushes too (K2) and erases the relay after the close of A.
 //
 // Usage: continuation_test <work dir> <telegram_api.tl> <mtproto_api.tl>
-//                          [--only=C0,C1,C7,C5,C9b,C13,W23,C10,C11,C12,R0,R8]
+//                          [--only=C0,C1,C7,C5,C9b,C13,W23,C10,C11,C12,R0,R8,R3]
 // Every check must pass: "baseline" checks hold with and without the option, "today" checks hold without it, and
 // "continuation" checks with it.
 
 #include "fake_dc.h"
 
 #include "td/telegram/Client.h"
+#include "td/telegram/ClientActor.h"
+#include "td/telegram/net/NetQueryStats.h"
 #include "td/telegram/td_api.h"
+#include "td/telegram/TdCallback.h"
+
+#include "td/actor/actor.h"
+#include "td/actor/ConcurrentScheduler.h"
 
 #include "td/mtproto/RSA.h"
 
@@ -256,14 +265,55 @@ struct Received {
   int64 id;
 };
 
+// The instances of a td::ClientManager run in different groups of schedulers (MultiImplPool), but the Bot API server
+// runs all its TDLib instances in one ConcurrentScheduler, whose actors can send to each other; the relay of pushes
+// of td-patch 0008 sends the copies of one instance to the actor of another one, so the scenario R3 runs its instances
+// as td::ClientActor in one ConcurrentScheduler of the test (actor mode), as the server does.
 class Driver {
  public:
+  Driver() = default;
+  explicit Driver(bool use_actors) : use_actors_(use_actors) {
+    if (use_actors_) {
+      scheduler_ = td::make_unique<td::ConcurrentScheduler>(4, 0);
+      scheduler_->start();
+      net_query_stats_ = std::make_shared<td::NetQueryStats>();
+    }
+  }
+  Driver(const Driver &) = delete;
+  Driver &operator=(const Driver &) = delete;
+  ~Driver() {
+    if (use_actors_) {
+      {
+        auto guard = scheduler_->get_main_guard();
+        actors_.clear();
+      }
+      auto end = now() + 5;
+      while (now() < end && scheduler_->run_main(0.01)) {
+      }
+      scheduler_->finish();
+    }
+  }
+
   int create() {
-    return client_manager_.create_client_id();
+    if (!use_actors_) {
+      return client_manager_.create_client_id();
+    }
+    int client = next_actor_client_++;
+    auto guard = scheduler_->get_main_guard();
+    td::ClientActor::Options options;
+    options.net_query_stats = net_query_stats_;
+    actors_[client] = td::create_actor<ClientHolder>("ClientHolder", client,
+                                                      td::make_unique<ActorCallback>(this, client), std::move(options));
+    return client;
   }
 
   uint64 send(int client, td_api::object_ptr<td_api::Function> f) {
     auto request_id = next_request_id_++;
+    if (use_actors_) {
+      auto guard = scheduler_->get_main_guard();
+      td::send_closure(actors_[client], &ClientHolder::request, request_id, std::move(f));
+      return request_id;
+    }
     client_manager_.send(client, request_id, std::move(f));
     return request_id;
   }
@@ -309,31 +359,39 @@ class Driver {
   void pump(double seconds) {
     auto end = now() + seconds;
     do {
+      if (use_actors_) {
+        // the callbacks of the instances run on the main scheduler, so in this thread
+        scheduler_->run_main(0.002);
+        continue;
+      }
       auto response = client_manager_.receive(0.002);
       if (response.object == nullptr) {
         continue;
       }
-      auto id = response.object->get_id();
-      if (response.request_id != 0) {
-        response_log_indexes_[response.request_id] = log_size();
-        responses_[response.request_id] = std::move(response.object);
-      } else if (id == td_api::updateAuthorizationState::ID) {
-        auto &update = static_cast<td_api::updateAuthorizationState &>(*response.object);
-        auth_state_[response.client_id] = update.authorization_state_->get_id();
-      } else if (id == td_api::updateOption::ID) {
-        auto &update = static_cast<td_api::updateOption &>(*response.object);
-        if (update.value_->get_id() == td_api::optionValueBoolean::ID) {
-          options_[response.client_id][update.name_].push_back(
-              {now(), static_cast<td_api::optionValueBoolean &>(*update.value_).value_ ? 1 : 0});
-        }
-      } else if (id == td_api::updateNewCallbackQuery::ID) {
-        callback_queries_.push_back(
-            {now(), response.client_id, static_cast<td_api::updateNewCallbackQuery &>(*response.object).id_});
-      } else if (id == td_api::updateNewMessage::ID) {
-        auto &update = static_cast<td_api::updateNewMessage &>(*response.object);
-        new_messages_.push_back({now(), response.client_id, update.message_->id_});
-      }
+      handle(response.client_id, response.request_id, std::move(response.object));
     } while (now() < end);
+  }
+
+  void handle(int client, uint64 request_id, td_api::object_ptr<td_api::Object> object) {
+    auto id = object->get_id();
+    if (request_id != 0) {
+      response_log_indexes_[request_id] = log_size();
+      responses_[request_id] = std::move(object);
+    } else if (id == td_api::updateAuthorizationState::ID) {
+      auto &update = static_cast<td_api::updateAuthorizationState &>(*object);
+      auth_state_[client] = update.authorization_state_->get_id();
+    } else if (id == td_api::updateOption::ID) {
+      auto &update = static_cast<td_api::updateOption &>(*object);
+      if (update.value_->get_id() == td_api::optionValueBoolean::ID) {
+        options_[client][update.name_].push_back(
+            {now(), static_cast<td_api::optionValueBoolean &>(*update.value_).value_ ? 1 : 0});
+      }
+    } else if (id == td_api::updateNewCallbackQuery::ID) {
+      callback_queries_.push_back({now(), client, static_cast<td_api::updateNewCallbackQuery &>(*object).id_});
+    } else if (id == td_api::updateNewMessage::ID) {
+      auto &update = static_cast<td_api::updateNewMessage &>(*object);
+      new_messages_.push_back({now(), client, update.message_->id_});
+    }
   }
 
   bool wait_auth_state(int client, int32 state_id, double timeout) {
@@ -388,6 +446,51 @@ class Driver {
   }
 
  private:
+  // the owner of a td::ClientActor, whose context has the log tag of the client, as td::ClientManager gives it
+  class ClientHolder final : public td::Actor {
+   public:
+    ClientHolder(int client, td::unique_ptr<td::TdCallback> callback, td::ClientActor::Options options)
+        : client_(client), callback_(std::move(callback)), options_(std::move(options)) {
+    }
+    void request(uint64 id, td_api::object_ptr<td_api::Function> f) {
+      td::send_closure(actor_, &td::ClientActor::request, id, std::move(f));
+    }
+
+   private:
+    int client_;
+    td::unique_ptr<td::TdCallback> callback_;
+    td::ClientActor::Options options_;
+    td::ActorOwn<td::ClientActor> actor_;
+
+    void start_up() final {
+      auto context = std::make_shared<td::ActorContext>();
+      set_context(context);
+      set_tag(td::to_string(client_));
+      actor_ = td::create_actor<td::ClientActor>("ClientActor", std::move(callback_), std::move(options_));
+    }
+  };
+
+  class ActorCallback final : public td::TdCallback {
+   public:
+    ActorCallback(Driver *driver, int client) : driver_(driver), client_(client) {
+    }
+    void on_result(std::uint64_t id, td_api::object_ptr<td_api::Object> result) final {
+      driver_->handle(client_, id, std::move(result));
+    }
+    void on_error(std::uint64_t id, td_api::object_ptr<td_api::error> error) final {
+      driver_->handle(client_, id, std::move(error));
+    }
+
+   private:
+    Driver *driver_;
+    int client_;
+  };
+
+  bool use_actors_ = false;
+  td::unique_ptr<td::ConcurrentScheduler> scheduler_;
+  std::shared_ptr<td::NetQueryStats> net_query_stats_;
+  std::map<int, td::ActorOwn<ClientHolder>> actors_;
+  int next_actor_client_ = 1;
   td::ClientManager client_manager_;
   uint64 next_request_id_ = 1;
   std::map<uint64, td_api::object_ptr<td_api::Object>> responses_;
@@ -779,7 +882,8 @@ bool wait_for(const std::function<bool()> &predicate, double timeout) {
 
 struct Opt {
   string name;
-  char kind;  // 'b': boolean true, 'i': integer 1, 'e': empty
+  char kind;  // 'b': boolean true, 'i': integer value, 'e': empty
+  int64 value = 1;
 };
 
 td_api::object_ptr<td_api::setOption> set_option(const Opt &opt) {
@@ -787,7 +891,7 @@ td_api::object_ptr<td_api::setOption> set_option(const Opt &opt) {
   if (opt.kind == 'b') {
     value = td_api::make_object<td_api::optionValueBoolean>(true);
   } else if (opt.kind == 'i') {
-    value = td_api::make_object<td_api::optionValueInteger>(1);
+    value = td_api::make_object<td_api::optionValueInteger>(opt.value);
   } else {
     value = td_api::make_object<td_api::optionValueEmpty>();
   }
@@ -2073,10 +2177,161 @@ void run_release_cancel(Driver &driver, const TestRsaKey &rsa, int64 fingerprint
 
 }  // namespace
 
+// R3 (report RC2, step 3), the relay of pushes and its clean point. A starts the relay with xrelay_updates, as the
+// server does in the pause, while it holds M62 in a gap and its getDifference is held by the fake DC: the request is
+// answered only after the gap is filled and A delivered M61 and M62, the clean point (W1, I4); the relay markers come
+// through every SessionMultiProxy of the main DC. M60, which A handled before the relay, is never copied. M63, pushed
+// before the cut, and M65, pushed after the commit, while B doesn't exist yet, are kept in the journal; B, started as
+// the next instance with the same relay identifier, takes them at its start, after its state is loaded, and delivers
+// them once (W14); M66, pushed to A after the subscription, reaches B at once. The pushes of B's continued S_0 are
+// copied by B too, for its own second attempt (K2). B stops the relay after A closed and erases it.
+void run_relay(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const string &work_dir) {
+  const int bot = 13;
+  const int64 RELAY_ID = 7000013;
+  const uint64 K0 = tmp_key(0, bot).id;
+  const uint64 K1 = tmp_key(1, bot).id;
+  const uint64 K2 = tmp_key(2, bot).id;
+  auto server = create_server(rsa, fingerprint, bot);
+  auto &dc = *server->dc;
+  string dir_a = work_dir + "/r3-a";
+  string dir_b = work_dir + "/r3-b";
+  std::printf("R3 the relay of pushes: the clean point by facts, the journal, the subscription of the next instance\n");
+  auto options_a = start_options(false, true);
+  options_a.push_back({"xupdate_relay_id", 'i', RELAY_ID});
+  auto a_run = start_three(driver, *server, dir_a, true, options_a, bot);
+  auto &a = *a_run.instance;
+  auto S0 = a_run.s[0];
+  auto S1 = a_run.s[1];
+  auto S2 = a_run.s[2];
+  std::set<uint64> a_sessions{S0, S1, S2};
+  baseline(a_run.ok, "A runs main sessions S_0-S_2 on its saved keys: " + ids(a_sessions));
+  send_queries(driver, a, 9);
+
+  // before the relay: M60 is handled by A only
+  auto m60 = dc.push_to_session(K1, S1, server->new_message(60, false));
+  bool got60 = driver.wait([&] { return driver.new_message_count(a.client, 60) == 1; }, 10);
+  baseline(m60 != 0 && got60, "A received M60 before the relay");
+
+  // W1: M62 (PTS p + 2) is pushed without M61 (p + 1), and A's getDifference, which fills the gap, is held
+  auto held_count = [&] {
+    std::lock_guard<std::mutex> guard(server->mutex);
+    return server->held.size();
+  };
+  {
+    std::lock_guard<std::mutex> guard(server->mutex);
+    server->hold_name = "updates.getDifference";
+    server->held.clear();
+  }
+  server->new_message(61, false);  // logged for getDifference, never pushed
+  auto m62 = dc.push_to_session(K1, S1, server->new_message(62, false));
+  bool gd_held = driver.wait([&] { return held_count() == 1; }, 15);
+  baseline(m62 != 0 && gd_held && driver.new_message_count(a.client, 62) == 0,
+           "W1: A holds M62 in a gap, and its getDifference is held by the fake DC");
+  auto t_relay = now();
+  auto relay = driver.send(a.client, set_option({"xrelay_updates", 'b'}));
+  bool markers = driver.wait(
+      [&] { return !instance_lines(a.client, "", "Relay updates of the bot; wait for ", t_relay).empty(); }, 10);
+  // TDLib answers requests in order: an early answer to xrelay_updates would come before the answer to getOption
+  driver.call(a.client, td_api::make_object<td_api::getOption>("version"));
+  auto marker_lines = instance_lines(a.client, "", "Relay updates of the bot; wait for ", t_relay);
+  fix(markers && !driver.has_response(relay) && instance_lines(a.client, "", "Reach the clean point", t_relay).empty(),
+      "W1, I4: xrelay_updates isn't answered while A holds M62 and its getDifference runs (" +
+          (marker_lines.empty() ? string("no marker line") : marker_lines[0].substr(marker_lines[0].find("wait for"))) +
+          ")");
+  vector<WireMessage> held;
+  {
+    std::lock_guard<std::mutex> guard(server->mutex);
+    server->hold_name.clear();
+    held = std::move(server->held);
+    server->held.clear();
+  }
+  for (auto &m : held) {
+    server->handle(dc, m);
+  }
+  auto clean = driver.wait_response(relay, 15);
+  // the updates of an instance and the answers to its requests come in their order
+  bool delivered_before = driver.new_message_count(a.client, 61) == 1 && driver.new_message_count(a.client, 62) == 1;
+  fix(is_ok(clean) && delivered_before && !instance_lines(a.client, "", "Reach the clean point", t_relay).empty(),
+      "W1: the answer (" + describe(clean) + ") comes at the clean point, after A delivered M61 and M62");
+
+  // M63 after the relay started: A handles it, and the relay keeps a copy
+  auto m63 = dc.push_to_session(K2, S2, server->new_message(63, false));
+  bool got63 = driver.wait([&] { return driver.new_message_count(a.client, 63) == 1; }, 10);
+  baseline(m63 != 0 && got63, "A received M63 after the start of the relay");
+
+  // the cut of the server: #0 excluded and idle, network off, retire, release of #0, the copy of the database
+  bool idle = exclude_first_session(driver, a) != 0;
+  bool off = set_network(driver, a, false) && driver.wait([&] { return !server->any_live(a_sessions); }, 5);
+  driver.call(a.client, set_option({"xkeep_temp_auth_keys", 'b'}));
+  driver.call(a.client, set_option({"xinvoke_without_updates", 'b'}));
+  bool released = is_ok(driver.call(a.client, set_option({"xrelease_first_main_session", 'b'})));
+  copy_database(driver, a, dir_b);
+  baseline(idle && off && released, "the cut: #0 idle, A offline, #0 released, the database copied");
+  // the commit: A's network is on again; M65 is pushed to A, while B doesn't exist yet
+  set_network(driver, a, true);
+  auto m65 = dc.push_to_session(K1, S1, server->new_message(65, false));
+  bool got65 = driver.wait([&] { return driver.new_message_count(a.client, 65) == 1; }, 10);
+  baseline(m65 != 0 && got65, "A received M65 after the commit, before B started");
+
+  // B, the next instance with the relay identifier, takes the journal after its state is loaded
+  auto t_b = now();
+  auto options_b = start_options(true, true);
+  options_b.push_back({"xupdate_relay_id", 'i', RELAY_ID});
+  auto b = open_instance(driver, *server, dir_b, false, options_b, bot);
+  bool got_b = driver.wait(
+      [&] { return driver.new_message_count(b->client, 63) == 1 && driver.new_message_count(b->client, 65) == 1; },
+      10);
+  driver.pump(0.5);
+  auto subscribed = instance_lines(b->client, "", "Subscribe to the relay of updates of the bot: take ", t_b);
+  fix(b->ready && subscribed.size() == 1 && subscribed[0].find("take 2 copies") != string::npos,
+      "W14: B subscribed at its start and took the 2 copies of the journal: " +
+          (subscribed.empty() ? string("no line") : subscribed[0].substr(subscribed[0].find("take"))));
+  fix(got_b && driver.new_message_count(b->client, 63) == 1 && driver.new_message_count(b->client, 65) == 1,
+      "the copies of M63 and M65 reached B once: B decides them by identity, and the guard of the server skips the "
+      "copies, which A delivered");
+  fix(driver.new_message_count(b->client, 60) == 0 && driver.new_message_count(b->client, 61) == 0 &&
+          driver.new_message_count(b->client, 62) == 0,
+      "M60-M62, which A handled before the relay or got from getDifference, weren't copied");
+  // M66 after the subscription reaches B at once through the relay
+  auto m66 = dc.push_to_session(K2, S2, server->new_message(66, false));
+  bool got66 = driver.wait(
+      [&] { return driver.new_message_count(a.client, 66) == 1 && driver.new_message_count(b->client, 66) == 1; }, 10);
+  fix(m66 != 0 && got66, "W14: M66, pushed to A after the subscription, reached A and its copy reached B once");
+  // K2: B copies the pushes of its continued S_0 for its own second attempt; it never gets its own copies back
+  auto q67 = dc.push_to_session(K0, S0, server->callback_query(1067));
+  bool got67 = driver.wait([&] { return driver.callback_query_count(b->client, 1067) == 1; }, 10);
+  driver.pump(0.3);
+  fix(q67 != 0 && got67 && driver.callback_query_count(b->client, 1067) == 1 &&
+          driver.callback_query_count(a.client, 1067) == 0,
+      "K2: Q67, pushed to B's continued S_0, reached B once, although B copies its own pushes");
+
+  // A closes; B stops the relay and grows, as the server does after the close of A
+  bool a_closed = close_instance(driver, a);
+  auto t_stop = now();
+  bool stopped = is_ok(driver.call(b->client, set_option({"xrelay_updates", 'e'})));
+  auto stop_lines = instance_lines(b->client, "", "Stop the relay of updates of the bot: ", t_stop);
+  fix(a_closed && stopped && stop_lines.size() == 1 && stop_lines[0].find(" 2 taken from the journal") != string::npos,
+      "B stopped the relay and erased the journal: " +
+          (stop_lines.empty() ? string("no line") : stop_lines[0].substr(stop_lines[0].find("Stop"))));
+  // K2: the journal got the copies of A (M63, M65, M66) and the copy of Q67, which B published itself
+  auto published = stop_lines.empty() ? 0 : parse_after(stop_lines[0], "Stop the relay of updates of the bot: ");
+  fix(published >= 4, "K2: the journal counted " + td::to_string(published) +
+                          " copies: those of A and the copy of B's own Q67, for its second attempt");
+  driver.call(b->client, set_option({"xsingle_main_session", 'e'}));
+  auto m68 = dc.push_to_session(K1, S1, server->new_message(68, false));
+  bool got68 = driver.wait([&] { return driver.new_message_count(b->client, 68) == 1; }, 15);
+  fix(m68 != 0 && got68, "B continued S_1 after the close of A and received M68 there");
+  check_no_duplicate(*server, "R3");
+  baseline(server->events("bad_msg").empty(), "the fake DC accepted every msg_id and seq_no");
+  close_instance(driver, *b);
+  print_events(*server);
+  dc.stop();
+}
+
 int main(int argc, char **argv) {
   if (argc < 4) {
     std::printf(
-        "Usage: %s <work dir> <telegram_api.tl> <mtproto_api.tl> [--only=C0,C1,C7,C5,C9b,C13,W23,C10,C11,C12,R0,R8]\n",
+        "Usage: %s <work dir> <telegram_api.tl> <mtproto_api.tl> [--only=C0,C1,C7,C5,C9b,C13,W23,C10,C11,C12,R0,R8,R3]\n",
         argv[0]);
     return 2;
   }
@@ -2253,6 +2508,12 @@ int main(int argc, char **argv) {
   }
   if (want(only, "R8")) {
     run_release_cancel(driver, rsa, fingerprint, work_dir);
+  }
+  // ================================================================== the relay of pushes (RC2, step 3)
+  if (want(only, "R3")) {
+    // the instances run in one ConcurrentScheduler, as in the server (see Driver)
+    Driver actor_driver(true);
+    run_relay(actor_driver, rsa, fingerprint, work_dir);
   }
 
   std::printf("baseline: %d passed, %d failed; today: %d passed, %d failed; continuation: %d passed, %d failed\n",

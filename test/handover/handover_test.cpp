@@ -443,7 +443,6 @@ void test_successor_methods() {
 void test_hooks() {
   // the production values, which RESTARTS.md documents
   static_assert(telegram_bot_api::RESTART_SUCCESSOR_KEY_TIMEOUT == 10.0 &&
-                    telegram_bot_api::RESTART_HOT_QUIET_DELAY == 0.1 &&
                     telegram_bot_api::RESTART_HOT_CUT_TIMEOUT == 2.0 &&
                     telegram_bot_api::RETIRED_INSTANCE_MAX_LIFETIME == 3600.0 &&
                     telegram_bot_api::RESTART_SUCCESSOR_CONNECT_TIMEOUT == 5.0,
@@ -1987,7 +1986,7 @@ td::int32 Client::get_common_box_message_id(int64 chat_id, int64 message_id) con
                                   "bool is_already_queued = common_box_message_id != 0 && "
                                   "metrics_->is_message_queued(common_box_message_id);",
                                   "dedup_->is_duplicate(",
-                                  "td::Time::now(), !is_already_queued)) {",
+                                  "td::Time::now(), !is_already_queued && !is_version_queued)) {",
                                   "if (repeat_mark != RepeatMark::None) {",
                                   "RepeatOutcome::Deduplicated, td::Slice(), 0);",
                                   "continue;",
@@ -2138,8 +2137,8 @@ void test_first_session_calls(const char *client_source_path) {
         "\"failed to exclude the first main session: \"", "check_restart();"},
        "the pause doesn't exclude the main session #0"},
       {"bool Client::can_finish_restart_pause() const {",
-       {"(!is_first_session_handover_ || is_first_session_idle_);"},
-       "the pause doesn't wait for the fact, that #0 is idle"},
+       {"(!is_first_session_handover_ || (is_first_session_idle_ && is_relay_clean_));"},
+       "the pause doesn't wait for the facts, that #0 is idle and the relay reached its clean point"},
       {"void Client::on_first_session_excluded(",
        {"if (restart_generation != restart_generation_ || restart_state_ != RestartState::Pausing) {", "return;",
         "is_first_session_requested_ = true;"},
@@ -2516,6 +2515,45 @@ void test_query_ring() {
 
 // every update without a sequence passes the ring or the cross-instance keys; the retired instance is closed with its
 // network disabled
+// K4 of report RC2: a version of a message outside of the common box or of an edit is queued once by the instances of a
+// bot, also if the old instance queued it before the start of a hot handover; an instance never skips its own versions
+void test_queued_versions() {
+  HandoverDedup dedup;
+  auto a = dedup.add_instance();
+  auto b = dedup.add_instance();
+  auto post = telegram_bot_api::get_message_dedup_key(-1001, 5 << 20, 0, 7);
+  auto edit1 = telegram_bot_api::get_message_dedup_key(-1001, 5 << 20, 1000, 7);
+  auto edit2 = telegram_bot_api::get_message_dedup_key(-1001, 5 << 20, 1001, 7);
+  CHECK_TEST(!dedup.skip_queued_version(b, post) && dedup.get_version_count() == 0, "an unknown version");
+  // queued by A before the start of the handover: HandoverDedup doesn't remember it, the versions do
+  dedup.on_version_queued(a, post, 1.0);
+  dedup.on_version_queued(a, edit1, 1.0);
+  CHECK_TEST(!dedup.is_active() && dedup.size() == 0 && dedup.get_version_count() == 2,
+             "the versions are remembered always, without HandoverDedup::start");
+  CHECK_TEST(!dedup.skip_queued_version(a, post) && !dedup.skip_queued_version(a, edit1),
+             "an instance never skips a version, which it queued itself: a repeat of TDLib outside of handovers");
+  auto skipped = dedup.get_skipped_count();
+  CHECK_TEST(dedup.skip_queued_version(b, post) && dedup.skip_queued_version(b, edit1) &&
+                 dedup.get_skipped_count() == skipped + 2,
+             "the next instance skips the versions, which the old one queued, and counts them");
+  CHECK_TEST(!dedup.skip_queued_version(b, edit2), "a newer version of the edit is new");
+  dedup.on_version_queued(b, edit2, 2.0);
+  CHECK_TEST(dedup.skip_queued_version(a, edit2), "and is skipped by the other instance after it was queued");
+  // forgotten QUERY_KEEP_TIME after its queueing, like queries
+  dedup.forget_old_queries(1.5 + HandoverDedup::QUERY_KEEP_TIME);
+  CHECK_TEST(!dedup.skip_queued_version(b, post) && dedup.skip_queued_version(a, edit2) &&
+                 dedup.get_version_count() == 1,
+             "the versions of 1 s are forgotten after 121.5 s: %zu left", dedup.get_version_count());
+  // at most QUERY_RING_SIZE versions
+  for (std::size_t i = 0; i < HandoverDedup::QUERY_RING_SIZE + 10; i++) {
+    dedup.on_version_queued(a, telegram_bot_api::get_message_dedup_key(-1002, static_cast<td::int64>(i), 0, 7), 3.0);
+  }
+  CHECK_TEST(dedup.get_version_count() == HandoverDedup::QUERY_RING_SIZE &&
+                 !dedup.skip_queued_version(b, telegram_bot_api::get_message_dedup_key(-1002, 0, 0, 7)) &&
+                 dedup.skip_queued_version(b, telegram_bot_api::get_message_dedup_key(-1002, 10, 0, 7)),
+             "the oldest versions are forgotten beyond the ring: %zu", dedup.get_version_count());
+}
+
 void test_query_and_close_calls(const char *client_source_path) {
   auto client = read(client_source_path);
   struct Call {
@@ -2567,32 +2605,66 @@ void test_query_and_close_calls(const char *client_source_path) {
        {"metrics_->on_repeated_query(static_cast<int32>(update_type));",
         "if (metrics_->allow_repeated_query_line(td::Time::now(), suppressed_count)) {", "Skip repeated ",
         "LOG(WARNING) << sb.as_cslice();"}},
-      // the retired instance: network off when idle, quiet, close; at most RETIRED_CLOSE_MAX_ROUNDS rounds
+      // the gate of the retired instance (report RC2, A5): the lifetime is a logged failure; the instance is closed with
+      // network, when it gets no requests and has nothing to handle, and with session continuation after TDLib
+      // answered xrelay_updates again: it holds no update from a result of its requests (K5)
       {"void Client::check_retired_close() {",
-       {"if (!is_request_target_ && !is_expired && !is_retired_network_failed_ && is_session_continuation_enabled()) {",
-        "case RetiredCloseStep::Online:", "if (!is_idle) {", "retired_close_round_++;",
-        "Disable network of retired TDLib instance of bot ", "retired_close_step_ = RetiredCloseStep::GoingOffline;",
-        "make_object<td_api::networkTypeNone>()", "case RetiredCloseStep::GoingOffline:",
-        "on_retired_network_failed(PSLICE() << \"no answer in \"", "case RetiredCloseStep::Offline: {",
-        "auto quiet_time = td::max(retired_step_time_, last_tdlib_update_time_) + RESTART_HOT_QUIET_DELAY;",
-        "if (now < quiet_time) {", "if (!is_idle && retired_close_round_ < RETIRED_CLOSE_MAX_ROUNDS) {",
-        "make_object<td_api::networkTypeOther>()", "return close_retired(now, now - retired_step_time_,",
-        "if (is_request_target_ || (!is_idle && !is_expired)) {", "close_retired("}},
-      {"void Client::on_retired_network_disabled(",
-       {"if (is_retired_network_failed_) {", "if (is_ok) {", "make_object<td_api::networkTypeOther>()",
-        "return set_timeout_in(RESTART_CHECK_INTERVAL);", "if (!is_ok) {", "on_retired_network_failed(",
-        "retired_close_step_ = RetiredCloseStep::Offline;", "retired_step_time_ = td::Time::now();"}},
-      {"void Client::on_retired_network_failed(", {"; close it with network\";", "is_retired_network_failed_ = true;"}},
+       {"if (is_request_target_) {", "return set_timeout_in(RESTART_CHECK_INTERVAL);",
+        "if (now >= retired_time_ + get_test_hook(\"retired_lifetime_seconds\", RETIRED_INSTANCE_MAX_LIFETIME)) {",
+        "return close_retired(now, \"because of the lifetime limit\");", "if (!can_close_for_restart()) {",
+        "return set_timeout_in(RESTART_CHECK_INTERVAL);",
+        "if (is_session_continuation_enabled() && !is_retired_relay_clean_) {",
+        "if (!is_retired_relay_clean_requested_) {", "is_retired_relay_clean_requested_ = true;",
+        "make_object<td_api::setOption>(\"xrelay_updates\", make_object<td_api::optionValueBoolean>(true))",
+        "&Client::on_retired_relay_clean", "return set_timeout_in(RESTART_CHECK_INTERVAL);",
+        "close_retired(now, td::Slice());"}},
+      {"void Client::on_retired_relay_clean(",
+       {"if (need_close_ || closing_ || logging_out_) {", "Failed to check the relay of updates of retired TDLib",
+        "is_retired_relay_clean_ = true;", "check_retired_close();"}},
       {"bool Client::is_session_continuation_enabled() const {",
        {"return parameters_->tdlib_restart_hot_handover_ && parameters_->tdlib_restart_session_continuation_ &&",
         "get_test_hook(\"disable_session_continuation\", 0) == 0;"}},
       {"void Client::close_retired(",
-       {"Close retired TDLib instance of bot ", "\", offline for \"", "need_close_ = true;",
-        "make_object<td_api::close>()"}},
+       {"Close retired TDLib instance of bot ", "need_close_ = true;", "make_object<td_api::close>()"}},
       {"void Client::on_update(object_ptr<td_api::Object> result) {",
-       {"(is_retired_ && retired_close_step_ != RetiredCloseStep::Online)) &&",
-        "last_tdlib_update_time_ = td::Time::now();",
-        "bool is_dropped = is_retired_ && is_dropped_by_retirement(*result);"}},
+       {"bool is_dropped = is_retired_ && is_dropped_by_retirement(*result);"}},
+      // the pause waits for the clean point of the relay; the cut goes on at the answer to network-off
+      {"void Client::restart(double drain_timeout, td::Promise<td::Unit> promise) {",
+       {"is_relay_clean_ = false;", "if (is_first_session_handover_) {", "\"xfirst_main_session\"",
+        "get_test_hook(\"fail_relay_updates\", 0) > 0 ? td::string(256, 'x') : \"xrelay_updates\";",
+        "make_object<td_api::setOption>(relay_option, make_object<td_api::optionValueBoolean>(true))",
+        "&Client::on_relay_clean,", "\"failed to relay updates: \""}},
+      {"bool Client::can_finish_restart_pause() const {",
+       {"(!is_first_session_handover_ || (is_first_session_idle_ && is_relay_clean_));"}},
+      {"void Client::on_relay_clean(",
+       {"if (restart_generation != restart_generation_ || restart_state_ != RestartState::Pausing ||",
+        "get_test_hook(\"ignore_relay_clean\", 0) > 0) {", "is_relay_clean_ = true;", "check_restart();"}},
+      {"void Client::on_restart_network_disabled(td::uint64 restart_generation, bool is_ok) {",
+       {"if (is_hot_restart_) {", "return start_hot_retirement();", "restart_state_ = RestartState::Offline;",
+        "RESTART_OFFLINE_DELAY;"}},
+      {"void Client::start_hot_retirement() {",
+       {"restart_state_ = RestartState::Retiring;", "\"xkeep_temp_auth_keys\"", "\"xinvoke_without_updates\"",
+        "&Client::on_restart_retired,"}},
+      {"void Client::reset_hot_restart_options(bool need_reset_retirement) {",
+       {"reset_option(\"xfirst_main_session\");", "reset_option(\"xrelay_updates\");"}},
+      {"void Client::on_successor_failed() {",
+       {"\"xfirst_main_session\", make_object<td_api::optionValueEmpty>()",
+        "\"xrelay_updates\", make_object<td_api::optionValueEmpty>()", "is_retired_relay_clean_ = true;"}},
+      // the next instance takes the copies of the relay at its start and finishes the handover after its
+      // authorization, also if the old instance was closed before
+      {"void Client::on_predecessor_closed() {",
+       {"is_predecessor_closed_ = true;", "if (!was_authorized_) {", "return;", "finish_successor_start();"}},
+      {"void Client::finish_successor_start() {",
+       {"is_successor_ = false;", "\"xrelay_updates\", make_object<td_api::optionValueEmpty>()",
+        "\"xsingle_main_session\", make_object<td_api::optionValueEmpty>()"}},
+      // K4: the versions of other messages and of edits are queued once, whichever instance queued them first
+      {"void Client::process_new_message_queue(int64 chat_id, int state) {",
+       {"if (dedup_ != nullptr && common_box_message_id == 0) {", "version_key =",
+        "bool is_version_queued = !version_key.empty() && dedup_->skip_queued_version(dedup_instance_id_, version_key);",
+        "td::Time::now(), !is_already_queued && !is_version_queued)) {", "if (is_version_queued) {", "continue;",
+        "auto update_id = add_message_update(update_type, message_info, chat_id);",
+        "if (!version_key.empty() && update_id != 0) {",
+        "dedup_->on_version_queued(dedup_instance_id_, std::move(version_key), td::Time::now());"}},
       {"void Client::on_closed() {",
        {"td_client_.reset();", "auto closing_drop_line = get_closing_drop_line();",
         "LOG(WARNING) << closing_drop_line;"}},
@@ -2601,11 +2673,13 @@ void test_query_and_close_calls(const char *client_source_path) {
     auto source = get_function_source(client, call.function);
     CHECK_TEST(has_in_order(source, call.parts), "%s: %s", call.function, source.empty() ? "not found" : "changed");
   }
-  static_assert(telegram_bot_api::RETIRED_CLOSE_MAX_ROUNDS == 3, "the value documented in RESTARTS.md");
   // the options of hot handovers at every start: the continuation only with the flag and without the option against it
   CHECK_TEST(has_in_order(get_function_source(client, "void Client::on_update_authorization_state() {"),
                           {"set_handover_option(\"xsuccessor_key_ready\", false);",
                            "set_handover_option(\"xcontinue_main_sessions\", is_session_continuation_enabled());",
+                           "if (is_session_continuation_enabled()) {",
+                           "relay_id = make_object<td_api::optionValueInteger>(tqueue_id_);",
+                           "make_object<td_api::setOption>(\"xupdate_relay_id\", std::move(relay_id))",
                            "setTdlibParameters"}),
              "xcontinue_main_sessions isn't set at every start before setTdlibParameters");
   // the queries and polls of old updates are forgotten every second for every bot, also without new updates
@@ -2657,6 +2731,7 @@ int main(int argc, char **argv) {
   test_message_queued_bit();
   test_queue_once_orders();
   test_query_ring();
+  test_queued_versions();
   test_query_and_close_calls(argv[1]);
   test_message_gaps_performance();
 

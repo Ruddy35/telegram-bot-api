@@ -23,17 +23,19 @@ the pause excluded #0 (the cut waits for it), the others keep A online after the
 - M1 (31) to A's session #1 after the switch; B's getDifference returns it too;
 - M3 (33) twice to A's session #1, under two PTS, and once to B's session #0 (the S13 double push across instances);
 - Q3 (1003) to A's session #0 after its release (with continuation), queued for it, and B's continued #0 gets it;
-- Q2 (1002) and M2 (32) to A's session #2 after A disabled its network before its close (td-patch 0008 isn't needed for
-  that); getDifference never returns M2; without continuation A doesn't disable its network, so they are pushed to it
-  before the held request is released.
+- Q2 (1002) and M2 (32) to A's session #2 in the overlap, while A is online; getDifference never returns M2; with
+  continuation A copies them to B through the relay of td-patch 0008 (report RC2, step 3), so both instances get them,
+  and the server delivers each once.
 A request held by the fake DC keeps A online after the switch, until the pushes of the overlap are made. Then A is
-closed, B continues A's sessions #1 and #2, and the fake DC sends again what A didn't acknowledge (Q0, Q1) and what it
-queued for them (Q2, M2). Checks: getUpdates returns every message and query exactly once; B's continued session #1
-drops the repeats of Q0 and Q1, which A received, by their msg_id (td-patch 0008 hands over the duplicate checkers of
-A's session), so the query ring of the server skips nothing (tgbotapi_bot_repeated_queries_total has no callback_query)
-and B's line about its continued session #1 counts at least 2 repeated updates; the log lines of the hand-over and the
-continuation; the fake DC sees no second live connection of a session (the model of
-AUTH_KEY_DUPLICATED) and B keeps the session_ids of A's sessions #1 and #2; no error is logged.
+closed with its network on (the gate of report RC2), B continues A's sessions #1 and #2, and the fake DC sends again
+what A didn't acknowledge (Q0, Q1). Checks: getUpdates returns every message and query exactly once; B's continued
+session #1 drops the repeats of Q0 and Q1, which A received, by their msg_id (td-patch 0008 hands over the duplicate
+checkers of A's session), and B's line about its continued session #1 counts at least 2 repeated updates; the query ring
+of the server skips only the relay copies of the queries, which A received after the relay started (Q1, Q2), never Q0;
+the relay lines of TDLib: A relays and reaches the clean point before the cut, B subscribes and stops the relay after
+A's close; A never disables its network before its close; the log lines of the hand-over and the continuation; the fake
+DC sees no second live connection of a session (the model of AUTH_KEY_DUPLICATED) and B keeps the session_ids of A's
+sessions #1 and #2; no error is logged.
 
 With --without-continuation (the test hook disable_session_continuation) B opens new sessions, A is closed with network
 as before (an update, which Telegram pushes to A's sessions after its close, is lost; continuation-test C7 shows it),
@@ -270,7 +272,7 @@ def main():
             wait_for(lambda: server_lines(server, 'to a new TDLib instance: cut in'), 30, 'the switch')
             wait_for(lambda: {'k1', 'k2', b_slot} <= dc.live_slots(), 30, 'A online again and B connected')
             check(not server_lines(server, 'Disable network of retired TDLib instance'),
-                  'the active request keeps A online')
+                  'A never disables its network before its close')
 
             # the overlap: M1 to A; M3 twice to A under two PTS and once to B
             dc.send('mpush k1 31')
@@ -290,14 +292,11 @@ def main():
                 _, event = dc.wait('qpushed 1003 ')
                 check(str(sessions_a['k0']) in event and updates.wait([('callback_query', 1003)]),
                       'Q3, pushed to A\'s #0 after its release, reaches B\'s continued #0: %s' % event)
-                # Q2 and M2 to A's session #2, when A disables its network before its close
-                dc.send('qpush-offline k2 1002')
-                dc.send('mpush-offline k2 32 omit')
-            else:
-                # without continuation A stays online until its close, as before: Q2 and M2 are pushed to A's session
-                # #2 before the held request is released, and A delivers them
-                dc.send('qpush k2 1002')
-                dc.send('mpush k2 32 omit')
+            # A stays online until its close: Q2 and M2 are pushed to A's session #2 before the held request is
+            # released; with continuation A copies them to B through the relay, and the server delivers each once
+            dc.send('qpush k2 1002')
+            dc.send('mpush k2 32 omit')
+            if not with_continuation:
                 check(updates.wait([('callback_query', 1002), ('message', 32)]),
                       'A delivers Q2 and M2: %s' % updates.received)
             dc.send('release')
@@ -307,23 +306,14 @@ def main():
             log('the held requests were answered: %s' % held)
             q2_time, q2 = dc.wait('qpushed 1002 ', 30)
             _, m2 = dc.wait('mpushed 32 ', 30)
-            check(q2.endswith(' offline') == with_continuation and m2.endswith(' offline') == with_continuation and
-                  str(sessions_a['k2']) in q2 and str(sessions_a['k2']) in m2,
-                  'Q2 and M2 are %s A\'s session #2: %s, %s' %
-                  ('queued for' if with_continuation else 'pushed to', q2, m2))
+            check(not q2.endswith(' offline') and not m2.endswith(' offline') and str(sessions_a['k2']) in q2 and
+                  str(sessions_a['k2']) in m2, 'Q2 and M2 are pushed to A\'s session #2: %s, %s' % (q2, m2))
             closes = wait_for(lambda: server_lines(server, 'Close retired TDLib instance of bot'), 30, 'the close of A')
             offline = server_lines(server, 'Disable network of retired TDLib instance of bot')
-            if with_continuation:
-                check(len(offline) == 1 and len(closes) == 1 and get_tag(offline[0]) == tag_a and
-                      line_time(offline[0]) <= q2_time + 0.001 and ', offline for ' in closes[0],
-                      'A disabled its network before Q2 was pushed, and closed offline: %s %s' % (offline, closes))
-                log('Q2 was pushed %.3f seconds after A disabled its network and %.3f seconds before A closed' %
-                    (q2_time - line_time(offline[0]), line_time(closes[0]) - q2_time))
-            else:
-                check(not offline and len(closes) == 1 and get_tag(closes[0]) == tag_a and
-                      ', offline for ' not in closes[0],
-                      'without continuation A didn\'t disable its network and closed with network: %s %s' %
-                      (offline, closes))
+            check(not offline and len(closes) == 1 and get_tag(closes[0]) == tag_a and
+                  ', offline for ' not in closes[0] and 'lifetime' not in closes[0],
+                  'A didn\'t disable its network and was closed with network by its gate: %s %s' % (offline, closes))
+            log('Q2 was pushed %.3f seconds before A closed' % (line_time(closes[0]) - q2_time))
             wait_for(lambda: server_lines(server, 'Previous TDLib instance of bot'), 30, 'B after the close of A')
 
             queries = (1000, 1001, 1002, 1003) if with_continuation else (1000, 1001, 1002)
@@ -340,10 +330,26 @@ def main():
             total = metric_by_label(values, 'tgbotapi_repeated_queries_total', 'type')
             skip_lines = server_lines(server, 'Skip repeated callback_query ')
             if with_continuation:
-                check(not repeated and not total.get('callback_query') and not skip_lines,
-                      'B never receives Q0 and Q1 again, which A received and didn\'t acknowledge: its continued session '
-                      '#1 drops their msg_ids, so the query ring skips nothing: %s, %s, %s' %
-                      (repeated, total, [line.split('\t')[-1] for line in skip_lines]))
+                skipped = {int(m.group(1)) for m in (re.search(r'Skip repeated callback_query (\d+) ', line)
+                                                     for line in skip_lines) if m}
+                check(skipped <= {1001, 1002} and 1000 not in skipped,
+                      'B never receives Q0 again, which A received before the relay and didn\'t acknowledge: its '
+                      'continued session #1 drops its msg_id; the query ring skips only the relay copies of Q1 and Q2, '
+                      'which A received after the relay started: %s' % sorted(skipped))
+                relay = server_lines(server, 'Relay updates of the bot; wait for ')
+                clean = server_lines(server, 'Reach the clean point of the relay of updates of the bot')
+                subscribed = server_lines(server, 'Subscribe to the relay of updates of the bot: take ')
+                stopped = server_lines(server, 'Stop the relay of updates of the bot: ')
+                cut = server_lines(server, 'to a new TDLib instance: cut in')
+                all_lines = server_lines(server, '')
+                check(relay and clean and get_tag(relay[0]) == tag_a and cut and
+                      all_lines.index(clean[0]) < all_lines.index(cut[0]),
+                      'A relays its pushes from the pause and reaches the clean point before the cut: %s' %
+                      [line.split('\t')[-1] for line in relay + clean[:1]])
+                check(len(subscribed) == 1 and get_tag(subscribed[0]) == tag_b and len(stopped) == 1 and
+                      get_tag(stopped[0]) == tag_b,
+                      'B subscribed to the relay and stopped it after the close of A: %s' %
+                      [line.split('\t')[-1] for line in subscribed + stopped])
             else:
                 check(not repeated and not skip_lines, 'nothing is repeated without continuation: %s' % repeated)
             outcomes = metric_by_label(values, 'tgbotapi_bot_repeated_message_outcomes_total', 'outcome', bot=BOT_ID)

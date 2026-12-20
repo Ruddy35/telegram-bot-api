@@ -23,7 +23,7 @@ DC and the end-to-end tests check the code.
 |---|---|
 | `old` | v10.3.5: the cut and the close of A after a quiet wait, which is time and therefore modeled as "at any moment"; B has a new `#0` of its own; A is closed offline with `#0` orphaned and `#1..` continued without seeded duplicate checkers; the 0005 rules "before the first getDifference" and "PTS up to the start of getDifference", known = loaded or delivered; HandoverDedup from the commit |
 | `old_events` | v10.3.5 with every timer replaced by its ideal fact: the cut and the close wait until the mailbox of A is empty |
-| `rc2` | "relay and continue" (report, section 4) with the corrections of 4.12: HandoverDedup from Preparing; the relay and the markers from Pausing; the cut after the clean point (markers handled, nothing held, no running getDifference) and the idle `#0`; network-off, retirement with the saved state S, `#0` released by the fact of its published record, the commit; A closed with the network on after the routing to B; every main session continued exactly once with seeded duplicate checkers; the identity rule I5 (the S rule only for a cold start, never for the successor); I6 for relay copies and continued sessions |
+| `rc2` | "relay and continue" (report, section 4) with the corrections of 4.12 and the decisions of step 3: HandoverDedup from Preparing; the relay and the markers from Pausing; the cut after the clean point (markers handled, nothing held, no running getDifference; the variant `clean_ignores_getdifference` is the rule of the code) and the idle `#0`; network-off, retirement with the saved state S, `#0` released by the fact of its published record, the commit; A closed with the network on after the routing to B, when it holds nothing (the gate, K5); every main session continued exactly once with seeded duplicate checkers; B copies its own pushes to the relay until it is normal (K2); the always-on queued bit for messages of channels and versions of edits (K4); the identity rule I5 (the S rule only for a cold start, never for the successor); I6 for relay copies and continued sessions |
 
 **The server** (assumptions R1-R4 and the facts T1, T2 of the report, 4.4 and 1.2): an update is routed at its creation
 to one main session of the bot (`--duprouting`: an update without an identifier also to two sessions, R4); a session
@@ -54,11 +54,13 @@ checked case.
 | `c<k>`, `u<k>` | a callback query, an update without an identifier, in a pack with seq 0; `c` targets `m1` | the query ring; the content key of HandoverDedup |
 | `cs<k>`, `us<k>` | the same in a container with a seq: an old seq drops it in vanilla TDLib, I6 handles it | as `c`, `u` |
 | `q<k>` | a QTS update | no guard: A drops it after the retirement, B gets it by its QTS |
-| `ch<k>` | a message of a channel, channel PTS | HandoverDedup only |
+| `ch<k>` | a message of a channel, channel PTS | HandoverDedup and the queued bit (K4) |
+| `r<k>` | an update in the result of a request of an instance (for example the poll of `stopPoll`), PTS; no push carries it, so the relay never copies it, and `getDifference` may omit it | the queued bit and HandoverDedup |
 
 **Paths of failure** (report, 4.8): a cancel in Preparing, Pausing and the cut (with `#0` taken back by A), the
-lifetime of A, a successor failure and its second attempt (`bfail`, the second failure is an emergency final state,
-counted but not judged), a record that expires (`record_ttl_expires`), a late release (`release_not_awaited`).
+lifetime of A (left out with `nolifetime`), a successor failure and its second attempt (`bfail`, the second failure is
+an emergency final state, counted but not judged), a record that expires (`record_ttl_expires`), a late release
+(`release_not_awaited`).
 
 **Not modeled**: deleted messages, "too old", unknown users or chats, results of requests with updates, a channel that
 loses access (W20), the counted limit of the relay journal, a failure of B after its resize, two hops of a push
@@ -96,7 +98,41 @@ The model shows six refinements of 6.4:
    release closes `#0` itself.
 6. σ0 A_DISC × network on: a cancel after the connections closed.
 
-## Results (2026-12-20)
+## Results of step 3 (2026-12-20)
+
+**Bounded configuration** with the rules of step 3 (`model_check.py`, 4 jobs, 361 seconds under load): 464
+configurations, 34 517 895 states, MODEL CHECK PASSED. RC2, states / final states, atomic | non-atomic:
+
+| Set | atomic | non-atomic | Result |
+|---|---|---|---|
+| `m1,c1` | 9 173 / 138 | 13 198 / 140 | exactly once |
+| `m1,u1` | 9 985 / 135 | 14 288 / 136 | exactly once |
+| `m1,m2` | 18 311 / 246 | 28 039 / 270 | exactly once |
+| `m1,e1` | 23 519 / 338 | 34 364 / 366 | rollback across the instances in 39 / 41 (K1) |
+| `m1,q1` | 12 174 / 169 | 17 159 / 171 | exactly once |
+| `ch1,m1` | 12 105 / 184 | 15 828 / 186 | exactly once |
+| `m1,cs1` | 12 174 / 169 | 17 159 / 171 | exactly once |
+| `u1,m1` dual routing | 82 931 / 822 | 133 313 / 835 | residue: up to 3 deliveries (K3) |
+| `m1,us1` dual routing | 84 730 / 1 127 | 148 129 / 1 153 | residue: up to 2 deliveries (K3) |
+| `ch1,ch2,m1` | 155 210 / 1 352 | 204 801 / 1 383 | exactly once (K4 fixed) |
+| `m1,c1` successor failure | 39 891 / 273 (14 453 emergency) | 66 646 / 277 (24 733 emergency) | exactly once (K2 fixed) |
+| `m1,r1` | 7 403 / 185 | 11 731 / 227 | loss of `r1` in 15 / 36, only in the lifetime path (K5) |
+| `m1,r1` without the lifetime | 5 853 / 155 | 8 275 / 155 | exactly once |
+| `r1,m1` | 3 724 / 115 | 5 134 / 121 | exactly once |
+
+The matrix: 102 cells expected, 102 visited, 0 violations, 0 required effects missing (the new cell: B copies its own
+pushes in B2-B4). Mutations (non-atomic, 14 sets): all 22 are killed except `relay_not_fifo`; the new ones
+`queued_bit_common_only` (duplicate of `ch1`), `bfail_seeded_no_relay` (loss of `m1` and `c1` after a failure of B)
+and `gate_ignores_held` (loss of `r1` without the lifetime). Variants: `bfail_unseeded` loses `m1` and `c1` (13, 10
+and 2 final states of `m1,c1` with a successor failure), `a_relay_only` keeps the rollbacks of K1 (28 final states of
+`m1,e1`) and loses `r1` also without the lifetime (36 final states), `clean_ignores_getdifference` (the rule of the
+code) reaches the same states as the strict clean point with updatesTooLong in the pause (`m1,m2` 359 825, `m1,c1`
+122 708) and loses nothing on any set except K5.
+
+The tables below are those of stage M, before the rules of step 3; the full configuration wasn't run again with them
+in step 3.
+
+## Results of stage M (2026-12-20)
 
 **Bounded configuration** (`model_check.py`, 4 jobs, 109 seconds): 296 configurations, 19 982 439 states.
 
@@ -169,40 +205,44 @@ across the instances (K1: 516 and 534), no deadlock, no rollback by one instance
 duplicates are those of K4). Variants: as in the bounded configuration; with updatesTooLong the strict and the relaxed
 clean point reach the same 2 134 200 states of `m1,m2,c1`; `queued_bit_all` removes the duplicate of `e1` too.
 
-## Open issues of RC2, which the model shows
-
-- **K1. Rollback of an edit across the instances.** B delivers an edit, which it got on `#0` or from its
-  `getDifference`, before A delivers the message as new from its own session: the bot gets `edited_message` before
-  `message` with the older content. v10.3.5 does the same (168 final states of `m1,e1`). A guard by the newest version
-  would turn it into a loss of the message; A delivering nothing after the commit (P18) is the candidate.
-- **K2. A successor failure while B holds received updates.** B fails while it holds updates, which it received on
-  the continued `#0` and didn't handle yet: in a gap (`m1,m2,c1`, atomic) or postponed during its `getDifference`
-  (`m1,c1`, non-atomic); in the code also the queue of Td. The record returned by B carries seeded duplicate
-  checkers, so the second attempt drops their repeats, and its `getDifference` may omit them. 4.8 row 6 says "no
-  loss"; it holds only for pushes copied by A. Row 5 (B fails before it subscribes) holds: B has no session before it.
-- **K3. Dual routing (R4).** An update without an identifier routed to two sessions is delivered up to 3 times in a
-  pack with seq 0 and up to 2 times in a container with a seq, also when both sessions belong to A, because each copy
-  goes through the relay and HandoverDedup skips only once. v10.3.5 has the same maxima; keeping content keys (5.3)
-  doesn't help.
-- **K4. A channel message or an edit delivered by A before Preparing.** A delivers it from its `getDifference` while
-  its push is still queued for a session of A; after the switch B gets the push through the continued session, and I5
-  delivers it, because B never sent it. HandoverDedup starts in Preparing, after the delivery of A, and the queued bit
-  covers only new messages of the common box. `ch1` in 32 final states of `ch1,ch2,m1`, `e1` in 19 of `m1,e1,m2`.
-  v10.3.5 drops such a channel push as old (and loses others). The candidate `queued_bit_all`: the always-on queued
-  bit for messages of channels and for every version of an edit.
+## Open issues of RC2, which the model shows, and their decisions
 
 Decisions of the owner (2026-12-20; the order is: no loss, then no duplicate; each is proven in the model before the
-code relies on it):
-- K4: the always-on queued bit for channel messages and edit versions (`queued_bit_all`, 0 losses and no K4 duplicate
-  in the model), with the guard of the server in step 3.
-- K2: B returns its session record unseeded (fresh duplicate checkers), so that the next attempt processes the
-  re-sends, or an equivalent, which the model shows loss-free; with the failure paths of B and the relay journal in
-  step 3, where the model gets a per-session seeding of the record.
-- K1: the variant "A stops delivering after the commit and only relays" (P18) is evaluated in the model in step 3 and
-  adopted there, if it shows 0 losses and no new duplicate; otherwise the behaviour of v10.3.5 stays, documented.
-- K3: the documented residue of report 5.3 (as in v10.3.5), unless the relay-only change removes it.
+code relies on it), adopted in step 3:
 
-Step 2 (`#0` at the cut) changes none of them: the model's `#0` is already released at the cut by facts.
+- **K1. Rollback of an edit across the instances: documented, as in v10.3.5.** One instance delivers an edit, which
+  it got on its session or from its `getDifference`, before the other one delivers the message as new: the bot gets
+  `edited_message` before `message` with the older content. v10.3.5 does the same. A guard by the newest version turns
+  it into a loss of the message (`newest_version_guard`). The variant `a_relay_only` (P18: A delivers nothing after the
+  commit and only copies) loses nothing of the other items and adds no duplicate, but it doesn't remove K1 (the edit
+  is delivered by A before the commit and the message by B after it), and it loses an update from the result of a
+  request of A (item `r`: no push carries it, so the relay has no copy, and the `getDifference` of B may omit it). So
+  P18 is not adopted.
+- **K2. A successor failure while B holds received updates: fixed by the copies of B.** B fails while it holds updates,
+  which it received on the continued `#0` and didn't handle yet (in a gap, postponed during its `getDifference`, or in
+  the queue of Td). The first candidate, B returning its records unseeded (variant `bfail_unseeded`), still loses: the
+  server doesn't send again what B acknowledged, and `getDifference` may omit it. Instead B copies the pushes of its own
+  sessions to the relay until it is normal; it never gets its own copies, and its second attempt takes the whole
+  journal (td-patch 0008: `UpdatesManager::start_successor_update_relay`); the records B returns stay seeded, so the
+  second attempt drops what is in the journal anyway. The mutation `bfail_seeded_no_relay` is the behaviour of steps 1
+  and 2 and loses.
+- **K3. Dual routing (R4): the documented residue of report 5.3.** An update without an identifier routed to two
+  sessions is delivered up to 3 times in a pack with seq 0 and up to 2 times in a container with a seq, also when both
+  sessions belong to A, because each copy goes through the relay and HandoverDedup skips only once. v10.3.5 has the
+  same maxima; keeping content keys (5.3) doesn't help, and P18 isn't adopted.
+- **K4. A channel message or an edit delivered by A before Preparing: fixed by the always-on queued bit.** A delivers
+  it from its `getDifference` while its push is still queued for a session of A; after the switch B gets the push
+  through the relay or the continued session, and I5 delivers it, because B never sent it; HandoverDedup starts in
+  Preparing, after the delivery of A. The server remembers every queued version of a message outside of the common box
+  and of an edit always, not only from Preparing (`HandoverDedup::skip_queued_version`, the last 120 seconds, at most
+  4096), and an instance skips a version, which the other instance queued. The mutation `queued_bit_common_only` is the
+  behaviour of v10.3.5 and steps 1 and 2 and duplicates.
+- **K5 (new in step 3). An update from the result of a request of A, which A holds at its close.** The item `r` shows
+  it: A holds such an update in a gap; no push carried it, so the relay has no copy, and B's `getDifference` may omit
+  it. Fixed by the gate of A: A is closed only after TDLib answered `xrelay_updates` again, when A had no request left
+  and held nothing (`Client::check_retired_close`); the mutation `gate_ignores_held` loses. The lifetime of A, a
+  logged emergency, closes A also while it holds such an update: the residue, which the sets with the lifetime show and
+  the sets with `nolifetime` exclude.
 
 ## The model and the code
 
@@ -233,11 +273,22 @@ of the code are run offline in the harness of [handover/](../../../handover/READ
 | the records of the table live until they are continued and the continuing Session is closed (no TTL) | td-patch 0008: `HandedOverSessions::erase_expired` (only an expired key, with a line), `hand_over_session` (the record of the closed continuing Session), `add_handed_over_tmp_auth_key_ids` | `record_ttl_expires` | `TM15-record_ttl_expires`, `TM18-entry_dropped_at_continue`: continuation W23, W23b |
 | `rc2_cancel`: a cancel gives `#0` back to A, whose new `#0` continues the record; while the release is in flight `#0` isn't opened | the server: `reset_hot_restart_options` resets `xfirst_main_session`; td-patch 0003: `is_first_session_held_`, set by td-patch 0008 until the release is answered | `cancel_without_reset` | `TM17-hold_ignored`: continuation R8 (W8); handover-test `test_first_session_calls` (the reset at a cancel, a refused restart, every start and the second failure of the next instance) |
 
-The release of `#0` needs no relay: in step 2 what `#0` of A received before the cut and didn't process is still
-dropped by B's seeded `#0` (as for `#1..#18` since step 1), until the relay of step 3 copies it.
+**Step 3: the relay, its markers and clean point, the gate of A, and the decisions K2, K4, K5.**
 
-Not in steps 1 and 2: the relay and its markers (`no_relay`, `relay_after_enqueue`, `relay_not_fifo`,
-`subscribe_not_atomic`, `no_clean`, step 3), `guard_forgets_other_instance` (HandoverDedup itself, unchanged:
-handover-test).
-Until step 3 the continued sessions drop the repeats of what the old instance received, but didn't process, because it
-was closing (the relay copies them, step 3); all steps go into one release.
+| Rule of the model (`handover_model.py`) | Code | Mutation of the model | Mutation of the code, which kills it |
+|---|---|---|---|
+| `deliver`: a push, which a session of A parses after `rc2_pause`, is copied in the same step (`relay[1]`) | td-patch 0008: `Session::on_update` publishes to `UpdateRelay` (`td/telegram/net/UpdateRelay.h`) before `callback_->on_update`, `UpdatesManager::start_update_relay` | `no_relay`, `relay_after_enqueue` | `TM20-no_publish`: continuation R3 (the copies of M63, M65, M66 don't reach B) |
+| `b_subscribe`: B takes the journal and becomes the consumer in one step; it handles the copies in order | `UpdateRelay::subscribe` under one mutex, `UpdatesManager::subscribe_to_update_relay` at `init_state` | `subscribe_not_atomic`, `relay_not_fifo` (survives) | `RM2-subscribe_not_atomic` and `RM1-publish_without_mutex`: `relay-test` under ThreadSanitizer; `TM24-no_subscription`: continuation R3 |
+| `rc2_clean`: the clean point after the markers came through the path of the pushes and nothing is held (a running `getDifference` isn't waited for: variant `clean_ignores_getdifference`) | td-patch 0008: `NetQueryDispatcher::send_update_relay_markers`, `SessionMultiProxy::send_update_relay_marker`, `UpdatesManager::check_update_relay_clean`, `MessagesManager::has_held_channel_updates`; the server: `Client::on_relay_clean`, `can_finish_restart_pause` | `no_clean` | `TM21-clean_at_once`: continuation R3 (W1: xrelay_updates answered while A holds M62); `SM14-pause_without_relay_clean`: handover-test; `TM22-markers_ignored` survives offline (the order of the queue between the Sessions and Td can't be controlled without the hold points H2, H3) |
+| the deliveries of B in B1-B4 are copied too (K2) | `UpdatesManager::start_successor_update_relay`; `UpdateRelay::remove_instance` keeps the journal while A publishes | `bfail_seeded_no_relay` | `TM23-successor_no_copies`: continuation R3 (the journal counts 3 copies, not B's own Q67); `RM4-own_copies_taken`, `RM5-erase_with_producer`: `relay-test` (the journal kept for the second attempt, the own copies never taken back) |
+| `rc2_gate` waits until A holds nothing (K5) | `Client::check_retired_close` asks `xrelay_updates` again and closes after the answer (`on_retired_relay_clean`) | `gate_ignores_held` | `SM16-gate_without_relay_check`: handover-test |
+| `qball`: the queued bit of channel messages and versions of edits (K4) | `HandoverDedup::skip_queued_version`, `on_version_queued`, `Client::process_new_message_queue` | `queued_bit_common_only` | `SM19-no_version_bit`: handover-test (`test_queued_versions` and the checks of the sources) |
+| `rc2_cancel` erases the relay | `Client::reset_hot_restart_options` (`xrelay_updates` empty), `UpdatesManager::stop_update_relay` | `cancel_without_reset` (for `#0`) | `SM17-cancel_keeps_relay`: handover-test |
+
+What `#0` and `#1..#18` of A received before the cut and didn't process is dropped by B's seeded continued sessions as
+a repeat, and B gets it from the relay (since step 3).
+
+Not modeled in the code tests: `relay_not_fifo` (survives in the model: the order of the journal changes no delivery);
+the hold points H1-H3 and H5-H9 of report 6.6, which would enumerate the orders of the relay on real threads, are not
+implemented: the relay is checked under ThreadSanitizer as a component (`relay-test`), and with real TDLib in R3 and
+the end-to-end test.

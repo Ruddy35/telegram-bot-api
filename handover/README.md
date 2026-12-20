@@ -209,6 +209,14 @@ without it, `[continue]` checks with it.
   1) in the overlap never open `#0` of A again, and B's S_0 is intact.
 * R8 (W8): a cancel during the release (held by the hold point) opens no new `#0`, until S_0 is published; then A's new
   `#0` continues S_0; a cancel after the release: A's new `#0` continues S_0 and receives what was queued for it.
+* R3 (report RC2, step 3): the relay of pushes of td-patch 0008. W1: A holds M62 in a gap, and the fake DC holds the
+  `getDifference`, which would fill it: `xrelay_updates` isn't answered (a `getOption` barrier), until the gap is filled
+  and A delivered M61 and M62, the clean point; the relay markers come through the `SessionMultiProxy` objects of the
+  main DC. M60, handled before the relay, is never copied. W14: M63, pushed before the cut, and M65, pushed after the
+  commit, while B doesn't exist yet, are kept in the journal; B, started with the same `xupdate_relay_id`, takes them at
+  its start (`take 2 copies`) and delivers each once; M66, pushed to A after the subscription, reaches B at once. K2: Q67,
+  pushed to B's continued S_0, reaches B once, and the journal counts B's own copy too. B stops the relay after the close
+  of A and grows.
 * C10, B grows while A is alive and offline: A hands over nothing, and A reconnects its sessions; C10b, A closes with
   its network on, and B grows as soon as A handed over S_1. In every scenario no session has two live connections at
   once.

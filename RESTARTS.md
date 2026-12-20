@@ -224,9 +224,17 @@ accepts the options, whose names begin with `x`, without checks except that a na
    old instance sends no new query to its main session `#0` from the start of the pause, and the pause ends only after
    `#0` has no query in flight, which TDLib reports (`xfirst_main_session_idle` of `td-patches/0003`); if a query in
    `#0` isn't answered before the deadline of the pause, the handover is cancelled ("the first main session didn't
-   finish its queries in time") and retried later.
-3. **Cut.** All requests are delayed. The old instance disables its network, waits 0.1 seconds without TDLib updates,
-   stops saving its update state, with session continuation releases its main session `#0` (it is closed and handed
+   finish its queries in time") and retried later. At the same time the old instance starts the relay of pushes
+   (`xrelay_updates` of `td-patches/0008`): from then on every push, which any of its sessions parses, is copied to the
+   new instance of the bot in the process in the same step, before its receipt can be acknowledged, also while the
+   instance is closing. TDLib answers the request at the clean point: the relay markers, which follow the pushes parsed
+   before the relay, came through the same path, and TDLib holds nothing (no update in a gap of PTS, QTS or seq, no
+   update postponed during a `getDifference`, no postponed update of a channel), so the old instance handled every push,
+   which wasn't copied. The pause ends only after the clean point; if it isn't reached before the deadline of the pause,
+   the handover is cancelled ("the relay of updates didn't reach its clean point in time") and retried later; if the
+   relay can't be started, at once ("failed to relay updates: ..."). Nothing was handed over then.
+3. **Cut.** All requests are delayed. The old instance disables its network and, at the answer of TDLib, without a quiet
+   wait (what it received before is handled or copied), stops saving its update state, with session continuation releases its main session `#0` (it is closed and handed
    over in the process, and only after TDLib answered that it is published, the database is written, so the new
    instance, which is created later, continues it; `td-patches/0008`), writes its database and copies `td.binlog` to
    the other slot of the bot. Writing the
@@ -260,18 +268,14 @@ accepts the options, whose names begin with `x`, without checks except that a na
    boosts, message reactions, business connections and messages, purchased paid media, managed bots, guest queries,
    user subscriptions): it acknowledges them only up to the cut (td-patch 0003), so the new instance receives them in
    its `getDifference`, usually within about a second, but later for an update pushed shortly before the old instance
-   is closed (see [Limits](#limits)). When requests go to the new instance and it has no work left, it is closed. With
-   [session continuation](#session-continuation) it is closed like the instance of an ordinary restart: it disables
-   its network (`setNetworkType(networkTypeNone)`), waits 0.1 seconds without TDLib updates, so that it handles every
-   update it received, and closes; so it never acknowledges to the Telegram server an update, which it drops at the
-   close, and the new instance, which continues its main sessions, receives the rest. If it has work again after the
-   wait, because an update, which it received before its network was disabled, needs network to be handled, it enables
-   the network again and starts the next round, when it is idle again; the third round closes it with the network
-   disabled also if it is busy. If the network isn't disabled in 5 seconds or TDLib answers with an error, it is closed
-   with network as before; if TDLib answers after the 5 seconds, the network is enabled again. Without session
-   continuation it is closed with network, as before, because nothing would receive what the Telegram server queued
-   for its sessions while it was offline. In any case it is closed after 3600 seconds; then its remaining requests
-   fail. Its work includes uploads, which it delays by
+   is closed (see [Limits](#limits)). When requests go to the new instance and it has no work left, it is closed with
+   its network on, by facts, never after a quiet wait: every push, which it parses until its sessions are closed, is
+   copied to the new instance, which continues its main sessions and gets what the Telegram server kept for them. With
+   [session continuation](#session-continuation) it asks TDLib once more for the clean point (`xrelay_updates`) and is
+   closed after the answer, so that TDLib holds no update from the result of one of its own requests, which no push
+   carried and the relay therefore has no copy of. Without session continuation it is closed with network, when it has
+   no work left, as before. In any case it is closed after 3600 seconds, a failure, which is logged (`because of the
+   lifetime limit`); then its remaining requests fail. Its work includes uploads, which it delays by
    less than 6 seconds, when files of the same size are sent in a burst. After that the new instance uses all its main
    sessions, and free memory is returned to the OS with `--malloc-trim`. Its memory is released only when it is closed,
    so meanwhile `--tdlib-restart-memory-limit-mib` doesn't restart other bots.
@@ -403,9 +407,13 @@ instance, after the first one failed, continues what the failed one handed back 
 failed twice, the old instance takes its `#0` back until it is closed. Session continuation applies to bots with
 `session_count` 2 or more, whose main sessions use temporary keys.
 
-The new instance receives again the updates, which the old instance received, but didn't acknowledge before it closed,
-about the last second of them (est.: TDLib sends acknowledgements with its pings and queries,
-`td/td/mtproto/SessionConnection.cpp`). Messages and other updates with PTS or QTS are
+The old instance copies every push, which its sessions parse from its pause until they are closed, to the new instance
+in the process (the relay of `td-patches/0008`, see Phases), so an update, which the old instance received, but didn't
+handle, because it was closing, isn't lost: the continued session drops its repeat by its `msg_id`, and the copy
+reaches the new instance. The new instance receives again the updates, which the old instance received, but didn't
+acknowledge before it closed, about the last second of them (est.: TDLib sends acknowledgements with its pings and
+queries, `td/td/mtproto/SessionConnection.cpp`), and the copies of what the old instance received during the overlap.
+Messages and other updates with PTS or QTS are
 skipped by TDLib or by the deduplication of messages; updates without a sequence are skipped by the server by the
 identifiers of what it queued for any instance of the bot in the last 120 seconds: the queries (at most 4096), the state
 of the last update of each poll (at most 4096 poll updates), and, for chosen inline results, stopped drafts and custom
@@ -446,21 +454,20 @@ Failed to prepare temporary key for the next TDLib instance of bot <id> in <seco
 Hand over bot <id> to a new TDLib instance: cut in <seconds> seconds, copied <bytes> bytes of the database
 Handed over bot <id> to a new TDLib instance for restart in <seconds> seconds; have <N> delayed queries
 Route requests of bot <id> to the new TDLib instance <seconds> seconds after the switch: <connected|timeout>
-Disable network of retired TDLib instance of bot <id> after <seconds> seconds, round <k>
-Enable network of retired TDLib instance of bot <id> back, because it has unhandled updates
-Failed to disable network of retired TDLib instance of bot <id>: <error|no answer in 5 seconds>; close it with network
-Enable network of retired TDLib instance of bot <id> back, because it was disabled after the timeout
-Close retired TDLib instance of bot <id> after <seconds> seconds[, offline for <seconds> seconds][, busy after the last round offline|, because of the lifetime limit]: <d> updates dropped[ (<type> <count>, ...)], <f> forwarded, <k> duplicates skipped
+Failed to check the relay of updates of retired TDLib instance of bot <id>: <error>
+Close retired TDLib instance of bot <id> after <seconds> seconds[, because of the lifetime limit]: <d> updates dropped[ (<type> <count>, ...)], <f> forwarded, <k> duplicates skipped
 Dropped <n> received messages[ (<message_id>, ...)] and <m> callback queries of bot <id> while closing
 Previous TDLib instance of bot <id> was closed
 ```
 
-The lines from `Disable network` to `Dropped` are written by the old instance, with its tag; `Disable network` and the
-next three lines only with session continuation. `offline for` is the time from the answer to
-`setNetworkType(networkTypeNone)` to the close, at least 0.1 seconds; it is missing, if the instance was closed with
-network. `Enable network ... back, because it has unhandled updates` starts a next round, at most twice; `Enable
-network ... back, because it was disabled after the timeout` follows `Failed to disable network ...: no answer in 5
-seconds`, when the answer comes later. `Dropped` counts the
+The lines from `Failed to check the relay` to `Dropped` are written by the old instance, with its tag; `Failed to
+check the relay` only with session continuation, if TDLib refused the last request of the clean point, for example
+after a second failure of the new instance, which stops the relay; the instance is closed then, as without session
+continuation. TDLib logs the relay of pushes (`td-patches/0008`): `Relay updates of the bot; wait for <n> relay
+markers`, `Reach the clean point of the relay of updates of the bot`, in the new instance `Subscribe to the relay of
+updates of the bot: take <n> copies` and `Stop the relay of updates of the bot: <n> copies published, <n> sent to the
+next instance at once, <n> taken from the journal, <n> not kept in the full journal, at most <n> in the journal`.
+`Dropped` counts the
 messages and callback queries, which the instance received, but dropped, because it was closing, with at most 5
 numbers of the messages ([METRICS.md](METRICS.md#missing-messages)); it is logged by every instance, also of an
 ordinary restart, and only if anything was dropped. With session continuation the old instance logs the warnings `Hand
@@ -517,8 +524,8 @@ message"):
 | `Drop held updates at close ...` (td-patch 0005) | Alone not a loss: the next `getDifference` returns the held updates |
 | `Continued session_id <id> was created anew by the server ...` (td-patch 0008) | The server forgot the session with what it kept for it: its updates without a sequence are lost; messages come with `getDifference` |
 | `Don't continue session_id <id> ...` and `Give up continued session_id <id> ...` (td-patch 0008) | The session isn't continued or is given up, so what the server kept for it is lost, as without continuation |
-| `Failed to disable network of retired TDLib instance of bot <id>: ...; close it with network` | The old instance is closed with network, as before session continuation: updates pushed to it at the close can be lost |
-| `Close retired TDLib instance of bot <id> ..., busy after the last round offline` or `, because of the lifetime limit` | The old instance was closed with unhandled work; what it dropped is logged by `Dropped ... while closing` |
+| `Close retired TDLib instance of bot <id> ..., because of the lifetime limit` | The old instance was closed with unhandled work, a failure; what it dropped is logged by `Dropped ... while closing`; the pushes it received were copied, but an update from the result of its own request, which TDLib held, can be lost (report RC2, K5) |
+| `Stop the relay of updates of the bot: ..., <n> not kept in the full journal, ...` (td-patch 0008) | With n > 0 the journal of the relay was full (100000 copies), because the new instance didn't take it: copies published later reached it only if it had subscribed already |
 
 ### Limits
 

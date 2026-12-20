@@ -228,7 +228,9 @@ class TestServer(testlib.Server):
         return int(self.stats('?restart=%s' % bot_id)['tdlib_restart_requested'])
 
     def wait_restart_start(self):
-        wait_for(lambda: metric_sum(self.metrics(), 'tgbotapi_bot_tdlib_restart_in_progress') >= 1, 30, 'restart')
+        # the fact is the log line: a hot handover without a key step can end before a poll of
+        # tgbotapi_bot_tdlib_restart_in_progress
+        wait_for(lambda: self.restart_starts(), 30, 'restart')
 
     def check_request_metrics(self):
         """Checks that the server counted exactly the requests of the first bot answered to the test."""
@@ -984,16 +986,24 @@ def scenario_resources():
             for _ in range(300):
                 server.api('getFile', file_id='AgADBAADbad')
 
-        def run_tdlib_load():
-            threads = [threading.Thread(target=tdlib_load) for _ in range(8)]
-            for t in threads:
-                t.start()
-            for t in threads:
-                t.join()
-            time.sleep(1.5)  # wait for CPU samples to be collected
+        def run_tdlib_load(minimum=0.0):
+            # a sample is taken each 10 ms of CPU time of a thread, so a round of the load gives only a few samples of
+            # each part, and a loaded machine can give none; the load is repeated, until both parts have samples and
+            # their sum is above the minimum
+            for _ in range(20):
+                threads = [threading.Thread(target=tdlib_load) for _ in range(8)]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join()
+                time.sleep(1.5)  # wait for CPU samples to be collected
+                values = server.check_request_metrics()
+                parts = [metric_sum(values, 'tgbotapi_bot_cpu_seconds_total', part=part) for part in ('client', 'tdlib')]
+                if min(parts) > 0 and sum(parts) > minimum:
+                    break
+            return values
 
-        run_tdlib_load()
-        values = server.check_request_metrics()
+        values = run_tdlib_load()
         cpu_before_restart = check_cpu_metrics(values)
 
         assert metric_sum(values, 'tgbotapi_bot_storage_bytes', type='database') > 0
@@ -1010,8 +1020,7 @@ def scenario_resources():
         server.request_restart()
         wait_for(lambda: server.restart_count() >= 1, 30, 'restart')
         assert server.api('getMe')[0]['ok']
-        run_tdlib_load()
-        values = server.check_request_metrics()
+        values = run_tdlib_load(cpu_before_restart)
         cpu_after_restart = check_cpu_metrics(values)
         assert cpu_after_restart > cpu_before_restart, (cpu_before_restart, cpu_after_restart)
         assert metric_sum(values, 'tgbotapi_bot_tdlib_objects', type='user') >= 1

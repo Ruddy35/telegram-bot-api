@@ -21,17 +21,13 @@ class MetricsWriter;
 
 // maximum time to wait for the temporary key, which the old instance prepares for the new one; the bot isn't paused
 constexpr double RESTART_SUCCESSOR_KEY_TIMEOUT = 10.0;
-// time without TDLib updates after network is disabled before the cut
-constexpr double RESTART_HOT_QUIET_DELAY = 0.1;
-// maximum time from the delay of all requests to the switch to the new instance; the restart is cancelled otherwise
+// maximum time from the delay of all requests to the switch to the new instance; the restart is cancelled otherwise, a
+// safety net, which is logged as a failure: the steps of the cut follow each other by their answers
 constexpr double RESTART_HOT_CUT_TIMEOUT = 2.0;
 // maximum time, during which the old instance finishes its active requests after the switch
 constexpr double RETIRED_INSTANCE_MAX_LIFETIME = 3600.0;
 // maximum time after the switch, during which requests are sent to the old instance until the new one is connected
 constexpr double RESTART_SUCCESSOR_CONNECT_TIMEOUT = 5.0;
-// maximum number of times the old instance disables its network before its close; after the first rounds it enables
-// the network again, if it received updates, which need it, and the last round closes it with the network disabled
-constexpr int RETIRED_CLOSE_MAX_ROUNDS = 3;
 
 // test only: the value of <name> in the environment variable TELEGRAM_BOT_API_TEST_HOOKS, a comma-separated list of
 // <name>=<value>, or default_value, which is the production value; see VERIFICATION.md for the names
@@ -130,6 +126,17 @@ class HandoverDedup {
   // an update of the poll with the state was added to the update queue
   void on_poll_state_queued(td::int64 poll_id, td::string state, double now);
 
+  // the K4 decision of the report RC2: a version of a message, which isn't in the common message box (a message of a
+  // supergroup or a channel), or a version of an edit of any message, which another instance of the bot added to the
+  // update queue in the last QUERY_KEEP_TIME seconds, unless QUERY_RING_SIZE other versions were queued since then, is
+  // skipped and counted as a skipped duplicate; the versions are remembered always, not only from start(), because
+  // the old instance of a hot handover can queue one before the start, while its push is still on the way to a session,
+  // which the next instance continues; an instance never skips a version, which it queued itself
+  bool skip_queued_version(td::int32 instance_id, const td::string &key);
+
+  // a version of a message was added to the update queue by the instance
+  void on_version_queued(td::int32 instance_id, td::string key, double now);
+
   // forgets the queries and the updates of polls, which were queued more than QUERY_KEEP_TIME seconds ago, and frees
   // their memory; called with every queued query or poll update and once a second for every bot
   void forget_old_queries(double now);
@@ -140,6 +147,9 @@ class HandoverDedup {
   }
   std::size_t get_poll_count() const {
     return poll_states_.size();
+  }
+  std::size_t get_version_count() const {
+    return queued_versions_.size();
   }
 
   // entries are kept for a day, which is the maximum lifetime of message updates in the update queue
@@ -189,6 +199,10 @@ class HandoverDedup {
     td::uint64 update_number = 0;
     double time = 0.0;
   };
+  struct QueuedVersion {
+    td::string key;
+    double time = 0.0;
+  };
   // forgets a queued update of a poll; the state of the poll is forgotten with its last queued update
   void forget_poll_update(const QueuedPoll &poll);
 
@@ -200,6 +214,10 @@ class HandoverDedup {
   // QUERY_KEEP_TIME seconds, at most MAX_POLL_STATES, in the order of their queueing
   td::FlatHashMap<td::int64, PollState> poll_states_;
   td::VectorQueue<QueuedPoll> poll_queue_;
+  // the instance, which queued a version, by its key, and the queued versions of the last QUERY_KEEP_TIME seconds, at
+  // most QUERY_RING_SIZE, in the order of their queueing
+  td::FlatHashMap<td::string, td::int32> queued_versions_;
+  td::VectorQueue<QueuedVersion> version_queue_;
   td::uint64 poll_update_count_ = 0;
   td::int32 last_instance_id_ = 0;
   bool is_overlap_ = false;

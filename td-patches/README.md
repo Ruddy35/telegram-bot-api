@@ -247,11 +247,41 @@ return them. With the patch:
   continued by a running Session, in `auth.dropTempAuthKeys`, also before the new instance registers them.
 
 A session never has two connections at once: it is handed over after its connections are closed by a Session, which
-is destroyed right after it, and the table gives it to one Session only. Limits: a message, which the old instance
-received in a session, but didn't process, because it was closing, isn't processed by the next instance either, because the continued session drops its `msg_id` (the copy of
-such messages to the next instance is the next step of the redesign); an update without an identifier, which the server
-routes to two sessions, can be delivered twice through a continued session; nothing is continued across a restart of the
-process.
+is destroyed right after it, and the table gives it to one Session only. A message, which the old instance received in
+a session, but didn't process, because it was closing, is dropped by the continued session as a repeat, and the next
+instance gets it from the relay of pushes:
+- The request `xrelay_updates=true` of the old instance of a hot handover (in its pause) turns the relay on: from then on
+  `Session::on_update` of every session of the instance publishes a copy of every push it parses, in the same step of the
+  Session, before its receipt can be acknowledged and whatever the close flag of the instance is, to a journal in the
+  process (`td/telegram/net/UpdateRelay.h`, keyed by the option `xupdate_relay_id`, which the server sets to the same
+  value in every instance of a bot). A relay marker is sent through every `SessionMultiProxy` of every DC with sessions
+  (as `Td::on_continued_session` with the auth key 0, so that `Td.h` isn't changed); its Sessions run on its scheduler,
+  so the marker follows every push they parsed before. The request is answered at the clean point: every marker came
+  through the path of the pushes, and `UpdatesManager` holds nothing (no update in a gap of PTS, QTS or seq, none
+  postponed during a `getDifference`, no postponed update of a channel); a running `getDifference` isn't waited for
+  (report RC2, 4.12 p. 2: the exhaustive model reaches the same states). Another value stops the relay and erases the
+  journal. Warnings: `Relay updates of the bot; wait for <n> relay markers`, `Reach the clean point of the relay of
+  updates of the bot`.
+- The next instance with the same identifier (`xsingle_main_session` at its start) copies the pushes of its own sessions
+  too, until it is normal, so that its second attempt after a failure gets what it received (K2 of the model); it
+  subscribes, when its update state is loaded: it takes the copies of the other instances from the journal and becomes
+  the consumer under one mutex, so that no copy is lost or reordered (P13), and gets every later copy at once. A copy is
+  handled as a push of a continued session, but doesn't change the statistics of the sessions (P11). The server stops
+  the relay after the old instance was closed: `Subscribe to the relay of updates of the bot: take <n> copies`, `Stop the
+  relay of updates of the bot: <n> copies published, <n> sent to the next instance at once, <n> taken from the journal,
+  <n> not kept in the full journal, at most <n> in the journal`.
+- A closed instance publishes and consumes nothing more (`Td::on_closed`); the journal is kept while another instance
+  publishes and erased, when no producer and no consumer is left after a consumer read it; it keeps at most 100000
+  copies, later ones reach only a consumer, which subscribed already. A postponed update of a channel, which the bot
+  can't access anymore, is dropped with `Drop postponed update <id> with PTS <n> of <message> in <chat>, which the bot
+  can't access` (P4).
+
+Limits: an update without an identifier, which the server routes to two sessions, can be delivered twice through a
+continued session; nothing is continued across a restart of the process. The copies are sent to the next instance by
+an actor send from the thread of the old instance, so both must run in one `ConcurrentScheduler`, as all instances of
+the Bot API server do (`td::ClientManager` runs its instances in different groups of schedulers; the scenario R3 runs
+its instances as `td::ClientActor` in one). `relay-test` checks the journal under ThreadSanitizer, and the scenario R3
+of `continuation-test` the relay with real TDLib.
 
 The patch also adds a sensor of the updates of every main session without cost in the steady state: plain counters of
 the session on its thread (updates passed to the client, ignored as repeated, very old and too old ones, the maximum
@@ -351,7 +381,8 @@ run CMake again, which applies every patch to the original sources:
 git -C td checkout .
 ```
 
-`git -C td checkout .` reverts them all, because no patch adds a file. Docker builds copy `td/` of the checkout as it
+`git -C td checkout .` reverts them all, except the file `td/telegram/net/UpdateRelay.h`, which the patch `0008` adds:
+remove it too (`rm td/td/telegram/net/UpdateRelay.h`). Docker builds copy `td/` of the checkout as it
 is (`COPY . .` in `Dockerfile`, `handover/Dockerfile` and `handover/server-test.Dockerfile`), so revert the patches in
 that checkout before `docker build`, also before `handover/run_tests.sh build` or `server-build`; the check of
 `server-build` for a clean checkout ignores the changes that the patches make inside `td/`.

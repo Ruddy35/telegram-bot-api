@@ -7,7 +7,7 @@
 no time. Exits with a non-zero code if a criterion fails:
 
   1. RC2 (with the corrections of the report, 4.12): no loss, no duplicate, no deadlock and no rollback of an edit by
-     one instance on every set, with the getDifference of TDLib atomic and non-atomic; the documented exceptions K1-K4
+     one instance on every set, with the getDifference of TDLib atomic and non-atomic; the documented exceptions K1, K3 and K5
      are listed in KNOWN and reported with their numbers;
   2. the state x event matrix (report, 6.4, refined): no impossible cell is visited and every required effect is;
   3. v10.3.5 and v10.3.5 with ideal events instead of its timers lose updates (regression documentation);
@@ -45,6 +45,9 @@ BOUNDED_SETS = [
     ('m1,us1', {'duprouting': True}),
     ('ch1,ch2,m1', {}),
     ('m1,c1', {'bfail': True}),
+    ('m1,r1', {}),
+    ('m1,r1', {'nolifetime': True}),
+    ('r1,m1', {}),
 ]
 FULL_SETS = BOUNDED_SETS + [
     ('m1,m2,c1', {}),
@@ -55,6 +58,9 @@ FULL_SETS = BOUNDED_SETS + [
     ('m1,q1,q2', {}),
     ('m1,m2,u1', {'duprouting': True}),
     ('m1,m2,c1', {'bfail': True}),
+    ('m1,r1,m2', {}),
+    ('m1,r1,m2', {'nolifetime': True}),
+    ('m1,e1,m2', {'bfail': True}),
 ]
 # the comparison of the strict clean point with its relaxation of 4.12 p. 2: A may get updatesTooLong in Pausing
 CLEAN_SETS_BOUNDED = [('m1,m2', {'toolong': True}), ('m1,c1', {'toolong': True})]
@@ -62,18 +68,17 @@ CLEAN_SETS_FULL = CLEAN_SETS_BOUNDED + [('m1,m2,c1', {'toolong': True})]
 
 # documented exceptions of RC2, which the model shows; each is an open issue of the design (README.md)
 KNOWN = {
-    'K1': 'an edit delivered by B before A delivers its message as new: an older version after a newer one across '
-          'the instances (both deliver in the overlap; v10.3.5 too)',
-    'K2': 'B fails while it holds updates, which it received on the continued #0 and did not handle yet (in a gap or '
-          'postponed): the record returned by B carries seeded duplicate checkers, so its second attempt drops their '
-          'repeats, and getDifference may omit them',
+    'K1': 'an edit delivered by one instance before the other delivers its message as new: an older version after a '
+          'newer one across the instances (both deliver in the overlap; v10.3.5 too); P18 (variant a_relay_only) '
+          'does not remove it and loses updates from the results of requests of A',
     'K3': 'an update without an identifier routed to two sessions (R4) is delivered up to 3 times (seq 0) or 2 times '
           '(in a container with a seq); v10.3.5 gives the same maxima',
-    'K4': 'a message of a channel or an edit, which A delivered before Preparing from its getDifference while its push '
-          'was still queued for a session of A, reaches B through the continued session; I5 delivers it, because B '
-          'never sent it, and HandoverDedup started after the delivery of A; the queued bit covers only new messages '
-          'of the common box (variant queued_bit_all removes it)',
+    'K5': 'the lifetime of A, a logged emergency transition, closes A while it holds an update from the result of its '
+          'own request in a gap: no push carried it, so the relay has no copy, and getDifference of B may omit it; the '
+          'sets with nolifetime prove that the gate itself loses nothing',
 }
+# fixed in step 3 (README.md): K2 by the copies of the successor (mutation bfail_seeded_no_relay), K4 by the always-on
+# queued bit (mutation queued_bit_common_only)
 RESIDUE_MAX = {'u': 3, 'us': 2}
 
 SURVIVORS = {
@@ -90,16 +95,25 @@ MUST_KILL_BY_DELIVERY = {
     'no_relay': 'loss',
     'no_clean': 'loss',
     'orphan0': 'loss',
+    'queued_bit_common_only': 'duplicate',  # K4
+    'bfail_seeded_no_relay': 'loss',  # K2
+    'gate_ignores_held': 'loss',  # K5
 }
 
 EXPECTED_VARIANTS = {
-    'clean_ignores_getdifference': 'the same reachable states as the strict clean point: a getDifference of A can '
-                                   'start right after the clean point and cross the cut in both, and nothing is lost',
     'i6_vanilla_in_normal': 'loses an update of a container with a seq, which is in flight when B becomes normal',
     'content_keys_kept': 'still delivers a dual-routed update without an identifier more than once (5.3 is no fix)',
     'newest_version_guard': 'removes the rollbacks of K1, but loses the message, whose edit was delivered first',
-    'queued_bit_all': 'removes the duplicates of K4 and loses nothing',
+    'bfail_unseeded': 'loses an update, which a failed B received, acknowledged and did not handle: the server does not '
+                      'send it again, and getDifference may omit it (why K2 is fixed by the copies of B instead)',
+    'clean_ignores_getdifference': 'the rule of the code (the clean point and the gate do not wait for a running '
+                                   'getDifference): the same reachable states as the strict clean point with '
+                                   'updatesTooLong in the pause, and on every set no loss except K5, no duplicate',
+    'a_relay_only': 'keeps the rollbacks of K1 and loses an update from the result of a request of A after the commit '
+                    '(why P18 is not adopted)',
 }
+VARIANT_RUNS = ('i6_vanilla_in_normal', 'content_keys_kept', 'newest_version_guard', 'bfail_unseeded', 'a_relay_only',
+                'clean_ignores_getdifference')
 
 
 def T(opts):
@@ -110,7 +124,8 @@ def run_job(job):
     design, items, muts, variants, atomic, opts = job
     opts = dict(opts)
     model = hm.Model(items.split(','), design, muts, variants, atomic, opts.get('sessions', 2),
-                     opts.get('duprouting', False), opts.get('bfail', False), opts.get('toolong', False))
+                     opts.get('duprouting', False), opts.get('bfail', False), opts.get('toolong', False),
+                     not opts.get('nolifetime', False))
     started = time.time()
     r = model.run()
     residue = {}
@@ -181,6 +196,9 @@ def main():
     sets = [(i, o) for i, o in (FULL_SETS if args.full else BOUNDED_SETS)]
     clean_sets = [(i, o) for i, o in (CLEAN_SETS_FULL if args.full else CLEAN_SETS_BOUNDED)]
     plain = [s for s in sets if not s[1].get('bfail') and not s[1].get('toolong')]
+    # the old designs have no item r (results of requests are not modeled for them) and no lifetime option
+    plain_old = [s for s in plain if 'r' not in [i.rstrip('0123456789') for i in s[0].split(',')]]
+    mutsets = [s for s in sets if not s[1].get('toolong')]
 
     jobs = []
     for items, opts in sets:
@@ -190,14 +208,14 @@ def main():
         jobs.append(('rc2', items, (), (), False, T(opts)))
         jobs.append(('rc2', items, (), ('clean_ignores_getdifference',), False, T(opts)))
     for design in ('old', 'old_events'):
-        for items, opts in plain:
+        for items, opts in plain_old:
             for atomic in (True, False):
                 jobs.append((design, items, (), (), atomic, T(opts)))
     for mut in sorted(hm.MUTATIONS):
-        for items, opts in plain:
+        for items, opts in mutsets:
             jobs.append(('rc2', items, (mut,), (), False, T(opts)))
-    for var in ('i6_vanilla_in_normal', 'content_keys_kept', 'newest_version_guard', 'queued_bit_all'):
-        for items, opts in plain:
+    for var in VARIANT_RUNS:
+        for items, opts in mutsets:
             jobs.append(('rc2', items, (), (var,), False, T(opts)))
 
     started = time.time()
@@ -225,10 +243,12 @@ def main():
             show(res)
             for key, effects in res['cells'].items():
                 cov.setdefault(tuple(key.split('|')), set()).update(effects)
-            k4 = all(i.rstrip('0123456789') in ('ch', 'e') for key in res['dup'] for i in key.split('+'))
-            if (res['dup'] and not k4) or res['deadlocks'] or res['rollback_self'] or res['violations']:
+            if res['dup'] or res['deadlocks'] or res['rollback_self'] or res['violations']:
                 fail('RC2 %s: %s' % (label(res['job']), outcome(res)))
-            if res['lost'] and not opts.get('bfail'):  # K2 is a path of a failure of B
+            # K5 is a path of the lifetime of A: only an item r, and never without the lifetime
+            k5 = not opts.get('nolifetime') and all(i.rstrip('0123456789') == 'r' for key in res['lost']
+                                                    for i in key.split('+'))
+            if res['lost'] and not k5:
                 fail('RC2 %s loses: %s' % (label(res['job']), outcome(res)))
             if res['rollback_cross'] and 'e' not in [i.rstrip('0123456789') for i in items.split(',')]:
                 fail('RC2 %s: a rollback without an edit' % label(res['job']))
@@ -254,7 +274,7 @@ def main():
     print('=== 3. v10.3.5 and v10.3.5 with ideal events instead of its timers (regression documentation)')
     for design in ('old', 'old_events'):
         lost_sets = 0
-        for items, opts in plain:
+        for items, opts in plain_old:
             for atomic in (True, False):
                 res = by_job[(design, items, (), (), atomic, T(opts))]
                 show(res)
@@ -264,11 +284,12 @@ def main():
 
     # 4. mutations
     print('=== 4. mutations of RC2 (report 6.3), non-atomic getDifference')
-    base = {(items, tuple(sorted(opts.items()))): by_job[('rc2', items, (), (), False, T(opts))] for items, opts in plain}
+    base = {(items, tuple(sorted(opts.items()))): by_job[('rc2', items, (), (), False, T(opts))]
+            for items, opts in mutsets}
     for mut in sorted(hm.MUTATIONS):
         killers = []
         states = finals = 0
-        for items, opts in plain:
+        for items, opts in mutsets:
             res = by_job[('rc2', items, (mut,), (), False, T(opts))]
             states += res['states']
             finals += res['finals']
@@ -301,7 +322,7 @@ def main():
         if mut in MUST_KILL_BY_DELIVERY and MUST_KILL_BY_DELIVERY[mut] not in delivery:
             fail('mutation %s is not killed by a %s' % (mut, MUST_KILL_BY_DELIVERY[mut]))
         status = 'KILLED' if killers else 'SURVIVED'
-        print('  %-30s %-8s states %d, finals %d over %d sets' % (mut, status, states, finals, len(plain)))
+        print('  %-30s %-8s states %d, finals %d over %d sets' % (mut, status, states, finals, len(mutsets)))
         for name, why, res in killers:
             print('      {%s}: %s; %s' % (name, numbers(res), '; '.join(why)))
             if args.examples and res['example']:
@@ -326,8 +347,8 @@ def main():
             print('  NOTE: the relaxed clean point reaches %d states, the strict one %d' % (
                 relaxed['states'], strict['states']))
     print('    expected: ' + EXPECTED_VARIANTS['clean_ignores_getdifference'])
-    for var in ('i6_vanilla_in_normal', 'content_keys_kept', 'newest_version_guard', 'queued_bit_all'):
-        rows = [by_job[('rc2', items, (), (var,), False, T(opts))] for items, opts in plain]
+    for var in VARIANT_RUNS:
+        rows = [by_job[('rc2', items, (), (var,), False, T(opts))] for items, opts in mutsets]
         for res in rows:
             if res['lost'] or res['dup'] or res['rollback_cross'] or any(k.startswith('max ') for k in res['residue']):
                 show(res)
@@ -339,8 +360,21 @@ def main():
         if var == 'newest_version_guard' and (any(r['rollback_cross'] for r in rows) or
                                               not any(r['lost'] for r in rows)):
             fail('newest_version_guard: rollbacks remain or nothing is lost')
-        if var == 'queued_bit_all' and any(r['lost'] or r['dup'] for r in rows):
-            fail('queued_bit_all: a loss or a duplicate')
+        if var == 'clean_ignores_getdifference':
+            # the rule of the code: like RC2, no loss except K5 in the lifetime path, no duplicate, no deadlock
+            for r in rows:
+                opts = dict(r['job'][5])
+                k5 = not opts.get('nolifetime') and all(i.rstrip('0123456789') == 'r' for key in r['lost']
+                                                        for i in key.split('+'))
+                if (r['lost'] and not k5) or r['dup'] or r['deadlocks'] or r['rollback_self']:
+                    fail('clean_ignores_getdifference %s: %s' % (label(r['job']), outcome(r)))
+        if var == 'bfail_unseeded' and not any(r['lost'] for r in rows if dict(r['job'][5]).get('bfail')):
+            fail('bfail_unseeded loses nothing: K2 could be fixed by unseeded records alone')
+        if var == 'a_relay_only':
+            if not any(r['rollback_cross'] for r in rows):
+                fail('a_relay_only removes K1: reconsider P18')
+            if not any(k.startswith('r') for r in rows for k in r['lost']):
+                fail('a_relay_only loses no update from a result of a request')
 
     total_states = sum(r['states'] for r in results)
     print('=== %d configurations, %d states, %.0f seconds with %d jobs' % (

@@ -14,11 +14,13 @@ once. The designs:
               time-based quiet wait with #0 orphaned and #1.. continued without seeded duplicate checkers, the 0005 rules
               "before the first getDifference" and "PTS up to the start of getDifference", HandoverDedup from the commit
   old_events  v10.3.5 with each timer replaced by its ideal fact: the cut and the close wait for an empty mailbox of A
-  rc2         "relay and continue" of the report (section 4) with the corrections of 4.12: the guard from Preparing,
-              the relay from Pausing, the clean point (markers through the same path as pushes, nothing held, no running
-              getDifference), #0 released at the cut by the fact of its published record, A closed with the network on,
-              every session continued exactly once with seeded duplicate checkers, the identity rule I5 (the S rule
-              only for a cold start, never for the successor), I6 for relay copies and continued sessions
+  rc2         "relay and continue" of the report (section 4) with the corrections of 4.12 and the decisions of step 3:
+              the guard from Preparing, the relay from Pausing, the clean point (markers through the same path as
+              pushes, nothing held, no running getDifference), #0 released at the cut by the fact of its published
+              record, A closed with the network on, when it holds nothing (K5), every session continued exactly once
+              with seeded duplicate checkers, B copying its own pushes until it is normal (K2), the always-on queued
+              bit for messages of channels and versions of edits (K4), the identity rule I5 (the S rule only for a
+              cold start, never for the successor), I6 for relay copies and continued sessions
 
 The abstract server (doc api/datacenter, mtproto/description; the report, 4.4 R1-R4):
   * every update is routed at its creation to one session of the bot (with --duprouting an update without an
@@ -32,7 +34,9 @@ Update kinds and their identity: m<k> a new message of a private chat (PTS; queu
 of the first message (PTS; the key with the edit date), c<k> a callback query (a pack with seq 0; the query ring),
 u<k> an update without an identifier (a pack with seq 0; the content keys of HandoverDedup), cs<k> and us<k> the same in
 a container with a seq (the seq rules of UpdatesManager::on_pending_updates and I6), q<k> a QTS update (no guard; A
-drops it after the retirement), ch<k> a message of a channel (channel PTS; HandoverDedup only). The second message replies
+drops it after the retirement), ch<k> a message of a channel (channel PTS; HandoverDedup and the queued bit), r<k> an
+update in the result of a request of the instance, which serves requests (PTS; no push carries it, so it is never
+copied). The second message replies
 to the first one and a callback query targets the first message: handling them loads that message (known is not
 delivered, P7).
 
@@ -64,14 +68,26 @@ MUTATIONS = {
     'guard_forgets_other_instance': 'HandoverDedup does not skip a copy remembered by the other instance',
     'guard_from_commit': 'HandoverDedup starts at the commit instead of Preparing (dedup_late of stage22)',
     'subscribe_not_atomic': 'B takes the journal and becomes the consumer in two steps: a copy published between is lost',
+    'queued_bit_common_only': 'the queued bit covers only new messages of the common box, not messages of channels and '
+                              'edits (v10.3.5 and steps 1-2; K4)',
+    'gate_ignores_held': 'the gate of A closes A while it holds updates or runs getDifference: an update from the result '
+                         'of a request of A, which A holds in a gap, is lost (K5)',
+    'bfail_seeded_no_relay': 'B does not copy its own pushes to the relay: a failed B returns seeded records, and what it '
+                             'received and did not handle is lost for its second attempt (steps 1-2; K2)',
 }
 
 VARIANTS = {
-    'clean_ignores_getdifference': 'the clean point does not wait for the end of a running getDifference (4.12 p. 2)',
+    'clean_ignores_getdifference': 'the clean point and the gate of A do not wait for the end of a running '
+                                   'getDifference (4.12 p. 2; the rule of the code)',
     'i6_vanilla_in_normal': 'B drops unsequenced updates of an old container in B5 as vanilla TDLib (the cell of 6.4)',
     'content_keys_kept': 'HandoverDedup keeps a content key after its first skip until the overlap ends (5.3)',
     'newest_version_guard': 'the server skips a message or an edit older than the newest version queued (a candidate)',
-    'queued_bit_all': 'the always-on queued bit covers messages of channels and every version of an edit (a candidate)',
+    'queued_bit_all': 'the always-on queued bit covers messages of channels and every version of an edit (the K4 '
+                      'decision; always on in rc2 unless the mutation queued_bit_common_only)',
+    'bfail_unseeded': 'B does not copy its own pushes; a failed B returns its records unseeded, so that its second '
+                      'attempt handles the repeats of the server (the first K2 candidate)',
+    'a_relay_only': 'A delivers nothing to the bot after the commit and only copies its pushes to B (P18, the K1 '
+                    'candidate)',
 }
 
 # fields of a state tuple
@@ -82,8 +98,9 @@ VARIANTS = {
  I_S) = range(26)
 # fields of a session tuple: owner ('A', 'B', 'T' a record in the table, 'X' orphaned, None not created), connected,
 # the server queue, the messages sent since the connection (a tuple only if continuations can be unseeded, else a
-# flag), whether the Session object of the owner continues a record
-(S_OWNER, S_CONN, S_PEND, S_UNA, S_CONT) = range(5)
+# flag), whether the Session object of the owner continues a record, whether the record (or the Session object) has
+# the duplicate checkers of the closed Session (seeded)
+(S_OWNER, S_CONN, S_PEND, S_UNA, S_CONT, S_SEED) = range(6)
 
 MARKER = -1  # a relay marker in the mailbox of A
 CLOSE = -2  # td_api::close in the mailbox of A
@@ -139,7 +156,7 @@ class W:
 
 class Model:
     def __init__(self, items, design='rc2', mutations=(), variants=(), atomic_gd=True, sessions=2, duprouting=False,
-                 bfail=False, toolong=False):
+                 bfail=False, toolong=False, lifetime=True):
         assert design in DESIGNS
         for m in mutations:
             assert m in MUTATIONS, m
@@ -160,12 +177,21 @@ class Model:
         self.toolong = toolong and not atomic_gd
         # continuations without seeded duplicate checkers make the acknowledged prefix matter
         self.unseeded = not self.rc2 or 'no_seed' in self.mut
+        # K4: the always-on queued bit of the server for messages of channels and versions of edits
+        self.qball = 'queued_bit_all' in self.var or (self.rc2 and 'queued_bit_common_only' not in self.mut)
+        # K2: B copies the pushes of its sessions to the relay until it is normal, so that its second attempt gets them
+        self.b_relays = self.rc2 and 'bfail_seeded_no_relay' not in self.mut and 'bfail_unseeded' not in self.var
+        # the messages sent since the connection are tracked as a tuple, if some continuation can be unseeded
+        self.track = self.unseeded or (bfail and 'bfail_unseeded' in self.var)
+        self.relay_only = self.rc2 and 'a_relay_only' in self.var
+        # the lifetime of A, a logged emergency transition, which a configuration can leave out to prove the gate
+        self.lifetime = lifetime
         self.kind, self.seqt, self.num = [], [], []
         counters = {}
         for name in self.items:
             k = name.rstrip('0123456789')
-            assert k in ('m', 'e', 'c', 'u', 'cs', 'us', 'q', 'ch'), name
-            t = {'m': 'p', 'e': 'p', 'c': 'z', 'u': 'z', 'cs': 's', 'us': 's', 'q': 'q', 'ch': 'h'}[k]
+            assert k in ('m', 'e', 'c', 'u', 'cs', 'us', 'q', 'ch', 'r'), name
+            t = {'m': 'p', 'e': 'p', 'c': 'z', 'u': 'z', 'cs': 's', 'us': 's', 'q': 'q', 'ch': 'h', 'r': 'p'}[k]
             counters[t] = counters.get(t, 0) + 1
             self.kind.append(k)
             self.seqt.append(t)
@@ -261,7 +287,9 @@ class Model:
         version = i[I_VER] if x == self.m1 else 0
         if x == self.m1 and 'newest_version_guard' in self.var and version < w.bot[1]:
             return 'older_version'
-        bit = self.kind[x] == 'm' or 'queued_bit_all' in self.var
+        if self.not_delivering(w, who):
+            return 'relay_only'
+        bit = self.kind[x] in ('m', 'r') or self.qball
         already = bit and x in w.guard[2]
         if self.hd_active(w) and self.hd_dup(w, i[I_ID], ('m', x, version), not already):
             return 'dedup'
@@ -274,13 +302,15 @@ class Model:
 
     def deliver_edit(self, w, who, x):
         i = w.inst(who)
-        already = 'queued_bit_all' in self.var and x in w.guard[2]
+        if self.not_delivering(w, who):
+            return 'relay_only'
+        already = self.qball and x in w.guard[2]
         if self.hd_active(w) and self.hd_dup(w, i[I_ID], ('m', self.m1, 1), not already):
             return 'dedup'
         if already:
             return 'already_queued'
         self.count(w, x, 1, i[I_ID])
-        if 'queued_bit_all' in self.var:
+        if self.qball:
             w.guard[2] = w.guard[2] | {x}
         return 'queued'
 
@@ -288,6 +318,8 @@ class Model:
         i = w.inst(who)
         if self.target[x] is not None:
             i[I_LOADED] = i[I_LOADED] | {self.target[x]}
+        if self.not_delivering(w, who):
+            return 'relay_only'
         if self.kind[x] in ('c', 'cs'):
             if x in w.guard[3]:
                 return 'repeat'
@@ -298,6 +330,10 @@ class Model:
             return 'dedup'
         self.count(w, x)
         return 'queued'
+
+    def not_delivering(self, w, who):
+        # P18: A only copies after the commit (not after a cancel, which never commits)
+        return self.relay_only and who == 'A' and w.has('committed')
 
     def deliver_qts(self, w, who, x):
         if who == 'A' and w.A[I_RETIRED]:
@@ -313,7 +349,7 @@ class Model:
         """An update applied in order, or returned by getDifference."""
         i = w.inst(who)
         k = self.kind[x]
-        if k in ('m', 'ch'):
+        if k in ('m', 'ch', 'r'):
             if self.target[x] is not None:
                 i[I_LOADED] = i[I_LOADED] | {self.target[x]}
             if x not in i[I_SENT]:
@@ -339,7 +375,7 @@ class Model:
                 return 'drop_old_channel'
             if k == 'e' and not self.rc2:
                 return 'drop_old_edit'
-            if k in ('m', 'e'):
+            if k in ('m', 'e', 'r'):
                 if i[I_GDSTART] < 0:
                     return 'drop_early'
                 if self.num[x] <= i[I_GDSTART]:
@@ -546,36 +582,40 @@ class Model:
         s[S_OWNER] = who
         s[S_CONN] = True
         s[S_CONT] = cont
-        if self.unseeded:
+        if self.track:
             una = s[S_UNA]
             if split is not None:
                 s[S_PEND] = una[split:] + s[S_PEND]
+            elif una and who == 'B' and not self.unseeded:
+                self.cell(w, 'B', w.pb, 'repeat0' if k in (0, self.sb) else 'repeatk', 'seen_drop')
             s[S_UNA] = ()
+            s[S_SEED] = True  # the Session object has the duplicate checkers of what it receives
         else:
             if s[S_UNA] and who == 'B':
                 self.cell(w, 'B', w.pb, 'repeat0' if k in (0, self.sb) else 'repeatk', 'seen_drop')
             s[S_UNA] = False
 
     def splits(self, w, k):
-        if not self.unseeded:
-            return [None]
-        return list(range(len(w.sess[k][S_UNA]) + 1))
+        if self.unseeded or (self.track and not w.sess[k][S_SEED]):
+            return list(range(len(w.sess[k][S_UNA]) + 1))
+        return [None]
 
     def disconnect(self, w, k):
         w.sess[k][S_CONN] = False
 
-    def hand_over(self, w, k):
+    def hand_over(self, w, k, seeded=True):
         s = w.sess[k]
         s[S_OWNER] = 'T'
         s[S_CONN] = False
         s[S_CONT] = False
+        s[S_SEED] = seeded
 
     # ------------------------------------------------------------------ exploration
     def initial(self):
         sess = []
         for k in range(self.nsess):
-            sess.append(('A', True, (), () if self.unseeded else False, False))
-        sess.append((None, False, (), () if self.unseeded else False, False))
+            sess.append(('A', True, (), () if self.track else False, False, True))
+        sess.append((None, False, (), () if self.track else False, False, True))
         a = list(new_instance('A'))
         a[I_ALIVE] = True
         a[I_ONLINE] = True
@@ -597,7 +637,15 @@ class Model:
             return out
         sess = st[F_SESS]
         # creation and routing of the next item
-        if st[F_CREATED] < len(self.items):
+        if st[F_CREATED] < len(self.items) and self.kind[st[F_CREATED]] == 'r':
+            # an update in the result of a request of the instance, which serves requests: no push to any session
+            x = st[F_CREATED]
+            for who in self.request_servers(st):
+                w = W(st)
+                w.created += 1
+                self.receive(w, who, x, 'result')
+                out.append(('create %s in a result of a request of %s' % (self.items[x], who), w.freeze()))
+        elif st[F_CREATED] < len(self.items):
             x = st[F_CREATED]
             routed = [k for k in range(len(sess)) if sess[k][S_OWNER] is not None]
             for k in routed:
@@ -640,16 +688,21 @@ class Model:
                     if idx not in relay[2]:
                         w = W(st)
                         w.relay[2] = w.relay[2] | {idx}
-                        x = relay[1][idx]
+                        x, prod = relay[1][idx]
+                        if prod == b[I_ID]:
+                            out.append(('B skips its own copy of %s' % self.items[x], w.freeze()))
+                            continue
                         self.cell(w, 'B', w.pb, 'relay', 'process')
                         self.receive(w, 'B', x, 'relay')
                         out.append(('B handles relay copy %d of %s' % (idx, self.items[x]), w.freeze()))
             elif relay[2] < limit:
                 w = W(st)
-                x = relay[1][relay[2]]
+                x, prod = relay[1][relay[2]]
                 w.relay[2] += 1
                 if relay[2] in relay[4]:
                     out.append(('B never gets the relay copy of %s' % self.items[x], w.freeze()))
+                elif prod == b[I_ID]:
+                    out.append(('B skips its own copy of %s' % self.items[x], w.freeze()))
                 else:
                     self.cell(w, 'B', w.pb, 'relay', 'process')
                     self.receive(w, 'B', x, 'relay')
@@ -705,6 +758,17 @@ class Model:
             out.append((label, nst))
         return out
 
+    def request_servers(self, st):
+        out = []
+        a, b = st[F_A], st[F_B]
+        # A serves requests until its gate closes it; during the cut its requests are delayed (the pause waited for them)
+        if (a[I_ALIVE] and a[I_ONLINE] and not a[I_CLOSED] and st[F_PA] in ('A0', 'A1', 'A2', 'A4', 'A5', 'C') and
+                CLOSE not in [e[0] for e in a[I_MBOX]]):
+            out.append('A')
+        if b[I_ALIVE] and b[I_ONLINE] and st[F_PB] in ('B2', 'B3', 'B4', 'B5'):
+            out.append('B')
+        return out
+
     def channel_difference(self, w, who, omit):
         i = w.inst(who)
         for x in range(w.created):
@@ -720,7 +784,7 @@ class Model:
         s = w.sess[k]
         x = s[S_PEND][0]
         s[S_PEND] = s[S_PEND][1:]
-        if self.unseeded:
+        if self.track:
             s[S_UNA] = s[S_UNA] + (x,)
         else:
             s[S_UNA] = True
@@ -730,7 +794,7 @@ class Model:
             copy = w.relay[0] and 'relay_after_enqueue' not in self.mut
             queued = not w.A[I_CLOSED] and CLOSE not in [e[0] for e in w.A[I_MBOX]]
             if copy:
-                w.relay[1] = w.relay[1] + (x,)
+                w.relay[1] = w.relay[1] + ((x, 'A'),)
                 self.cell(w, 'B', w.pb, 'relay_publish', 'buffer' if not w.relay[3] or w.relay[5] >= 0 else 'direct')
             if queued:
                 w.A[I_MBOX] = w.A[I_MBOX] + ((x, src),)
@@ -738,6 +802,10 @@ class Model:
             self.cell(w, 'A', w.pa, 'E2' if k == 0 else 'E1', effect)
             return 'deliver %s on %s to A' % (self.items[x], self.names[k])
         self.cell(w, 'B', w.pb, 'push0' if k in (0, self.sb) else 'pushk', 'process')
+        if self.b_relays and w.pb in ('B1', 'B2', 'B3', 'B4'):
+            # K2: the successor copies its pushes too, until it is normal; it skips its own copies
+            w.relay[1] = w.relay[1] + ((x, w.B[I_ID]),)
+            self.cell(w, 'B', w.pb, 'own_publish', 'copy')
         self.receive(w, 'B', x, src)
         return 'deliver %s on %s to B' % (self.items[x], self.names[k])
 
@@ -752,7 +820,7 @@ class Model:
             w.A[I_MBOX] = ()
             return 'A starts to close Td (close flag)'
         if 'relay_after_enqueue' in self.mut and w.relay[0]:
-            w.relay[1] = w.relay[1] + (x,)
+            w.relay[1] = w.relay[1] + ((x, 'A'),)
             self.cell(w, 'B', w.pb, 'relay_publish', 'buffer' if not w.relay[3] or w.relay[5] >= 0 else 'direct')
         self.receive(w, 'A', x, src)
         return 'A handles %s' % self.items[x]
@@ -857,10 +925,18 @@ class Model:
         elif pa == 'A4':
             if pb not in ('B0', 'B1'):
                 out += self.step(st, 'requests go to B (wait_connected)', self.rc2_route)
-            out += self.step(st, 'lifetime of A expired', self.rc2_lifetime)
+            if self.lifetime:
+                out += self.step(st, 'lifetime of A expired', self.rc2_lifetime)
         elif pa == 'A5':
-            out += self.step(st, 'can_close_for_restart: td_api::close with the network on', self.rc2_gate)
-            out += self.step(st, 'lifetime of A expired', self.rc2_lifetime)
+            # K5: the gate waits until A holds nothing, as the clean point: what A holds from the result of its own
+            # request is not copied to B
+            relaxed = 'clean_ignores_getdifference' in self.var
+            if 'gate_ignores_held' in self.mut or (self.holds_nothing(a) and (relaxed or (not a[I_GD] and
+                                                                                       not a[I_FORCED]))):
+                out += self.step(st, 'can_close_for_restart and A holds nothing: td_api::close with the network on',
+                                 self.rc2_gate)
+            if self.lifetime:
+                out += self.step(st, 'lifetime of A expired', self.rc2_lifetime)
         elif pa == 'A6':
             if a[I_CLOSED] and 'sessclosed' not in fl:
                 out += self.step(st, 'A closes its sessions and hands them over', self.rc2_close_sessions)
@@ -1065,7 +1141,7 @@ class Model:
                     w.sess[k][S_OWNER] = 'X'
                     w.sess[k][S_CONN] = False
                 else:
-                    self.hand_over(w, k)
+                    self.hand_over(w, k, 'bfail_unseeded' not in self.var)
         w.relay[2] = frozenset() if 'relay_not_fifo' in self.mut else 0
         w.relay[3] = False
         w.relay[4] = frozenset()
@@ -1173,19 +1249,21 @@ class Model:
                     for idx in range(len(relay[1])):
                         if idx not in w.relay[2]:
                             w.relay[2] = w.relay[2] | {idx}
-                            self.receive(w, 'B', relay[1][idx], 'relay')
+                            x, prod = relay[1][idx]
+                            if prod != w.B[I_ID]:
+                                self.receive(w, 'B', x, 'relay')
                             progress = True
                 else:
                     while w.relay[2] < len(w.relay[1]):
-                        x = w.relay[1][w.relay[2]]
+                        x, prod = w.relay[1][w.relay[2]]
                         w.relay[2] += 1
-                        if w.relay[2] - 1 not in w.relay[4]:
+                        if w.relay[2] - 1 not in w.relay[4] and prod != w.B[I_ID]:
                             self.receive(w, 'B', x, 'relay')
                         progress = True
             parked = set()
             for s in w.sess:
                 parked |= set(s[S_PEND])
-                if isinstance(s[S_UNA], tuple):
+                if isinstance(s[S_UNA], tuple) and (self.unseeded or not s[S_SEED]):
                     parked |= set(s[S_UNA])
             for who in ('A', 'B'):
                 i = w.inst(who)
@@ -1330,6 +1408,7 @@ def _cells():
     put('B', 'B3', 'predecessor_closed', ['to_B4'])
     put('B', 'B2', 'predecessor_closed', [], ['to_B4'])  # REFINED: A's gate waits for routing, not for B's getDifference
     put('B', 'B1 B2 B3', 'b_fail', ['emergency'])
+    put('B', 'B2 B3 B4', 'own_publish', ['copy'])  # K2: the successor copies its pushes until it is normal
 
     for m in ('sigma0', 'sigmak'):
         put(m, 'A_CONN', 'push', ['to_A'])
@@ -1397,10 +1476,11 @@ if __name__ == '__main__':
     p.add_argument('--duprouting', action='store_true')
     p.add_argument('--bfail', action='store_true')
     p.add_argument('--toolong', action='store_true')
+    p.add_argument('--nolifetime', action='store_true')
     p.add_argument('--examples', action='store_true')
     args = p.parse_args()
     model = Model(args.items.split(','), args.design, args.mutation, args.variant, not args.nonatomic, args.sessions,
-                  args.duprouting, args.bfail, args.toolong)
+                  args.duprouting, args.bfail, args.toolong, not args.nolifetime)
     r = model.run()
     for line in describe(r):
         print(line)

@@ -204,6 +204,29 @@ void HandoverDedup::on_poll_state_queued(td::int64 poll_id, td::string state, do
   poll_queue_.push(QueuedPoll{poll_id, poll_update_count_, now});
 }
 
+bool HandoverDedup::skip_queued_version(td::int32 instance_id, const td::string &key) {
+  auto it = queued_versions_.find(key);
+  if (it == queued_versions_.end() || it->second == instance_id) {
+    return false;
+  }
+  skipped_count_++;
+  return true;
+}
+
+void HandoverDedup::on_version_queued(td::int32 instance_id, td::string key, double now) {
+  forget_old_queries(now);
+  auto &queued_instance_id = queued_versions_[key];
+  if (queued_instance_id != 0) {
+    queued_instance_id = instance_id;
+    return;
+  }
+  queued_instance_id = instance_id;
+  if (version_queue_.size() >= QUERY_RING_SIZE) {
+    queued_versions_.erase(version_queue_.pop().key);
+  }
+  version_queue_.push(QueuedVersion{std::move(key), now});
+}
+
 void HandoverDedup::forget_poll_update(const QueuedPoll &poll) {
   auto it = poll_states_.find(poll.poll_id);
   if (it != poll_states_.end() && it->second.update_number == poll.update_number) {
@@ -227,6 +250,14 @@ void HandoverDedup::forget_old_queries(double now) {
     }
     if (poll_queue_.empty()) {
       td::reset_to_empty(poll_queue_);
+    }
+  }
+  if (!version_queue_.empty() && version_queue_.front().time < min_time) {
+    while (!version_queue_.empty() && version_queue_.front().time < min_time) {
+      queued_versions_.erase(version_queue_.pop().key);
+    }
+    if (version_queue_.empty()) {
+      td::reset_to_empty(version_queue_);
     }
   }
 }
