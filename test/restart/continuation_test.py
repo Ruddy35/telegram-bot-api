@@ -22,9 +22,11 @@ A uses the main sessions #0-#2 with the bound temporary keys of the database (k0
   before the held request is released.
 A request held by the fake DC keeps A online after the switch, until the pushes of the overlap are made. Then A is
 closed, B continues A's sessions #1 and #2, and the fake DC sends again what A didn't acknowledge (Q0, Q1) and what it
-queued for them (Q2, M2). Checks: getUpdates returns every message and query exactly once; B skips Q0 and Q1, which A
-queued, by the query ring of the server, and tgbotapi_bot_repeated_queries_total{type="callback_query"} is 2; the log
-lines of the hand-over and the continuation; the fake DC sees no second live connection of a session (the model of
+queued for them (Q2, M2). Checks: getUpdates returns every message and query exactly once; B's continued session #1
+drops the repeats of Q0 and Q1, which A received, by their msg_id (td-patch 0008 hands over the duplicate checkers of
+A's session), so the query ring of the server skips nothing (tgbotapi_bot_repeated_queries_total has no callback_query)
+and B's line about its continued session #1 counts at least 2 repeated updates; the log lines of the hand-over and the
+continuation; the fake DC sees no second live connection of a session (the model of
 AUTH_KEY_DUPLICATED) and B keeps the session_ids of A's sessions #1 and #2; no error is logged.
 
 With --without-continuation (the test hook disable_session_continuation) B opens new sessions, A is closed with network
@@ -309,12 +311,10 @@ def main():
             total = metric_by_label(values, 'tgbotapi_repeated_queries_total', 'type')
             skip_lines = server_lines(server, 'Skip repeated callback_query ')
             if with_continuation:
-                check(repeated == {'callback_query': 2} and total.get('callback_query') == 2,
-                      'B skipped Q0 and Q1, which A queued and didn\'t acknowledge: %s, %s' % (repeated, total))
-                check(sorted(re.search(r'callback_query (\d+) ', line).group(1) for line in skip_lines) ==
-                      ['1000', '1001'] and all(get_tag(line) == tag_b and 'by instance 2' in line
-                                               for line in skip_lines),
-                      'the lines of the skipped queries: %s' % [line.split('\t')[-1] for line in skip_lines])
+                check(not repeated and not total.get('callback_query') and not skip_lines,
+                      'B never receives Q0 and Q1 again, which A received and didn\'t acknowledge: its continued session '
+                      '#1 drops their msg_ids, so the query ring skips nothing: %s, %s, %s' %
+                      (repeated, total, [line.split('\t')[-1] for line in skip_lines]))
             else:
                 check(not repeated and not skip_lines, 'nothing is repeated without continuation: %s' % repeated)
             outcomes = metric_by_label(values, 'tgbotapi_bot_repeated_message_outcomes_total', 'outcome', bot=BOT_ID)
@@ -342,6 +342,13 @@ def main():
             check(not duplicates, 'no session has two live connections: %s' % duplicates)
             check(not server_lines(server, 'while closing'), 'A dropped nothing while closing')
         check(server.proc.returncode == 0, 'the server exits with the code 0')
+        if with_continuation:
+            # B's continued session #1 closed with the server: the line counts the updates dropped as repeated
+            closes1 = server_lines(server, 'Close continued main session_id %s ' % sessions_a['k1'])
+            repeated1 = [int(m.group(1)) for m in (re.search(r' (\d+) repeated,', line) for line in closes1) if m]
+            check(repeated1 and max(repeated1) >= 2,
+                  'B\'s continued session #1 dropped the repeats of Q0 and Q1 by their msg_id: %s' %
+                  [line.split('\t')[-1] for line in closes1])
         errors = [line for line in server_lines(server, '') if line.startswith(('[ 0]', '[ 1]'))]
         check(not errors, 'no errors are logged: %s' % errors[:5])
         finished = True

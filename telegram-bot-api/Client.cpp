@@ -8740,6 +8740,11 @@ void Client::prepare_hot_restart(int64 session_count) {
 
   // with --tdlib-restart-hot-handover every restart is a hot handover
   is_hot_restart_ = true;
+  if (dedup_ != nullptr) {
+    // before anything is handed over: the next instance skips a copy of every update, which this one delivers from now
+    // on, wherever the copy comes from; HandoverDedup is reset, if the restart is cancelled
+    dedup_->start();
+  }
   if (session_count < 2) {
     // TDLib uses temporary keys only if session_count > 1 (NetQueryDispatcher::get_use_pfs), so both instances of a
     // bot with 0 or 1 use its permanent key, and together they open 2 main sessions during the handover, one more than
@@ -8807,6 +8812,9 @@ void Client::restart(double drain_timeout, td::Promise<td::Unit> promise) {
     if (is_hot_restart_) {
       is_hot_restart_ = false;
       reset_hot_restart_options(false);
+      if (dedup_ != nullptr) {
+        dedup_->cancel(dedup_instance_id_);
+      }
     }
     return promise.set_error(create_restart_error(RestartFailReason::NotRestartable, "The bot can't be restarted now"));
   }
@@ -9048,6 +9056,9 @@ void Client::cancel_restart(RestartFailReason reason, td::Slice message) {
     // the next instance wasn't created, so TDLib must save the update state and receive updates again
     is_hot_restart_ = false;
     reset_hot_restart_options(old_state == RestartState::Retiring);
+    if (dedup_ != nullptr) {
+      dedup_->cancel(dedup_instance_id_);
+    }
   }
   if (old_state == RestartState::GoingOffline || old_state == RestartState::Offline ||
       old_state == RestartState::Retiring) {
@@ -9157,9 +9168,6 @@ void Client::on_restart_database_copied(td::uint64 restart_generation, td::Resul
   restart_state_ = RestartState::Closing;
   retired_time_ = now;
   is_update_buffering_ = false;
-  if (dedup_ != nullptr) {
-    dedup_->start();
-  }
   LOG(WARNING) << "Hand over bot " << get_bot_label() << " to a new TDLib instance: cut in "
                << (now - restart_cut_start_time_) << " seconds, copied " << r_size.ok() << " bytes of the database";
   process_pending_updates();

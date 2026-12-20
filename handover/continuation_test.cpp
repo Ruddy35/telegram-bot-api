@@ -22,16 +22,20 @@
 // C1, a hot handover with the option: A runs S_0-S_2 on K_0-K_2; A's msg_ids on S_2 run 20 s ahead of the server's
 //   clock (C2); the model of an offline A, which reconnects S_1 and gets what was queued for it; A prepares the key of
 //   its successor in a separate session S_s, which A hands over, and a callback query Q4 is queued for S_s; the cut;
-//   B starts with one main session, which continues S_s (C4): Q4 is re-sent there, and TDLib drops it, because a bot
-//   ignores the updates received during its first getDifference after its start, but Q4b, pushed later, reaches B; A
-//   receives a callback query Q0 and a message M0 and goes offline before it acknowledges them (C3); Q2, a callback
-//   query Q2s in a container with seq 1, M2 (omitted by getDifference) and M3 are queued for S_2, Q7 and M7 for S_0; A
+//   B starts with one main session, which continues S_s (C4): Q4 is re-sent there during B's first getDifference,
+//   which the next instance of a hot handover postpones instead of dropping (td-patch 0005, W7), and Q4b, pushed later,
+//   reaches B; A receives a callback query Q0 and a message M0 and goes offline before it acknowledges them (C3); Q2, a
+//   callback query Q2s in a container with seq 1, M2 (omitted by getDifference) and M3 are queued for S_2, Q7 and M7 for
+//   S_0; after A's close M5 (omitted by getDifference) is queued for S_2, and B's getDifference passes it, before it
+//   grows (W5); A
 //   closes and hands over S_1 and S_2, but not S_0, because B's session #0 runs (the orphan); B's
 //   auth.dropTempAuthKeys keeps K_1 and K_2 before B uses them and drops K_0 (C6); B grows and continues S_1, with the
 //   key K_1, which it adopts instead of the key of its copy of the database (C8), and S_2: no new_session_created, no
-//   bad_msg, B's first msg_id above A's last one, its seq_no at least A's (C2); Q2, M2 and M3 reach B once, Q0 again
-//   (the repeat, which the Bot API removes), M0 once, M7 through the forced getDifference after the first continued
-//   session; Q2s and Q7 are lost (documented limits).
+//   bad_msg, B's first msg_id above A's last one, its seq_no at least A's (C2); Q2, M2 and M3 reach B once, M5, whose
+//   PTS is up to the start of B's getDifference, once (td-patch 0005 decides it by its identity, W5), Q2s of the
+//   re-sent container with an old seq once (td-patch 0008 processes it for a continued session, W6), the repeats of
+//   Q0 and M0, which A received, are dropped by their msg_id, because the continued session takes over the duplicate
+//   checkers of A's session (td-patch 0008, P1); Q7 is lost (documented limit: nothing continues S_0 yet).
 // C7, the same without the option: today's behaviour, unchanged by the patch: Q2, M2 and Q4b are lost, B opens new
 //   session_ids, and its auth.dropTempAuthKeys doesn't keep K_1 and K_2.
 // C5, the server forgot S_1 ("created anew", getDifference) and a strict server refuses S_2 with bad_msg_notification
@@ -984,9 +988,13 @@ void run_handover(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, cons
   driver.pump(1.5);  // B's first getDifference
   baseline(b->ready && server->answered_since("auth.bindTempAuthKey", t_b) == 0,
            "B started from the copy with the prepared key and bound no key");
-  baseline(queries(1004) == 0,
-           "C4: Q4 isn't delivered: a bot ignores the updates received during its first getDifference after the start "
-           "(TDLib's UpdatesManager::skipped_postponed_updates_after_start_), also a re-sent one (documented limit)");
+  if (continue_sessions) {
+    fix(queries(1004) == 1 && driver.callback_query_count(b->client, 1004) == 1,
+        "C4, W7: B received Q4, which the server re-sent in the continued S_s during B's first getDifference, once: "
+        "the next instance of a hot handover postpones such updates instead of dropping them (td-patch 0005)");
+  } else {
+    today(queries(1004) == 0, "C7: Q4 stays in the abandoned S_s");
+  }
   auto q4b = dc.push_to_session(Ks, Ss, server->callback_query(1014));
   driver.wait([&] { return driver.callback_query_count(b->client, 1014) > 0; }, 3);
   if (continue_sessions) {
@@ -1008,7 +1016,6 @@ void run_handover(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, cons
   }
 
   // C3: A receives Q0 and M0 on S_1 and goes offline before it acknowledges them
-  auto t_q0 = td::Clocks::system();
   auto q0 = dc.push_to_session(K1, S1, server->callback_query(1000));
   auto m0 = dc.push_to_session(K1, S1, server->new_message(10, false));
   bool got0 = driver.wait(
@@ -1058,6 +1065,21 @@ void run_handover(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, cons
     std::printf("  %s\n", lines1[0].c_str());
   }
 
+  // W5: M5 is queued for S_2, and B's PTS passes it before B grows: B receives M6 with the next PTS on its main session,
+  // and its getDifference, which fills the gap, omits M5; the forced getDifference after the growth starts after M5,
+  // and the server re-sends M5 in the continued S_2, so its PTS is up to the start of the last getDifference (the loss
+  // of the former td-patch 0005, L2 of the report)
+  auto b0 = continue_sessions ? Ss : first_of(generated_sessions(Ks, t_b));
+  auto t_m5 = now();
+  auto m5 = dc.push_to_session(K2, S2, server->new_message(15, true));
+  auto m6 = dc.push_to_session(Ks, b0, server->new_message(16, false));
+  bool passed5 = driver.wait([&] { return driver.new_message_count(b->client, 16) == 1; }, 10);
+  driver.pump(1.0);
+  auto differences5 = server->differences_since(t_m5);
+  baseline(m5 != 0 && m6 != 0 && passed5 && server->queued(S2, t_m5, {m5}) == 1 && !differences5.empty() &&
+               messages(15) == 0,
+           "W5: M5 was queued for S_2; B received M6 on its main session after a getDifference, which omitted M5");
+
   // C6: B's auth.dropTempAuthKeys, before B uses the keys of A
   auto t_keep = now();
   driver.call(b->client, set_option({"xkeep_temp_auth_keys", 'e'}));
@@ -1081,7 +1103,6 @@ void run_handover(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, cons
     today(!excepts(K1) && !excepts(K2), "C7: it drops K_1 and K_2, which B uses after it grows");
   }
 
-  double t_resend1 = 0;  // the system time of the re-send of S_1 to B
   auto t_resize = now();
   driver.call(b->client, set_option({"xsingle_main_session", 'e'}));
   bool grown = driver.wait(
@@ -1112,7 +1133,6 @@ void run_handover(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, cons
         "C2: no new_session_created for S_1 and S_2");
     auto attach1 = server->events("attach", S1, t_resize);
     auto attach2 = server->events("attach", S2, t_resize);
-    t_resend1 = attach1.empty() ? 0 : td::Clocks::system() - (now() - attach1[0].time);
     fix(attach1.size() == 1 && attach2.size() == 1 && attach2[0].value >= 4,
         "C2: S_1 and S_2 came back on B's connections, and the fake DC re-sent their unacknowledged messages, " +
             td::to_string(attach2.empty() ? 0 : attach2[0].value) + " of S_2");
@@ -1126,10 +1146,20 @@ void run_handover(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, cons
         "C1: B received Q2, which was queued for S_2, once");
     fix(driver.new_message_count(b->client, 12) == 1 && messages(12) == 1,
         "C1: B received M2, which getDifference omitted, once");
-    fix(driver.callback_query_count(a.client, 1000) == 1 && driver.callback_query_count(b->client, 1000) == 1,
-        "C3: B received Q0 again: A processed it, but didn't acknowledge it, so the server re-sent it in S_1; the "
-        "Bot API removes this repeat (stage 4)");
-    fix(driver.new_message_count(b->client, 10) == 1, "C3: B received M0 once");
+    fix(driver.callback_query_count(a.client, 1000) == 1 && driver.callback_query_count(b->client, 1000) == 0,
+        "C3, P1: B didn't receive Q0 again: A received it, but didn't acknowledge it, so the server re-sent it in S_1, "
+        "whose continuation drops the msg_id, which A received (the duplicate checkers of A's session, td-patch 0008)");
+    fix(messages(10) == 2 && driver.new_message_count(b->client, 10) == 1,
+        "C3: B received M0 once, from its getDifference, as A did from its push: the instances deliver what they "
+        "receive, the server removes duplicates of the instances");
+    fix(driver.new_message_count(b->client, 15) == 1 &&
+            log_with("Deliver skipped updateNewMessage with server message 15 in a private chat", t_resize).size() == 1,
+        "W5: B received M5, which the server re-sent in the continued S_2 with a PTS up to the start of the last "
+        "getDifference, once: td-patch 0005 decides it by its identity");
+    fix(queries(2003) == 1 && driver.callback_query_count(b->client, 2003) == 1 &&
+            log_with("updates without a sequence of a container with seq 1-1, but current seq ", t_resize).size() == 1,
+        "W6: B received Q2s of the container with the old seq 1, which the server re-sent in the continued S_2, once: "
+        "td-patch 0008 processes the updates without a sequence of an old container of a continued session");
   } else {
     b1 = opened_sessions(K1X, t_resize);  // the key of B's copy of the database
     today(grown && b1.size() == 1 && b2.size() == 1 && b1.count(S1) == 0 && b2.count(S2) == 0 &&
@@ -1141,15 +1171,14 @@ void run_handover(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, cons
     today(queries(2002) == 0, "C7: Q2 is lost");
     today(messages(12) == 0, "C7: M2 is lost in the omit mode");
     today(driver.callback_query_count(b->client, 1000) == 0, "C7: B didn't receive Q0, which A processed");
+    today(messages(15) == 0, "C7: M5 is lost in the abandoned S_2");
+    today(queries(2003) == 0, "C7: Q2s is lost in the abandoned S_2");
   }
   baseline(driver.new_message_count(b->client, 13) == 1 && messages(13) == 1, "M3 reached B once");
   baseline(driver.new_message_count(b->client, 17) == 1,
            "M7, queued for S_0, which nothing continues, reached B through getDifference after the growth");
   baseline(queries(7007) == 0,
            "Q7, queued for S_0, is lost: phase 1 doesn't continue the session #0 (documented limit)");
-  baseline(queries(2003) == 0,
-           "Q2s in a container with seq 1 is lost: TDLib applies only the updates with PTS or QTS of a container "
-           "with an old seq (UpdatesManager::on_pending_updates), also when it is re-sent (documented limit)");
   baseline(server->events("bad_msg").empty(),
            "the fake DC accepted every msg_id and seq_no: " + td::to_string(server->events("bad_msg").size()) +
                " bad_msg_notification");
@@ -1157,19 +1186,14 @@ void run_handover(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, cons
   baseline(session_errors(log_since) == 0, "TDLib logged no session error");
 
   auto t_b_close = now();
-  // the time since the creation of Q0 and M0, which the server re-sent to B in S_1; TDLib takes the server time from
-  // whole seconds of msg_ids (S_2 isn't used: an old answer to a query of A, whose msg_ids ran ahead, makes TDLib reset
-  // the time difference of the session for a moment)
-  auto min_delay = static_cast<int64>(t_resend1 - t_q0) - 1;
   close_instance(driver, *b);
   auto lines1b = close_lines(S1, t_b_close);
   if (continue_sessions) {
-    auto delay = lines1b.empty() ? -1 : number_before(lines1b[0], " seconds after their creation");
+    auto repeated = lines1b.empty() ? -1 : number_before(lines1b[0], " repeated");
     fix(lines1b.size() == 1 && lines1b[0].find("Close continued main session_id " + str(S1)) != string::npos &&
-            delay >= min_delay && min_delay >= 1 && close_lines(S2, t_b_close).size() == 1 &&
-            close_lines(Ss, t_b_close).size() == 1,
-        "level 1: B's lines about the continued S_s, S_1 and S_2; S_1 received updates " + td::to_string(delay) +
-            " s after their creation, at least " + td::to_string(min_delay));
+            repeated >= 2 && close_lines(S2, t_b_close).size() == 1 && close_lines(Ss, t_b_close).size() == 1,
+        "level 1: B's lines about the continued S_s, S_1 and S_2; S_1 dropped " + td::to_string(repeated) +
+            " repeated updates, at least Q0 and M0, which A received");
     if (!lines1b.empty()) {
       std::printf("  %s\n", lines1b[0].c_str());
     }

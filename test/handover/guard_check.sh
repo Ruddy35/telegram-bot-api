@@ -7,8 +7,8 @@
 # scratch copies of the repository with an unpatched copy of TDLib: a tree patched by CMake configures twice; a tree
 # without a patch or without a patch file fails; a tree patched manually configures with
 # -DTELEGRAM_BOT_API_APPLY_TD_PATCHES=OFF, unless it has a former version of 0005: of the release v10.3.3 (the commit
-# 8d8eea1) or v10.3.4 (the commit b5ac5d7), which must be in the history of the repository. Only CMake runs, nothing is
-# built.
+# 8d8eea1), v10.3.4 (the commit b5ac5d7) or v10.3.5 (the commit 5df0847), or the former version of 0008 of v10.3.5, which
+# must be in the history of the repository. Only CMake runs, nothing is built.
 #
 # Usage: test/handover/guard_check.sh <unpatched TDLib directory> <empty work directory>
 #
@@ -23,9 +23,9 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 failures=0
 
 # configure <name> <patches applied manually> <the patch file to delete or ''> <expected: ok or the missing patch>
-#   [<the commit, whose versions of the patches are applied manually>]
+#   [<the commit, whose versions of the patches are applied manually> [<only these patches of the commit>]]
 check() {
-  local name=$1 patches=$2 deleted=$3 expected=$4 revision=${5:-}
+  local name=$1 patches=$2 deleted=$3 expected=$4 revision=${5:-} from_revision=${6:-$2}
   local src=$work/$name/src
   rm -rf "${work:?}/$name" && mkdir -p "$src" "$work/$name/build"
   (cd "$root" && git ls-files -z --cached --others --exclude-standard | grep -zv '^td$' | xargs -0 cp --parents -t "$src")
@@ -34,7 +34,7 @@ check() {
   if [ -n "$patches" ]; then
     args=(-DTELEGRAM_BOT_API_APPLY_TD_PATCHES=OFF)
     for p in $patches; do
-      if [ -n "$revision" ]; then
+      if [ -n "$revision" ] && [[ " $from_revision " == *" $p "* ]]; then
         local file
         file=$(cd "$src/td-patches" && echo "$p"-*.patch)
         git -C "$root" show "$revision:td-patches/$file" > "$src/td-patches/$file" ||
@@ -74,6 +74,8 @@ check without-0008 "0001 0002 0003 0004 0005" "" 0008-continue-main-sessions
 check applied-manually "0001 0002 0003 0004 0005 0008" "" ok
 check former-0005-applied-manually "0001 0002 0003 0004 0005" "" 0005-deliver-skipped-messages 8d8eea1
 check v10.3.4-0005-applied-manually "0001 0002 0003 0004 0005" "" 0005-deliver-skipped-messages b5ac5d7
+check v10.3.5-0005-applied-manually "0001 0002 0003 0004 0005" "" 0005-deliver-skipped-messages 5df0847
+check v10.3.5-0008-applied-manually "0001 0002 0003 0004 0005 0008" "" 0008-continue-main-sessions 5df0847 0008
 check deleted-0003-file "" 0003 0003-hot-handover-sessions
 check deleted-0004-file "" 0004 0004-successor-temp-key
 check deleted-0005-file "" 0005 0005-deliver-skipped-messages

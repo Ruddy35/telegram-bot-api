@@ -228,6 +228,46 @@ void test_dedup() {
   CHECK_TEST(dedup.get_skipped_count() == 1, "%d skipped in the next overlap",
              static_cast<int>(dedup.get_skipped_count()));
 
+  // HandoverDedup starts, when a hot handover is prepared, before anything is handed over (report RC2, I5): an update,
+  // which the old instance delivers in Preparing or Pausing, is skipped once by the next instance, whatever brings its
+  // copy there: the push of a continued session, a copy of the relay, its own getDifference
+  HandoverDedup prepared;
+  auto preparing = prepared.add_instance();
+  auto key_p = get_message_dedup_key(-1001234567890, 20 << 20, 1700000010, td_api::messageText::ID);
+  auto key_q = get_message_dedup_key(-1001234567890, 21 << 20, 0, td_api::messageText::ID);
+  prepared.start();
+  CHECK_TEST(!prepared.is_duplicate(preparing, key_p, 1.0) && !prepared.is_duplicate(preparing, key_q, 1.5),
+             "deliveries by the old instance in Preparing");
+  auto successor = prepared.add_instance();  // created at the commit
+  CHECK_TEST(prepared.is_duplicate(successor, key_p, 2.0) && prepared.is_duplicate(successor, key_q, 2.0),
+             "the next instance skips the copies of updates, which the old one delivered before the commit");
+
+  // a cancelled hot handover: the updates, which the instance delivered since start(), are forgotten, and nothing new is
+  // remembered; the entries of an older instance, whose copies the instance still skips once, stay
+  HandoverDedup cancelled;
+  auto older = cancelled.add_instance();
+  auto current = cancelled.add_instance();
+  auto key_older = get_message_dedup_key(-1001234567890, 30 << 20, 0, td_api::messageText::ID);
+  auto key_current = get_message_dedup_key(-1001234567890, 31 << 20, 0, td_api::messageText::ID);
+  auto key_later = get_message_dedup_key(-1001234567890, 32 << 20, 0, td_api::messageText::ID);
+  cancelled.start();
+  CHECK_TEST(!cancelled.is_duplicate(older, key_older, 1.0), "a delivery by the older instance");
+  cancelled.on_old_instance_closed(older, 2.0);
+  cancelled.start();  // the current instance prepares the next handover
+  CHECK_TEST(!cancelled.is_duplicate(current, key_current, 3.0) && cancelled.size() == 2,
+             "%zu entries before the cancel", cancelled.size());
+  cancelled.cancel(current);
+  CHECK_TEST(cancelled.size() == 1 && cancelled.is_active(), "%zu entries after the cancel", cancelled.size());
+  CHECK_TEST(!cancelled.is_duplicate(current, key_later, 4.0) && cancelled.size() == 1,
+             "nothing is remembered after the cancel");
+  CHECK_TEST(cancelled.is_duplicate(current, key_older, 5.0) && cancelled.size() == 0,
+             "the entry of the older instance stays after the cancel");
+  auto retry = cancelled.add_instance();
+  cancelled.start();  // the handover is prepared again later
+  CHECK_TEST(!cancelled.is_duplicate(retry, key_current, 6.0) && !cancelled.is_duplicate(current, key_later, 6.0) &&
+                 cancelled.is_duplicate(retry, key_later, 7.0),
+             "the entries of the cancelled handover are forgotten, the next start remembers again");
+
   // entries expire in a day; expired entries are erased once in GC_PERIOD
   HandoverDedup ttl;
   auto c = ttl.add_instance();
@@ -2038,6 +2078,22 @@ void test_dedup_calls(const char *client_source_path) {
                                     "case RetiredUpdateAction::Drop:", "return true;"}) &&
                  dropped.find("get_chat(") == std::string::npos,
              "Client::is_dropped_by_retirement: %s", dropped.empty() ? "not found" : "changed");
+  // HandoverDedup starts in Preparing, before anything is handed over, and is reset, when the handover is cancelled
+  // (report RC2, I5 and 4.7; the mutation guard_from_commit of the model)
+  CHECK_TEST(has_in_order(get_function_source(client, "void Client::prepare_hot_restart(int64 session_count) {"),
+                          {"is_hot_restart_ = true;", "if (dedup_ != nullptr) {", "dedup_->start();",
+                           "if (session_count < 2) {"}),
+             "HandoverDedup doesn't start, when the hot handover is prepared");
+  auto commit = get_function_source(client, "void Client::on_restart_database_copied(");
+  CHECK_TEST(!commit.empty() && commit.find("dedup_->start()") == std::string::npos,
+             "HandoverDedup starts again at the commit");
+  CHECK_TEST(has_in_order(get_function_source(client, "void Client::cancel_restart("),
+                          {"if (is_hot_restart_) {", "is_hot_restart_ = false;", "dedup_->cancel(dedup_instance_id_);"}),
+             "a cancelled hot handover doesn't reset HandoverDedup");
+  CHECK_TEST(has_in_order(get_function_source(client, "void Client::restart(double drain_timeout,"),
+                          {"if (!can_restart()) {", "is_hot_restart_ = false;", "dedup_->cancel(dedup_instance_id_);",
+                           "return promise.set_error("}),
+             "a hot handover, which can't start, doesn't reset HandoverDedup");
   CHECK_TEST(has_in_order(get_function_source(client, "void Client::close_retired("),
                           {"Close retired TDLib instance of bot ",
                            "get_retired_drop_description(retired_dropped_update_counts_) << \", \"",

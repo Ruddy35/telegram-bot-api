@@ -84,8 +84,14 @@ class HandoverDedup {
   // returns a new identifier for an instance
   td::int32 add_instance();
 
-  // the old instance was retired: both instances may deliver the same updates; skipped updates are counted from now
+  // a hot handover is being prepared: from now on the updates, which an instance delivers, are remembered, so that the
+  // next instance skips their copies, also of the updates delivered before the switch; skipped updates are counted from
+  // now
   void start();
+
+  // the hot handover, which start() began, was cancelled: nothing is remembered anymore, and the updates delivered by
+  // the instance since then are forgotten, as if they had been delivered before
+  void cancel(td::int32 instance_id);
 
   bool is_active() const {
     return is_overlap_ || !entries_.empty();

@@ -128,6 +128,11 @@ void HandoverDedup::start() {
   skipped_count_ = 0;
 }
 
+void HandoverDedup::cancel(td::int32 instance_id) {
+  is_overlap_ = false;
+  td::table_remove_if(entries_, [&](const auto &it) { return it.second.instance_id == instance_id; });
+}
+
 bool HandoverDedup::is_duplicate(td::int32 instance_id, td::string key, double now, bool can_remember) {
   if (!is_active()) {
     return false;

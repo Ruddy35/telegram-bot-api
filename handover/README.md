@@ -110,16 +110,16 @@ docker run --rm --entrypoint continuation-test handover-harness:latest /data/con
 ```
 
 `handover/run_tests.sh offline` runs all five. Expected: the wire test of td-patches 0003 and 0005 (real TDLib against a
-fake DC; S11-S16 check td-patch 0005, which delivers a new message skipped after updates.getDifference, doesn't apply a
+fake DC; S11-S17 check td-patch 0005, which decides a skipped message or edit by its identity, doesn't apply a
 chain of PTS updates, which repeats some PTS and misses others, or an answer to the repair of a single PTS with another
 message, and logs the outcome of every skipped update and the updates lost at the close of an instance without their
-content, and without which only their 49 checks of the patch fail) ends with `baseline: 65 passed, 0 failed; patch: 65
+content, and without which only their 63 checks of the patch fail) ends with `baseline: 70 passed, 0 failed; patch: 79
 passed, 0 failed` and `ALL OK (patched TDLib)`; the successor-key test of td-patch 0004 (real TDLib against a fake DC
 that runs the server side of the MTProto key exchange with a test RSA key, generated at every run, which TDLib trusts
 only with the test-only patch 0007 and the environment variable `XTEST_RSA_PUBLIC_KEY`; for the keys it creates the fake
 DC accepts only the server salt of the key exchange and answers another salt with `bad_server_salt`, as a server does)
 ends with `baseline: 25 passed, 0 failed; patch: 38 passed, 0 failed` and `ALL OK (patched TDLib)`; the continuation
-test of td-patch 0008 ends with `baseline: 64 passed, 0 failed; today: 11 passed, 0 failed; continuation: 45 passed, 0
+test of td-patch 0008 ends with `baseline: 62 passed, 0 failed; today: 14 passed, 0 failed; continuation: 48 passed, 0
 failed` and `ALL OK` (below); `selftest: ALL OK (0 failed)`;
 the dry run prints `dryrun: PASS ...` lines, `dryrun: 0 failed checks` and `RESULT: PASS`, with lines like
 

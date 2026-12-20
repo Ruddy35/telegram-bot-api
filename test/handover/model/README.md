@@ -190,3 +190,29 @@ clean point reach the same 2 134 200 states of `m1,m2,c1`; `queued_bit_all` remo
   covers only new messages of the common box. `ch1` in 32 final states of `ch1,ch2,m1`, `e1` in 19 of `m1,e1,m2`.
   v10.3.5 drops such a channel push as old (and loses others). The candidate `queued_bit_all`: the always-on queued
   bit for messages of channels and for every version of an edit.
+
+## The model and the code
+
+Each rule of RC2 in the model is a place in the code, and each mutation of the model, which the code can have, is also
+a mutation of the code, which a test of the code kills (report, 4.11: the steps of the implementation). The mutations
+of the code are run offline in the harness of [handover/](../../../handover/README.md); the results are in
+[VERIFICATION.md](../../../VERIFICATION.md).
+
+**Step 1: I5, I6, the deferral at the successor, HandoverDedup from Preparing and the seeded duplicate checkers.**
+
+| Rule of the model (`handover_model.py`) | Code | Mutation of the model | Mutation of the code, which kills it |
+|---|---|---|---|
+| `skip_old`: a skipped message or edit is decided by its identity: delivered unless the instance sent it (`I_SENT`), not by `I_LOADED` | td-patch 0005: `MessagesManager::skip_old_bot_message_update`, `Message::is_sent_as_update`, set by `send_update_new_message` | `identity_uses_have_message` | `TM2-identity_uses_have_message`: wire S17 (message 72, loaded by `getMessage`) |
+| `skip_old`, kind `e`: an edit is known, if this or a newer version was sent (`I_VER`) | the same, `Message::sent_edit_date`, set by `send_update_new_message` and `send_update_message_edited` | `identity_ignores_edit_date` | `TM3-identity_ignores_edit_date` (an edit of a known message is dropped), `TM9-edit_rollback` (an older version is delivered): wire S17 |
+| `skip_old`: the rule S (`le_s`) only for a cold start, never for the successor | the same, `UpdatesManager::get_start_pts`, `is_hot_handover_successor` (`xsingle_main_session` at the start) | `s_rule_successor` | `TM1-s_rule_successor`: wire S17 (message 81 and post 93 of the successor) |
+| `old_rule`: the former rules "before the first getDifference" and "PTS up to the start of getDifference" | removed from td-patch 0005 | `old_rule` | `TM8-old_rule`: wire S11 (messages 10 and 9), continuation C1 (M5, W5) |
+| `receive`: the successor postpones the updates of its first `getDifference` (`I_GDFIRST`) | td-patch 0005: the constructor of `UpdatesManager` (`skipped_postponed_updates_after_start_ = 0` for the successor) | `successor_drops_postponed` | `TM4-successor_drops_postponed`: wire S17 (message 80), continuation C1 (Q4, W7) |
+| `old_seq`: the updates without a sequence of a container with an old seq are processed for relay copies and continued sessions (`src` `relay`, `cont`), also in B5 | td-patch 0008: `UpdatesManager::process_old_seq_updates`, called by `on_pending_updates` and `process_pending_seq_updates` for `is_from_continued_session`; `Session::continue_handed_over_session` → `Td::on_continued_session` → `UpdatesManager::on_continued_session`; the relay is step 3 | `oldseq_dropped`, `oldseq_unrestricted` | `TM5-oldseq_dropped`, `TM10-no_continued_notice`: continuation C1 (Q2s, W6); `TM6-oldseq_unrestricted`: wire S17 (a repeated container with seq 2, W28) |
+| `hand_over`/`connect`: a continued session drops the `msg_id`s, which the closed Session received (`unseeded` false) | td-patch 0008: `HandedOverSession::duplicate_checkers`, `AuthData::get_duplicate_checkers`/`set_duplicate_checkers` | `no_seed` | `TM7-no_seed`: continuation C1 (Q0, P1) |
+| `rc2_prepare`: HandoverDedup starts in Preparing (`w.guard[0] = True`); `rc2_cancel` resets it | `Client::prepare_hot_restart` (`dedup_->start()`), `Client::cancel_restart` and `Client::restart` (`dedup_->cancel(dedup_instance_id_)`), `HandoverDedup::cancel` | `guard_from_commit` | handover-test: `test_dedup` (a delivery before the commit is skipped by the next instance; a cancel forgets the instance's entries) and `test_dedup_calls` (the start in `prepare_hot_restart`, not at the commit; the reset at a cancel) |
+
+Not in step 1: the relay and its markers (`no_relay`, `relay_after_enqueue`, `relay_not_fifo`, `subscribe_not_atomic`,
+`no_clean`, step 3), `#0` released at the cut (`orphan0`, `release_not_awaited`, `record_ttl_expires`,
+`cancel_without_reset`, step 2), `guard_forgets_other_instance` (HandoverDedup itself, unchanged: handover-test).
+Until step 3 the continued sessions drop the repeats of what the old instance received, but didn't process, because it
+was closing (the relay copies them, step 3); all steps go into one release.

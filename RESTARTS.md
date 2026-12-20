@@ -347,7 +347,11 @@ options at every start of an instance, also without `--tdlib-restart-hot-handove
 database. `td-patches/0005-deliver-skipped-messages.patch` has no options: TDLib of a bot delivers a new message of a
 private chat or a basic group, which it skipped, because the answer of `updates.getDifference` moved the PTS past its
 update without the message, if TDLib knows the users and chats of the update; during the overlap both instances fill
-gaps in the updates, which the Telegram server splits between their main sessions, with `getDifference`. It relies on
+gaps in the updates, which the Telegram server splits between their main sessions, with `getDifference`. It decides a
+skipped message, an edit and, for bots, a message of a channel by the identity of the message: it delivers it, unless the
+instance sent the message, or this or a newer version of it, as an update; only at a cold start an update with a PTS up
+to the PTS of the start is old; the next instance of a hot handover also postpones the updates received during its
+first `getDifference` instead of dropping them. It relies on
 TDLib keeping messages in memory for `--message-unload-delay-seconds`, at least 60 seconds, and doesn't deliver a
 message sent at least half of it ago. It logs the outcome of every such update: the warnings `Deliver skipped
 updateNewMessage ...: added`, `Can't deliver skipped updateNewMessage ...: it has unknown users or chats` and `Don't

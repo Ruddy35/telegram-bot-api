@@ -77,10 +77,10 @@ the server time from whole seconds of msg_ids.
 The patch is applied automatically by CMake. See td-patches/README.md.
 
 diff --git a/td/mtproto/AuthData.h b/td/mtproto/AuthData.h
-index 4f24e7b..dd3614c 100644
+index 4f24e7b..4c16162 100644
 --- a/td/mtproto/AuthData.h
 +++ b/td/mtproto/AuthData.h
-@@ -277,6 +277,31 @@ class AuthData {
+@@ -277,6 +277,46 @@ class AuthData {
      seq_no_ = 0;
    }
  
@@ -96,6 +96,21 @@ index 4f24e7b..dd3614c 100644
 +  }
 +  void set_last_message_id(MessageId message_id) {
 +    last_message_id_ = message_id;
++  }
++  // the msg_id of the packets and updates, which the session received, so that a Session, which continues it, drops
++  // the messages, which the server sends again, but the closed Session received
++  struct DuplicateCheckers {
++    MessageIdDuplicateChecker<1000> packets;
++    MessageIdDuplicateChecker<1000> updates;
++    MessageIdDuplicateChecker<100> updates_recheck;
++  };
++  DuplicateCheckers get_duplicate_checkers() const {
++    return DuplicateCheckers{duplicate_checker_, updates_duplicate_checker_, updates_duplicate_rechecker_};
++  }
++  void set_duplicate_checkers(const DuplicateCheckers &checkers) {
++    duplicate_checker_ = checkers.packets;
++    updates_duplicate_checker_ = checkers.updates;
++    updates_duplicate_rechecker_ = checkers.updates_recheck;
 +  }
 +
 +  // td-patch 0008: plain counters of the updates pushed to the session, written by SessionConnection on the thread of
@@ -162,11 +177,265 @@ index eb50e2b..e29ced5 100644
    Slice get_debug_str() const {
      return raw_connection_ == nullptr ? Slice() : raw_connection_->extra().debug_str;
    }
+diff --git a/td/telegram/Td.cpp b/td/telegram/Td.cpp
+index b139c14..a675d16 100644
+--- a/td/telegram/Td.cpp
++++ b/td/telegram/Td.cpp
+@@ -585,6 +585,13 @@ void Td::on_update(telegram_api::object_ptr<telegram_api::Updates> updates, uint
+   }
+ }
+ 
++void Td::on_continued_session(uint64 auth_key_id) {
++  if (close_flag_ > 1) {
++    return;
++  }
++  updates_manager_->on_continued_session(auth_key_id);
++}
++
+ void Td::on_result(NetQueryPtr query) {
+   query->debug("Td: received from DcManager");
+   VLOG(net_query) << "Receive result of " << query;
+diff --git a/td/telegram/Td.h b/td/telegram/Td.h
+index 5272a52..35dccdf 100644
+--- a/td/telegram/Td.h
++++ b/td/telegram/Td.h
+@@ -151,6 +151,9 @@ class Td final : public Actor {
+ 
+   void on_update(telegram_api::object_ptr<telegram_api::Updates> updates, uint64 auth_key_id);
+ 
++  // td-patch 0008: a main session with the auth key continues a session of a closed instance of the bot
++  void on_continued_session(uint64 auth_key_id);
++
+   void on_result(NetQueryPtr query);
+ 
+   bool can_ignore_background_updates() const {
+diff --git a/td/telegram/UpdatesManager.cpp b/td/telegram/UpdatesManager.cpp
+index a9d5342..70ad0a7 100644
+--- a/td/telegram/UpdatesManager.cpp
++++ b/td/telegram/UpdatesManager.cpp
+@@ -1329,11 +1329,15 @@ bool UpdatesManager::is_acceptable_update(const telegram_api::Update *update) co
+ }
+ 
+ void UpdatesManager::on_get_updates(tl_object_ptr<telegram_api::Updates> &&updates_ptr, Promise<Unit> &&promise) {
+-  send_closure_later(actor_id(this), &UpdatesManager::on_get_updates_impl, std::move(updates_ptr), std::move(promise));
++  // td-patch 0008: Td::on_update calls on_update_from_auth_key_id right before
++  auto is_from_continued_session = is_next_update_from_continued_session_;
++  is_next_update_from_continued_session_ = false;
++  send_closure_later(actor_id(this), &UpdatesManager::on_get_updates_impl, std::move(updates_ptr), std::move(promise),
++                     is_from_continued_session);
+ }
+ 
+ void UpdatesManager::on_get_updates_impl(telegram_api::object_ptr<telegram_api::Updates> updates_ptr,
+-                                         Promise<Unit> promise) {
++                                         Promise<Unit> promise, bool is_from_continued_session) {
+   CHECK(updates_ptr != nullptr);
+   promise = PromiseCreator::lambda(
+       [promise = std::move(promise), update_ids = get_update_ids(updates_ptr.get())](Result<Unit> result) mutable {
+@@ -1432,7 +1436,7 @@ void UpdatesManager::on_get_updates_impl(telegram_api::object_ptr<telegram_api::
+       td_->user_manager_->on_get_users(std::move(updates->users_), "updatesCombined");
+       td_->chat_manager_->on_get_chats(std::move(updates->chats_), "updatesCombined");
+       on_pending_updates(std::move(updates->updates_), updates->seq_start_, updates->seq_, updates->date_, Time::now(),
+-                         std::move(promise), "telegram_api::updatesCombined");
++                         std::move(promise), "telegram_api::updatesCombined", is_from_continued_session);
+       break;
+     }
+     case telegram_api::updates::ID: {
+@@ -1446,7 +1450,7 @@ void UpdatesManager::on_get_updates_impl(telegram_api::object_ptr<telegram_api::
+       td_->user_manager_->on_get_users(std::move(updates->users_), source);
+       td_->chat_manager_->on_get_chats(std::move(updates->chats_), source);
+       on_pending_updates(std::move(updates->updates_), updates->seq_, updates->seq_, updates->date_, Time::now(),
+-                         std::move(promise), "telegram_api::updates");
++                         std::move(promise), "telegram_api::updates", is_from_continued_session);
+       break;
+     }
+     case telegram_api::updateShortSentMessage::ID:
+@@ -2066,7 +2070,13 @@ uint64 UpdatesManager::get_most_unused_auth_key_id() {
+   return min_auth_key_id;
+ }
+ 
++void UpdatesManager::on_continued_session(uint64 auth_key_id) {
++  continued_session_auth_key_ids_.insert(auth_key_id);
++}
++
+ void UpdatesManager::on_update_from_auth_key_id(uint64 auth_key_id) {
++  is_next_update_from_continued_session_ =
++      auth_key_id != 0 && continued_session_auth_key_ids_.count(auth_key_id) != 0;  // td-patch 0008
+   if (auth_key_id == 0) {
+     return;
+   }
+@@ -2507,11 +2517,12 @@ void UpdatesManager::after_get_difference() {
+       auto updates_seq_end = it->seq_end;
+       auto receive_time = it->receive_time;
+       auto promise = std::move(it->promise);
++      auto is_from_continued_session = it->is_from_continued_session;
+       // ignore it->date, because it may be too old
+       postponed_updates_.erase(it);
+       auto update_count = updates.size();
+       on_pending_updates(std::move(updates), updates_seq_begin, updates_seq_end, 0, receive_time, std::move(promise),
+-                         "postponed updates");
++                         "postponed updates", is_from_continued_session);
+       if (running_get_difference_) {
+         VLOG(get_difference) << "Finish to apply postponed updates with " << postponed_updates_.size()
+                              << " updates left after applied " << total_update_count
+@@ -2728,7 +2739,7 @@ void UpdatesManager::on_often_data_reloaded() {
+ 
+ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Update>> &&updates, int32 seq_begin,
+                                         int32 seq_end, int32 date, double receive_time, Promise<Unit> &&promise,
+-                                        const char *source) {
++                                        const char *source, bool is_from_continued_session) {
+   if (get_pts() == -1) {
+     init_state();
+   }
+@@ -2985,7 +2996,8 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
+       LOG(ERROR) << "Run get difference while applying updates from " << source;
+     }
+     if (can_postpone) {
+-      postponed_updates_.emplace(seq_begin, seq_end, date, receive_time, std::move(updates), std::move(lock));
++      postponed_updates_.emplace(seq_begin, seq_end, date, receive_time, std::move(updates), std::move(lock),
++                                 is_from_continued_session);
+     } else {
+       lock.set_value(Unit());
+     }
+@@ -3011,6 +3023,9 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
+       LOG(INFO) << "Receive old updates with seq_begin = " << seq_begin << ", seq_end = " << seq_end
+                 << ", but seq = " << seq_ << " from " << source;
+     }
++    if (is_from_continued_session) {
++      return process_old_seq_updates(std::move(updates), seq_begin, seq_end, std::move(lock), source);
++    }
+     return lock.set_value(Unit());
+   }
+ 
+@@ -3018,7 +3033,8 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
+             << "] from " << source << ", but seq = " << seq_;
+ 
+   if (can_postpone_updates()) {
+-    pending_seq_updates_.emplace(seq_begin, seq_end, date, receive_time, std::move(updates), std::move(lock));
++    pending_seq_updates_.emplace(seq_begin, seq_end, date, receive_time, std::move(updates), std::move(lock),
++                                 is_from_continued_session);
+   } else {
+     lock.set_value(Unit());
+   }
+@@ -3026,6 +3042,26 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
+   set_seq_gap_timeout(receive_time + MAX_UNFILLED_GAP_TIME - Time::now());
+ }
+ 
++// td-patch 0008: the updates without a sequence of a container with an old seq from a session, which continues a session
++// of a closed instance, are processed without changing the seq: the server sends again in the session what the closed
++// instance didn't acknowledge or didn't receive, with the seq of that time; repeats of what the closed instance received
++// are dropped by msg_id before, and the Bot API removes repeated queries by their identifiers
++void UpdatesManager::process_old_seq_updates(vector<tl_object_ptr<telegram_api::Update>> &&updates, int32 seq_begin,
++                                             int32 seq_end, Promise<Unit> &&promise, const char *source) {
++  size_t update_count = 0;
++  for (auto &update : updates) {
++    if (update != nullptr) {
++      update_count++;
++    }
++  }
++  if (update_count == 0) {
++    return promise.set_value(Unit());
++  }
++  LOG(WARNING) << "Process " << update_count << " updates without a sequence of a container with seq " << seq_begin
++               << '-' << seq_end << ", but current seq " << seq_ << ", from a continued session from " << source;
++  process_updates(std::move(updates), false, std::move(promise));
++}
++
+ void UpdatesManager::on_pending_updates_processed(Result<Unit> result, Promise<Unit> promise) {
+   being_processed_updates_--;
+   promise.set_result(std::move(result));
+@@ -3889,7 +3925,12 @@ void UpdatesManager::process_pending_seq_updates() {
+         LOG(ERROR) << "Receive updates with seq_begin = " << seq_begin << ", seq_end = " << seq_end
+                    << ", but seq = " << seq_;
+       }
+-      update.promise.set_value(Unit());
++      if (update.is_from_continued_session) {
++        process_old_seq_updates(std::move(update.updates), seq_begin, seq_end, std::move(update.promise),
++                                "pending seq updates");
++      } else {
++        update.promise.set_value(Unit());
++      }
+     }
+     pending_seq_updates_.erase(update_it);
+   }
+diff --git a/td/telegram/UpdatesManager.h b/td/telegram/UpdatesManager.h
+index dad80cb..2ad75ff 100644
+--- a/td/telegram/UpdatesManager.h
++++ b/td/telegram/UpdatesManager.h
+@@ -100,6 +100,10 @@ class UpdatesManager final : public Actor {
+ 
+   void on_get_updates(tl_object_ptr<telegram_api::Updates> &&updates_ptr, Promise<Unit> &&promise);
+ 
++  // td-patch 0008: a main session with the auth key continues a session of a closed instance of the bot; the server
++  // sends its updates again, also in containers with an old seq, whose updates without a sequence are processed then
++  void on_continued_session(uint64 auth_key_id);
++
+   void add_pending_pts_update(tl_object_ptr<telegram_api::Update> &&update, int32 new_pts, int32 pts_count,
+                               double receive_time, Promise<Unit> &&promise, const char *source);
+ 
+@@ -242,15 +246,18 @@ class UpdatesManager final : public Actor {
+     double receive_time;
+     mutable vector<tl_object_ptr<telegram_api::Update>> updates;
+     mutable Promise<Unit> promise;
++    bool is_from_continued_session = false;  // td-patch 0008
+ 
+     PendingSeqUpdates(int32 seq_begin, int32 seq_end, int32 date, double receive_time,
+-                      vector<tl_object_ptr<telegram_api::Update>> &&updates, Promise<Unit> &&promise)
++                      vector<tl_object_ptr<telegram_api::Update>> &&updates, Promise<Unit> &&promise,
++                      bool is_from_continued_session = false)
+         : seq_begin(seq_begin)
+         , seq_end(seq_end)
+         , date(date)
+         , receive_time(receive_time)
+         , updates(std::move(updates))
+-        , promise(std::move(promise)) {
++        , promise(std::move(promise))
++        , is_from_continued_session(is_from_continued_session) {
+     }
+ 
+     bool operator<(const PendingSeqUpdates &other) const {
+@@ -348,6 +355,11 @@ class UpdatesManager final : public Actor {
+   };
+   FlatHashMap<uint64, SessionInfo> session_infos_;
+ 
++  // td-patch 0008: the auth keys of the main sessions, which continue sessions of a closed instance, and whether the
++  // updates, which Td::on_update passes next, came through such a session
++  FlatHashSet<uint64> continued_session_auth_key_ids_;
++  bool is_next_update_from_continued_session_ = false;
++
+   double next_notify_speed_limited_[2] = {0.0, 0.0};
+ 
+   void start_up() final;
+@@ -395,7 +407,8 @@ class UpdatesManager final : public Actor {
+ 
+   void on_get_updates_state(tl_object_ptr<telegram_api::updates_state> &&state, const char *source);
+ 
+-  void on_get_updates_impl(tl_object_ptr<telegram_api::Updates> updates_ptr, Promise<Unit> promise);
++  void on_get_updates_impl(tl_object_ptr<telegram_api::Updates> updates_ptr, Promise<Unit> promise,
++                           bool is_from_continued_session);
+ 
+   void on_server_pong(tl_object_ptr<telegram_api::updates_state> &&state);
+ 
+@@ -411,10 +424,14 @@ class UpdatesManager final : public Actor {
+   void add_pending_qts_update(tl_object_ptr<telegram_api::Update> &&update, int32 qts, Promise<Unit> &&promise);
+ 
+   void on_pending_updates(vector<tl_object_ptr<telegram_api::Update>> &&updates, int32 seq_begin, int32 seq_end,
+-                          int32 date, double receive_time, Promise<Unit> &&promise, const char *source);
++                          int32 date, double receive_time, Promise<Unit> &&promise, const char *source,
++                          bool is_from_continued_session = false);
+ 
+   void on_pending_updates_processed(Result<Unit> result, Promise<Unit> promise);
+ 
++  void process_old_seq_updates(vector<tl_object_ptr<telegram_api::Update>> &&updates, int32 seq_begin, int32 seq_end,
++                               Promise<Unit> &&promise, const char *source);
++
+   void process_updates(vector<tl_object_ptr<telegram_api::Update>> &&updates, bool force_apply,
+                        Promise<Unit> &&promise);
+ 
 diff --git a/td/telegram/net/Session.cpp b/td/telegram/net/Session.cpp
-index 0be77db..3c7fc37 100644
+index 0be77db..e33cc50 100644
 --- a/td/telegram/net/Session.cpp
 +++ b/td/telegram/net/Session.cpp
-@@ -46,12 +46,99 @@
+@@ -46,12 +46,102 @@
  #include "td/utils/VectorQueue.h"
  
  #include <atomic>
@@ -191,6 +460,9 @@ index 0be77db..3c7fc37 100644
 +  mtproto::MessageId last_message_id;
 +  double server_time_difference = 0.0;
 +  vector<mtproto::ServerSalt> server_salts;
++  // the msg_id, which the closed Session received; the Session, which continues the session, drops them again, so that
++  // a message, which the server sends again, because its receipt wasn't acknowledged, isn't processed twice
++  std::shared_ptr<mtproto::AuthData::DuplicateCheckers> duplicate_checkers;
 +  double handed_over_at = 0.0;
 +  bool is_continued = false;
 +};
@@ -266,7 +538,7 @@ index 0be77db..3c7fc37 100644
  namespace detail {
  
  class SemaphoreActor final : public Actor {
-@@ -231,7 +318,7 @@ bool Session::PendingQueries::empty() const {
+@@ -231,7 +321,7 @@ bool Session::PendingQueries::empty() const {
  Session::Session(unique_ptr<Callback> callback, std::shared_ptr<AuthDataShared> shared_auth_data, int32 raw_dc_id,
                   int32 dc_id, bool is_primary, bool is_main, bool use_pfs, bool persist_tmp_auth_key, bool is_cdn,
                   bool need_destroy_auth_key, const mtproto::AuthKey &tmp_auth_key,
@@ -275,7 +547,7 @@ index 0be77db..3c7fc37 100644
      : raw_dc_id_(raw_dc_id)
      , dc_id_(dc_id)
      , is_primary_(is_primary)
-@@ -259,17 +346,18 @@ Session::Session(unique_ptr<Callback> callback, std::shared_ptr<AuthDataShared>
+@@ -259,17 +349,18 @@ Session::Session(unique_ptr<Callback> callback, std::shared_ptr<AuthDataShared>
      }
      auth_data_.set_future_salts(server_salts, now);
    }
@@ -303,7 +575,7 @@ index 0be77db..3c7fc37 100644
  
    main_connection_.connection_id_ = 0;
    long_poll_connection_.connection_id_ = 1;
-@@ -284,6 +372,160 @@ Session::Session(unique_ptr<Callback> callback, std::shared_ptr<AuthDataShared>
+@@ -284,6 +375,168 @@ Session::Session(unique_ptr<Callback> callback, std::shared_ptr<AuthDataShared>
    last_bind_success_timestamp_ = now - 366 * 86400;
  }
  
@@ -362,6 +634,7 @@ index 0be77db..3c7fc37 100644
 +      it->second.is_continued = true;
 +      it->second.tmp_auth_key = mtproto::AuthKey();
 +      it->second.server_salts.clear();
++      it->second.duplicate_checkers = nullptr;
 +    } else {
 +      handed_over.sessions.erase(it);
 +    }
@@ -386,6 +659,11 @@ index 0be77db..3c7fc37 100644
 +  auth_data_.reset_server_time_difference(max(session.server_time_difference, auth_data_.get_server_time_difference()));
 +  auth_data_.set_future_salts(session.server_salts, now);
 +  on_server_salt_updated();
++  if (session.duplicate_checkers != nullptr) {
++    auth_data_.set_duplicate_checkers(*session.duplicate_checkers);
++  }
++  // the updates of the session, which the server sends again, may have an old seq
++  callback_->on_continued(session.tmp_auth_key_id);
 +  is_continued_ = true;
 +  continued_at_ = now;
 +  continued_message_id_ = session.last_message_id;
@@ -430,6 +708,8 @@ index 0be77db..3c7fc37 100644
 +    session.last_message_id = auth_data_.get_last_message_id();
 +    session.server_time_difference = auth_data_.get_server_time_difference();
 +    session.server_salts = auth_data_.get_future_salts();
++    session.duplicate_checkers =
++        std::make_shared<mtproto::AuthData::DuplicateCheckers>(auth_data_.get_duplicate_checkers());
 +    session.handed_over_at = now;
 +    handed_over.erase_expired(now);
 +    handed_over.sessions[{claimed_main_auth_key_id_, name}] = session;
@@ -464,7 +744,7 @@ index 0be77db..3c7fc37 100644
  bool Session::is_high_loaded() {
    return detail::GenAuthKeyActor::is_high_loaded();
  }
-@@ -503,9 +745,17 @@ void Session::flush_pending_invoke_after_queries() {
+@@ -503,9 +756,17 @@ void Session::flush_pending_invoke_after_queries() {
  
  void Session::close() {
    LOG(INFO) << "Close session (external)";
@@ -482,7 +762,7 @@ index 0be77db..3c7fc37 100644
  
    for (auto &it : sent_queries_) {
      auto &query = it.second.net_query_;
-@@ -623,6 +873,7 @@ void Session::on_closed(Status status) {
+@@ -623,6 +884,7 @@ void Session::on_closed(Status status) {
    if (!close_flag_ && is_main_) {
      connection_token_.reset();
    }
@@ -490,7 +770,7 @@ index 0be77db..3c7fc37 100644
    auto raw_connection = current_info_->connection_->move_as_raw_connection();
    Scheduler::unsubscribe_before_close(raw_connection->get_poll_info().get_pollable_fd_ref());
    raw_connection->close();
-@@ -664,6 +915,13 @@ void Session::on_closed(Status status) {
+@@ -664,6 +926,13 @@ void Session::on_closed(Status status) {
        yield();
      }
    } else {
@@ -504,7 +784,7 @@ index 0be77db..3c7fc37 100644
      if (status.is_error()) {
        LOG(WARNING) << "Session connection with " << sent_queries_.size() << " pending requests was closed: " << status
                     << ' ' << current_info_->connection_->get_name();
-@@ -703,6 +961,20 @@ void Session::on_closed(Status status) {
+@@ -703,6 +972,20 @@ void Session::on_closed(Status status) {
  
  void Session::on_new_session_created(uint64 unique_id, mtproto::MessageId first_message_id) {
    LOG(INFO) << "New session " << unique_id << " created with first " << first_message_id;
@@ -525,7 +805,7 @@ index 0be77db..3c7fc37 100644
    if (!use_pfs_ && !auth_data_.use_pfs()) {
      last_success_timestamp_ = Time::now();
    }
-@@ -881,6 +1153,12 @@ Status Session::on_message_result_ok(mtproto::MessageId message_id, BufferSlice
+@@ -881,6 +1164,12 @@ Status Session::on_message_result_ok(mtproto::MessageId message_id, BufferSlice
      LOG(DEBUG) << "Drop result to " << message_id << tag("original_size", original_size)
                 << tag("response_tl", format::as_hex(response_tl_id));
  
@@ -539,16 +819,19 @@ index 0be77db..3c7fc37 100644
        dropped_size_ += original_size;
        if (dropped_size_ > (256 * 1024)) {
 diff --git a/td/telegram/net/Session.h b/td/telegram/net/Session.h
-index 2c3eb9f..80bb78d 100644
+index 2c3eb9f..d22ed6e 100644
 --- a/td/telegram/net/Session.h
 +++ b/td/telegram/net/Session.h
-@@ -64,12 +64,16 @@ class Session final
+@@ -64,12 +64,19 @@ class Session final
      virtual void on_server_salt_updated(vector<mtproto::ServerSalt> server_salts) = 0;
      virtual void on_update(BufferSlice &&update, uint64 auth_key_id) = 0;
      virtual void on_result(NetQueryPtr net_query) = 0;
 +    // td-patch 0008: the number of pushed updates, which the callback failed to parse
 +    virtual uint32 get_unparsed_update_count() const {
 +      return 0;
++    }
++    // td-patch 0008: the Session continues a session of a closed instance; its updates come with the auth key
++    virtual void on_continued(uint64 auth_key_id) {
 +    }
    };
  
@@ -560,7 +843,7 @@ index 2c3eb9f..80bb78d 100644
  
    void send(NetQueryPtr &&query);
  
-@@ -177,6 +181,18 @@ class Session final
+@@ -177,6 +184,18 @@ class Session final
    std::shared_ptr<AuthDataShared> shared_auth_data_;
    bool close_flag_ = false;
  
@@ -579,7 +862,7 @@ index 2c3eb9f..80bb78d 100644
    static constexpr double ACTIVITY_TIMEOUT = 60 * 5;
    static constexpr size_t MAX_INFLIGHT_QUERIES = 1024;
  
-@@ -223,6 +239,11 @@ class Session final
+@@ -223,6 +242,11 @@ class Session final
    void on_new_session_created(uint64 unique_id, mtproto::MessageId first_message_id) final;
    void on_session_failed(Status status) final;
  
@@ -592,7 +875,7 @@ index 2c3eb9f..80bb78d 100644
  
    Status on_update(BufferSlice packet) final;
 diff --git a/td/telegram/net/SessionProxy.cpp b/td/telegram/net/SessionProxy.cpp
-index ab09e54..a31c15b 100644
+index ab09e54..95dbab5 100644
 --- a/td/telegram/net/SessionProxy.cpp
 +++ b/td/telegram/net/SessionProxy.cpp
 @@ -84,6 +84,9 @@ class SessionCallback final : public Session::Callback {
@@ -605,12 +888,17 @@ index ab09e54..a31c15b 100644
    }
  
    void on_result(NetQueryPtr query) final {
-@@ -93,12 +96,17 @@ class SessionCallback final : public Session::Callback {
+@@ -93,12 +96,22 @@ class SessionCallback final : public Session::Callback {
      G()->net_query_dispatcher().dispatch(std::move(query));
    }
  
 +  uint32 get_unparsed_update_count() const final {
 +    return unparsed_update_count_;
++  }
++
++  void on_continued(uint64 auth_key_id) final {
++    // before the updates of the session, which are sent to Td in the same order
++    send_closure_later(G()->td(), &Td::on_continued_session, auth_key_id);
 +  }
 +
   private:
@@ -623,7 +911,7 @@ index ab09e54..a31c15b 100644
  };
  
  SessionProxy::SessionProxy(unique_ptr<Callback> callback, std::shared_ptr<AuthDataShared> shared_auth_data,
-@@ -302,7 +310,7 @@ void SessionProxy::open_session(bool force) {
+@@ -302,7 +315,7 @@ void SessionProxy::open_session(bool force) {
        name,
        make_unique<SessionCallback>(actor_shared(this, session_generation_), dc_id, allow_media_only_, is_media_, hash),
        auth_data_, raw_dc_id, int_dc_id, is_primary_, is_main_, use_pfs_, persist_tmp_auth_key_, is_cdn_,
