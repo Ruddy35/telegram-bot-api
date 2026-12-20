@@ -8706,6 +8706,7 @@ void Client::prepare_restart(td::Promise<td::Unit> promise) {
   restart_generation_++;
   restart_start_time_ = td::Time::now();
   is_hot_restart_ = false;
+  is_first_session_handover_ = false;
   is_successor_key_requested_ = false;
   // the option is local, so the answer is expected in milliseconds
   restart_deadline_ = restart_start_time_ + RESTART_NETWORK_TIMEOUT;
@@ -8753,6 +8754,18 @@ void Client::prepare_hot_restart(int64 session_count) {
     LOG(WARNING) << "Skip temporary key for the next TDLib instance of bot " << get_bot_label()
                  << ": session_count is " << (session_count < 0 ? td::string("unknown") : td::to_string(session_count));
     metrics_->on_handover_key_step(BotMetrics::KeyStepResult::Skipped);
+    restart_state_ = RestartState::None;
+    cancel_timeout();
+    return restart_promise_.set_value(td::Unit());
+  }
+
+  if (is_session_continuation_enabled()) {
+    // the next instance continues the main session #0 of this one with its key: the session gets no new queries from
+    // the pause and is released at the cut, so no key is prepared (td-patch 0008)
+    LOG(WARNING) << "Skip temporary key for the next TDLib instance of bot " << get_bot_label()
+                 << ": the next instance continues the first main session";
+    metrics_->on_handover_key_step(BotMetrics::KeyStepResult::Skipped);
+    is_first_session_handover_ = true;
     restart_state_ = RestartState::None;
     cancel_timeout();
     return restart_promise_.set_value(td::Unit());
@@ -8811,6 +8824,7 @@ void Client::restart(double drain_timeout, td::Promise<td::Unit> promise) {
   if (!can_restart()) {
     if (is_hot_restart_) {
       is_hot_restart_ = false;
+      is_first_session_handover_ = false;
       reset_hot_restart_options(false);
       if (dedup_ != nullptr) {
         dedup_->cancel(dedup_instance_id_);
@@ -8828,6 +8842,16 @@ void Client::restart(double drain_timeout, td::Promise<td::Unit> promise) {
   restart_webhook_generation_ = webhook_generation_;
   restart_deadline_ = td::Time::now() + drain_timeout;
   is_webhook_paused_ = false;
+  is_first_session_requested_ = false;
+  is_first_session_idle_ = false;
+  if (is_first_session_handover_) {
+    // the main session #0 gets no new queries; the pause ends only after it has none in flight, which TDLib reports
+    // with xfirst_main_session_idle (td-patch 0008)
+    do_send_request(
+        make_object<td_api::setOption>("xfirst_main_session", make_object<td_api::optionValueBoolean>(true)),
+        td::make_unique<TdOnRestartStepCallback>(this, restart_generation_, &Client::on_first_session_excluded,
+                                                 "failed to exclude the first main session: "));
+  }
 
   if (!webhook_id_.empty()) {
     // stop sending of new updates; the updates being sent must be answered by the bot before the restart, because
@@ -8865,7 +8889,8 @@ bool Client::can_finish_restart_pause() const {
   // finished by this instance after the new instance gets new requests, and the count includes requests of both
   return !long_poll_query_ && !webhook_set_query_ && !active_webhook_set_query_ &&
          (webhook_id_.empty() || is_webhook_paused_) &&
-         (is_hot_restart_ || stat_actor_.get_actor_unsafe()->get_active_request_count() == 0);
+         (is_hot_restart_ || stat_actor_.get_actor_unsafe()->get_active_request_count() == 0) &&
+         (!is_first_session_handover_ || is_first_session_idle_);
 }
 
 bool Client::can_close_for_restart() const {
@@ -8900,7 +8925,10 @@ void Client::check_restart() {
   switch (restart_state_) {
     case RestartState::Pausing:
       if (now >= restart_deadline_) {
-        return cancel_restart(RestartFailReason::DrainTimeout, "active requests weren't finished in time");
+        return cancel_restart(RestartFailReason::DrainTimeout,
+                              is_first_session_handover_ && !is_first_session_idle_
+                                  ? td::Slice("the first main session didn't finish its queries in time")
+                                  : td::Slice("active requests weren't finished in time"));
       }
       if (long_poll_query_) {
         // answer the getUpdates request immediately; new requests are kept by the ClientManager till the restart end
@@ -9055,6 +9083,7 @@ void Client::cancel_restart(RestartFailReason reason, td::Slice message) {
   if (is_hot_restart_) {
     // the next instance wasn't created, so TDLib must save the update state and receive updates again
     is_hot_restart_ = false;
+    is_first_session_handover_ = false;
     reset_hot_restart_options(old_state == RestartState::Retiring);
     if (dedup_ != nullptr) {
       dedup_->cancel(dedup_instance_id_);
@@ -9100,6 +9129,8 @@ void Client::reset_hot_restart_options(bool need_reset_retirement) {
   }
   // erases the prepared key, which isn't needed anymore
   reset_option("xprepare_successor_key");
+  // the main session #0 gets queries again; if it was released, a new session #0 continues it (td-patch 0008)
+  reset_option("xfirst_main_session");
 }
 
 void Client::on_restart_retired(td::uint64 restart_generation, object_ptr<td_api::Object> result) {
@@ -9107,8 +9138,37 @@ void Client::on_restart_retired(td::uint64 restart_generation, object_ptr<td_api
     return;
   }
   // the cut: the saved update state is the state, from which the new instance continues; updates received after it
-  // are kept until the commit; the database is written to the file before the next answer
+  // are kept until the commit
   is_update_buffering_ = true;
+  if (is_first_session_handover_) {
+    // the answer comes after the main session #0 is closed and published for the next instance, which is created
+    // after the commit and continues it (td-patch 0008)
+    return do_send_request(
+        make_object<td_api::setOption>("xrelease_first_main_session", make_object<td_api::optionValueBoolean>(true)),
+        td::make_unique<TdOnRestartStepCallback>(this, restart_generation_, &Client::on_first_session_released,
+                                                 "failed to release the first main session: "));
+  }
+  save_restart_database();
+}
+
+void Client::on_first_session_excluded(td::uint64 restart_generation, object_ptr<td_api::Object> /*result*/) {
+  if (restart_generation != restart_generation_ || restart_state_ != RestartState::Pausing) {
+    return;
+  }
+  // updates and answers are received in order, so only a value of xfirst_main_session_idle received after the answer is
+  // the fact for this restart
+  is_first_session_requested_ = true;
+}
+
+void Client::on_first_session_released(td::uint64 restart_generation, object_ptr<td_api::Object> /*result*/) {
+  if (restart_generation != restart_generation_ || restart_state_ != RestartState::Retiring) {
+    return;
+  }
+  save_restart_database();
+}
+
+void Client::save_restart_database() {
+  // the database is written to the file before the answer
   do_send_request(make_object<td_api::setDatabaseEncryptionKey>(),
                   td::make_unique<TdOnRestartStepCallback>(
                       this, restart_generation_, &Client::on_restart_database_saved, "failed to save the database: "));
@@ -9325,6 +9385,19 @@ void Client::close_retired(double now, double offline_time, td::Slice reason) {
 
 void Client::set_successor(td::ActorId<Client> successor) {
   successor_ = std::move(successor);
+}
+
+// the next instance of a hot handover failed to start twice (report RC2, 4.8, row 7): this old instance, which is closed
+// later, gets its main session #0 back, so that its new #0 continues the session, which the failed instance handed over
+// at its close, and nothing is parked in it (td-patch 0008)
+void Client::on_successor_failed() {
+  if (!is_first_session_handover_ || td_client_.empty() || closing_ || logging_out_) {
+    return;
+  }
+  LOG(WARNING) << "Send queries to the first main session of the old TDLib instance of bot " << get_bot_label()
+               << " again, because the new TDLib instance failed to start";
+  do_send_request(make_object<td_api::setOption>("xfirst_main_session", make_object<td_api::optionValueEmpty>()),
+                  td::make_unique<TdOnOkCallback>());
 }
 
 void Client::on_predecessor_closed() {
@@ -10369,6 +10442,8 @@ void Client::on_update_authorization_state() {
         set_handover_option("xinvoke_without_updates", false);
         set_handover_option("xprepare_successor_key", false);
         set_handover_option("xsuccessor_key_ready", false);
+        // the database of the next instance is a copy, in which the main session #0 of the old one was excluded
+        set_handover_option("xfirst_main_session", false);
         // the next instance of the bot continues the main sessions of this one, when it is closed (td-patch 0008)
         set_handover_option("xcontinue_main_sessions", is_session_continuation_enabled());
         if (get_test_hook("fail_hot_option", 0) > 0) {
@@ -10817,6 +10892,13 @@ void Client::on_update(object_ptr<td_api::Object> result) {
           allowed_update_types_ =
               static_cast<td::uint64>(move_object_as<td_api::optionValueInteger>(update->value_)->value_);
         }
+      }
+      if (name == "xfirst_main_session_idle" && restart_state_ == RestartState::Pausing && is_first_session_requested_ &&
+          update->value_->get_id() == td_api::optionValueBoolean::ID &&
+          static_cast<const td_api::optionValueBoolean *>(update->value_.get())->value_) {
+        // the main session #0 has no queries in flight and gets no new ones (td-patch 0008)
+        is_first_session_idle_ = true;
+        check_restart();
       }
       if (name == "xsuccessor_key_ready" && restart_state_ == RestartState::Preparing && is_successor_key_requested_ &&
           update->value_->get_id() == td_api::optionValueBoolean::ID &&

@@ -1209,6 +1209,10 @@ void ClientManager::hangup_shared() {
         // the new instance failed to start twice
         count_failed_restart(info, RestartFailReason::SuccessorFailed);
       }
+      if (!close_flag_ && !info->is_client_authorized_) {
+        // the old instance gets its main session #0 back, which the failed new instance handed over at its close
+        send_closure(info->old_client_, &Client::on_successor_failed);
+      }
       // the bot is removed when the old instance is closed too
       return;
     }

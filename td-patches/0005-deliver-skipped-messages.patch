@@ -972,7 +972,7 @@ index 3cfd148..dad80cb 100644
    int32 min_postponed_update_qts_ = 0;
    double get_difference_start_time_ = 0;  // time from which we started to get difference without success
 diff --git a/td/telegram/net/SessionProxy.cpp b/td/telegram/net/SessionProxy.cpp
-index 0ad4b21..ab09e54 100644
+index 2b2ed07..7b83a7a 100644
 --- a/td/telegram/net/SessionProxy.cpp
 +++ b/td/telegram/net/SessionProxy.cpp
 @@ -17,6 +17,7 @@

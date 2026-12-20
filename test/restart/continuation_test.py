@@ -6,17 +6,23 @@
 """Offline end-to-end test of a hot handover with session continuation (td-patch 0008; RESTARTS.md, "Session
 continuation"): a real server with --tdlib-restart-hot-handover and real TDLib, whose both instances of the bot are
 served by the fake DC of handover/fake_dc.h with the MTProto session layer of a server (restart-test-fake-dc
---handover). The old instance A prepares the key of the new instance B by the key exchange with a test RSA key, which
-TDLib trusts only with the test-only patch handover/0007-test-only-trust-test-rsa-key.patch, so the test needs a build
-of the harness of handover/ (handover/README.md, "Offline tests"); with another build it is skipped.
+--handover). Without continuation the old instance A prepares the key of the new instance B by the key exchange with a
+test RSA key, which TDLib trusts only with the test-only patch handover/0007-test-only-trust-test-rsa-key.patch, so
+the test needs a build of the harness of handover/ (handover/README.md, "Offline tests"); with another build it is
+skipped.
 
-A uses the main sessions #0-#2 with the bound temporary keys of the database (k0-k2); B starts with its main session
-#0 on the prepared key and grows to 3 main sessions, when A is closed. The fake DC pushes:
+A uses the main sessions #0-#2 with the bound temporary keys of the database (k0-k2). With continuation the pause of
+the server sends no new query to A's #0 and ends, when #0 has no query in flight (xfirst_main_session_idle); the cut
+releases #0 (xrelease_first_main_session) before the database is copied, and B's main session #0 continues A's #0 on
+k0 with its session_id; without continuation B's #0 uses the prepared key. B grows to 3 main sessions, when A is closed.
+Three requests, which the fake DC holds, are sent before the restart; one of them in A's #0 is answered only after
+the pause excluded #0 (the cut waits for it), the others keep A online after the switch. The fake DC pushes:
 - M0 (message 30) and Q0 (callback query 1000) to A's session #1; A delivers both; the acknowledgements of Q0 are lost,
   as if A hadn't acknowledged it before its close;
 - Q1 (1001) to A's session #1 during the cut, while A is offline; A gets it after the cut; its acknowledgements are lost;
 - M1 (31) to A's session #1 after the switch; B's getDifference returns it too;
 - M3 (33) twice to A's session #1, under two PTS, and once to B's session #0 (the S13 double push across instances);
+- Q3 (1003) to A's session #0 after its release (with continuation), queued for it, and B's continued #0 gets it;
 - Q2 (1002) and M2 (32) to A's session #2 after A disabled its network before its close (td-patch 0008 isn't needed for
   that); getDifference never returns M2; without continuation A doesn't disable its network, so they are pushed to it
   before the held request is released.
@@ -218,8 +224,10 @@ def main():
             updates = Updates(server)
             updates.fetch(0)
             wait_for(lambda: {'k0', 'k1', 'k2'} <= dc.live_slots(), 30, 'the main sessions #0-#2 of A')
-            sessions_a = {slot: session_id for slot, session_id, _, _ in dc.sessions() if slot in ('k1', 'k2')}
-            log('A uses the main sessions #0-#2 on the keys k0-k2; #1 and #2: %s' % sessions_a)
+            sessions_a = {slot: session_id for slot, session_id, _, _ in dc.sessions() if slot in ('k0', 'k1', 'k2')}
+            log('A uses the main sessions #0-#2 on the keys k0-k2: %s' % sessions_a)
+            # B's main session #0: A's #0 continued on k0, or without continuation the key, which A prepared
+            b_slot = 'k0' if with_continuation else 's'
 
             # a bot drops the updates, which it receives during its first synchronization after its start
             dc.wait('query updates.getState')
@@ -233,20 +241,34 @@ def main():
             check(updates.wait([('message', 30), ('callback_query', 1000)]), 'A delivers M0 and Q0: %s' %
                   updates.received)
 
-            # an active request keeps A online after the switch; Q1 is pushed, when A's session #1 is offline in the cut
+            # active requests keep A online after the switch: three requests to three chats are in flight in the main
+            # sessions with the fewest queries; Q1 is pushed, when A's session #1 is offline in the cut
             dc.send('hold messages.sendMessage')
-            held = {}
-            thread = threading.Thread(target=lambda: held.update(result=server.api(
-                'sendMessage', chat_id=5000001, text='held', http_timeout=120)[0]), daemon=True)
-            thread.start()
-            dc.wait('query messages.sendMessage')
+            held = []
+            threads = []
+            for i in range(3):
+                threads.append(threading.Thread(target=lambda chat_id=5000001 + i: held.append(server.api(
+                    'sendMessage', chat_id=chat_id, text='held', http_timeout=120)[0]), daemon=True))
+                threads[-1].start()
+                _, event = dc.wait('query messages.sendMessage ')
+                threads[-1].slot = event.split()[-1]
+            held_slots = [thread.slot for thread in threads]
+            log('the held requests are in flight in %s' % held_slots)
+            check(any(slot in ('k1', 'k2') for slot in held_slots), 'a held request is in flight in A\'s #1 or #2')
             dc.send('qpush-offline k1 1001 lose_acks')
             check(int(server.stats('?restart=%d' % BOT_ID)['tdlib_restart_requested']) == 1, 'restart requested')
+            if with_continuation and 'k0' in held_slots:
+                # the pause ends only after #0 has no query in flight: the request in #0 is answered after the pause
+                # sent no new query to #0
+                wait_for(lambda: server_lines(server, 'Send no new queries to the first main session'), 30,
+                         'the exclusion of #0')
+                dc.send('release k0')
+                dc.wait('released ')
             _, event = dc.wait('qpushed 1001 ', 30)
             check(event.endswith(' offline') and str(sessions_a['k1']) in event,
                   'Q1 is queued for A\'s session #1 in the cut: %s' % event)
             wait_for(lambda: server_lines(server, 'to a new TDLib instance: cut in'), 30, 'the switch')
-            wait_for(lambda: {'k1', 'k2', 's'} <= dc.live_slots(), 30, 'A online again and B connected')
+            wait_for(lambda: {'k1', 'k2', b_slot} <= dc.live_slots(), 30, 'A online again and B connected')
             check(not server_lines(server, 'Disable network of retired TDLib instance'),
                   'the active request keeps A online')
 
@@ -256,13 +278,18 @@ def main():
             for _ in range(2):
                 dc.send('mpush k1 33')
                 dc.wait('mpushed 33 ')
-            dc.send('mpush s 33')
+            dc.send('mpush %s 33' % b_slot)
             _, event = dc.wait('mpushed 33 ')
             log('M3 to B: %s' % event)
             check(updates.wait([('callback_query', 1001), ('message', 31), ('message', 33)]),
                   'Q1, M1 and M3 are delivered: %s' % updates.received)
 
             if with_continuation:
+                # Q3 to A's released #0: queued for it, B's continued #0 gets it (td-patch 0008)
+                dc.send('qpush k0 1003')
+                _, event = dc.wait('qpushed 1003 ')
+                check(str(sessions_a['k0']) in event and updates.wait([('callback_query', 1003)]),
+                      'Q3, pushed to A\'s #0 after its release, reaches B\'s continued #0: %s' % event)
                 # Q2 and M2 to A's session #2, when A disables its network before its close
                 dc.send('qpush-offline k2 1002')
                 dc.send('mpush-offline k2 32 omit')
@@ -275,8 +302,9 @@ def main():
                       'A delivers Q2 and M2: %s' % updates.received)
             dc.send('release')
             dc.wait('released ')
-            thread.join(30)
-            log('the held request was answered: %s' % held.get('result'))
+            for thread in threads:
+                thread.join(30)
+            log('the held requests were answered: %s' % held)
             q2_time, q2 = dc.wait('qpushed 1002 ', 30)
             _, m2 = dc.wait('mpushed 32 ', 30)
             check(q2.endswith(' offline') == with_continuation and m2.endswith(' offline') == with_continuation and
@@ -298,7 +326,8 @@ def main():
                       (offline, closes))
             wait_for(lambda: server_lines(server, 'Previous TDLib instance of bot'), 30, 'B after the close of A')
 
-            expected = [('message', m) for m in (30, 31, 32, 33)] + [('callback_query', q) for q in (1000, 1001, 1002)]
+            queries = (1000, 1001, 1002, 1003) if with_continuation else (1000, 1001, 1002)
+            expected = [('message', m) for m in (30, 31, 32, 33)] + [('callback_query', q) for q in queries]
             delivered = updates.wait(expected, 20)
             time.sleep(2)  # repeats would come now
             updates.fetch(1)
@@ -325,12 +354,22 @@ def main():
             continued = server_lines(server, 'Continue session_id ')
             log('%d "Hand over" lines of A, %d "Continue" lines of B' % (len(hand_over), len(continued)))
             sessions = dc.sessions()
-            for slot in ('k1', 'k2'):
+            for slot in ('k0', 'k1', 'k2'):
                 ids = {session_id for s, session_id, _, _ in sessions if s == slot}
                 if with_continuation:
                     check(ids == {sessions_a[slot]}, 'B continues A\'s session on %s: %s' % (slot, ids))
-                else:
+                elif slot != 'k0':
                     check(len(ids) == 2, 'B opens a new session on %s: %s' % (slot, ids))
+            if with_continuation:
+                release = server_lines(server, 'Release the first main session')
+                released = server_lines(server, ', released by the running instance')
+                cut = server_lines(server, 'to a new TDLib instance: cut in')
+                check(len(release) == 1 and len(released) == 1 and get_tag(released[0]) == tag_a and len(cut) == 1 and
+                      server_lines(server, '').index(released[0]) < server_lines(server, '').index(cut[0]),
+                      'A released #0 at the cut before the commit: %s' % [line.split('\t')[-1] for line in released])
+                check(not server_lines(server, 'Prepared temporary key') and
+                      server_lines(server, ': the next instance continues the first main session'),
+                      'no key is prepared for B, whose #0 continues A\'s #0')
             if with_continuation:
                 check(len(hand_over) >= 2 and all(get_tag(line) == tag_a for line in hand_over) and
                       len(continued) >= 2 and all(get_tag(line) == tag_b for line in continued),

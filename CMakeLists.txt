@@ -69,11 +69,13 @@ endif()
 foreach (TD_HANDOVER_CHECK
          "0003-hot-handover-sessions|net/NetQueryDispatcher.cpp|\"xreserved_main_session_count\""
          "0003-hot-handover-sessions|UpdatesManager.cpp|retired_qts_"
+         "0003-hot-handover-sessions|net/SessionMultiProxy.cpp|SessionMultiProxy::update_first_session("
          "0004-successor-temp-key|net/SessionProxy.cpp|\"tmp_auth_successor\""
          "0005-deliver-skipped-messages|MessagesManager.cpp|\" of the cold start\""
          "0005-deliver-skipped-messages|UpdatesManager.cpp|static bool check_pts_chain("
          "0008-continue-main-sessions|net/Session.cpp|auth_data_.set_duplicate_checkers("
-         "0008-continue-main-sessions|net/TempAuthKeyWatchdog.h|add_handed_over_tmp_auth_key_ids(")
+         "0008-continue-main-sessions|net/TempAuthKeyWatchdog.h|add_handed_over_tmp_auth_key_ids("
+         "0008-continue-main-sessions|net/SessionMultiProxy.cpp|SessionMultiProxy::release_first_session(")
   string(REPLACE "|" ";" TD_HANDOVER_CHECK "${TD_HANDOVER_CHECK}")
   list(GET TD_HANDOVER_CHECK 0 TD_HANDOVER_PATCH)
   list(GET TD_HANDOVER_CHECK 1 TD_HANDOVER_FILE)

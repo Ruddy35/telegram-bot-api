@@ -66,6 +66,12 @@ RETIRED_FAILED = 'Failed to disable network of retired TDLib instance of bot'
 RETIRED_BUSY_HOOK = 'Take retired TDLib instance for busy because of a test hook'
 
 KEY_TIMEOUT_HOOK = 'successor_key_timeout_seconds=0.5'
+# the key step of td-patch 0004 runs only without session continuation: with it the next instance continues the main
+# session #0 of the old one, which the cut releases (td-patch 0008), so the step is skipped; the scenarios of the key
+# step disable continuation with this test hook
+NO_CONTINUATION_HOOK = 'disable_session_continuation=1'
+# the line of the key step skipped, because the next instance continues the first main session
+L8_FIRST_SESSION = ': the next instance continues the first main session'
 # the new instance never connects offline, so requests go to the old instance until this timeout after the switch
 HOOKS = KEY_TIMEOUT_HOOK + ',successor_connect_timeout_seconds=1'
 
@@ -190,8 +196,9 @@ def get_updates_once(server, first, count, timeout=60):
 
 def scenario_hot_key_timeout():
     """The key step with the production timeout of 10 seconds doesn't pause the bot: requests are answered at once and a
-    long polling request isn't answered early; then the handover continues without the key."""
-    with HotServer('hot_key_timeout', hooks=None) as server:
+    long polling request isn't answered early; then the handover continues without the key. Without session
+    continuation, the only case of the key step."""
+    with HotServer('hot_key_timeout', hooks=NO_CONTINUATION_HOOK) as server:
         assert server.api('getMe')[0]['ok']
         thread, holder = call_in_thread(server.api, 'getUpdates', timeout=3)
         time.sleep(0.2)
@@ -238,8 +245,8 @@ def scenario_hot_key_timeout():
 
 def scenario_hot_key_cancel():
     """close, logOut and the server shutdown cancel the key step with the reason closing; setWebhook during it
-    doesn't."""
-    with HotServer('hot_key_cancel_close', hooks='successor_key_timeout_seconds=5') as server:
+    doesn't. Without session continuation, the only case of the key step."""
+    with HotServer('hot_key_cancel_close', hooks='successor_key_timeout_seconds=5,' + NO_CONTINUATION_HOOK) as server:
         assert server.api('getMe')[0]['ok']
         server.request_restart()
         server.wait_preparing()
@@ -256,7 +263,7 @@ def scenario_hot_key_cancel():
         assert failed_reasons(values) == {} and key_steps(values) == {}, values
         assert server_failed_reasons(values) == {'closing': 1}, server_failed_reasons(values)
 
-    with HotServer('hot_key_cancel_logout', hooks='successor_key_timeout_seconds=5') as server:
+    with HotServer('hot_key_cancel_logout', hooks='successor_key_timeout_seconds=5,' + NO_CONTINUATION_HOOK) as server:
         assert server.api('getMe')[0]['ok']
         server.request_restart()
         server.wait_preparing()
@@ -275,7 +282,8 @@ def scenario_hot_key_cancel():
 
     hook = Hook()
     try:
-        with HotServer('hot_key_cancel_webhook', hooks='successor_key_timeout_seconds=3', update_count=5) as server:
+        with HotServer('hot_key_cancel_webhook', hooks='successor_key_timeout_seconds=3,' + NO_CONTINUATION_HOOK,
+                       update_count=5) as server:
             assert server.api('getMe')[0]['ok']
             server.request_restart()
             server.wait_preparing()
@@ -292,7 +300,7 @@ def scenario_hot_key_cancel():
     finally:
         hook.close()
 
-    with HotServer('hot_key_cancel_shutdown', hooks='successor_key_timeout_seconds=30') as server:
+    with HotServer('hot_key_cancel_shutdown', hooks='successor_key_timeout_seconds=30,' + NO_CONTINUATION_HOOK) as server:
         assert server.api('getMe')[0]['ok']
         server.request_restart()
         server.wait_preparing()
@@ -606,8 +614,8 @@ def scenario_hot_polling_pending():
 
 def scenario_hot_long_poll():
     """An active long polling request is answered after the key step, when requests are paused, and the next one is
-    served by the new instance."""
-    with HotServer('hot_long_poll', hooks='successor_key_timeout_seconds=2') as server:
+    served by the new instance. Without session continuation, the only case of the key step."""
+    with HotServer('hot_long_poll', hooks='successor_key_timeout_seconds=2,' + NO_CONTINUATION_HOOK) as server:
         assert server.api('getMe')[0]['ok']
         thread, holder = call_in_thread(server.api, 'getUpdates', timeout=50)
         time.sleep(0.5)
@@ -688,7 +696,9 @@ def scenario_hot_cut_failures():
             assert server.count('Cancel graceful restart of TDLib instance: ' + reason) == 1, server.lines('Cancel')
             assert server.restart_count() == 0 and server.count(L4) == 0
             values = server.metrics()
-            assert failed_reasons(values) == {'cut': 1} and key_steps(values) == {'timeout': 1}, values
+            # the key step is skipped: the next instance continues the main session #0, which the cut released
+            assert failed_reasons(values) == {'cut': 1} and key_steps(values) == {'skipped': 1}, values
+            assert server.count(L8_FIRST_SESSION) == 1, server.lines(L8)
             assert server_failed_reasons(values) == {'cut': 1}, server_failed_reasons(values)
             check_no_retired(values)
             assert server.api('getMe')[0]['ok']
@@ -696,7 +706,7 @@ def scenario_hot_cut_failures():
             server.check_request_metrics()
         # the old instance saves its update state and drops unused keys again
         options = saved_options(os.path.join(server.bot_dir(), 'td.binlog'))
-        hot_options = {'xinvoke_without_updates', 'xkeep_temp_auth_keys', 'xprepare_successor_key'}
+        hot_options = {'xinvoke_without_updates', 'xkeep_temp_auth_keys', 'xprepare_successor_key', 'xfirst_main_session'}
         assert not options & hot_options, options & hot_options
         if name == 'copy':
             os.remove(obstacle)
@@ -738,6 +748,8 @@ def scenario_hot_kill():
     for phase in ['key_step', 'commit', 'drain', 'closed']:
         hooks = 'successor_key_timeout_seconds=%s,successor_connect_timeout_seconds=1,retired_lifetime_seconds=30' % (
             5 if phase == 'key_step' else 0.5)
+        if phase == 'key_step':
+            hooks += ',' + NO_CONTINUATION_HOOK  # the key step runs only without session continuation
         server = HotServer('hot_kill_' + phase, update_count=10, hooks=hooks)
         with server:
             result, _ = server.api('getUpdates', limit=3)
@@ -1165,7 +1177,8 @@ def scenario_hot_handover_metrics():
     """The metrics of hot handovers: the number of old instances and the age of the old instance of a bot while it is
     alive, and the results of the key step disabled by the test hook successor_key_timeout_seconds=0 and prepared,
     which offline only the test hook successor_key_ready emulates."""
-    hooks = 'successor_key_timeout_seconds=0,successor_connect_timeout_seconds=1,retired_lifetime_seconds=4'
+    hooks = ('successor_key_timeout_seconds=0,successor_connect_timeout_seconds=1,retired_lifetime_seconds=4,' +
+             NO_CONTINUATION_HOOK)
     with HotServer('hot_handover_metrics', hooks=hooks, second_bot=True) as server:
         assert server.api('getMe')[0]['ok'] and server.api('getMe', token=TOKEN2)[0]['ok']
         check_no_retired(server.metrics())
@@ -1192,7 +1205,8 @@ def scenario_hot_handover_metrics():
         assert failed_reasons(values) == {} and metric_sum(values, 'tgbotapi_bot_tdlib_restarts_total') == 1
         assert server.count(L2) == 1 and server.lines(L2)[0].endswith(': disabled'), server.lines(L2)
 
-    with HotServer('hot_handover_metrics_prepared', hooks=HOOKS + ',successor_key_ready=1') as server:
+    with HotServer('hot_handover_metrics_prepared',
+                   hooks=HOOKS + ',successor_key_ready=1,' + NO_CONTINUATION_HOOK) as server:
         assert server.api('getMe')[0]['ok']
         server.request_restart()
         server.wait_handovers(1)

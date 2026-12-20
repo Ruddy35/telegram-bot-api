@@ -218,12 +218,22 @@ accepts the options, whose names begin with `x`, without checks except that a na
    with its server salts, so that the first message of the new instance needs no extra round trip for a salt. The handover
    continues after 10 seconds without the key; then the new instance creates its own key and connects about 1.3 seconds
    later (live tests of 2026-12-10: 2.09 instead of 0.76 seconds after the cut, medians), so updates pause longer.
-2. **Pausing.** As in a usual restart, except that active requests aren't waited for.
+   With [session continuation](#session-continuation) no key is prepared: the new instance continues the main session
+   `#0` of the old one with its key (`Skip temporary key ...: the next instance continues the first main session`).
+2. **Pausing.** As in a usual restart, except that active requests aren't waited for. With session continuation the
+   old instance sends no new query to its main session `#0` from the start of the pause, and the pause ends only after
+   `#0` has no query in flight, which TDLib reports (`xfirst_main_session_idle` of `td-patches/0003`); if a query in
+   `#0` isn't answered before the deadline of the pause, the handover is cancelled ("the first main session didn't
+   finish its queries in time") and retried later.
 3. **Cut.** All requests are delayed. The old instance disables its network, waits 0.1 seconds without TDLib updates,
-   stops saving its update state, writes its database and copies `td.binlog` to the other slot of the bot. Writing the
+   stops saving its update state, with session continuation releases its main session `#0` (it is closed and handed
+   over in the process, and only after TDLib answered that it is published, the database is written, so the new
+   instance, which is created later, continues it; `td-patches/0008`), writes its database and copies `td.binlog` to
+   the other slot of the bot. Writing the
    slot to the pointer file commits the handover. The cut must finish in 2 seconds; otherwise the handover is
    cancelled, and nothing is restarted: the old instance saves its update state and receives updates again, and the bot
-   works as before. The copy runs on a thread without long tasks; once started, it isn't interrupted, so the deadline is
+   works as before; its new main session `#0` continues the released one, so nothing the Telegram server kept for it
+   is lost. The copy runs on a thread without long tasks; once started, it isn't interrupted, so the deadline is
    checked when it starts and before the pointer is written.
 4. **Switch.** A new instance opens the copy, restores the webhook, starts with one main session and receives the
    updates after the cut. Telegram delivers each update of a bot through one of its active main sessions, which it
@@ -340,8 +350,9 @@ received ([METRICS.md](METRICS.md#missing-messages)).
 
 ### TDLib patches
 
-`td-patches/0003-hot-handover-sessions.patch` limits the main sessions of the instances, retires the old instance and
-changes the number of main sessions without breaking queries in flight; `td-patches/0004-successor-temp-key.patch`
+`td-patches/0003-hot-handover-sessions.patch` limits the main sessions of the instances, retires the old instance,
+changes the number of main sessions without breaking queries in flight and keeps the main session `#0` without new
+queries from the pause (`xfirst_main_session`); `td-patches/0004-successor-temp-key.patch`
 prepares the temporary key of the new instance. See [td-patches/README.md](td-patches/README.md). The server sets their
 options at every start of an instance, also without `--tdlib-restart-hot-handover`, because TDLib saves options in its
 database. `td-patches/0005-deliver-skipped-messages.patch` has no options: TDLib of a bot delivers a new message of a
@@ -365,9 +376,9 @@ the updates, which it loses at its close, without their content: `Drop pushed <k
 session with auth key <id>` for a push after `Td::clear` and `Drop held updates at close with current PTS <PTS>: ...`
 for updates held in a gap ([td-patches/README.md](td-patches/README.md)). With the option `xcontinue_main_sessions`
 `td-patches/0008-continue-main-sessions.patch` makes the new instance continue the main sessions of the old one with
-their `session_id`, after the old instance closed, so that it receives what the Telegram server kept for them
-(`Hand over session_id ...` in the old instance, `Continue session_id ...` in the new one; the main session `#0` of the
-old instance isn't continued; see [Session continuation](#session-continuation)); and TDLib logs a line about each main
+their `session_id`, so that it receives what the Telegram server kept for them (`Hand over session_id ...` in the old
+instance, `Continue session_id ...` in the new one; the main session `#0` is released at the cut by
+`xrelease_first_main_session`, the others when the old instance closes; see [Session continuation](#session-continuation)); and TDLib logs a line about each main
 session, which closes with its instance or fails, with the counters of its updates: `Close <new|continued> main
 session_id <id> ...: received <n> updates, ...`. `td-patches/0009-shared-log-tag.patch` keeps TDLib from changing the log
 tag of a context, which actors of other threads share, so that every line has the tag of its instance (below).
@@ -384,10 +395,13 @@ instance opened new sessions, so these updates were lost: callback, inline, ship
 messages, when `getDifference` didn't return them. With it, when the old instance closes, each of its main sessions with
 a temporary key hands its state over in the process (the temporary key, `session_id`, `seq_no`, the last `msg_id`, the
 server time difference and salts), after both of its connections are closed, and the new instance continues it, when it
-grows to all its main sessions 0.1-0.3 seconds later, so the server sends the kept updates to the new instance. The main
-session `#0` of the old instance isn't continued, because the new instance runs its own `#0` already; the new `#0`
-continues the session, which prepared its key. Session continuation applies to bots with `session_count` 2 or more,
-whose main sessions use temporary keys.
+grows to all its main sessions, so the server sends the kept updates to the new instance. The main session `#0` of the
+old instance is released at the cut, before the new instance is created, and the new `#0` continues it at its start
+(report RC2, step 2). A handed over session stays in the table of the process until it is continued and the continuing
+session is closed, or until its temporary key expires, not for a fixed time; so a second attempt to create the new
+instance, after the first one failed, continues what the failed one handed back at its close, and if the new instance
+failed twice, the old instance takes its `#0` back until it is closed. Session continuation applies to bots with
+`session_count` 2 or more, whose main sessions use temporary keys.
 
 The new instance receives again the updates, which the old instance received, but didn't acknowledge before it closed,
 about the last second of them (est.: TDLib sends acknowledgements with its pings and queries,
@@ -426,7 +440,7 @@ With the verbosity level 2 (WARNING), in the order of a handover:
 
 ```
 Start graceful restart of TDLib instance of bot <id> with uptime <seconds> because of <reason>
-Skip temporary key for the next TDLib instance of bot <id>: session_count is <0|1|unknown>
+Skip temporary key for the next TDLib instance of bot <id>: <session_count is <0|1|unknown>|the next instance continues the first main session>
 Prepared temporary key for the next TDLib instance of bot <id> in <seconds> seconds
 Failed to prepare temporary key for the next TDLib instance of bot <id> in <seconds> seconds: <timeout|disabled|error>
 Hand over bot <id> to a new TDLib instance: cut in <seconds> seconds, copied <bytes> bytes of the database
@@ -465,8 +479,13 @@ counts by TDLib type in the order of the names, for example `3 updates dropped (
 1)`; `<f>` the updates, which it added to the update queue after the commit; `<k>` the messages and poll updates, which
 an instance skipped, because the other one had delivered them. A cancelled handover logs
 `Cancel graceful restart of TDLib instance: <reason>` with one of the reasons `the cut wasn't finished in time`,
-`failed to retire TDLib instance: ...`, `failed to save the database: ...`, `failed to copy the database: ...` and
-`failed to switch the database: ...`, and then `Failed to restart TDLib instance of bot <id>: <message> (reason cut)`.
+`failed to retire TDLib instance: ...`, `failed to release the first main session: ...`, `failed to save the database:
+...`, `failed to copy the database: ...` and `failed to switch the database: ...`, and then `Failed to restart TDLib
+instance of bot <id>: <message> (reason cut)`; a pause, which ends at its deadline, because the main session `#0` didn't
+finish its queries, logs the reason `the first main session didn't finish its queries in time` and `(reason
+drain_timeout)`. TDLib logs `Send no new queries to the first main session` at the start of the pause,
+`Release the first main session` and `Hand over session_id ... released by the running instance` at the cut, and `Send
+queries to the first main session again` after a cancel.
 A cancel, which comes during the copy of the database, for example by the server shutdown, is made after the copy with
 its own reason, for example `closing`; if the copy failed meanwhile, its error is logged as
 `Failed to copy the database during a deferred cancel of the restart of bot <id>: failed to copy the database: ...`.
@@ -477,7 +496,9 @@ If the new instance is closed while the old one is still open, the server logs
 `Close the old TDLib instance of bot <id>, because the new one was closed`; if the new instance fails to start twice,
 it logs `Create the new TDLib instance of bot <id> again` after the first failure and
 `Failed to restart TDLib instance of bot <id>: the new TDLib instance failed to start (reason successor_failed)` after
-the second one, or after the first one if the old instance was already closed.
+the second one, or after the first one if the old instance was already closed; then the old instance takes its main
+session `#0` back: `Send queries to the first main session of the old TDLib instance of bot <id> again, because the new
+TDLib instance failed to start`.
 
 Lines, which must never appear, because they mean that the bot loses or may lose its authorization or updates:
 `AUTH_KEY_`, `Logging out`, `Destroy auth key`, `Invalidate main key`, `Truncate`, `CRC`,

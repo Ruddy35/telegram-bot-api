@@ -52,7 +52,9 @@
 //                                          the last command, then "events end"
 //   hold <query name>                      the queries with the name aren't answered until release, so that the
 //                                          instance, which sent them, has an active request
-//   release                                answers the held queries with the error 400 FAKE_DC_RELEASED: "released <n>"
+//   release [<session>]                    answers the held queries (with a session, only those sent in it, and the
+//                                          next queries are still held) with the error 400 FAKE_DC_RELEASED:
+//                                          "released <n>"
 //   quit
 
 #include "handover/fake_dc.h"
@@ -232,12 +234,23 @@ class HandoverDc {
       return true;
     }
     if (command == "release") {
+      std::string slot;
+      in >> slot;
+      auto session_id = slot.empty() ? 0 : find_session(slot).second;
       std::vector<std::pair<td::uint64, td::uint64>> held;
       {
         std::lock_guard<std::mutex> guard(mutex_);
-        held = std::move(held_);
-        held_.clear();
-        held_name_.clear();
+        if (slot.empty()) {
+          held = std::move(held_);
+          held_.clear();
+          held_name_.clear();
+        } else {
+          std::vector<std::pair<td::uint64, td::uint64>> kept;
+          for (auto &query : held_) {
+            (query.first == session_id ? held : kept).push_back(query);
+          }
+          held_ = std::move(kept);
+        }
       }
       for (auto &query : held) {
         dc_.send_result_to_session(query.first, query.second, fake_dc::tl_rpc_error(400, "FAKE_DC_RELEASED"));

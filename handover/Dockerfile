@@ -7,10 +7,10 @@
 #
 # See handover/README.md for the experiments.
 #
-# TDLib in the image gets the td-patches of the repository (0001-0005 and 0008, the hot handover patches 0003, 0004,
-# 0005 and 0008 among them), as the server does, and the test-only patches
-# handover/0006-test-only-fake-session-count.patch and handover/0007-test-only-trust-test-rsa-key.patch, applied in the
-# order of the names; the server never gets 0006 or 0007.
+# TDLib in the image gets the td-patches of the repository (0001-0005, 0008 and 0009, the hot handover patches 0003,
+# 0004, 0005 and 0008 among them), as the server does, and the test-only patches
+# handover/0006-test-only-fake-session-count.patch, handover/0007-test-only-trust-test-rsa-key.patch and
+# handover/0090-test-only-hold-hooks.patch, applied in the order of the names; the server never gets them.
 
 FROM debian:bookworm-slim AS build
 RUN apt-get update \
@@ -21,7 +21,8 @@ COPY . .
 # compilation of TDLib needs up to 3 GB of memory per job; decrease the number of jobs if the build runs out of memory
 ARG BUILD_JOBS=2
 RUN test -f td/CMakeLists.txt || { echo "td is empty: run git submodule update --init"; exit 1; } \
-  && cp handover/0006-test-only-fake-session-count.patch handover/0007-test-only-trust-test-rsa-key.patch td-patches/ \
+  && cp handover/0006-test-only-fake-session-count.patch handover/0007-test-only-trust-test-rsa-key.patch \
+    handover/0090-test-only-hold-hooks.patch td-patches/ \
   && cmake -S handover -B build -DCMAKE_BUILD_TYPE=Release \
   && cmake --build build --target handover-harness wire-test successor-key-test continuation-test -j "$BUILD_JOBS"
 

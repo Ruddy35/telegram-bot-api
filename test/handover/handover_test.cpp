@@ -2101,6 +2101,97 @@ void test_dedup_calls(const char *client_source_path) {
              "the log line of the close of the old instance doesn't have the counts of dropped updates by type");
 }
 
+// the main session #0 is handed over at the cut by facts (report RC2, 4.3 and 4.7; td-patch 0008): with session
+// continuation the key step of td-patch 0004 is skipped; the pause sets xfirst_main_session and ends only after
+// xfirst_main_session_idle received after its answer; the cut releases #0 with xrelease_first_main_session and saves
+// and copies the database only after its answer, when the session is published for the next instance; a cancel resets
+// xfirst_main_session, so that a new #0 of the instance continues the released one; every start resets it, because the
+// database of the next instance is a copy, in which #0 was excluded
+void test_first_session_calls(const char *client_source_path) {
+  std::string client_path = client_source_path;
+  auto slash = client_path.find_last_of("/\\");
+  auto dir = slash == std::string::npos ? std::string() : client_path.substr(0, slash + 1);
+  auto client = read(client_path);
+  auto manager = read(dir + "ClientManager.cpp");
+  struct Call {
+    const char *function;
+    std::vector<std::string> parts;
+    const char *error;
+  };
+  std::vector<Call> calls = {
+      {"void Client::prepare_hot_restart(int64 session_count) {",
+       {"if (session_count < 2) {", "if (is_session_continuation_enabled()) {",
+        "\"Skip temporary key for the next TDLib instance of bot \"",
+        "\": the next instance continues the first main session\"",
+        "metrics_->on_handover_key_step(BotMetrics::KeyStepResult::Skipped);", "is_first_session_handover_ = true;",
+        "return restart_promise_.set_value(td::Unit());", "\"xprepare_successor_key\""},
+       "the key step isn't skipped with a line and the result skipped, when the next instance continues the main "
+       "session #0"},
+      {"void Client::prepare_restart(td::Promise<td::Unit> promise) {",
+       {"is_hot_restart_ = false;", "is_first_session_handover_ = false;"},
+       "a new restart keeps the handover of #0 of the previous one"},
+      {"void Client::restart(double drain_timeout,",
+       {"if (!can_restart()) {", "is_first_session_handover_ = false;", "reset_hot_restart_options(false);",
+        "restart_state_ = RestartState::Pausing;", "is_first_session_requested_ = false;",
+        "is_first_session_idle_ = false;", "if (is_first_session_handover_) {", "\"xfirst_main_session\"",
+        "make_object<td_api::optionValueBoolean>(true)", "&Client::on_first_session_excluded",
+        "\"failed to exclude the first main session: \"", "check_restart();"},
+       "the pause doesn't exclude the main session #0"},
+      {"bool Client::can_finish_restart_pause() const {",
+       {"(!is_first_session_handover_ || is_first_session_idle_);"},
+       "the pause doesn't wait for the fact, that #0 is idle"},
+      {"void Client::on_first_session_excluded(",
+       {"if (restart_generation != restart_generation_ || restart_state_ != RestartState::Pausing) {", "return;",
+        "is_first_session_requested_ = true;"},
+       "the answer to xfirst_main_session isn't awaited"},
+      {"void Client::on_update(object_ptr<td_api::Object> result) {",
+       {"name == \"xfirst_main_session_idle\" && restart_state_ == RestartState::Pausing && is_first_session_requested_",
+        "->value_", "is_first_session_idle_ = true;", "check_restart();"},
+       "xfirst_main_session_idle doesn't end the pause, or ends it before the answer to xfirst_main_session"},
+      {"void Client::on_restart_retired(",
+       {"is_update_buffering_ = true;", "if (is_first_session_handover_) {", "return do_send_request(",
+        "\"xrelease_first_main_session\"", "&Client::on_first_session_released",
+        "\"failed to release the first main session: \"", "save_restart_database();"},
+       "the cut doesn't wait for the answer to xrelease_first_main_session before the database is saved"},
+      {"void Client::on_first_session_released(",
+       {"restart_state_ != RestartState::Retiring", "return;", "save_restart_database();"},
+       "the database isn't saved after the release of #0"},
+      {"void Client::reset_hot_restart_options(bool need_reset_retirement) {",
+       {"reset_option(\"xprepare_successor_key\");", "reset_option(\"xfirst_main_session\");"},
+       "a cancel doesn't reset xfirst_main_session"},
+      {"void Client::cancel_restart(",
+       {"if (is_hot_restart_) {", "is_hot_restart_ = false;", "is_first_session_handover_ = false;",
+        "reset_hot_restart_options("},
+       "a cancel keeps the handover of #0"},
+      {"void Client::on_update_authorization_state() {",
+       {"set_handover_option(\"xfirst_main_session\", false);", "setTdlibParameters"},
+       "xfirst_main_session isn't reset at every start before setTdlibParameters"},
+      {"void Client::on_successor_failed() {",
+       {"if (!is_first_session_handover_ || td_client_.empty() || closing_ || logging_out_) {", "return;",
+        "\"Send queries to the first main session of the old TDLib instance of bot \"",
+        "\"xfirst_main_session\", make_object<td_api::optionValueEmpty>()"},
+       "the old instance doesn't get #0 back, when the new instance failed to start twice (4.8, row 7)"},
+  };
+  for (auto &call : calls) {
+    auto source = get_function_source(client, call.function);
+    CHECK_TEST(has_in_order(source, call.parts), "%s %s: %s", call.function, source.empty() ? "not found" : "changed",
+               call.error);
+  }
+  // the double failure of the new instance gives #0 back to the old one (report RC2, 4.8, row 7)
+  auto closed = get_function_source(manager, "void ClientManager::hangup_shared() {");
+  CHECK_TEST(has_in_order(closed, {"\"Create the new TDLib instance of bot \"", "create_client_actor(id);",
+                                   "count_failed_restart(info, RestartFailReason::SuccessorFailed);",
+                                   "if (!close_flag_ && !info->is_client_authorized_) {",
+                                   "send_closure(info->old_client_, &Client::on_successor_failed);"}),
+             "ClientManager doesn't give #0 back to the old instance after the second failure of the new one");
+  // the commit is reached only through the saved database, which follows the release
+  auto retired = get_function_source(client, "void Client::on_restart_retired(");
+  CHECK_TEST(retired.find("save_restart_database();") != std::string::npos &&
+                 retired.find("save_restart_database();") == retired.rfind("save_restart_database();") &&
+                 retired.find("make_object<td_api::setDatabaseEncryptionKey>()") == std::string::npos,
+             "Client::on_restart_retired saves the database also before the release of #0");
+}
+
 // the guard of process_new_message_queue: a common-box message is queued as a message update at most once, while the
 // first receipt of its identifier is remembered; the bit is stored in the 16-byte first receipt
 void test_message_queued_bit() {
@@ -2562,6 +2653,7 @@ int main(int argc, char **argv) {
   test_message_gap_metrics_and_log_lines();
   test_message_gap_calls(argv[1]);
   test_dedup_calls(argv[1]);
+  test_first_session_calls(argv[1]);
   test_message_queued_bit();
   test_queue_once_orders();
   test_query_ring();

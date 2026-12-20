@@ -191,6 +191,19 @@ clean point reach the same 2 134 200 states of `m1,m2,c1`; `queued_bit_all` remo
   v10.3.5 drops such a channel push as old (and loses others). The candidate `queued_bit_all`: the always-on queued
   bit for messages of channels and for every version of an edit.
 
+Decisions of the owner (2026-12-20; the order is: no loss, then no duplicate; each is proven in the model before the
+code relies on it):
+- K4: the always-on queued bit for channel messages and edit versions (`queued_bit_all`, 0 losses and no K4 duplicate
+  in the model), with the guard of the server in step 3.
+- K2: B returns its session record unseeded (fresh duplicate checkers), so that the next attempt processes the
+  re-sends, or an equivalent, which the model shows loss-free; with the failure paths of B and the relay journal in
+  step 3, where the model gets a per-session seeding of the record.
+- K1: the variant "A stops delivering after the commit and only relays" (P18) is evaluated in the model in step 3 and
+  adopted there, if it shows 0 losses and no new duplicate; otherwise the behaviour of v10.3.5 stays, documented.
+- K3: the documented residue of report 5.3 (as in v10.3.5), unless the relay-only change removes it.
+
+Step 2 (`#0` at the cut) changes none of them: the model's `#0` is already released at the cut by facts.
+
 ## The model and the code
 
 Each rule of RC2 in the model is a place in the code, and each mutation of the model, which the code can have, is also
@@ -211,8 +224,20 @@ of the code are run offline in the harness of [handover/](../../../handover/READ
 | `hand_over`/`connect`: a continued session drops the `msg_id`s, which the closed Session received (`unseeded` false) | td-patch 0008: `HandedOverSession::duplicate_checkers`, `AuthData::get_duplicate_checkers`/`set_duplicate_checkers` | `no_seed` | `TM7-no_seed`: continuation C1 (Q0, P1) |
 | `rc2_prepare`: HandoverDedup starts in Preparing (`w.guard[0] = True`); `rc2_cancel` resets it | `Client::prepare_hot_restart` (`dedup_->start()`), `Client::cancel_restart` and `Client::restart` (`dedup_->cancel(dedup_instance_id_)`), `HandoverDedup::cancel` | `guard_from_commit` | handover-test: `test_dedup` (a delivery before the commit is skipped by the next instance; a cancel forgets the instance's entries) and `test_dedup_calls` (the start in `prepare_hot_restart`, not at the commit; the reset at a cancel) |
 
-Not in step 1: the relay and its markers (`no_relay`, `relay_after_enqueue`, `relay_not_fifo`, `subscribe_not_atomic`,
-`no_clean`, step 3), `#0` released at the cut (`orphan0`, `release_not_awaited`, `record_ttl_expires`,
-`cancel_without_reset`, step 2), `guard_forgets_other_instance` (HandoverDedup itself, unchanged: handover-test).
+**Step 2: `#0` handed over at the cut by facts.**
+
+| Rule of the model (`handover_model.py`) | Code | Mutation of the model | Mutation of the code, which kills it |
+|---|---|---|---|
+| `rc2_pause`: `#0` gets no new queries from the pause, and the fact "idle" (no query in flight on `#0`) ends it | td-patch 0003: `SessionMultiProxy::excludes_first_session` in `send`, `resize_sessions`, `close_idle_sessions`, `on_query_finished`; `check_first_session_idle` → `NetQueryDispatcher::on_first_main_session_idle` → `xfirst_main_session_idle`; the server: `Client::restart` sets `xfirst_main_session`, `can_finish_restart_pause` waits for `is_first_session_idle_` | (P10, not in the model: `#0` is one session there) | `TM11-send_to_first`, `TM13-idle_with_queries`, `TM12-reopen_first`: continuation R0 (W11, W25); `TM19-no_resend`: `hot_inflight` of `test/restart/hot_handover_test.py` (offline the unsent queries of `#0` are sent by other sessions only with `Session::resend_pending_queries`); handover-test `test_first_session_calls` (the server's calls) |
+| `rc2_cut`: `#0` is released (`released`), and the commit comes only after the record is published | td-patch 0008: `NetQueryDispatcher::release_first_main_session` → `SessionMultiProxy::release_first_session` → `SessionProxy::release_session` → `Session::release`, answered after `hand_over_session`; the server: `Client::on_restart_retired` → `xrelease_first_main_session` → `on_first_session_released` → `save_restart_database` | `orphan0`, `release_not_awaited` | `TM16-released_not_published`, `TM14-release_answered_early`: continuation R0 (W22, the hold point of `handover/0090-test-only-hold-hooks.patch`); handover-test `test_first_session_calls` (the database is saved only after the answer) |
+| the records of the table live until they are continued and the continuing Session is closed (no TTL) | td-patch 0008: `HandedOverSessions::erase_expired` (only an expired key, with a line), `hand_over_session` (the record of the closed continuing Session), `add_handed_over_tmp_auth_key_ids` | `record_ttl_expires` | `TM15-record_ttl_expires`, `TM18-entry_dropped_at_continue`: continuation W23, W23b |
+| `rc2_cancel`: a cancel gives `#0` back to A, whose new `#0` continues the record; while the release is in flight `#0` isn't opened | the server: `reset_hot_restart_options` resets `xfirst_main_session`; td-patch 0003: `is_first_session_held_`, set by td-patch 0008 until the release is answered | `cancel_without_reset` | `TM17-hold_ignored`: continuation R8 (W8); handover-test `test_first_session_calls` (the reset at a cancel, a refused restart, every start and the second failure of the next instance) |
+
+The release of `#0` needs no relay: in step 2 what `#0` of A received before the cut and didn't process is still
+dropped by B's seeded `#0` (as for `#1..#18` since step 1), until the relay of step 3 copies it.
+
+Not in steps 1 and 2: the relay and its markers (`no_relay`, `relay_after_enqueue`, `relay_not_fifo`,
+`subscribe_not_atomic`, `no_clean`, step 3), `guard_forgets_other_instance` (HandoverDedup itself, unchanged:
+handover-test).
 Until step 3 the continued sessions drop the repeats of what the old instance received, but didn't process, because it
 was closing (the relay copies them, step 3); all steps go into one release.

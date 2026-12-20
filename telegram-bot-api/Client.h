@@ -98,6 +98,8 @@ class Client final : public WebhookActor::Callback {
   // the previous Client of the bot was stopped after a hot handover
   void on_predecessor_closed();
 
+  void on_successor_failed();
+
   // the promise is resolved when the TDLib instance is connected to Telegram for the first time or receives its first
   // update for the bot, which may be filtered out by allowed_updates, whichever happens first
   void wait_connected(td::Promise<td::Unit> promise);
@@ -632,7 +634,13 @@ class Client final : public WebhookActor::Callback {
   // error is the reason of a failed key step for the log
   void finish_restart_preparation(BotMetrics::KeyStepResult result, td::Slice error = td::Slice());
 
+  void on_first_session_excluded(td::uint64 restart_generation, object_ptr<td_api::Object> result);
+
   void on_restart_retired(td::uint64 restart_generation, object_ptr<td_api::Object> result);
+
+  void on_first_session_released(td::uint64 restart_generation, object_ptr<td_api::Object> result);
+
+  void save_restart_database();
 
   void on_restart_database_saved(td::uint64 restart_generation, object_ptr<td_api::Object> result);
 
@@ -1826,6 +1834,10 @@ class Client final : public WebhookActor::Callback {
   bool has_hot_option_error_ = false;  // an option of hot handovers wasn't set at start
   bool is_hot_restart_ = false;        // the current restart is a hot handover
   bool is_successor_key_requested_ = false;  // TDLib prepares the temporary key for the next instance
+  // the next instance continues the main session #0 of this one, which is released at the cut (td-patch 0008)
+  bool is_first_session_handover_ = false;
+  bool is_first_session_requested_ = false;  // xfirst_main_session was answered, so xfirst_main_session_idle counts
+  bool is_first_session_idle_ = false;       // the session #0 has no queries in flight and gets no new ones
   bool is_update_buffering_ = false;         // updates received after the cut are kept until the commit
   bool is_copying_ = false;                  // the database is being copied
   bool is_copy_retried_ = false;

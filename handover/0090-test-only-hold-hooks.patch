@@ -1,0 +1,79 @@
+Test-only patch of TDLib sources: a hold point of the release of the main session #0 at the cut of a hot handover
+(td-patch 0008, xrelease_first_main_session). It is applied after the td-patches and the hunks of
+handover/0006-test-only-fake-session-count.patch, only in the tree of the offline tests of handover/
+(handover/continuation_test.cpp), never in a production server.
+
+While the option xtest_hold_first_main_session_release is set, SessionMultiProxy::release_first_session does
+everything the release does in the proxy of the main sessions (the session #0 gets no new queries and isn't opened
+again), but keeps the message, which tells the session to close and hand itself over, as if it were still in flight;
+it logs "Hold the release of the first main session because of a test hook". When the test clears the option, the
+change reaches the proxy as an event (as a change of xfirst_main_session does), and the release goes on: "Continue the
+held release of the first main session". So a test decides deterministically, without waiting for any time, what
+happens before the session is published: the answer to the release mustn't come (P5, scenario W22 of the report), and
+a cancel during the release mustn't open a new #0 before the old one is published (W8).
+
+The patch changes lines of td-patches 0003 and 0008, so after it is applied CMake no longer detects them as applied:
+configure a tree with this patch only once (the Docker image does), as with handover/0006.
+
+diff --git a/td/telegram/OptionManager.cpp b/td/telegram/OptionManager.cpp
+--- a/td/telegram/OptionManager.cpp
++++ b/td/telegram/OptionManager.cpp
+@@ -765,6 +765,10 @@
+         set_option_boolean("xfirst_main_session_idle", false);
+         G()->net_query_dispatcher().update_first_main_session();
+       }
++      if (name == "xtest_hold_first_main_session_release") {
++        // test only (handover/0090-test-only-hold-hooks.patch): the proxies of the main sessions read the hold point
++        G()->net_query_dispatcher().update_first_main_session();
++      }
+       if (name == "xinvoke_without_updates") {
+         td_->updates_manager_->set_retired(get_option_boolean(name));
+       }
+diff --git a/td/telegram/net/SessionMultiProxy.cpp b/td/telegram/net/SessionMultiProxy.cpp
+--- a/td/telegram/net/SessionMultiProxy.cpp
++++ b/td/telegram/net/SessionMultiProxy.cpp
+@@ -53,8 +53,15 @@
+         send_closure(actor_id, &SessionMultiProxy::on_first_session_released);
+         promise.set_result(std::move(result));
+       });
+-  send_closure(sessions_[0].proxy, &SessionProxy::release_session, std::move(release_promise));
+-  sessions_[0].proxy.reset();
++  if (G()->get_option_boolean("xtest_hold_first_main_session_release")) {
++    // test only (handover/0090-test-only-hold-hooks.patch): the message to the session is held, as if it were in flight
++    LOG(WARNING) << "Hold the release of the first main session because of a test hook";
++    held_release_proxy_ = std::move(sessions_[0].proxy);
++    held_release_promise_ = std::move(release_promise);
++  } else {
++    send_closure(sessions_[0].proxy, &SessionProxy::release_session, std::move(release_promise));
++    sessions_[0].proxy.reset();
++  }
+   sessions_[0].generation = ++sessions_generation_;
+ }
+ 
+@@ -224,6 +231,12 @@
+     resize_sessions();
+   }
+   check_first_session_idle();
++  if (!held_release_proxy_.empty() && !G()->get_option_boolean("xtest_hold_first_main_session_release")) {
++    // test only (handover/0090-test-only-hold-hooks.patch): the test cleared the hold point
++    LOG(WARNING) << "Continue the held release of the first main session";
++    send_closure(held_release_proxy_, &SessionProxy::release_session, std::move(held_release_promise_));
++    held_release_proxy_.reset();
++  }
+ }
+ 
+ // the fact "#0 has no queries in flight and gets no new ones" for the current value of the option; the queries, which
+diff --git a/td/telegram/net/SessionMultiProxy.h b/td/telegram/net/SessionMultiProxy.h
+--- a/td/telegram/net/SessionMultiProxy.h
++++ b/td/telegram/net/SessionMultiProxy.h
+@@ -85,6 +85,10 @@
+ 
+   void on_query_finished(uint32 generation, int session_id);
+   void on_first_session_released();  // td-patch 0008
++
++  // test only (handover/0090-test-only-hold-hooks.patch): the release of the first main session held by the test
++  ActorOwn<SessionProxy> held_release_proxy_;
++  Promise<Unit> held_release_promise_;
+ };
+ 
+ }  // namespace td

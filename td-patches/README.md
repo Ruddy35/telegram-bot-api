@@ -7,10 +7,10 @@ and the patches are applied to it when the build is configured.
 |---|---|
 | `0001-memory-object-counts.patch` | Adds the method `getMemoryObjectCounts`, which returns the numbers of files, chats, messages, users, media and other objects in memory of an instance, and allows bots to use `getStorageStatisticsFast`. Needed for the metrics `tgbotapi_bot_tdlib_objects`, `tgbotapi_bot_storage_bytes` and `tgbotapi_bot_storage_files` |
 | `0002-container-retired-slots.patch` | Fixes `td::Container`: a slot, which isn't reused anymore because its 32-bit generation overflowed after 16777215 releases, was counted by `size()` and `empty()` and listed by `ids()` and `for_each` forever. Needed for graceful restarts, which wait for `Client::handlers_.empty()`, and for webhook connections, which are opened while `WebhookActor::connections_.size()` is below the needed number |
-| `0003-hot-handover-sessions.patch` | Options for hot handovers ([RESTARTS.md](../RESTARTS.md#hot-handover)): `xsingle_main_session` (one main session per DC), `xreserved_main_session_count` (main sessions left to the other instance of the bot), `xkeep_temp_auth_keys` (no `auth.dropTempAuthKeys` while the other instance uses its keys) and `xinvoke_without_updates` (the retired instance: its connections aren't subscribed to updates, its update state isn't saved anymore and the QTS acknowledged to the server is capped at the saved one). Main sessions are numbered and save their temporary keys as for `session_count`, also while an instance uses fewer of them. Also changes the number of main sessions of a running instance gracefully, see below |
+| `0003-hot-handover-sessions.patch` | Options for hot handovers ([RESTARTS.md](../RESTARTS.md#hot-handover)): `xsingle_main_session` (one main session per DC), `xreserved_main_session_count` (main sessions left to the other instance of the bot), `xkeep_temp_auth_keys` (no `auth.dropTempAuthKeys` while the other instance uses its keys) `xinvoke_without_updates` (the retired instance: its connections aren't subscribed to updates, its update state isn't saved anymore and the QTS acknowledged to the server is capped at the saved one) and `xfirst_main_session` (the main session `#0` of the main DC gets no new queries and isn't opened again; TDLib sets `xfirst_main_session_idle`, when `#0` has no query in flight). Main sessions are numbered and save their temporary keys as for `session_count`, also while an instance uses fewer of them. Also changes the number of main sessions of a running instance gracefully, see below |
 | `0004-successor-temp-key.patch` | Options `xprepare_successor_key` and `xsuccessor_key_ready`: before a hot handover the old instance creates, binds and saves the temporary key of the only main session of the new instance in a separate short-lived session, so that the new instance connects without creating one; the key is saved with its server salts, so that the first message of the new instance has a valid salt and needs no `bad_server_salt` round trip; the new instance saves the key under the name of its main session `#0` for its later starts, and while it has `xsingle_main_session` its main sessions don't load the keys saved under their names, which the old instance uses |
 | `0005-deliver-skipped-messages.patch` | A bot receives a new message or an edit, whose update TDLib skipped as old, because its PTS or the PTS of its channel was passed, for example by the answer of `updates.getDifference` without the message, unless the instance sent the message or this version of it as an update already: the decision is by the identity of the message, not by its PTS, and the rule "PTS up to the start" is only for a cold start; without the patch the message is lost. The next instance of a hot handover postpones the updates received during its first `getDifference` instead of dropping them. Logs the outcome of every such skipped update. A chain of PTS updates, which repeats some PTS and misses others, and an answer to the repair of a single missing PTS, which contains a later message or one the chat has, aren't applied, so that a bot doesn't receive a message twice and doesn't lose the update of the missing PTS; `getDifference` fills the gap instead. Logs, without the content of messages, the updates, which an instance loses at its close, and names messages by their identifiers instead of their content in the lines `Filling gap`, `Failed to fetch update` and of the log tag `get_difference`. Also logs `updates.differenceTooLong` as a warning, if `session_count` > 1. Needed most of all by hot handovers, during whose overlap both instances of a bot fill gaps with `getDifference`, see below |
-| `0008-continue-main-sessions.patch` | With the option `xcontinue_main_sessions` the next instance of a bot in the process continues the main sessions of a closed instance with their `session_id`, so that it receives the updates, which the Telegram server kept for them, instead of opening new sessions, whose loss of callback, inline, shipping and pre-checkout queries and of messages, which `getDifference` doesn't return, it fixes; and a sensor of the updates of every main session, a line at its close. Needed by hot handovers, see below; the numbers `0006` and `0007` belong to the test-only patches of [handover/](../handover/README.md), which its tests copy to `td-patches/` |
+| `0008-continue-main-sessions.patch` | With the option `xcontinue_main_sessions` the next instance of a bot in the process continues the main sessions of a closed instance with their `session_id`, so that it receives the updates, which the Telegram server kept for them, instead of opening new sessions, whose loss of callback, inline, shipping and pre-checkout queries and of messages, which `getDifference` doesn't return, it fixes; and a sensor of the updates of every main session, a line at its close; the request `xrelease_first_main_session` hands over the main session `#0` of a running instance at the cut of a hot handover. Needed by hot handovers, see below; the numbers `0006` and `0007` belong to the test-only patches of [handover/](../handover/README.md), which its tests copy to `td-patches/` |
 | `0009-shared-log-tag.patch` | TDLib no longer changes the log tag of an actor context, which actors on other threads share and read, while they write log lines: before the creation of every auth key and at the close of an instance. Without it a line of a bot could have no tag, a torn one, for example `[#\0087968824.2]`, or, with a tag of 16 or more characters, one read from freed memory, see below |
 
 The patch `0001` only reads sizes of containers and maintains a counter of loaded messages. Except for allowing
@@ -27,6 +27,17 @@ sessions, only the number of sessions changes, and TDLib logs the warning `Chang
 change of `use_pfs` or the destruction of the auth key still recreates all sessions. The server sets every option of
 these patches explicitly at every start of an instance, also without `--tdlib-restart-hot-handover`, because TDLib
 saves options in its database.
+
+With `xfirst_main_session` (`0003`) the main session `#0` of the main DC gets no new queries: `SessionMultiProxy` sends
+them to the sessions after it in `send`, never opens `#0` again in `resize_sessions` or after `init` (a change of
+`use_pfs` closes an open `#0` without handing it over; then the release below fails, so the handover is cancelled), and
+keeps at least one other session. The queries, which `#0` got, but didn't send yet (for example, without a connection),
+are sent by the other sessions; those, which it sent, finish there, because the server could execute them twice
+otherwise; when it has none in flight, its proxy reports it, and TDLib sets `xfirst_main_session_idle` (after the answer to the option, and only for the current
+value of the option: every change of it is numbered). The proxy is created with the current value, under the mutex of
+`NetQueryDispatcher`, which sends the changes; if the main DC has no sessions yet, the fact is reported at once. The
+server sets the option at the start of the pause of a hot handover with session continuation and resets it at a cancel,
+at every start and when the next instance failed to start twice.
 
 The patch `0005` changes behavior of TDLib in four cases: an update of a bot with a new message or an edit, which TDLib
 skips (this and the next paragraphs), the updates of the first `getDifference` of the next instance of a hot handover, a
@@ -196,9 +207,16 @@ return them. With the patch:
   `msg_id` of the packets and updates, which it received), after both connections of the session are closed, and logs the
   warning `Hand over session_id <id> of temp auth key <id> for main DC<n> with seq_no <n>`. A failed session, a session
   without a message, a session of a bot, which logs out, a session closed by a change of the number of main sessions
-  and a session, whose name another live session of the bot has in the process, aren't handed over: the last rule
-  leaves out the main session `#0` of the old instance of a hot handover, because the new instance runs its own `#0`
-  already.
+  and a session, whose name another live session of the bot has in the process, aren't handed over.
+- The request `xrelease_first_main_session` (a `setOption`, answered when it is done) closes the main session `#0` of
+  the main DC of a running instance, which `xfirst_main_session` of `0003` keeps without queries, and hands it over in
+  the same way (`..., released by the running instance`); the answer comes only after the session is in the table, so
+  the server creates the next instance of a hot handover only after that, and its `#0` continues the session (P5 of the
+  redesign). The proxy doesn't open `#0` again until the answer, also when the option is reset meanwhile; after a cancel
+  the new `#0` of the instance continues its own session. If the server doesn't know the session (no bound key or no
+  message sent), or `#0` isn't open, the answer is OK without a hand-over: nothing was kept for it. An error (a failed
+  session, a change of `use_pfs` closed it before, another live session with its name) means that the session wasn't
+  handed over; the server cancels the handover then.
 - A new main session takes the session with its name (the main session `#0` of the new instance takes the session of
   `0004`, which bound its key), and the key, if it differs from the saved one, and the duplicate checkers of `msg_id`,
   so it drops a message, which the server sends again, because the closed Session received it, but didn't acknowledge
@@ -208,10 +226,16 @@ return them. With the patch:
   session, are processed without changing the `seq` (`UpdatesManager::process_old_seq_updates`, the warning `Process
   <n> updates without a sequence of a container with seq <a>-<b>, but current seq <c>, from a continued session from
   <source>`); TDLib drops them for other sessions, where such a container is a repeat. The Session tells Td the auth
-  key of the continued session before its updates (`Td::on_continued_session`), through the same queue. A session handed over at least 10 seconds ago isn't continued
-  (`Don't continue session_id ...`); the next instance of a hot handover continues them 0.1-0.3 seconds after they were
-  handed over. The first continued session of a closed instance starts `getDifference`, as a new session does after
-  `new_session_created`. An answer to a query of the closed session, which the server sends again, is acknowledged at
+  key of the continued session before its updates (`Td::on_continued_session`), through the same queue. A session lives
+  in the table by events, not by time: until a Session continues it, and then until that Session is closed, or until
+  another Session hands over a session with its name; one, which nothing continues, for example, of a bot closed for
+  good, is dropped, when its temporary key expires (`Drop handed over session_id ... which expired before the session
+  was continued`), and a session, whose key expires within a minute, isn't continued (`Don't continue session_id ...,
+  because the key expires`). So the next instance continues the sessions also when it is created long after the
+  hand-over, and a second attempt to create it, after the first one failed, continues the sessions, which the failed one
+  handed back at its close. The first continued session of a closed instance starts `getDifference`, as a new session
+  does after `new_session_created`; the session released by a running instance doesn't count, because the next instance
+  starts with `getDifference` anyway. An answer to a query of the closed session, which the server sends again, is acknowledged at
   once and dropped without counting it as a dropped packet: `Session::on_message_result_ok` closes the connection after
   256 KiB of answers to unknown queries, before their acknowledgement goes out, so the server would send them again on
   every connection, until the session is given up. A `new_session_created` of the closed session, which it didn't
@@ -219,14 +243,12 @@ return them. With the patch:
   one is logged as `Continued session_id <id> was created anew by the server ...` (the server forgot the session and its
   messages; `getDifference` follows). After 3 connection errors within 60 seconds the session fails with `Give up
   continued session_id <id> after 3 connection errors: <error>`, and a new `session_id` is used.
-- `TempAuthKeyWatchdog` keeps the keys of the sessions, which the bot handed over in the last 10 seconds, in
-  `auth.dropTempAuthKeys`, also before the new instance registers them; the key of the main session `#0` of the old
-  instance isn't kept and is dropped at the next synchronization of the new instance.
+- `TempAuthKeyWatchdog` keeps the keys of the sessions of the bot in the table, which aren't continued yet or are
+  continued by a running Session, in `auth.dropTempAuthKeys`, also before the new instance registers them.
 
 A session never has two connections at once: it is handed over after its connections are closed by a Session, which
-is destroyed right after it, and the table gives it to one Session only. Limits: the main session `#0` of the old
-instance isn't continued; a message, which the old instance received in a session, but didn't process, because it was
-closing, isn't processed by the next instance either, because the continued session drops its `msg_id` (the copy of
+is destroyed right after it, and the table gives it to one Session only. Limits: a message, which the old instance
+received in a session, but didn't process, because it was closing, isn't processed by the next instance either, because the continued session drops its `msg_id` (the copy of
 such messages to the next instance is the next step of the redesign); an update without an identifier, which the server
 routes to two sessions, can be delivered twice through a continued session; nothing is continued across a restart of the
 process.
@@ -274,9 +296,10 @@ applied to an existing build directory recompiles most of TDLib: with TDLib 1.8.
 8 files of the server, about 30 minutes of CPU time in a Release build with GCC 13. The patch `0005` changes
 `MessagesManager.h` and `UpdatesManager.h`, so the first build after it is applied recompiles 71 files of `tdcore` and
 none of the server: 16.7 minutes of CPU time, 4.6 minutes with 4 jobs. Its other changes are in `.cpp` files only. The
-patch `0008` changes `mtproto/AuthData.h`, `mtproto/SessionConnection.h`, `net/Session.h` and
-`net/TempAuthKeyWatchdog.h`, so the first build after it is applied recompiles 19 files of TDLib (15 of `tdcore`, 4 of
-`tdmtproto`) and none of the server: about 3 minutes of CPU time. The patch `0009` changes `net/Session.cpp` and
+patch `0008` changes `mtproto/AuthData.h`, `mtproto/SessionConnection.h`, `net/Session.h`, `net/SessionProxy.h`,
+`net/SessionMultiProxy.h`, `net/NetQueryDispatcher.h` and `net/TempAuthKeyWatchdog.h`, and the patch `0003` changes
+`net/NetQueryDispatcher.h`, which many files of `tdcore` include, so the first build after they changed recompiles a
+large part of `tdcore`. The patch `0009` changes `net/Session.cpp` and
 `Td.cpp` only.
 
 ## How the patches are applied
@@ -358,9 +381,13 @@ that checkout before `docker build`, also before `handover/run_tests.sh build` o
    with "Failed to apply ... 0003-hot-handover-sessions.patch". Run CMake twice on a fresh copy of `td/` to check it.
    The patch `0005` changes `MessagesManager.cpp/.h` of `0001`, `UpdatesManager.cpp/.h` of `0003` and
    `net/SessionProxy.cpp` of `0004`, so recreate it in the same way after `0004`, outside the changed lines of `0001`,
-   `0003` and `0004` and their 3 lines of context. The patch `0008` changes `net/Session.cpp` and
-   `net/TempAuthKeyWatchdog.h` of `0003` and `net/SessionProxy.cpp` of `0004` and `0005`, so recreate it after them,
-   outside the changed lines of these patches and their 3 lines of context. The patch `0009` changes `net/Session.cpp`
+   `0003` and `0004` and their 3 lines of context. The patch `0008` changes `net/Session.cpp`,
+   `net/TempAuthKeyWatchdog.h`, `OptionManager.cpp`, `net/NetQueryDispatcher.cpp/.h` and `net/SessionMultiProxy.cpp/.h`
+   of `0003` and `0004` and `net/SessionProxy.cpp/.h` of `0004` and `0005`, so recreate it after them, outside the
+   changed lines of these patches and their 3 lines of context: the exclusion of the main session `#0` by
+   `xfirst_main_session` is therefore part of `0003`, whose `SessionMultiProxy` lines it changes, and only the release of
+   `#0` is part of `0008`, in places, where no earlier patch changed anything (so `0008` also applies without `0003`, and
+   CMake reports the missing patch). The patch `0009` changes `net/Session.cpp`
    of `0003` and `0008` and `Td.cpp` of `0005`, so recreate it last in the same way.
 
    If `0002-container-retired-slots.patch` can't be applied because TDLib changed `Container.h`, check first whether
@@ -371,4 +398,5 @@ that checkout before `docker build`, also before `handover/run_tests.sh build` o
    it, and its identifiers must find nothing.
 4. Run `test/run_all.sh <build dir>`; for the patches `0003`, `0004`, `0005` and `0008` also run the offline tests of
    `handover/` (`handover/README.md`): the scenarios S11-S17 of the wire test check `0005`, `continuation-test` checks
-   `0008`.
+   `0008` and, with the scenarios R0 and R8 and the test-only hold point `handover/0090-test-only-hold-hooks.patch`, the
+   main session `#0` of `0003` and `0008`; `test/handover/guard_check.sh` runs CMake twice on a fresh copy of `td/`.

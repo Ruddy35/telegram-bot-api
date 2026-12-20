@@ -35,25 +35,37 @@
 //   PTS is up to the start of B's getDifference, once (td-patch 0005 decides it by its identity, W5), Q2s of the
 //   re-sent container with an old seq once (td-patch 0008 processes it for a continued session, W6), the repeats of
 //   Q0 and M0, which A received, are dropped by their msg_id, because the continued session takes over the duplicate
-//   checkers of A's session (td-patch 0008, P1); Q7 is lost (documented limit: nothing continues S_0 yet).
+//   checkers of A's session (td-patch 0008, P1); Q7 is lost: in this flow with the key of td-patch 0004, which the
+//   server no longer uses with continuation, nothing continues S_0 (R0 tests the release of S_0 at the cut).
 // C7, the same without the option: today's behaviour, unchanged by the patch: Q2, M2 and Q4b are lost, B opens new
 //   session_ids, and its auth.dropTempAuthKeys doesn't keep K_1 and K_2.
 // C5, the server forgot S_1 ("created anew", getDifference) and a strict server refuses S_2 with bad_msg_notification
 //   32 (C9: "Give up" after 3 connection errors, then a new session_id that works).
 // C9b, a strict server refuses the continued S_2 at once with bad_msg_notification 17: the session fails, and its
-//   replacement, created within the 10 seconds of the hand-over, opens a new session_id (the table gives a session to
-//   one Session only).
+//   replacement opens a new session_id (the table gives a session to one Session only).
 // C13, the server sends again a 300 KiB answer to a query of the closed Session in the continued session: B
 //   acknowledges it and keeps the session, without "Too many dropped packets" and "Give up".
-// LATE, the next instance grows 11 seconds after the close: the sessions aren't continued after 10 s; and the counter
-//   of updates, which can't be parsed (level 2), in the line about the session.
+// W23, the next instance is held 11 seconds after the release and the close of the old one, while another bot runs
+//   the code, which dropped sessions of the table after 10 seconds before: the sessions are kept by events, so the
+//   next instance and its second attempt continue them without a new key (W23b); and the counter of updates, which
+//   can't be parsed (level 2), in the line about the session.
 // C10, a successor, which grows while the old instance is alive and offline, doesn't continue its sessions, and the old
 //   instance reconnects them; C10b, the old instance closes with its network on, and the successor grows as soon as the
 //   old one handed over a session; never two live connections on one session in any scenario.
 // C11, a session that fails is never handed over: the session preparing the successor's key fails after the bind.
 // C12, two bots in one process, closed and started again, continue their own sessions only.
+// R0 (report RC2, step 2), the main session #0 of A at the cut: with xfirst_main_session it gets no new queries, and
+//   xfirst_main_session_idle comes only after its query in flight was answered (W11); xrelease_first_main_session is
+//   answered only after #0 is closed and published (W22, the test-only hold point of
+//   handover/0090-test-only-hold-hooks.patch); B's #0 continues it with A's key: no new session_id, no new key; what
+//   the server queued for #0 after the release reaches B once, M43, whose PTS A's getDifference passed, too (W2), the
+//   repeat of Q41, which A received, doesn't (P1); a resize and a change of use_pfs of A in the overlap never open #0
+//   again, and B's #0 is intact (W25).
+// R8 (W8), a cancel after the release: A's new #0 continues S_0 and gets what was queued for it; a cancel during the
+//   release (held by the test-only hold point) opens no new #0, before S_0 is published.
 //
-// Usage: continuation_test <work dir> <telegram_api.tl> <mtproto_api.tl> [--only=C0,C1,C7,C5,C9b,C13,LATE,C10,C11,C12]
+// Usage: continuation_test <work dir> <telegram_api.tl> <mtproto_api.tl>
+//                          [--only=C0,C1,C7,C5,C9b,C13,W23,C10,C11,C12,R0,R8]
 // Every check must pass: "baseline" checks hold with and without the option, "today" checks hold without it, and
 // "continuation" checks with it.
 
@@ -190,6 +202,40 @@ vector<string> close_lines(uint64 session_id, double since) {
   }
   return result;
 }
+// the number of log lines so far, and the index of the first line since the index, which contains all parts, or -1
+size_t log_size() {
+  std::lock_guard<std::mutex> guard(log_mutex);
+  return log_lines.size();
+}
+int64 log_index(const vector<string> &parts, size_t from = 0) {
+  std::lock_guard<std::mutex> guard(log_mutex);
+  for (size_t i = from; i < log_lines.size(); i++) {
+    bool ok = true;
+    for (auto &part : parts) {
+      ok &= log_lines[i].text.find(part) != string::npos;
+    }
+    if (ok) {
+      return static_cast<int64>(i);
+    }
+  }
+  return -1;
+}
+// the lines of the TDLib instance of the client (its log tag "[#<client>]"), logged in the context of the actor (if
+// not empty), which contain the part, since the time
+vector<string> instance_lines(int client, const string &actor, const string &part, double since) {
+  string tag = "[#" + td::to_string(client) + "]";
+  string actor_tag = "[!" + actor + "]";
+  std::lock_guard<std::mutex> guard(log_mutex);
+  vector<string> result;
+  for (auto &line : log_lines) {
+    if (line.time >= since && line.text.find(tag) != string::npos &&
+        (actor.empty() || line.text.find(actor_tag) != string::npos) && line.text.find(part) != string::npos) {
+      result.push_back(line.text);
+    }
+  }
+  return result;
+}
+
 // the number just before the suffix in the text, -1 if there is none
 int64 number_before(const string &text, const string &suffix) {
   auto pos = text.find(suffix);
@@ -237,6 +283,29 @@ class Driver {
     return nullptr;
   }
 
+  bool has_response(uint64 request_id) const {
+    return responses_.count(request_id) != 0;
+  }
+  // the number of log lines, when the response was received
+  size_t response_log_index(uint64 request_id) const {
+    auto it = response_log_indexes_.find(request_id);
+    return it == response_log_indexes_.end() ? 0 : it->second;
+  }
+  // waits for the response of a request sent with send()
+  td_api::object_ptr<td_api::Object> wait_response(uint64 request_id, double timeout) {
+    auto end = now() + timeout;
+    while (!has_response(request_id) && now() < end) {
+      pump(0.005);
+    }
+    auto it = responses_.find(request_id);
+    if (it == responses_.end()) {
+      return nullptr;
+    }
+    auto result = std::move(it->second);
+    responses_.erase(it);
+    return result;
+  }
+
   void pump(double seconds) {
     auto end = now() + seconds;
     do {
@@ -246,6 +315,7 @@ class Driver {
       }
       auto id = response.object->get_id();
       if (response.request_id != 0) {
+        response_log_indexes_[response.request_id] = log_size();
         responses_[response.request_id] = std::move(response.object);
       } else if (id == td_api::updateAuthorizationState::ID) {
         auto &update = static_cast<td_api::updateAuthorizationState &>(*response.object);
@@ -272,6 +342,15 @@ class Driver {
       pump(0.01);
     }
     return auth_state_[client] == state_id;
+  }
+
+  // the number of updates of the boolean option to true after the time
+  size_t option_true_count(int client, const string &name, double since) {
+    size_t result = 0;
+    for (auto &update : options_[client][name]) {
+      result += update.first >= since && update.second == 1;
+    }
+    return result;
   }
 
   // waits for an update of the boolean option to true after the time; returns its time or 0
@@ -312,6 +391,7 @@ class Driver {
   td::ClientManager client_manager_;
   uint64 next_request_id_ = 1;
   std::map<uint64, td_api::object_ptr<td_api::Object>> responses_;
+  std::map<uint64, size_t> response_log_indexes_;
   std::map<int, int32> auth_state_;
   std::map<int, std::map<string, vector<std::pair<double, int>>>> options_;
   vector<Received> callback_queries_;
@@ -731,6 +811,7 @@ vector<Opt> start_options(bool is_successor, bool continue_sessions) {
           {"xinvoke_without_updates", 'e'},
           {"xprepare_successor_key", 'e'},
           {"xsuccessor_key_ready", 'e'},
+          {"xfirst_main_session", 'e'},
           {"xcontinue_main_sessions", continue_sessions ? 'b' : 'e'}};
 }
 
@@ -1178,7 +1259,7 @@ void run_handover(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, cons
   baseline(driver.new_message_count(b->client, 17) == 1,
            "M7, queued for S_0, which nothing continues, reached B through getDifference after the growth");
   baseline(queries(7007) == 0,
-           "Q7, queued for S_0, is lost: phase 1 doesn't continue the session #0 (documented limit)");
+           "Q7, queued for S_0, is lost: without xrelease_first_main_session nothing continues the session #0");
   baseline(server->events("bad_msg").empty(),
            "the fake DC accepted every msg_id and seq_no: " + td::to_string(server->events("bad_msg").size()) +
                " bad_msg_notification");
@@ -1423,16 +1504,67 @@ void run_big_answer(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, co
   dc.stop();
 }
 
-// LATE: the successor grows 11 seconds after the close, and level 2: an update, which can't be parsed
-void run_late(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const string &work_dir) {
+// ---------------------------------------------------------------- the main session #0 at the cut (report RC2, step 2)
+// The hold point of handover/0090-test-only-hold-hooks.patch: while the option is set, the release of #0 waits before
+// the session is told to close; clearing the option is the event, which lets it go on
+void hold_release(Driver &driver, Instance &instance, bool is_held) {
+  driver.call(instance.client, set_option({"xtest_hold_first_main_session_release", is_held ? 'b' : 'e'}));
+}
+
+td_api::object_ptr<td_api::setOption> set_integer_option(const string &name, int64 value) {
+  return td_api::make_object<td_api::setOption>(name, td_api::make_object<td_api::optionValueInteger>(value));
+}
+
+bool is_ok(const td_api::object_ptr<td_api::Object> &result) {
+  return result != nullptr && result->get_id() == td_api::ok::ID;
+}
+string describe(const td_api::object_ptr<td_api::Object> &result) {
+  if (result == nullptr) {
+    return "no answer";
+  }
+  if (result->get_id() == td_api::error::ID) {
+    return "error " + static_cast<const td_api::error &>(*result).message_;
+  }
+  return result->get_id() == td_api::ok::ID ? "ok" : "an answer";
+}
+
+// a request, which the instance sends to the main DC and which the fake DC answers with an error at once
+uint64 send_barrier_query(Driver &driver, Instance &instance) {
+  return driver.send(instance.client, td_api::make_object<td_api::getCommands>(nullptr, string()));
+}
+
+// the pause of the server: xfirst_main_session, then the fact xfirst_main_session_idle; returns its time or 0
+double exclude_first_session(Driver &driver, Instance &instance) {
+  auto since = now();
+  if (!is_ok(driver.call(instance.client, set_option({"xfirst_main_session", 'b'})))) {
+    return 0;
+  }
+  return driver.wait_option_true(instance.client, "xfirst_main_session_idle", since, 10);
+}
+
+// the end of the cut: the database is saved and copied for the next instance
+void copy_database(Driver &driver, Instance &from, const string &to_dir) {
+  driver.call(from.client, td_api::make_object<td_api::setDatabaseEncryptionKey>(string()));
+  td::rmrf(to_dir).ignore();
+  td::mkpath(to_dir + "/").ensure();
+  td::write_file(to_dir + "/td.binlog", td::read_file_str(from.dir + "/td.binlog").move_as_ok()).ensure();
+}
+
+// W23 (report RC2, P6 and 4.12 p. 3): the table keeps handed over sessions by events, not by time. The test holds the
+// next instance for 11 seconds, longer than the former limit of 10 seconds, and meanwhile makes another bot run the
+// code, which dropped old sessions of the table: its watchdog syncs its keys, and it closes and hands over sessions.
+// Then B continues the released S_0 of A without a new key, and its watchdog keeps K_1 and K_2 of the sessions, which
+// it continues later; B closes before it grows, as a failed successor, and B', the second attempt, continues S_0 from
+// B and S_1 and S_2 from A (W23b). Level 2: an update, which can't be parsed, in the line about the session.
+void run_w23(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const string &work_dir) {
   const int bot = 3;
   const uint64 K0 = tmp_key(0, bot).id;
   const uint64 K1 = tmp_key(1, bot).id;
   const uint64 K2 = tmp_key(2, bot).id;
   auto server = create_server(rsa, fingerprint, bot);
   auto &dc = *server->dc;
-  std::printf("LATE the successor grows 11 seconds after the close; level 2: an update, which can't be parsed\n");
-  auto a_run = start_three(driver, *server, work_dir + "/late-a", true, start_options(false, true), bot);
+  std::printf("W23 the next instance is held 11 seconds; level 2: an update, which can't be parsed\n");
+  auto a_run = start_three(driver, *server, work_dir + "/w23-a", true, start_options(false, true), bot);
   auto &a = *a_run.instance;
   // level 2: an update, which can't be parsed, makes the instance of a bot recreate its sessions (Td::on_update)
   auto t_junk = now();
@@ -1447,37 +1579,84 @@ void run_late(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const st
   if (!lines0.empty()) {
     std::printf("  %s\n", lines0[0].c_str());
   }
+  send_queries(driver, a, 9);
+  auto S0 = first_of(generated_sessions(K0, t_junk));
   auto S1 = first_of(generated_sessions(K1, t_junk));
   auto S2 = first_of(generated_sessions(K2, t_junk));
-  auto prepared = prepare(driver, *server, a);
-  cut(driver, a, work_dir + "/late-b");
-  auto b = open_instance(driver, *server, work_dir + "/late-b", false, start_options(true, true), bot);
-  driver.pump(1.0);
+  bool idle = exclude_first_session(driver, a) != 0;
+  driver.call(a.client, set_option({"xkeep_temp_auth_keys", 'b'}));
+  driver.call(a.client, set_option({"xinvoke_without_updates", 'b'}));
+  auto t_rel = now();
+  auto released = driver.call(a.client, set_option({"xrelease_first_main_session", 'b'}));
+  copy_database(driver, a, work_dir + "/w23-b");
   auto t_close = now();
   close_instance(driver, a);
-  baseline(prepared.ready != 0 && b->ready && handed_over_sessions(K1, t_close) == std::set<uint64>{S1} &&
+  baseline(idle && is_ok(released) && handed_over_sessions(K0, t_rel) == std::set<uint64>{S0} &&
+               handed_over_sessions(K1, t_close) == std::set<uint64>{S1} &&
                handed_over_sessions(K2, t_close) == std::set<uint64>{S2},
-           "A handed over its new S_1 and S_2");
+           "A released S_0 at the cut and handed over S_1 and S_2 at its close");
+
+  // the hold of the successor, during which another bot runs the code, which dropped sessions after 10 s
   driver.pump(11.0);
-  auto t_resize = now();
-  driver.call(b->client, set_option({"xsingle_main_session", 'e'}));
-  bool grown =
-      driver.wait([&] { return !opened_sessions(K1, t_resize).empty() && !opened_sessions(K2, t_resize).empty(); }, 10);
+  const int bot_x = 13;
+  auto server_x = create_server(rsa, fingerprint, bot_x);
+  auto t_x = now();
+  auto x_run = start_three(driver, *server_x, work_dir + "/w23-x", true, start_options(false, true), bot_x);
+  bool x_synced = driver.wait([&] { return !server_x->drops(t_x).empty(); }, 10);
+  auto t_x_close = now();
+  close_instance(driver, *x_run.instance);
+  baseline(x_run.ok && x_synced && handed_over_sessions(tmp_key(1, bot_x).id, t_x_close).size() == 1,
+           "W23: during the hold another bot synced its temporary keys and handed over its sessions, which dropped "
+           "sessions of the table older than 10 s before");
+  server_x->dc->stop();
+
+  auto t_b = now();
+  auto b = open_instance(driver, *server, work_dir + "/w23-b", false, start_options(true, true), bot);
+  bool continued0 = driver.wait([&] { return continued_sessions(K0, t_b) == std::set<uint64>{S0}; }, 10);
   driver.pump(1.0);
-  auto b1 = generated_sessions(K1, t_resize);
-  auto b2 = generated_sessions(K2, t_resize);
-  fix(grown && continued_sessions(K1, t_resize).empty() && continued_sessions(K2, t_resize).empty() && b1.size() == 1 &&
-          b2.size() == 1 && b1.count(S1) == 0 && b2.count(S2) == 0,
-      "B, which grew " + td::to_string(static_cast<int>(t_resize - t_close)) +
-          " s after A's close, didn't continue S_1 and S_2: new session_ids");
-  fix(log_with("Don't continue session_id " + str(S1), t_resize).size() == 1 &&
-          log_with("Don't continue session_id " + str(S2), t_resize).size() == 1,
-      "'Don't continue session_id ...' for S_1 and S_2, handed over more than 10 s before");
-  baseline(server->events("new_session", first_of(b1), t_resize).size() == 1 &&
-               server->events("new_session", first_of(b2), t_resize).size() == 1 && session_errors(t_resize) == 0,
-           "the new sessions got new_session_created; no session error");
-  check_no_duplicate(*server, "LATE");
+  fix(b->ready && continued0 && generated_sessions(K0, t_b).empty() && log_with("Don't continue", t_b).empty() &&
+          server->answered_since("auth.bindTempAuthKey", t_b) == 0,
+      "W23: B continued S_0 released " + td::to_string(static_cast<int>(t_b - t_rel)) +
+          " s before: no 'Don't continue', no new key");
+  // the watchdog of B keeps the keys of the sessions, which it continues later
+  auto t_keep = now();
+  driver.call(b->client, set_option({"xkeep_temp_auth_keys", 'e'}));
+  bool dropped = driver.wait([&] { return !server->drops(t_keep).empty(); }, 8);
+  vector<int64> except = dropped ? server->drops(t_keep)[0] : vector<int64>();
+  auto excepts = [&](uint64 key) {
+    return std::find(except.begin(), except.end(), static_cast<int64>(key)) != except.end();
+  };
+  fix(dropped && excepts(K0) && excepts(K1) && excepts(K2),
+      "W23: B's auth.dropTempAuthKeys keeps K_0, and K_1 and K_2 of the sessions handed over " +
+          td::to_string(static_cast<int>(t_keep - t_close)) + " s before");
+
+  // W23b: the second attempt: B closes before it grows, B' continues S_0 from B and S_1 and S_2 from A
+  auto t_b_close = now();
   close_instance(driver, *b);
+  baseline(handed_over_sessions(K0, t_b_close) == std::set<uint64>{S0}, "B handed over S_0 at its close");
+  auto t_b2 = now();
+  auto b2 = open_instance(driver, *server, work_dir + "/w23-b", false, start_options(true, true), bot);
+  driver.wait([&] { return continued_sessions(K0, t_b2) == std::set<uint64>{S0}; }, 10);
+  auto t_resize = now();
+  driver.call(b2->client, set_option({"xsingle_main_session", 'e'}));
+  bool grown = driver.wait(
+      [&] {
+        return continued_sessions(K1, t_resize) == std::set<uint64>{S1} &&
+               continued_sessions(K2, t_resize) == std::set<uint64>{S2};
+      },
+      10);
+  driver.pump(1.0);
+  fix(b2->ready && grown && continued_sessions(K0, t_b2) == std::set<uint64>{S0} &&
+          generated_sessions(K0, t_b2).empty() && generated_sessions(K1, t_resize).empty() &&
+          generated_sessions(K2, t_resize).empty() && log_with("Don't continue", t_b).empty() &&
+          server->answered_since("auth.bindTempAuthKey", t_b) == 0,
+      "W23b: B' continued S_0 and, after it grew, S_1 and S_2 handed over " +
+          td::to_string(static_cast<int>(t_resize - t_close)) + " s before: no new session, no new key");
+  baseline(server->events("new_session", S0, t_b).empty() && server->events("new_session", S1, t_b).empty() &&
+               server->events("new_session", S2, t_b).empty() && session_errors(t_b) == 0,
+           "no new_session_created for S_0-S_2; no session error");
+  check_no_duplicate(*server, "W23");
+  close_instance(driver, *b2);
   dc.stop();
 }
 
@@ -1648,12 +1827,256 @@ void run_two_bots(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, cons
   dc.stop();
 }
 
+// R0: A's main session #0 is handed over at the cut by facts and continued by B's #0: W11 (a query in flight on #0 at
+// the start of the pause), W22 (the release answers after the session is published), W2 (a message parked on #0,
+// whose PTS A's getDifference passed, reaches B), W25 (resize and use_pfs of A in the overlap)
+void run_first_session(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const string &work_dir) {
+  const int bot = 11;
+  const uint64 K0 = tmp_key(0, bot).id;
+  auto server = create_server(rsa, fingerprint, bot);
+  auto &dc = *server->dc;
+  string dir_a = work_dir + "/r0-a";
+  string dir_b = work_dir + "/r0-b";
+  std::printf("R0 the main session #0 of A is released at the cut by facts, and B's #0 continues it\n");
+  auto a_run = start_three(driver, *server, dir_a, true, start_options(false, true), bot);
+  auto &a = *a_run.instance;
+  td::unique_ptr<Instance> b;
+  auto S0 = a_run.s[0];
+  auto S1 = a_run.s[1];
+  std::set<uint64> a_sessions{a_run.s[0], a_run.s[1], a_run.s[2]};
+  const string a_main0 = "SessionProxy:2:main#0";
+  baseline(a_run.ok, "A runs main sessions S_0-S_2 on its saved keys: " + ids(a_sessions));
+  send_queries(driver, a, 9);
+
+  // W11: a query in flight on #0 at the start of the pause; the fact "#0 is idle" comes only after its answer
+  {
+    std::lock_guard<std::mutex> guard(server->mutex);
+    server->hold_name = "bots.setBotCommands";
+    server->held.clear();
+  }
+  auto held_count = [&] {
+    std::lock_guard<std::mutex> guard(server->mutex);
+    return server->held.size();
+  };
+  for (int i = 0; i < 3; i++) {  // the sessions have no queries, so the three queries go to the three sessions
+    auto commands = vector<td_api::object_ptr<td_api::botCommand>>();
+    commands.push_back(td_api::make_object<td_api::botCommand>("h" + td::to_string(i), "held", false));
+    driver.send(a.client, td_api::make_object<td_api::setCommands>(nullptr, string(), std::move(commands)));
+  }
+  bool held3 = driver.wait([&] { return held_count() == 3; }, 10);
+  std::set<uint64> held_sessions;
+  {
+    std::lock_guard<std::mutex> guard(server->mutex);
+    for (auto &m : server->held) {
+      held_sessions.insert(m.session_id);
+    }
+  }
+  baseline(held3 && held_sessions == a_sessions,
+           "W11: a query is in flight on each of S_0-S_2 (the fake DC holds their answers): " + ids(held_sessions));
+  auto t_ex = now();
+  bool excluded = is_ok(driver.call(a.client, set_option({"xfirst_main_session", 'b'})));
+  bool logged_ex = driver.wait(
+      [&] { return !instance_lines(a.client, "", "Send no new queries to the first main session", t_ex).empty(); }, 10);
+  // a query sent after the option can go only to S_1 or S_2; its answer comes after an idle fact reported before it
+  auto barrier = send_barrier_query(driver, a);
+  bool barrier_answered = driver.wait_response(barrier, 10) != nullptr;
+  fix(excluded && logged_ex && barrier_answered &&
+          driver.option_true_count(a.client, "xfirst_main_session_idle", t_ex) == 0,
+      "W11: xfirst_main_session_idle isn't reported while the query on S_0 is in flight");
+  fix(server->queries(K0, S0, t_ex).empty(), "W11: no new query went to S_0 after xfirst_main_session");
+  // an event barrier: TDLib sends every update, which it sent before, before the answer to getOption
+  driver.call(a.client, td_api::make_object<td_api::getOption>("version"));
+  bool idle_before_answer = driver.option_true_count(a.client, "xfirst_main_session_idle", t_ex) != 0;
+  {
+    std::lock_guard<std::mutex> guard(server->mutex);
+    server->hold_name.clear();
+    for (auto &m : server->held) {
+      dc.send_result_to_session(m.session_id, m.msg_id, tl_bool_true());
+    }
+    server->held.clear();
+  }
+  auto t_idle = driver.wait_option_true(a.client, "xfirst_main_session_idle", t_ex, 10);
+  fix(!idle_before_answer && t_idle != 0,
+      "W11: xfirst_main_session_idle is reported only after the query on S_0 was answered, the fact which ends the "
+      "pause");
+
+  // W2: M43 (omitted by getDifference) has the PTS p, M44 the PTS p + 1: A receives M44 on S_1, fills the gap at p with
+  // getDifference, which doesn't return M43, so A's PTS passes M43, which the server parks on S_0 after the release
+  auto m43_push = server->new_message(43, true);
+  auto m44 = dc.push_to_session(tmp_key(1, bot).id, S1, server->new_message(44, false));
+  bool got44 = driver.wait([&] { return driver.new_message_count(a.client, 44) == 1; }, 10);
+  driver.pump(0.5);
+  baseline(m44 != 0 && got44 && driver.new_message_count(a.client, 43) == 0,
+           "W2: A received M44 after a getDifference, which passed M43 without it");
+  // A receives Q41 on S_0 and goes offline before it acknowledges it (the network-off of the cut)
+  auto q41 = dc.push_to_session(K0, S0, server->callback_query(1041));
+  bool got41 = driver.wait([&] { return driver.callback_query_count(a.client, 1041) == 1; }, 5);
+  bool off = set_network(driver, a, false) && driver.wait([&] { return !server->any_live(a_sessions); }, 5);
+  auto unacked0 = server->session(K0, S0).unacked;
+  baseline(got41 && off && std::count(unacked0.begin(), unacked0.end(), q41) == 1,
+           "A received Q41 on S_0 and went offline before it acknowledged it");
+  // the retire of the cut
+  driver.call(a.client, set_option({"xkeep_temp_auth_keys", 'b'}));
+  driver.call(a.client, set_option({"xinvoke_without_updates", 'b'}));
+
+  // W22: the answer to xrelease_first_main_session comes after S_0 is closed and published
+  hold_release(driver, a, true);
+  auto t_rel = now();
+  auto release = driver.send(a.client, set_option({"xrelease_first_main_session", 'b'}));
+  bool held_release = driver.wait(
+      [&] { return !instance_lines(a.client, "", "Hold the release of the first main session", t_rel).empty(); }, 10);
+  // TDLib answers requests in order: an early answer to the release would come before the answer to getOption
+  driver.call(a.client, td_api::make_object<td_api::getOption>("version"));
+  fix(held_release && !driver.has_response(release) && handed_over_sessions(K0, t_rel).empty(),
+      "W22, P5: while S_0 isn't published, the release isn't answered");
+  hold_release(driver, a, false);
+  auto released = driver.wait_response(release, 10);
+  auto published = log_index({"Hand over session_id " + str(S0) + " of temp auth key " + str(K0),
+                              "released by the running instance"});
+  fix(is_ok(released) && published >= 0 && static_cast<size_t>(published) < driver.response_log_index(release),
+      "W22: the release is answered (" + describe(released) +
+          ") after the line 'Hand over session_id S_0 ..., released by the running instance'");
+  auto lines0 = close_lines(S0, t_rel);
+  fix(lines0.size() == 1 && lines0[0].find(" released by the running instance: received ") != string::npos,
+      "level 1: the line about S_0 closed by the release");
+  auto q40 = dc.push_to_session(K0, S0, server->callback_query(1040));
+  auto m40 = dc.push_to_session(K0, S0, server->new_message(40, false));
+  auto m43 = dc.push_to_session(K0, S0, m43_push);
+  baseline(server->queued(S0, t_rel, {q40, m40, m43}) == 3, "Q40, M40 and M43 were queued for S_0 in the table");
+
+  copy_database(driver, a, dir_b);
+  // the commit: A's network is enabled again, A never connects S_0 again
+  auto t_b = now();
+  set_network(driver, a, true);
+  b = open_instance(driver, *server, dir_b, false, start_options(true, true), bot);
+  bool got_b = driver.wait(
+      [&] {
+        return driver.callback_query_count(b->client, 1040) == 1 && driver.new_message_count(b->client, 40) == 1 &&
+               driver.new_message_count(b->client, 43) == 1;
+      },
+      10);
+  driver.pump(1.0);
+  fix(b->ready && continued_sessions(K0, t_b) == std::set<uint64>{S0} && generated_sessions(K0, t_b).empty() &&
+          instance_lines(b->client, "", "Generate new session_id", t_b).empty(),
+      "W22: B's main session #0 continued S_0 with A's key K_0: B logged no 'Generate new session_id'");
+  fix(server->answered_since("auth.bindTempAuthKey", t_b) == 0, "W22: B bound no new key");
+  auto attach0 = server->events("attach", S0, t_b);
+  fix(server->events("new_session", S0, t_b).empty() && attach0.size() == 1 && attach0[0].value >= 4,
+      "S_0 came back on B's connection without new_session_created, and the fake DC re-sent its " +
+          td::to_string(attach0.empty() ? 0 : attach0[0].value) + " unacknowledged and queued messages there");
+  fix(got_b && driver.callback_query_count(a.client, 1040) == 0 && driver.new_message_count(a.client, 40) == 0,
+      "Q40 and M40, queued for S_0 after the release, reached B once");
+  fix(driver.new_message_count(b->client, 43) == 1 && driver.new_message_count(a.client, 43) == 0,
+      "W2: B received M43, which was parked on S_0 and whose PTS is up to the state of the cut, once: no rule "
+      "'PTS up to the start' for the successor");
+  fix(driver.callback_query_count(a.client, 1041) == 1 && driver.callback_query_count(b->client, 1041) == 0,
+      "P1 on S_0: B didn't receive Q41 again, which A received, but didn't acknowledge: the continued S_0 drops it "
+      "by its msg_id");
+
+  // W25: A changes the number of its main sessions and use_pfs in the overlap; it never opens #0 again
+  auto t_25 = now();
+  driver.call(a.client, set_option({"xreserved_main_session_count", 'e'}));
+  bool resized = driver.wait(
+      [&] { return !instance_lines(a.client, "SessionProxy:2:main#3", "", t_25).empty(); }, 10);
+  auto main_key_a = str(main_key_id(2, bot));
+  auto t_pfs = now();
+  driver.call(a.client, set_integer_option("xtest_session_count", 1));  // test-only 0006: use_pfs is off, 1 session
+  bool pfs_off = driver.wait(
+      [&] { return !instance_lines(a.client, "", "for auth key " + main_key_a + " for main DC2", t_pfs).empty(); }, 10);
+  driver.wait_response(send_barrier_query(driver, a), 10);
+  driver.pump(0.5);
+  auto pfs_off_sessions = instance_lines(a.client, "", "for auth key " + main_key_a + " for main DC2", t_pfs).size();
+  auto t_pfs2 = now();
+  driver.call(a.client, set_option({"xtest_session_count", 'e'}));
+  bool pfs_on = driver.wait(
+      [&] { return !instance_lines(a.client, "SessionProxy:2:main#1", "", t_pfs2).empty(); }, 10);
+  driver.wait_response(send_barrier_query(driver, a), 10);
+  driver.pump(0.5);
+  fix(resized && pfs_off && pfs_on && pfs_off_sessions == 1 && instance_lines(a.client, a_main0, "", t_rel).empty(),
+      "W25, P10: A opened #3 after a resize, " + td::to_string(pfs_off_sessions) +
+          " main session without use_pfs and #1-#3 with it again, but never #0 after its release");
+  auto q42 = dc.push_to_session(K0, S0, server->callback_query(1042));
+  bool got42 = driver.wait([&] { return driver.callback_query_count(b->client, 1042) == 1; }, 10);
+  driver.pump(0.5);
+  fix(q42 != 0 && got42 && driver.callback_query_count(a.client, 1042) == 0 &&
+          server->events("attach", S0, t_b).size() == 1,
+      "W25: B's continued S_0 is intact: Q42 pushed to it reached B once");
+  check_no_duplicate(*server, "R0");
+  baseline(server->events("bad_msg").empty(), "the fake DC accepted every msg_id and seq_no");
+  close_instance(driver, a);
+  close_instance(driver, *b);
+  print_events(*server);
+  dc.stop();
+}
+
+// R8 (W8): a cancel after the release: A's new #0 continues S_0, also when the cancel comes while the release is in
+// flight
+void run_release_cancel(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const string &work_dir) {
+  const int bot = 12;
+  const uint64 K0 = tmp_key(0, bot).id;
+  auto server = create_server(rsa, fingerprint, bot);
+  auto &dc = *server->dc;
+  std::printf("R8 a cancel after the release of #0: A's new #0 continues S_0\n");
+  auto a_run = start_three(driver, *server, work_dir + "/r8-a", true, start_options(false, true), bot);
+  auto &a = *a_run.instance;
+  auto S0 = a_run.s[0];
+  const string a_main0 = "SessionProxy:2:main#0";
+  baseline(a_run.ok, "A runs main sessions S_0-S_2");
+  send_queries(driver, a, 9);
+
+  // a cancel while the release is in flight: no new #0 before S_0 is published
+  bool idle1 = exclude_first_session(driver, a) != 0;
+  auto q50 = dc.push_to_session(K0, S0, server->callback_query(1050));
+  bool got50 = driver.wait([&] { return driver.callback_query_count(a.client, 1050) == 1; }, 5);
+  hold_release(driver, a, true);
+  auto t_rel = now();
+  auto release = driver.send(a.client, set_option({"xrelease_first_main_session", 'b'}));
+  bool held_release = driver.wait(
+      [&] { return !instance_lines(a.client, "", "Hold the release of the first main session", t_rel).empty(); }, 10);
+  driver.call(a.client, set_option({"xfirst_main_session", 'e'}));
+  bool included = driver.wait(
+      [&] { return !instance_lines(a.client, "", "Send queries to the first main session again", t_rel).empty(); }, 10);
+  driver.call(a.client, td_api::make_object<td_api::getOption>("version"));
+  fix(idle1 && q50 != 0 && got50 && held_release && included && instance_lines(a.client, a_main0, "", t_rel).empty(),
+      "W8: a cancel during the release opened no new #0, while S_0 wasn't published");
+  auto t_unhold = now();
+  hold_release(driver, a, false);
+  auto released = driver.wait_response(release, 10);
+  bool continued = driver.wait([&] { return continued_sessions(K0, t_unhold) == std::set<uint64>{S0}; }, 10);
+  driver.pump(1.0);
+  fix(is_ok(released) && continued && generated_sessions(K0, t_unhold).empty() &&
+          instance_lines(a.client, a_main0, "Continue session_id " + str(S0), t_unhold).size() == 1,
+      "W8: the release was answered (" + describe(released) + "), and A's new #0 continued S_0");
+  fix(driver.callback_query_count(a.client, 1050) == 1, "W8: A didn't receive Q50 again in its continued S_0");
+
+  // a cancel after the release was answered: what the server queued for S_0 meanwhile reaches A's new #0
+  bool idle2 = exclude_first_session(driver, a) != 0;
+  auto t_rel2 = now();
+  auto released2 = driver.call(a.client, set_option({"xrelease_first_main_session", 'b'}));
+  auto q52 = dc.push_to_session(K0, S0, server->callback_query(1052));
+  auto m52 = dc.push_to_session(K0, S0, server->new_message(52, false));
+  bool queued52 = server->queued(S0, t_rel2, {q52, m52}) == 2;
+  auto t_cancel = now();
+  driver.call(a.client, set_option({"xfirst_main_session", 'e'}));
+  bool got52 = driver.wait(
+      [&] { return driver.callback_query_count(a.client, 1052) == 1 && driver.new_message_count(a.client, 52) == 1; },
+      10);
+  driver.pump(1.0);
+  fix(idle2 && is_ok(released2) && queued52 && got52 && continued_sessions(K0, t_cancel) == std::set<uint64>{S0} &&
+          generated_sessions(K0, t_cancel).empty() && server->events("new_session", S0, t_cancel).empty(),
+      "W8: after a cancel A's new #0 continued S_0 and received Q52 and M52, queued while S_0 was released, once");
+  check_no_duplicate(*server, "R8");
+  close_instance(driver, a);
+  print_events(*server);
+  dc.stop();
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
   if (argc < 4) {
     std::printf(
-        "Usage: %s <work dir> <telegram_api.tl> <mtproto_api.tl> [--only=C0,C1,C7,C5,C9b,C13,LATE,C10,C11,C12]\n",
+        "Usage: %s <work dir> <telegram_api.tl> <mtproto_api.tl> [--only=C0,C1,C7,C5,C9b,C13,W23,C10,C11,C12,R0,R8]\n",
         argv[0]);
     return 2;
   }
@@ -1812,8 +2235,8 @@ int main(int argc, char **argv) {
   if (want(only, "C13")) {
     run_big_answer(driver, rsa, fingerprint, work_dir);
   }
-  if (want(only, "LATE")) {
-    run_late(driver, rsa, fingerprint, work_dir);
+  if (want(only, "W23")) {
+    run_w23(driver, rsa, fingerprint, work_dir);
   }
   if (want(only, "C10")) {
     run_early(driver, rsa, fingerprint, work_dir);
@@ -1823,6 +2246,13 @@ int main(int argc, char **argv) {
   }
   if (want(only, "C12")) {
     run_two_bots(driver, rsa, fingerprint, work_dir);
+  }
+  // ================================================================== the main session #0 at the cut (RC2, step 2)
+  if (want(only, "R0")) {
+    run_first_session(driver, rsa, fingerprint, work_dir);
+  }
+  if (want(only, "R8")) {
+    run_release_cancel(driver, rsa, fingerprint, work_dir);
   }
 
   std::printf("baseline: %d passed, %d failed; today: %d passed, %d failed; continuation: %d passed, %d failed\n",

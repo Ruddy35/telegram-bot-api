@@ -12,9 +12,11 @@ sessions without breaking requests in flight, `xreserved_main_session_count`; se
 and `td-patches/0004-successor-temp-key.patch` (the old instance prepares the temporary key of its successor's main
 session). td-patch 0003 contains the former drafts 0003 and 0004 of this directory, td-patch 0004 is the successor
 key, and draft 0005 of `docs/hot-handover/evidence/elastic` (fresh temporary keys while kept) was not adopted. Only
-the harness image gets two test-only patches of this directory: `0006-test-only-fake-session-count.patch`
-(`xtest_session_count`, see "Reserve-1 tests") and `0007-test-only-trust-test-rsa-key.patch` (the offline tests run
-the key exchange against a fake DC, see "Offline checks"). A second bot posts numbered posts through
+the harness image gets three test-only patches of this directory: `0006-test-only-fake-session-count.patch`
+(`xtest_session_count`, see "Reserve-1 tests"), `0007-test-only-trust-test-rsa-key.patch` (the offline tests run
+the key exchange against a fake DC, see "Offline checks") and `0090-test-only-hold-hooks.patch` (a hold point of the
+release of the main session `#0`, which `continuation-test` sets with the option
+`xtest_hold_first_main_session_release`). A second bot posts numbered posts through
 `api.telegram.org`, and every received update, request, cut step and TDLib warning is written to an events file,
 which is analysed at the end.
 
@@ -80,15 +82,17 @@ which is analysed at the end.
 
    The image name has an explicit tag, as `HH_IMAGE` of `run_tests.sh` (default `handover-harness:latest`): Docker
    Desktop doesn't find the untagged name `handover-harness` in `docker image inspect` (live run of 2026-12-10).
-   The build copies the test-only `handover/0006-test-only-fake-session-count.patch` and
-   `handover/0007-test-only-trust-test-rsa-key.patch` to `td-patches/` inside the image only, applies
-   `td-patches/0001`-`0005` of the repository and then `0006` and `0007` through the CMake of the repository and builds
+   The build copies the test-only `handover/0006-test-only-fake-session-count.patch`,
+   `handover/0007-test-only-trust-test-rsa-key.patch` and `handover/0090-test-only-hold-hooks.patch` to `td-patches/`
+   inside the image only, applies the patches of the repository and these in the order of the names through the CMake
+   of the repository and builds
    TDLib (about the same time as the server image). The server build of the checkout is not changed. Compilation of
    TDLib needs up to 3 GB of memory per job (`--build-arg BUILD_JOBS=2` by default): don't build on a host whose memory
    is needed by a production server.
 
-   For a build outside Docker, copy the two test-only patches to `td-patches/` of a scratch checkout and run
-   `cmake -S handover -B build` once: `0006` changes lines of td-patch 0003, so after it the reverse check of CMake no
+   For a build outside Docker, copy the three test-only patches to `td-patches/` of a scratch checkout and run
+   `cmake -S handover -B build` once: `0006` changes lines of td-patch 0003 (and `0090` of 0003 and 0008), so after it
+   the reverse check of CMake no
    longer detects 0003 as applied, and a second configuration would try to apply 0003 again and fail. To configure the
    same tree again, pass `-DTELEGRAM_BOT_API_APPLY_TD_PATCHES=OFF`.
 
@@ -119,8 +123,8 @@ that runs the server side of the MTProto key exchange with a test RSA key, gener
 only with the test-only patch 0007 and the environment variable `XTEST_RSA_PUBLIC_KEY`; for the keys it creates the fake
 DC accepts only the server salt of the key exchange and answers another salt with `bad_server_salt`, as a server does)
 ends with `baseline: 25 passed, 0 failed; patch: 38 passed, 0 failed` and `ALL OK (patched TDLib)`; the continuation
-test of td-patch 0008 ends with `baseline: 62 passed, 0 failed; today: 14 passed, 0 failed; continuation: 48 passed, 0
-failed` and `ALL OK` (below); `selftest: ALL OK (0 failed)`;
+test of td-patch 0008 (and of the main session `#0` of td-patches 0003 and 0008) ends with `baseline: 73 passed, 0
+failed; today: 14 passed, 0 failed; continuation: 67 passed, 0 failed` and `ALL OK` (below); `selftest: ALL OK (0 failed)`;
 the dry run prints `dryrun: PASS ...` lines, `dryrun: 0 failed checks` and `RESULT: PASS`, with lines like
 
 ```
@@ -186,12 +190,25 @@ without it, `[continue]` checks with it.
   C9, a strict server answers every message of S_2 with `bad_msg_notification` 32: "Give up" after 3 connection
   errors, then a new `session_id`, which works.
 * C9b, a strict server answers the continued S_2 at once with `bad_msg_notification` 17: the session fails, and its
-  replacement, created within the 10 seconds of the hand-over, opens a new `session_id`, because the table gives a
-  session to one Session only.
+  replacement opens a new `session_id`, because the table gives a session to one Session only.
 * C13, the fake DC answers queries of A, which it held, after A's close with 300 KiB each, queued for S_1 and S_2: B
   continues them, acknowledges the answers and keeps the sessions, without `Too many dropped packets` and "Give up".
-* LATE, B grows 11 s after A's close: no session is continued after 10 s ("Don't continue ..."); and level 2: an
-  update, which can't be parsed, is counted in the line about its session, which TDLib closes then.
+* W23 (report RC2, P6 and 4.12 p. 3): A releases S_0 at the cut and closes; the test holds B for 11 s, longer than
+  the former limit of 10 s of the table, while another bot hands over sessions and syncs its keys, the code which
+  dropped old sessions before; B continues S_0 without a new key, and its `auth.dropTempAuthKeys` keeps K_0, K_1 and
+  K_2; B closes before it grows, as a failed new instance, and B', the second attempt, continues S_0 from B and, when it
+  grows, S_1 and S_2 from A (W23b). Level 2: an update, which can't be parsed, is counted in the line about its
+  session, which TDLib closes then.
+* R0 (report RC2, step 2): A's main session `#0` at the cut. W11: with a query in flight on each of S_0-S_2 (the fake DC
+  holds the answers), `xfirst_main_session` sends no new query to S_0, and `xfirst_main_session_idle` comes only after
+  the query on S_0 is answered. W22: with the hold point of `0090-test-only-hold-hooks.patch` the release isn't
+  answered before S_0 is published; then it is answered after `Hand over session_id S_0 ..., released by the running
+  instance`, and B's `#0` continues S_0 with A's key: no `Generate new session_id`, no new key, and what the fake DC
+  queued for S_0 after the release reaches B once, M43 too, whose PTS A's `getDifference` passed (W2), while the repeat
+  of Q41, which A received, is dropped (P1). W25: a resize of A and a change of `use_pfs` (test-only `xtest_session_count`
+  1) in the overlap never open `#0` of A again, and B's S_0 is intact.
+* R8 (W8): a cancel during the release (held by the hold point) opens no new `#0`, until S_0 is published; then A's new
+  `#0` continues S_0; a cancel after the release: A's new `#0` continues S_0 and receives what was queued for it.
 * C10, B grows while A is alive and offline: A hands over nothing, and A reconnects its sessions; C10b, A closes with
   its network on, and B grows as soon as A handed over S_1. In every scenario no session has two live connections at
   once.

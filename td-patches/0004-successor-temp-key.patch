@@ -33,7 +33,7 @@ the server sets them to empty at every start of an instance, before setTdlibPara
 The patch is applied automatically by CMake. See td-patches/README.md.
 
 diff --git a/td/telegram/OptionManager.cpp b/td/telegram/OptionManager.cpp
-index 88299b4..d2ba308 100644
+index bc9c8c9..9d1125b 100644
 --- a/td/telegram/OptionManager.cpp
 +++ b/td/telegram/OptionManager.cpp
 @@ -596,6 +596,13 @@ bool OptionManager::is_synchronous_option(Slice name) {
@@ -51,10 +51,10 @@ index 88299b4..d2ba308 100644
      case 'a':
        if (name == "animated_emoji_zoom") {
 diff --git a/td/telegram/net/SessionMultiProxy.cpp b/td/telegram/net/SessionMultiProxy.cpp
-index 8b31208..a4e3a56 100644
+index 85b3882..7238bb5 100644
 --- a/td/telegram/net/SessionMultiProxy.cpp
 +++ b/td/telegram/net/SessionMultiProxy.cpp
-@@ -116,6 +116,7 @@ void SessionMultiProxy::update_options(int32 session_count, bool use_pfs, bool n
+@@ -124,6 +124,7 @@ void SessionMultiProxy::update_options(int32 session_count, bool use_pfs, bool n
      is_changed = true;
      LOG(WARNING) << "Destroy auth key";
    }
@@ -62,7 +62,7 @@ index 8b31208..a4e3a56 100644
  
    if (is_changed) {
      init();
-@@ -130,6 +131,18 @@ void SessionMultiProxy::update_mtproto_header() {
+@@ -138,6 +139,18 @@ void SessionMultiProxy::update_mtproto_header() {
    }
  }
  
@@ -82,10 +82,10 @@ index 8b31208..a4e3a56 100644
    init();
  }
 diff --git a/td/telegram/net/SessionMultiProxy.h b/td/telegram/net/SessionMultiProxy.h
-index fa67fbb..5ba30e4 100644
+index 97ad14e..36a9519 100644
 --- a/td/telegram/net/SessionMultiProxy.h
 +++ b/td/telegram/net/SessionMultiProxy.h
-@@ -35,6 +35,8 @@ class SessionMultiProxy final : public Actor {
+@@ -40,6 +40,8 @@ class SessionMultiProxy final : public Actor {
  
    void destroy_auth_key();
  
@@ -94,7 +94,7 @@ index fa67fbb..5ba30e4 100644
   private:
    int32 session_count_ = 0;
    std::shared_ptr<AuthDataShared> auth_data_;
-@@ -45,6 +47,7 @@ class SessionMultiProxy final : public Actor {
+@@ -50,6 +52,7 @@ class SessionMultiProxy final : public Actor {
    bool is_media_ = false;
    bool is_cdn_ = false;
    bool need_destroy_auth_key_ = false;
@@ -103,7 +103,7 @@ index fa67fbb..5ba30e4 100644
      ActorOwn<SessionProxy> proxy;
      int query_count{0};
 diff --git a/td/telegram/net/SessionProxy.cpp b/td/telegram/net/SessionProxy.cpp
-index 0b9e2b1..0ad4b21 100644
+index 64ca858..2b2ed07 100644
 --- a/td/telegram/net/SessionProxy.cpp
 +++ b/td/telegram/net/SessionProxy.cpp
 @@ -95,7 +95,7 @@ class SessionCallback final : public Session::Callback {
@@ -191,7 +191,7 @@ index 0b9e2b1..0ad4b21 100644
    open_session();
  }
  
-@@ -197,7 +247,7 @@ void SessionProxy::close_session(const char *source) {
+@@ -209,7 +259,7 @@ void SessionProxy::close_session(const char *source) {
  }
  
  void SessionProxy::open_session(bool force) {
@@ -200,7 +200,7 @@ index 0b9e2b1..0ad4b21 100644
      return;
    }
    // There are several assumption that make this code OK
-@@ -266,6 +316,25 @@ void SessionProxy::update_auth_key_state() {
+@@ -278,6 +328,25 @@ void SessionProxy::update_auth_key_state() {
  
  void SessionProxy::on_tmp_auth_key_updated(mtproto::AuthKey auth_key) {
    LOG(WARNING) << "Have tmp_auth_key " << auth_key.id() << ": " << get_auth_key_state(auth_key);
@@ -227,7 +227,7 @@ index 0b9e2b1..0ad4b21 100644
    if (persist_tmp_auth_key_) {
      G()->td_db()->get_binlog_pmc()->set(tmp_auth_key_key(), serialize(tmp_auth_key_));
 diff --git a/td/telegram/net/SessionProxy.h b/td/telegram/net/SessionProxy.h
-index c373761..3c47f33 100644
+index 25199bb..c375b03 100644
 --- a/td/telegram/net/SessionProxy.h
 +++ b/td/telegram/net/SessionProxy.h
 @@ -9,6 +9,7 @@
@@ -250,7 +250,7 @@ index c373761..3c47f33 100644
  
    void send(NetQueryPtr query);
  
-@@ -59,6 +63,8 @@ class SessionProxy final : public Actor {
+@@ -61,6 +65,8 @@ class SessionProxy final : public Actor {
    ActorOwn<Session> session_;
    std::vector<NetQueryPtr> pending_queries_;
    uint64 session_generation_ = 1;
