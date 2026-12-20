@@ -37,7 +37,8 @@ class DocsTest(unittest.TestCase):
         # options of the server and of the verification tools, and words used in instructions for git, cmake and patch
         options = set(re.findall(r'"([a-z][a-z0-9-]+)"', read(os.path.join('telegram-bot-api', 'telegram-bot-api.cpp'))))
         # only options parsed by the tools, so that a literal of a server option in a test doesn't hide a stale document
-        for tool in ['verify/latency_ab.py', 'verify/verify_memory_accuracy.py', 'test_docker.py']:
+        for tool in ['verify/latency_ab.py', 'verify/verify_memory_accuracy.py', 'test_docker.py',
+                     'handover/model/model_check.py']:
             options |= set(re.findall(r"add_argument\('--([a-z][a-z0-9-]+)'", read(os.path.join('test', tool))))
         options |= {'server-arg'}  # option of test/restart/restart_test.py
         # options of restart-test-fake-dc (test/restart/fake_dc.cpp) and of test/restart/continuation_test.py

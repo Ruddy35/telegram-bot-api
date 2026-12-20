@@ -1,0 +1,359 @@
+#!/usr/bin/env python3
+#
+# Distributed under the Boost Software License, Version 1.0. (See accompanying
+# file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+#
+"""Checks the switch of a hot handover on the exhaustive model (handover_model.py): every interleaving of the events,
+no time. Exits with a non-zero code if a criterion fails:
+
+  1. RC2 (with the corrections of the report, 4.12): no loss, no duplicate, no deadlock and no rollback of an edit by
+     one instance on every set, with the getDifference of TDLib atomic and non-atomic; the documented exceptions K1-K4
+     are listed in KNOWN and reported with their numbers;
+  2. the state x event matrix (report, 6.4, refined): no impossible cell is visited and every required effect is;
+  3. v10.3.5 and v10.3.5 with ideal events instead of its timers lose updates (regression documentation);
+  4. every mutation of RC2 is killed: a loss or a duplicate, which RC2 doesn't show in the same set, a deadlock, a
+     rollback by one instance, a visited impossible cell, or more deliveries of a dual-routed update than RC2 gives; a
+     mutation, which the model shows harmless, is in SURVIVORS with the reason;
+  5. the variants are reported against their expectations.
+
+The default bounded configuration runs in a few minutes; --full adds the sets of three updates and three sessions of A.
+No check depends on time: the model has no clock.
+
+Usage: python3 test/handover/model/model_check.py [--full] [--jobs N] [--json FILE] [--examples]
+"""
+import argparse
+import concurrent.futures
+import json
+import os
+import sys
+import time
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import handover_model as hm  # noqa: E402
+
+# sets of updates: (items, options)
+BOUNDED_SETS = [
+    ('m1,c1', {}),
+    ('m1,u1', {}),
+    ('m1,m2', {}),
+    ('m1,e1', {}),
+    ('m1,q1', {}),
+    ('ch1,m1', {}),
+    ('m1,cs1', {}),
+    ('u1,m1', {'duprouting': True}),
+    ('m1,us1', {'duprouting': True}),
+    ('ch1,ch2,m1', {}),
+    ('m1,c1', {'bfail': True}),
+]
+FULL_SETS = BOUNDED_SETS + [
+    ('m1,m2,c1', {}),
+    ('m1,m2,m3', {}),
+    ('m1,m2,c1', {'sessions': 3}),
+    ('m1,e1,c1', {}),
+    ('m1,e1,m2', {}),
+    ('m1,q1,q2', {}),
+    ('m1,m2,u1', {'duprouting': True}),
+    ('m1,m2,c1', {'bfail': True}),
+]
+# the comparison of the strict clean point with its relaxation of 4.12 p. 2: A may get updatesTooLong in Pausing
+CLEAN_SETS_BOUNDED = [('m1,m2', {'toolong': True}), ('m1,c1', {'toolong': True})]
+CLEAN_SETS_FULL = CLEAN_SETS_BOUNDED + [('m1,m2,c1', {'toolong': True})]
+
+# documented exceptions of RC2, which the model shows; each is an open issue of the design (README.md)
+KNOWN = {
+    'K1': 'an edit delivered by B before A delivers its message as new: an older version after a newer one across '
+          'the instances (both deliver in the overlap; v10.3.5 too)',
+    'K2': 'B fails while it holds updates, which it received on the continued #0 and did not handle yet (in a gap or '
+          'postponed): the record returned by B carries seeded duplicate checkers, so its second attempt drops their '
+          'repeats, and getDifference may omit them',
+    'K3': 'an update without an identifier routed to two sessions (R4) is delivered up to 3 times (seq 0) or 2 times '
+          '(in a container with a seq); v10.3.5 gives the same maxima',
+    'K4': 'a message of a channel or an edit, which A delivered before Preparing from its getDifference while its push '
+          'was still queued for a session of A, reaches B through the continued session; I5 delivers it, because B '
+          'never sent it, and HandoverDedup started after the delivery of A; the queued bit covers only new messages '
+          'of the common box (variant queued_bit_all removes it)',
+}
+RESIDUE_MAX = {'u': 3, 'us': 2}
+
+SURVIVORS = {
+    'relay_not_fifo': 'B orders relay copies by PTS, QTS and seq, and decides skipped ones by identity (I5), so the '
+                      'order of the journal changes no delivery; the order between an edit and its message is not '
+                      'kept in the overlap by any path (K1)',
+}
+
+# mutations, which must be killed by a wrong delivery (a loss or a duplicate), not only by the matrix
+MUST_KILL_BY_DELIVERY = {
+    's_rule_successor': 'loss',  # 4.12 p. 1
+    'guard_from_commit': 'duplicate',
+    'no_seed': 'duplicate',  # P1
+    'no_relay': 'loss',
+    'no_clean': 'loss',
+    'orphan0': 'loss',
+}
+
+EXPECTED_VARIANTS = {
+    'clean_ignores_getdifference': 'the same reachable states as the strict clean point: a getDifference of A can '
+                                   'start right after the clean point and cross the cut in both, and nothing is lost',
+    'i6_vanilla_in_normal': 'loses an update of a container with a seq, which is in flight when B becomes normal',
+    'content_keys_kept': 'still delivers a dual-routed update without an identifier more than once (5.3 is no fix)',
+    'newest_version_guard': 'removes the rollbacks of K1, but loses the message, whose edit was delivered first',
+    'queued_bit_all': 'removes the duplicates of K4 and loses nothing',
+}
+
+
+def T(opts):
+    return tuple(sorted(opts.items()))
+
+
+def run_job(job):
+    design, items, muts, variants, atomic, opts = job
+    opts = dict(opts)
+    model = hm.Model(items.split(','), design, muts, variants, atomic, opts.get('sessions', 2),
+                     opts.get('duprouting', False), opts.get('bfail', False), opts.get('toolong', False))
+    started = time.time()
+    r = model.run()
+    residue = {}
+    for (item, cls, count), (finals, _) in r['residue'].items():
+        kind = item.rstrip('0123456789')
+        key = '%s %s' % (item, cls)
+        residue[key] = max(residue.get(key, 0), count)
+        residue['max ' + kind] = max(residue.get('max ' + kind, 0), count)
+    first = None
+    for name in ('lost', 'dup'):
+        for k, v in sorted(r[name].items()):
+            if first is None and v[1]:
+                first = '%s %s: %s' % (name, '+'.join(k), ' | '.join(v[1][0]))
+    for name in ('rollback', 'rollback_cross', 'deadlocks'):
+        if first is None and r[name]:
+            first = '%s: %s' % (name, ' | '.join(r[name][0]))
+    violations, _ = hm.check_cells(model.cov, need_required=False)
+    return dict(
+        job=job, seconds=round(time.time() - started, 1), states=r['states'], finals=r['terminals'],
+        emergency=r['emergency'], deadlocks=len(r['deadlocks']),
+        lost={'+'.join(k): v[0] for k, v in r['lost'].items()}, dup={'+'.join(k): v[0] for k, v in r['dup'].items()},
+        rollback_self=r.get('rollbacks', 0), rollback_cross=r.get('rollbacks_cross', 0), residue=residue,
+        cells={'|'.join(k): sorted(v) for k, v in model.cov.items()}, violations=violations if design == 'rc2' else [],
+        example=first)
+
+
+def label(job):
+    design, items, muts, variants, atomic, opts = job
+    opts = dict(opts)
+    parts = [design + ''.join('+' + m for m in muts) + ''.join('+' + v for v in variants), '{%s}' % items,
+             'atomic' if atomic else 'non-atomic']
+    parts += ['%s=%s' % (k, v) for k, v in sorted(opts.items())]
+    return ' '.join(parts)
+
+
+def outcome(res):
+    out = []
+    if res['lost']:
+        out.append('loss ' + ', '.join('%s in %d' % kv for kv in sorted(res['lost'].items())))
+    if res['dup']:
+        out.append('duplicate ' + ', '.join('%s in %d' % kv for kv in sorted(res['dup'].items())))
+    if res['deadlocks']:
+        out.append('%d deadlocks' % res['deadlocks'])
+    if res['rollback_self']:
+        out.append('rollback by one instance in %d' % res['rollback_self'])
+    if res['rollback_cross']:
+        out.append('rollback across instances in %d' % res['rollback_cross'])
+    if res['violations']:
+        out.append('%d matrix violations' % len(res['violations']))
+    maxima = {k: v for k, v in res['residue'].items() if k.startswith('max ')}
+    if maxima:
+        out.append('dual routing ' + ', '.join('%s=%d' % kv for kv in sorted(maxima.items())))
+    return '; '.join(out) or 'exactly once'
+
+
+def numbers(res):
+    return 'states %d, finals %d%s' % (res['states'], res['finals'],
+                                       ', emergency %d' % res['emergency'] if res['emergency'] else '')
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    p.add_argument('--full', action='store_true', help='also the large configurations (long)')
+    p.add_argument('--jobs', type=int, default=min(4, os.cpu_count() or 1))
+    p.add_argument('--json', help='write every result into this file')
+    p.add_argument('--examples', action='store_true', help='print an example interleaving of each finding')
+    args = p.parse_args()
+    sets = [(i, o) for i, o in (FULL_SETS if args.full else BOUNDED_SETS)]
+    clean_sets = [(i, o) for i, o in (CLEAN_SETS_FULL if args.full else CLEAN_SETS_BOUNDED)]
+    plain = [s for s in sets if not s[1].get('bfail') and not s[1].get('toolong')]
+
+    jobs = []
+    for items, opts in sets:
+        for atomic in (True, False):
+            jobs.append(('rc2', items, (), (), atomic, T(opts)))
+    for items, opts in clean_sets:
+        jobs.append(('rc2', items, (), (), False, T(opts)))
+        jobs.append(('rc2', items, (), ('clean_ignores_getdifference',), False, T(opts)))
+    for design in ('old', 'old_events'):
+        for items, opts in plain:
+            for atomic in (True, False):
+                jobs.append((design, items, (), (), atomic, T(opts)))
+    for mut in sorted(hm.MUTATIONS):
+        for items, opts in plain:
+            jobs.append(('rc2', items, (mut,), (), False, T(opts)))
+    for var in ('i6_vanilla_in_normal', 'content_keys_kept', 'newest_version_guard', 'queued_bit_all'):
+        for items, opts in plain:
+            jobs.append(('rc2', items, (), (var,), False, T(opts)))
+
+    started = time.time()
+    # a worker killed, for example for lack of memory, breaks the pool and fails the check instead of hanging it
+    with concurrent.futures.ProcessPoolExecutor(max_workers=args.jobs) as executor:
+        results = list(executor.map(run_job, jobs))
+    by_job = {r['job']: r for r in results}
+    failures = []
+
+    def fail(message):
+        failures.append(message)
+        print('FAIL: ' + message)
+
+    def show(res, indent='  '):
+        print('%s%-70s %s; %s' % (indent, label(res['job']), numbers(res), outcome(res)))
+        if args.examples and res['example']:
+            print('%s  e.g. %s' % (indent, res['example']))
+
+    # 1. RC2
+    print('=== 1. RC2 as specified (report 4, corrections 4.12)')
+    cov = {}
+    for items, opts in sets:
+        for atomic in (True, False):
+            res = by_job[('rc2', items, (), (), atomic, T(opts))]
+            show(res)
+            for key, effects in res['cells'].items():
+                cov.setdefault(tuple(key.split('|')), set()).update(effects)
+            k4 = all(i.rstrip('0123456789') in ('ch', 'e') for key in res['dup'] for i in key.split('+'))
+            if (res['dup'] and not k4) or res['deadlocks'] or res['rollback_self'] or res['violations']:
+                fail('RC2 %s: %s' % (label(res['job']), outcome(res)))
+            if res['lost'] and not opts.get('bfail'):  # K2 is a path of a failure of B
+                fail('RC2 %s loses: %s' % (label(res['job']), outcome(res)))
+            if res['rollback_cross'] and 'e' not in [i.rstrip('0123456789') for i in items.split(',')]:
+                fail('RC2 %s: a rollback without an edit' % label(res['job']))
+            for kind, limit in RESIDUE_MAX.items():
+                if res['residue'].get('max ' + kind, 0) > limit:
+                    fail('RC2 %s: a dual-routed %s delivered %d times' % (
+                        label(res['job']), kind, res['residue']['max ' + kind]))
+    print('  known open issues of RC2, which the model shows:')
+    for key, text in sorted(KNOWN.items()):
+        print('    %s %s' % (key, text))
+
+    # 2. matrix
+    print('=== 2. the state x event matrix (report 6.4, refined), over the configurations of section 1')
+    violations, missing = hm.check_cells(cov)
+    print('  %d cells expected, %d visited, %d impossible cells or effects visited, %d required effects missing' % (
+        len(hm.EXPECTED_CELLS), len(cov), len(violations), len(missing)))
+    for v in violations:
+        fail('matrix: ' + v)
+    for m in missing:
+        fail('matrix: ' + m)
+
+    # 3. regression
+    print('=== 3. v10.3.5 and v10.3.5 with ideal events instead of its timers (regression documentation)')
+    for design in ('old', 'old_events'):
+        lost_sets = 0
+        for items, opts in plain:
+            for atomic in (True, False):
+                res = by_job[(design, items, (), (), atomic, T(opts))]
+                show(res)
+                lost_sets += bool(res['lost'])
+        if lost_sets == 0:
+            fail('%s loses nothing' % design)
+
+    # 4. mutations
+    print('=== 4. mutations of RC2 (report 6.3), non-atomic getDifference')
+    base = {(items, tuple(sorted(opts.items()))): by_job[('rc2', items, (), (), False, T(opts))] for items, opts in plain}
+    for mut in sorted(hm.MUTATIONS):
+        killers = []
+        states = finals = 0
+        for items, opts in plain:
+            res = by_job[('rc2', items, (mut,), (), False, T(opts))]
+            states += res['states']
+            finals += res['finals']
+            b = base[(items, tuple(sorted(opts.items())))]
+            why = []
+            # only a fault, which RC2 doesn't show in the same set, kills
+            lost = {k: v for k, v in res['lost'].items() if k not in b['lost']}
+            dup = {k: v for k, v in res['dup'].items() if k not in b['dup']}
+            if lost:
+                why.append('loss ' + ','.join('%s in %d' % kv for kv in sorted(lost.items())))
+            if dup:
+                why.append('duplicate ' + ','.join('%s in %d' % kv for kv in sorted(dup.items())))
+            if res['deadlocks']:
+                why.append('%d deadlocks' % res['deadlocks'])
+            if res['rollback_self']:
+                why.append('rollback by one instance in %d' % res['rollback_self'])
+            if res['rollback_cross'] and not b['rollback_cross']:
+                why.append('rollback across instances in %d' % res['rollback_cross'])
+            if res['violations']:
+                why.append('matrix: ' + res['violations'][0] + (' and %d more' % (len(res['violations']) - 1)
+                                                                 if len(res['violations']) > 1 else ''))
+            for key, count in sorted(res['residue'].items()):
+                if key.startswith('max ') and count > b['residue'].get(key, 0):
+                    why.append('dual routing %s=%d (RC2 %d)' % (key[4:], count, b['residue'].get(key, 0)))
+            if why:
+                killers.append((items + ''.join(' ' + k for k, v in sorted(opts.items()) if v), why, res))
+        delivery = set()
+        for _, why, _ in killers:
+            delivery |= {w.split(' ')[0] for w in why if w.startswith(('loss', 'duplicate'))}
+        if mut in MUST_KILL_BY_DELIVERY and MUST_KILL_BY_DELIVERY[mut] not in delivery:
+            fail('mutation %s is not killed by a %s' % (mut, MUST_KILL_BY_DELIVERY[mut]))
+        status = 'KILLED' if killers else 'SURVIVED'
+        print('  %-30s %-8s states %d, finals %d over %d sets' % (mut, status, states, finals, len(plain)))
+        for name, why, res in killers:
+            print('      {%s}: %s; %s' % (name, numbers(res), '; '.join(why)))
+            if args.examples and res['example']:
+                print('        e.g. %s' % res['example'])
+        if mut in SURVIVORS:
+            print('      expected to survive: ' + SURVIVORS[mut])
+            if killers:
+                fail('mutation %s is killed now: update SURVIVORS and the README' % mut)
+        elif not killers:
+            fail('mutation %s survived' % mut)
+
+    # 5. variants
+    print('=== 5. variants')
+    for items, opts in clean_sets:
+        strict = by_job[('rc2', items, (), (), False, T(opts))]
+        relaxed = by_job[('rc2', items, (), ('clean_ignores_getdifference',), False, T(opts))]
+        show(strict)
+        show(relaxed)
+        if relaxed['lost'] or relaxed['dup'] or relaxed['rollback_self']:
+            fail('clean_ignores_getdifference %s: %s' % (items, outcome(relaxed)))
+        if relaxed['states'] != strict['states']:
+            print('  NOTE: the relaxed clean point reaches %d states, the strict one %d' % (
+                relaxed['states'], strict['states']))
+    print('    expected: ' + EXPECTED_VARIANTS['clean_ignores_getdifference'])
+    for var in ('i6_vanilla_in_normal', 'content_keys_kept', 'newest_version_guard', 'queued_bit_all'):
+        rows = [by_job[('rc2', items, (), (var,), False, T(opts))] for items, opts in plain]
+        for res in rows:
+            if res['lost'] or res['dup'] or res['rollback_cross'] or any(k.startswith('max ') for k in res['residue']):
+                show(res)
+        print('    expected: ' + EXPECTED_VARIANTS[var])
+        if var == 'i6_vanilla_in_normal' and not any(r['lost'] for r in rows):
+            fail('i6_vanilla_in_normal loses nothing')
+        if var == 'content_keys_kept' and not any(r['residue'].get('max u', 0) > 1 for r in rows):
+            fail('content_keys_kept removes the dual-routing residue: update KNOWN K3 and 5.3')
+        if var == 'newest_version_guard' and (any(r['rollback_cross'] for r in rows) or
+                                              not any(r['lost'] for r in rows)):
+            fail('newest_version_guard: rollbacks remain or nothing is lost')
+        if var == 'queued_bit_all' and any(r['lost'] or r['dup'] for r in rows):
+            fail('queued_bit_all: a loss or a duplicate')
+
+    total_states = sum(r['states'] for r in results)
+    print('=== %d configurations, %d states, %.0f seconds with %d jobs' % (
+        len(results), total_states, time.time() - started, args.jobs))
+    if args.json:
+        with open(args.json, 'w') as f:
+            json.dump([dict(r, job=label(r['job'])) for r in results], f, indent=1, sort_keys=True)
+    if failures:
+        print('MODEL CHECK FAILED: %d failures' % len(failures))
+        return 1
+    print('MODEL CHECK PASSED')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

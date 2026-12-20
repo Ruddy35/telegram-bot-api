@@ -53,6 +53,9 @@ echo "=== verification tools and documentation"
 python3 test/verify/test_tools.py
 python3 test/test_docs.py
 
+echo "=== the switch of a hot handover in every order of its events: the exhaustive model, RC2, v10.3.5, mutations"
+python3 test/handover/model/model_check.py
+
 echo "=== server"
 python3 test/restart/restart_test.py "$build"
 echo "=== server with --tdlib-restart-hot-handover for bots with one main session, whose restarts are hot handovers"
