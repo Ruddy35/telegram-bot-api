@@ -170,7 +170,10 @@ struct SessionEvent {
   // "queue": a content-related message (msg_id) was queued, because the session had no live connection;
   // "ack": msgs_ack removed value messages from the outbox;
   // "bad_msg": a client message (msg_id) was ignored and answered with bad_msg_notification (value: the error code);
-  // "forget": the server forgot the session and value messages of its outbox
+  // "forget": the server forgot the session and value messages of its outbox;
+  // "ack_held", "resend_held": the hold point H9 of report RC2, 6.6 (FakeDc::hold_acks, FakeDc::hold_resends) keeps a
+  //   msgs_ack (msg_id: its first acknowledged message) or the re-send of the outbox of a session (value: the number of
+  //   its messages) for the test
   string kind;
   int connection = 0;
   int other_connection = 0;
@@ -516,6 +519,45 @@ class FakeDc {
     std::lock_guard<std::mutex> guard(session_mutex_);
     lost_ack_msg_ids_.insert(msg_id);
   }
+  // H9 of report RC2, 6.6: while acks are held, a msgs_ack of a client is kept, as if it were still on its way, and
+  // applied, when the test releases it (release_acks in the order of arrival)
+  void hold_acks(bool is_held) {
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    hold_acks_ = is_held;
+  }
+  size_t held_ack_count() {
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    return held_acks_.size();
+  }
+  void release_acks() {
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    auto held = std::move(held_acks_);
+    held_acks_.clear();
+    for (auto &ack : held) {
+      apply_ack(ack.first, ack.second, 0);
+    }
+  }
+  // H9: while re-sends are held, the outbox of a known session, which arrives on a new connection, isn't re-sent at
+  // once; release_resends re-sends it on the connection, if the session is still there
+  void hold_resends(bool is_held) {
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    hold_resends_ = is_held;
+  }
+  size_t held_resend_count() {
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    return held_resends_.size();
+  }
+  void release_resends() {
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    auto held = std::move(held_resends_);
+    held_resends_.clear();
+    for (auto &key : held) {
+      auto it = sessions_.find(key);
+      if (it != sessions_.end()) {
+        resend_outbox(it->first, it->second, it->second.connection);
+      }
+    }
+  }
   // the server forgets the session with its outbox; returns the number of the messages forgotten with it
   size_t forget_session(uint64 key_id, uint64 session_id) {
     std::lock_guard<std::mutex> guard(session_mutex_);
@@ -637,6 +679,10 @@ class FakeDc {
   std::map<SessionKey, int32> rejected_sessions_;  // the code of bad_msg_notification for every client message
   std::set<uint64> lost_ack_msg_ids_;              // see lose_acks
   std::map<uint64, int32> time_offsets_;           // key id -> seconds added to the time of the server msg_ids
+  bool hold_acks_ = false;                         // see hold_acks
+  vector<std::pair<SessionKey, std::set<uint64>>> held_acks_;
+  bool hold_resends_ = false;  // see hold_resends
+  vector<SessionKey> held_resends_;
 
   // the state of a key exchange on a connection
   struct Exchange {
@@ -807,6 +853,16 @@ class FakeDc {
       add_session_event("duplicate", id, previous, key, first_msg_id, 0);
     }
     session.connection = id;
+    if (hold_resends_ && !session.outbox.empty()) {
+      held_resends_.push_back(key);
+      add_session_event("resend_held", id, previous, key, first_msg_id, static_cast<int32>(session.outbox.size()));
+      return;
+    }
+    resend_outbox(key, session, id);
+    add_session_event("attach", id, previous, key, first_msg_id, static_cast<int32>(session.outbox.size()));
+  }
+
+  void resend_outbox(const SessionKey &key, ServerSession &session, int id) {
     // msg_container messages:vector<%Message> with the original msg_id and seq_no of every message
     Tl container;
     container.i32(0x73f1f8dc).i32(static_cast<uint32>(session.outbox.size()));
@@ -820,7 +876,6 @@ class FakeDc {
         message.is_sent = true;
       }
     }
-    add_session_event("attach", id, previous, key, first_msg_id, static_cast<int32>(session.outbox.size()));
   }
 
   // the checks of a client message by a server; a bad message is ignored and answered with bad_msg_notification
@@ -899,6 +954,16 @@ class FakeDc {
     }
     std::lock_guard<std::mutex> guard(session_mutex_);
     SessionKey key{base.key_id, base.session_id};
+    if (hold_acks_) {
+      add_session_event("ack_held", base.connection, 0, key, acked.empty() ? 0 : *acked.begin(),
+                        static_cast<int32>(acked.size()));
+      held_acks_.emplace_back(key, std::move(acked));
+      return;
+    }
+    apply_ack(key, acked, base.connection);
+  }
+
+  void apply_ack(const SessionKey &key, const std::set<uint64> &acked, int connection) {
     auto it = sessions_.find(key);
     if (it == sessions_.end()) {
       return;
@@ -911,7 +976,7 @@ class FakeDc {
                                          lost_ack_msg_ids_.count(message.msg_id) == 0;
                                 }),
                  outbox.end());
-    add_session_event("ack", base.connection, 0, key, 0, static_cast<int32>(old_size - outbox.size()));
+    add_session_event("ack", connection, 0, key, 0, static_cast<int32>(old_size - outbox.size()));
   }
 
   void accept_loop() {

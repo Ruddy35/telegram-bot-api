@@ -17,7 +17,8 @@ the harness image gets three test-only patches of this directory: `0006-test-onl
 the key exchange against a fake DC, see "Offline checks") and `0090-test-only-hold-hooks.patch` (hold points of the
 release of the main session `#0`, which `continuation-test` sets with the option
 `xtest_hold_first_main_session_release`, and of the path of the pushes and the relay markers from the Sessions through
-Td to UpdatesManager, set with `xtest_hold_updates`; report RC2, 6.6, H4 and H2). A second bot posts numbered posts through
+Td to UpdatesManager, set with `xtest_hold_updates`; report RC2, 6.6, H4 and H2; and the hold points H1, H3 and H5-H8,
+which the all-orders driver of `continuation-test` arms and releases, see "the wire level" below). A second bot posts numbered posts through
 `api.telegram.org`, and every received update, request, cut step and TDLib warning is written to an events file,
 which is analysed at the end.
 
@@ -248,6 +249,42 @@ without it, `[continue]` checks with it.
   B opens a new `session_id` on the key.
 * C12, two bots in one process with the same names of sessions are closed and started again: each continues its own
   sessions only.
+
+The wire level of report RC2, 6.6 (`handover/all_orders.h`, run by `continuation-test` with the other scenarios, or
+alone with `--only=orders` or `--only=W1,W12,...`): the scenarios W1-W28 (and W1b, W18b, W23b), each played in every
+order of its held events. The hold points of `0090-test-only-hold-hooks.patch` keep an event of TDLib, as if it were
+still in flight, until the test releases it: H1a and H1b, a push in a Session before and after its publication in the
+relay; H2, the path from Td to UpdatesManager (an option); H3s and H3r, the send of a relay marker by the proxy of the
+main sessions and its arrival in Td; H4, the release of `#0` (an option); H5, the subscription of the next instance;
+H6 and H8, the creation of a main Session (`#0`, `#1..#18`), which continues the session handed over with its name; H8w,
+the registration of a key with `TempAuthKeyWatchdog`; H7td and H7s, `td_api::close` in Td and the close of a main
+Session, which keeps its connection meanwhile. The fake DC holds H9 itself: the answers of `getDifference`, the
+acknowledgements of the client (`FakeDc::hold_acks`) and the re-send of an outbox on a new connection
+(`FakeDc::hold_resends`). A scenario is a list of steps (a held event or an action of the test: a push, a start, a
+close, an option) with the steps before it in every order; the driver plays every order, which they allow, by running
+the scenario again with every prefix of choices (a stateless search on the real code, each run with its own bot and
+fake DC). Before a choice it waits until every held event, whose causes ran, was reached (`Test hold #<id> at ...` or
+the fake DC holds it), and after a step for its fact (`Test hold #<id> resumed`, the result of a `getDifference` was
+handled, a line or an answer of the instance); a timeout only fails the run. The oracle of every order: every update
+reaches the bot exactly once by its identity (no instance delivers it twice, at least one does), counted after every
+instance closed; an update without an identity at most as the documented residue (W19: three deliveries, RESTARTS.md).
+The hooks hold only events, whose order the code doesn't fix, so no explored order is impossible in production (P14):
+a push before its Session parses it, a marker on its way, the creation of a Session, a registration with the watchdog,
+a close request; the next instance is authorized (`xsuccessor_authorized`) after its subscription, as the server does.
+The orders explored (2026-12-21): W1 8, W1b 8, W2 12, W3 4, W4 3, W5 2, W6 2, W7 15, W8 4, W9 7, W10 3, W11 3, W12 12,
+W13 10, W14 10, W15 40, W16 5, W17 8, W18 12, W18b 18, W19 2, W20 3, W21 12, W22 12, W23 8, W23b 6, W24 15, W25 6, W26
+3, W27 2, W28 2: 257 runs in about 140 s. The pushes, which only the relay brings to the next instance, are omitted by
+the `getDifference` of the fake DC, so the relay is needed for them. Mutations of TDLib killed by the scenarios:
+TM1, TM4-TM7, TM10, TM12-TM14, TM16, TM18, TM20, TM21, TM23, TM24 and TM34 (VERIFICATION.md lists which scenario kills
+which). Under ThreadSanitizer every scenario passes; its reports (4 to 8) are data races of vanilla TDLib at the
+close of an instance: `Td::clear` resets the watchdog of `Global` while a starting Session registers its key, and
+`Td::close_impl` writes `close_flag_` while `Td::send_update` reads it for a server time update of a Session. W12 found that the clean point wasn't checked again, when a repair of
+td-patch 0005 (a `getDifference` of one PTS) filled the gap and the held updates were applied
+(`process_all_pending_pts_updates`): in 3 of 12 orders `xrelay_updates` was never answered; td-patch 0008 now checks it
+there (`TM34-no_check_after_repair` restores the code before and is killed by W12). W23b makes the window of
+`TM18-entry_dropped_at_continue` controllable: the registrations of the continued keys K_1 and K_2 are held (H8w), and
+after each release the watchdog syncs; while a registration is held, the record of the continued session keeps its key
+in the except list of `auth.dropTempAuthKeys`, which TM18 drops (killed in 4 of 6 orders).
 
 Every check of the run must pass (`ALL OK`). `CONTINUATION_TEST_VERBOSITY=<n>` raises the verbosity of `tdlib.log` in
 the work directory for debugging.

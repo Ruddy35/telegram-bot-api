@@ -77,8 +77,10 @@
 //   R12b, S_2 is continued, while the getDifference forced by S_1 runs (the order of B1 of the final verification);
 //   R12c, S_2 is continued after the getDifference forced by S_1 ended.
 //
+// The scenarios W1-W28 of report RC2, 6.6, each in every order of its held events (all_orders.h; "orders" runs all).
+//
 // Usage: continuation_test <work dir> <telegram_api.tl> <mtproto_api.tl>
-//                          [--only=C0,C1,C7,C5,C9b,C13,W23,C10,C11,C12,R0,R8,R3,R9,R9b,R10,R11,R12,R12b,R12c]
+//     [--only=C0,C1,C7,C5,C9b,C13,W23,C10,C11,C12,R0,R8,R3,R9,R9b,R10,R11,R12,R12b,R12c,orders,W1,...]
 // Every check must pass: "baseline" checks hold with and without the option, "today" checks hold without it, and
 // "continuation" checks with it.
 
@@ -431,6 +433,14 @@ class Driver {
     } else if (id == td_api::updateNewMessage::ID) {
       auto &update = static_cast<td_api::updateNewMessage &>(*object);
       new_messages_.push_back({now(), client, update.message_->id_});
+    } else if (id == td_api::updateNewChosenInlineResult::ID) {
+      others_[client]["i" + static_cast<td_api::updateNewChosenInlineResult &>(*object).result_id_]++;
+    } else if (id == td_api::updatePoll::ID) {
+      others_[client]["p" + td::to_string(static_cast<td_api::updatePoll &>(*object).poll_->id_)]++;
+    } else if (id == td_api::updateChatMember::ID) {
+      others_[client]["s" + td::to_string(static_cast<td_api::updateChatMember &>(*object).chat_id_)]++;
+    } else if (id == td_api::updateMessageEdited::ID) {
+      others_[client]["e" + td::to_string(static_cast<td_api::updateMessageEdited &>(*object).message_id_ >> 20)]++;
     }
   }
 
@@ -474,6 +484,44 @@ class Driver {
   // updateNewMessage with the server message received by the client (0: by any client)
   size_t new_message_count(int client, int32 server_message_id) const {
     return count(new_messages_, client, static_cast<int64>(server_message_id) << 20);
+  }
+
+  // the other updates of the client by a key: "i<result>" updateNewChosenInlineResult, "p<poll>" updatePoll,
+  // "s<chat>" updateChatMember, "e<server message>" updateMessageEdited
+  size_t other_count(int client, const string &key) {
+    return others_[client][key];
+  }
+  // the last authorization state of the client
+  int32 auth_state(int client) {
+    return auth_state_[client];
+  }
+  // runs f in the main scheduler of the actor mode, from where it can send to the actors of the instances (the hold
+  // points of handover/0090-test-only-hold-hooks.patch resume their events so)
+  void in_main(const std::function<void()> &f) {
+    CHECK(use_actors_);
+    auto guard = scheduler_->get_main_guard();
+    f();
+  }
+  // the order of the updates, which the client received: ('m', server message identifier) or ('q', query identifier)
+  vector<std::pair<char, int64>> received(int client) const {
+    vector<std::pair<double, std::pair<char, int64>>> all;
+    for (auto &r : new_messages_) {
+      if (r.client == client) {
+        all.push_back({r.time, {'m', r.id >> 20}});
+      }
+    }
+    for (auto &r : callback_queries_) {
+      if (r.client == client) {
+        all.push_back({r.time, {'q', r.id}});
+      }
+    }
+    std::stable_sort(all.begin(), all.end(),
+                     [](const auto &x, const auto &y) { return x.first < y.first; });
+    vector<std::pair<char, int64>> result;
+    for (auto &x : all) {
+      result.push_back(x.second);
+    }
+    return result;
   }
 
   // waits until the predicate holds
@@ -539,6 +587,7 @@ class Driver {
   std::map<int, std::map<string, vector<std::pair<double, int>>>> options_;
   vector<Received> callback_queries_;
   vector<Received> new_messages_;
+  std::map<int, std::map<string, size_t>> others_;
 
   static size_t count(const vector<Received> &received, int client, int64 id) {
     size_t result = 0;
@@ -664,7 +713,10 @@ struct Server {
   std::map<string, vector<double>> answered;  // query name -> the times of its arrivals
   bool fail_first_bind = false;               // C11: the first bindTempAuthKey is answered and fails its session
   string hold_name;                           // C13: queries with the name are never answered by handle()
+  std::set<uint64> hold_sessions;             // if not empty, only the queries of these sessions are held
   vector<WireMessage> held;
+  // all_orders.h: answers the query instead of handle(), if it returns true; called under the mutex
+  std::function<bool(FakeDc &, const WireMessage &)> extra;
 
   void handle(FakeDc &fake_dc, const WireMessage &m) {
     if (m.key != "temp" && m.key != "main") {
@@ -673,8 +725,10 @@ struct Server {
     std::lock_guard<std::mutex> guard(mutex);
     answered[m.name].push_back(m.time);
     string answer;
-    if (!hold_name.empty() && m.name == hold_name) {
+    if (!hold_name.empty() && m.name == hold_name && (hold_sessions.empty() || hold_sessions.count(m.session_id))) {
       held.push_back(m);
+      return;
+    } else if (extra && extra(fake_dc, m)) {
       return;
     } else if (m.name == "auth.bindTempAuthKey" && fail_first_bind) {
       // the answer and bad_msg_notification 17 (msg_id too high) in one container: the session fails after the bind
@@ -2834,11 +2888,13 @@ void run_relay(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const s
   dc.stop();
 }
 
+#include "all_orders.h"
+
 int main(int argc, char **argv) {
   if (argc < 4) {
     std::printf(
         "Usage: %s <work dir> <telegram_api.tl> <mtproto_api.tl> "
-        "[--only=C0,C1,C7,C5,C9b,C13,W23,C10,C11,C12,R0,R8,R3,R9,R9b,R10,R11,R12,R12b,R12c]\n",
+        "[--only=C0,C1,C7,C5,C9b,C13,W23,C10,C11,C12,R0,R8,R3,R9,R9b,R10,R11,R12,R12b,R12c,orders,W1,...]\n",
         argv[0]);
     return 2;
   }
@@ -3044,6 +3100,9 @@ int main(int argc, char **argv) {
       run_resize_old_seq_limit(actor_driver, rsa, fingerprint, work_dir, scenario);
     }
   }
+
+  // report RC2, 6.6: the scenarios W1-W28 in every order of their held events (all_orders.h)
+  run_all_orders(rsa, fingerprint, work_dir, only);
 
   std::printf("baseline: %d passed, %d failed; today: %d passed, %d failed; continuation: %d passed, %d failed\n",
               baseline_passed, baseline_failed, today_passed, today_failed, continuation_passed, continuation_failed);

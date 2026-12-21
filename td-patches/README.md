@@ -275,7 +275,10 @@ instance gets it from the relay of pushes:
   postponed during a `getDifference`, no postponed update of a channel) and no `getDifference` runs (the strict form of
   report RC2, 4.12 p. 2; only the first synchronization of an instance, which never ended, for example without network,
   isn't waited for: every push is postponed until it ends, so such an instance holds nothing, if it holds no postponed
-  update). Another value than a boolean stops the relay and erases the journal. A full journal fails the
+  update). The clean point is checked again after every event, which can end what it waits for: an update, a marker,
+  the end of a `getDifference`, and the held PTS updates applied after a repair of `0005` (a `getDifference` of one PTS,
+  which is no `getDifference` of the state; found by the scenario W12 of `handover/all_orders.h`, without it the
+  request wasn't answered in 3 of 12 orders). Another value than a boolean stops the relay and erases the journal. A full journal fails the
   request `xrelease_first_main_session`, so the server cancels the handover before the commit (4.8 row 8). Warnings: `Relay updates of the bot; wait for <n> relay markers` and `Reach the clean point of the relay of
   updates of the bot after <n> relay markers; it waited for <what>`, where `<what>` lists what held the clean point
   since the request: `relay markers`, `a PTS gap`, `postponed PTS updates`, `postponed updates`, `a seq gap`, `a QTS

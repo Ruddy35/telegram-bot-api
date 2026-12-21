@@ -81,7 +81,8 @@ server sets to the same value in every instance of a bot:
   parsed before. The request is answered at the clean point: after every marker came through the path of the pushes,
   UpdatesManager holds nothing (no update in a gap of PTS, QTS or seq, none postponed during a getDifference, no
   postponed update of a channel, no running getDifference, 4.12 p. 2, except in a first synchronization, which never
-  ended). It is checked again after the event, at which it holds. Another value stops the relay and erases the journal
+  ended). It is checked again after the event, at which it holds, also after the held PTS updates are applied after a
+  repair of 0005, which is no getDifference. Another value stops the relay and erases the journal
   (a cancel or a failure of the next instance). The warnings "Relay updates of the bot; wait for <n> relay markers"
   and "Reach the clean point of the relay of updates of the bot after <n> relay markers; it waited for <what held it
   since the request>".
@@ -402,7 +403,7 @@ index 5272a52..35dccdf 100644
  
    bool can_ignore_background_updates() const {
 diff --git a/td/telegram/UpdatesManager.cpp b/td/telegram/UpdatesManager.cpp
-index 469dd6c..d13d652 100644
+index 469dd6c..8616b1d 100644
 --- a/td/telegram/UpdatesManager.cpp
 +++ b/td/telegram/UpdatesManager.cpp
 @@ -50,6 +50,8 @@
@@ -1067,7 +1068,16 @@ index 469dd6c..d13d652 100644
  void UpdatesManager::on_pending_updates_processed(Result<Unit> result, Promise<Unit> promise) {
    being_processed_updates_--;
    promise.set_result(std::move(result));
-@@ -3804,6 +4240,9 @@ void UpdatesManager::process_postponed_pts_updates() {
+@@ -3704,6 +4140,8 @@ void UpdatesManager::process_all_pending_pts_updates() {
+   set_pts(accumulated_pts_, "process_all_pending_pts_updates")
+       .set_value(Unit());  // TODO can't set until updates are stored on persistent storage
+   drop_all_pending_pts_updates();
++  // td-patch 0008 (relay): the gap may have been filled by a repair of td-patch 0005, which is no getDifference
++  check_update_relay_clean();
+ }
+ 
+ void UpdatesManager::drop_all_pending_pts_updates() {
+@@ -3804,6 +4242,9 @@ void UpdatesManager::process_postponed_pts_updates() {
  }
  
  void UpdatesManager::process_pending_pts_updates() {
@@ -1077,7 +1087,7 @@ index 469dd6c..d13d652 100644
    if (pending_pts_updates_.empty()) {
      return;
    }
-@@ -3862,6 +4301,9 @@ void UpdatesManager::process_pending_pts_updates() {
+@@ -3862,6 +4303,9 @@ void UpdatesManager::process_pending_pts_updates() {
  }
  
  void UpdatesManager::process_pending_seq_updates() {
@@ -1087,7 +1097,7 @@ index 469dd6c..d13d652 100644
    if (!pending_seq_updates_.empty()) {
      LOG(DEBUG) << "Trying to process " << pending_seq_updates_.size() << " pending seq updates";
      // must not return, because in case of seq overflow there are no pending seq updates
-@@ -3890,7 +4332,12 @@ void UpdatesManager::process_pending_seq_updates() {
+@@ -3890,7 +4334,12 @@ void UpdatesManager::process_pending_seq_updates() {
          LOG(ERROR) << "Receive updates with seq_begin = " << seq_begin << ", seq_end = " << seq_end
                     << ", but seq = " << seq_;
        }
@@ -1101,7 +1111,7 @@ index 469dd6c..d13d652 100644
      }
      pending_seq_updates_.erase(update_it);
    }
-@@ -3919,6 +4366,9 @@ void UpdatesManager::process_pending_seq_updates() {
+@@ -3919,6 +4368,9 @@ void UpdatesManager::process_pending_seq_updates() {
  }
  
  void UpdatesManager::process_pending_qts_updates() {
