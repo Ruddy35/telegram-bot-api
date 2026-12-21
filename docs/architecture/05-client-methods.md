@@ -274,7 +274,11 @@ Ordering assumption: TDLib delivers the result of `sendMessage` before `updateMe
 message; both travel through the same `TdCallback` and `send_closure_later` to the `Client`, so they stay ordered.
 `extract_yet_unsent_message_query_id` `CHECK`s the entry exists, i.e. every outgoing message created by TDLib for this
 bot must have been registered by `on_sent_message` (the bot sends messages only through these paths;
-`use_message_database_ = false`, so no pending messages are resumed from a previous run).
+`use_message_database_ = false`, so no pending messages are resumed from a previous run). A yet unsent message of a
+private chat or a basic group (`YetUnsentMessage::is_common_box`) is a send, which the detector of missing messages
+counts until TDLib confirms it (`updateMessageSendSucceeded`, as the source `send_succeeded`), fails it
+(`on_message_send_failed`) or the instance is closed (`on_closed`, `~Client`): `BotMetrics::on_outgoing_common_box_message`,
+the cause `outgoing_unconfirmed` (METRICS.md).
 
 #### 5.8 The `process_*_query` family
 

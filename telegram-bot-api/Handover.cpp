@@ -265,7 +265,7 @@ void HandoverDedup::forget_old_queries(double now) {
 namespace {
 // label values of the enumerations of MessageGapDetector in the order of their values
 const char *const MESSAGE_PHASE_NAMES[] = {"normal", "overlap", "restart"};
-const char *const MESSAGE_CAUSE_NAMES[] = {"unseen", "retired_drop"};
+const char *const MESSAGE_CAUSE_NAMES[] = {"unseen", "retired_drop", "outgoing_unconfirmed"};
 const char *const MESSAGE_SOURCE_NAMES[] = {"send_succeeded", "new_incoming", "new_outgoing", "dropped"};
 const char *const MESSAGE_OUTCOME_NAMES[] = {"queued",     "not_queued", "skipped", "deduplicated",
                                              "not_update", "dropped",    "unknown", "already_queued"};
@@ -316,6 +316,10 @@ MessageGapDetector::MessageResult MessageGapDetector::on_message(td::int32 messa
                                                                  td::int32 instance) {
   CHECK(source < Source::Size);
   counts_.checked[static_cast<std::size_t>(source)]++;
+  if (source == Source::SendSucceeded && unconfirmed_outgoing_count_ > 0) {
+    // the confirmation of a send ends it before its identifier is checked
+    unconfirmed_outgoing_count_--;
+  }
   MessageResult result;
   result.phase = phase_;
   bool is_dropped = source == Source::Dropped;
@@ -342,13 +346,17 @@ MessageGapDetector::MessageResult MessageGapDetector::on_message(td::int32 messa
       // the usual case
       max_id_ = id;
       gap_phase_ = phase_;
+      recent_unconfirmed_outgoing_count_ = unconfirmed_outgoing_count_;
       add_first_receipt(id, source, instance, now);
       result.max_id = max_id_;
       return result;
     }
     if (id > max_id_ + 1) {
-      // an unseen range gets the most specific phase since the arrival of the message before it
-      ranges_.push_back(Range{max_id_ + 1, id - 1, now, gap_phase_, Cause::Unseen, false});
+      // an unseen range gets the most specific phase since the arrival of the message before it; it can consist of own
+      // messages of the bot, which TDLib didn't confirm yet, only if the bot sent at least as many meanwhile
+      auto size = id - 1 - max_id_;
+      auto cause = size <= recent_unconfirmed_outgoing_count_ ? Cause::OutgoingUnconfirmed : Cause::Unseen;
+      ranges_.push_back(Range{max_id_ + 1, id - 1, now, gap_phase_, cause, false});
     }
     if (is_dropped) {
       if (!ranges_.empty() && ranges_.back().to == id - 1 && can_merge_drop(ranges_.back(), now)) {
@@ -359,6 +367,7 @@ MessageGapDetector::MessageResult MessageGapDetector::on_message(td::int32 messa
     }
     max_id_ = id;
     gap_phase_ = phase_;
+    recent_unconfirmed_outgoing_count_ = unconfirmed_outgoing_count_;
     add_first_receipt(id, source, instance, now);
     result.max_id = max_id_;
     limit_range_count();
@@ -386,8 +395,9 @@ MessageGapDetector::MessageResult MessageGapDetector::on_message(td::int32 messa
   --it;
 
   if (is_dropped) {
-    // the old instance drops a message, which no instance received yet; a declared or a dropped message stays as is
-    if (it->is_declared || it->cause != Cause::Unseen) {
+    // the old instance drops a message, which no instance received yet, also one of a range, which can consist of own
+    // unconfirmed messages: it is a message, which arrived; a declared or a dropped message stays as is
+    if (it->is_declared || it->cause == Cause::RetiredDrop) {
       return result;
     }
     add_first_receipt(id, source, instance, now);
@@ -403,7 +413,8 @@ MessageGapDetector::MessageResult MessageGapDetector::on_message(td::int32 messa
       }
       return result;
     }
-    // [from, id - 1] stays unseen, [id, id] is dropped since the time the range was opened, [id + 1, to] stays unseen
+    // [from, id - 1] keeps its cause, [id, id] is dropped since the time the range was opened, [id + 1, to] keeps its
+    // cause
     Range drop{id, id, range.time, phase_, Cause::RetiredDrop, false};
     auto drop_index = index;
     if (range.from < id) {
@@ -694,6 +705,15 @@ td::Slice MessageGapDetector::get_phase_name(Phase phase) {
   auto index = static_cast<std::size_t>(phase);
   CHECK(index < PHASE_COUNT);
   return td::Slice(MESSAGE_PHASE_NAMES[index]);
+}
+
+void MessageGapDetector::on_outgoing_message(bool is_started) {
+  if (is_started) {
+    unconfirmed_outgoing_count_++;
+    recent_unconfirmed_outgoing_count_++;
+  } else if (unconfirmed_outgoing_count_ > 0) {
+    unconfirmed_outgoing_count_--;
+  }
 }
 
 td::Slice MessageGapDetector::get_cause_name(Cause cause) {

@@ -69,6 +69,12 @@ Client::~Client() {
   for (auto context : cpu_contexts_) {
     BotMetrics::unregister_context(context, this);
   }
+  // the sends, which the instance didn't finish, end for the detector of missing messages
+  for (auto &it : yet_unsent_messages_) {
+    if (it.second.is_common_box) {
+      metrics_->on_outgoing_common_box_message(false);
+    }
+  }
   td::Scheduler::instance()->destroy_on_scheduler(SharedData::get_file_gc_scheduler_id(), messages_, users_, groups_,
                                                   supergroups_, chats_, communities_, sticker_set_names_);
 }
@@ -11056,6 +11062,12 @@ void Client::on_closed() {
     pending_send_message_queries_.erase(it);
   }
   yet_unsent_message_count_.clear();
+  // the sends, which the instance didn't finish, end for the detector of missing messages
+  for (auto &it : yet_unsent_messages_) {
+    if (it.second.is_common_box) {
+      metrics_->on_outgoing_common_box_message(false);
+    }
+  }
   yet_unsent_messages_.clear();
 
   while (!pending_bot_resolve_queries_.empty()) {
@@ -14783,6 +14795,12 @@ void Client::on_message_send_succeeded(object_ptr<td_api::message> &&message, in
 
 void Client::on_message_send_failed(int64 chat_id, int64 old_message_id, int64 new_message_id,
                                     object_ptr<td_api::error> &&error) {
+  auto yet_unsent_message_it = yet_unsent_messages_.find({chat_id, old_message_id});
+  if (yet_unsent_message_it != yet_unsent_messages_.end() && yet_unsent_message_it->second.is_common_box) {
+    // a send, which failed, ends for the detector of missing messages; the identifier, which the Telegram server took
+    // for it, if any, is never received
+    metrics_->on_outgoing_common_box_message(false);
+  }
   auto query_id = extract_yet_unsent_message_query_id(chat_id, old_message_id);
   auto &query = *pending_send_message_queries_[query_id];
   if (query.is_multisend) {
@@ -18564,6 +18582,14 @@ void Client::on_sent_message(object_ptr<td_api::message> &&message, int64 query_
   MessageFullId yet_unsent_message_full_id{chat_id, message_id};
   YetUnsentMessage yet_unsent_message;
   yet_unsent_message.send_message_query_id = query_id;
+  // a message of a private chat or a basic group takes an identifier of the common message box, when the Telegram server
+  // accepts it, which the detector of missing messages gets, when TDLib confirms the send
+  const auto *chat_info = get_chat(chat_id);
+  yet_unsent_message.is_common_box =
+      chat_info != nullptr && (chat_info->type == ChatInfo::Type::Private || chat_info->type == ChatInfo::Type::Group);
+  if (yet_unsent_message.is_common_box) {
+    metrics_->on_outgoing_common_box_message(true);
+  }
   auto emplace_result = yet_unsent_messages_.emplace(yet_unsent_message_full_id, yet_unsent_message);
   CHECK(emplace_result.second);
 

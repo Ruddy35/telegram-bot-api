@@ -102,10 +102,11 @@ delivered one; every outcome except "known" is a line with the identifier of the
 - the frequent outcome "known" (the instance sent the message or the version as an update, usually after the answer of
   `getDifference`) is only counted. At most 20 lines a second are logged by an instance; the lines, which aren't, are
   counted too. The counts are logged as the warning `Don't deliver skipped updates since the previous summary: <n>
-  known; <n> lines about other skipped updates weren't logged` at most every 10 seconds, at the next such update, and
-  at the close of the instance (`MessagesManager::hangup`), if a count isn't 0, so no count is lost. Each TDLib
-  instance has its own counts (members of `MessagesManager`), also when instances of the bots of a server share a
-  thread.
+  known, <n> of them in channels; <n> lines about other skipped updates weren't logged, <n> of them in channels` at most
+  every 10 seconds, at the next such update, and at the close of the instance (`MessagesManager::hangup`), if a count
+  isn't 0, so no count is lost; the counts of channels and supergroups, which the detector of missing messages of the
+  server doesn't see, are given separately (report RC2, 5.4). Each TDLib instance has its own counts (members of
+  `MessagesManager`), also when instances of the bots of a server share a thread.
 
 A bot drops the updates, which it receives during its first `getDifference` after a cold start
 (`UpdatesManager::skipped_postponed_updates_after_start_`, at most 50000), so that a bot, which was offline long, doesn't
@@ -173,7 +174,10 @@ costs nothing:
 - `UpdatesManager::hangup` destroys the updates, which TDLib holds at the close; if there are any, it logs the warning
   `Drop held updates at close with current PTS <PTS>: <n> pending and <n> postponed PTS updates, <n> of them
   updateNewMessage: server message <id> in|out PTS <PTS>, ...; <n> postponed update chunks, <n> seq and <n> QTS
-  updates` with at most 5 messages before.
+  updates`, which lists every held new message, at most 1000, so that each of them can be looked for in the lines of
+  the other instance (report RC2, 7.4). A held update is lost, unless another instance has it: with the relay of 0008
+  every push of the old instance of a hot handover was copied to the next one (see `Close the relay of updates of the
+  instance` of 0008); otherwise only a `getDifference` of the next instance can return it, which isn't guaranteed.
 - the remaining counts of skipped messages are logged at the close (above).
 
 Scenarios S15 and S16 of the wire test check these lines and their bounds. Other lines name messages by their server
@@ -260,8 +264,10 @@ instance gets it from the relay of pushes:
   through the path of the pushes, and `UpdatesManager` holds nothing (no update in a gap of PTS, QTS or seq, none
   postponed during a `getDifference`, no postponed update of a channel); a running `getDifference` isn't waited for
   (report RC2, 4.12 p. 2: the exhaustive model reaches the same states). Another value stops the relay and erases the
-  journal. Warnings: `Relay updates of the bot; wait for <n> relay markers`, `Reach the clean point of the relay of
-  updates of the bot`.
+  journal. Warnings: `Relay updates of the bot; wait for <n> relay markers` and `Reach the clean point of the relay of
+  updates of the bot after <n> relay markers; it waited for <what>`, where `<what>` lists what held the clean point
+  since the request: `relay markers`, `a PTS gap`, `postponed PTS updates`, `postponed updates`, `a seq gap`, `a QTS
+  gap`, `held updates of channels`, or `nothing` (report RC2, 7.4).
 - The next instance with the same identifier (`xsingle_main_session` at its start) copies the pushes of its own sessions
   too, until it is normal, so that its second attempt after a failure gets what it received (K2 of the model); it
   subscribes, when its update state is loaded: it takes the copies of the other instances from the journal and becomes
@@ -272,7 +278,20 @@ instance gets it from the relay of pushes:
   <n> not kept in the full journal, at most <n> in the journal`.
 - A closed instance publishes and consumes nothing more (`Td::on_closed`); the journal is kept while another instance
   publishes and erased, when no producer and no consumer is left after a consumer read it; it keeps at most 100000
-  copies, later ones reach only a consumer, which subscribed already. A postponed update of a channel, which the bot
+  copies, later ones reach only a consumer, which subscribed already. An instance, which published, logs its counters
+  at its close: `Close the relay of updates of the instance: <n> copies of its pushes published, <n> of them after its
+  close started; the relay has <n> copies published, <n> sent to the next instance at once, <n> taken from the journal,
+  <n> not kept in the full journal, <n> in the journal, at most <n>, <a|no> consumer` (the copies after the close
+  started are those, which `Drop pushed` and `Drop held` of 0005 would otherwise lose; report RC2, 7.4).
+- Each `getDifference` is numbered per instance with its source and the kind of its result, so that its result can be
+  matched with its start (report RC2, 7.4, the owner's point 2): `Run getDifference #<n> from <source> with PTS <PTS>,
+  QTS <QTS>[, the next part]` and `Receive the result of getDifference #<n>: <differenceEmpty|difference with <n> new
+  messages and <n> other updates, state PTS <PTS>, QTS <QTS>|differenceSlice ...|differenceTooLong with PTS <PTS>>`; a
+  repair of one PTS (`updates.getDifference` with `pts_total_limit` 1) logs `Receive the result of the repair #<n> of PTS
+  <PTS>: <kind>[; ignore it, because the PTS is <PTS>[ and getDifference runs]]`, at most 10 lines a second on a
+  thread; the update state, which `updates.getState` or a `getDifference` gives, is logged as `Receive the update state
+  with PTS <PTS>, QTS <QTS> from <source>` (the first synchronization of an instance without a saved state ends there).
+  The lines name no content. A postponed update of a channel, which the bot
   can't access anymore, is dropped with `Drop postponed update <id> with PTS <n> of <message> in <chat>, which the bot
   can't access` (P4).
 

@@ -292,3 +292,25 @@ Not modeled in the code tests: `relay_not_fifo` (survives in the model: the orde
 the hold points H1-H3 and H5-H9 of report 6.6, which would enumerate the orders of the relay on real threads, are not
 implemented: the relay is checked under ThreadSanitizer as a component (`relay-test`), and with real TDLib in R3 and
 the end-to-end test.
+
+**Step 4: the end-to-end test of the decisions with the real server** (`test/restart/continuation_test.py`, report
+6.7). The rules above are driven with every kind of update of the model (`m`, `e`, `q`, `c`/`u` as chosen inline results
+and poll states, `ch`) through the real server, both TDLib instances and the fake DC, at the boundaries of the model's
+events, which the fake DC holds by facts:
+
+| Event of the model | How the end-to-end test holds it | Scenario |
+|---|---|---|
+| `rc2_pause` with a push held in a gap, `rc2_clean` waiting (W1) | `hold updates.getDifference` and `mpush-gap`; the pause doesn't end, until the test answers the `getDifference` | `kinds` |
+| a push queued for a session without a connection in the cut, `#0` released (`release0`) | `*push-offline` to `k0`-`k2` | `kinds`, `cancel_cut` |
+| `b_subscribe` and copies during B's first `getDifference` (W7) | the first `getDifference` of B held by `release-held` | `kinds` |
+| pushes parked in A's sessions after its close, `continue` by B | pushes right after the close line, before B continues | `kinds` |
+| `rc2_gate` by the lifetime with a held message, whose `getDifference` never returns it (K5, W10) | `retired_lifetime_seconds`, `mpush-gap ... omit` | `lifetime` |
+| `rc2_cancel` in the pause and after `release0` (W8) | `ignore_relay_clean`, `ignore_database_saved` | `cancel_pause`, `cancel_cut` |
+| `bfail` twice (4.8 row 7) | `fail_successor_init=2` | `successor_failure` |
+| the rule S at a cold start (W27) | `rpush` of an old message after a restart of the server | `cold_start` |
+
+The server mutations of 6.7 (`stage23/emut4.py` of the workflow, VERIFICATION.md, "Step 4 of RC2"): `relay_not_sent`
+(the model's `no_relay`) loses the held message of `lifetime`; `guard_from_commit` (the model's `guard_from_commit`)
+delivers chosen inline results twice in `kinds`; `first_session_not_sent` and `cancel_without_reset` stop the
+handover or the cancel; `gate_without_routing` and `release_not_awaited` aren't observable offline end to end and are
+killed by `handover-test`, `hot_handover_test.py` and `continuation-test` R0.

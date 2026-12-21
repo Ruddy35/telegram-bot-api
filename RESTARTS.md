@@ -305,7 +305,7 @@ copy `<bot dir>/1/<binlog>` over `<bot dir>/<binlog>` and delete `<bot dir>/db`.
 | An option of the TDLib patches wasn't set at the start of the instance | The restart is cancelled in Preparing, before requests are delayed, and retried later; it is never made as a usual restart |
 | `close`, `logOut` or server shutdown before the switch, or a change of the webhook after the key step | The restart is cancelled, and nothing is restarted: the instance is closed as requested, or after a change of the webhook it works as before, and an automatic restart is retried later, again as a hot handover; a change of the webhook during the key step doesn't cancel it |
 | An error or the 2-second deadline in the cut | The handover is cancelled; the old instance works as before |
-| The new instance fails to start | It is created once more, while requests go to the old instance; if it fails again, the restart is counted as a failed one with the reason `successor_failed` instead of a finished one, requests go to the old instance until the 5-second timeout, and the bot is removed after the old instance is closed and is created again on its next request. If the new instance fails after the old one was already closed, which happens when it isn't authorized and is kept open like any bot, which failed its authorization (up to 1800 seconds, for example after `401` or `429` from Telegram), the failure is counted after this one attempt: the new instance isn't created again, and the bot is removed at once and is created again on its next request |
+| The new instance fails to start | It is created once more, while requests go to the old instance; if it fails again, the restart is counted as a failed one with the reason `successor_failed` instead of a finished one, requests go to the old instance until the 5-second timeout, and the bot is removed after the old instance is closed and is created again on its next request. The old instance doesn't save its update state after the commit, so the bot, which is created again, works from the database copied at the cut and receives again the messages and posts of channels, which the old instance delivered after the cut, from its `getDifference`: duplicates of this emergency path, as before RC2 (report RC2, 4.8, row 7), nothing is lost (`continuation_test.py successor_failure`). If the new instance fails after the old one was already closed, which happens when it isn't authorized and is kept open like any bot, which failed its authorization (up to 1800 seconds, for example after `401` or `429` from Telegram), the failure is counted after this one attempt: the new instance isn't created again, and the bot is removed at once and is created again on its next request |
 | `close`, `logOut` or a lost authorization after the switch | They go to the new instance at once; when it is closed, the old instance is closed too, and its remaining requests fail |
 | The server is killed | After a start the bot works from the slot of the pointer: before the commit it is the old database, after it the copy; persistent options of TDLib are reset at every start |
 
@@ -464,9 +464,17 @@ The lines from `Failed to check the relay` to `Dropped` are written by the old i
 check the relay` only with session continuation, if TDLib refused the last request of the clean point, for example
 after a second failure of the new instance, which stops the relay; the instance is closed then, as without session
 continuation. TDLib logs the relay of pushes (`td-patches/0008`): `Relay updates of the bot; wait for <n> relay
-markers`, `Reach the clean point of the relay of updates of the bot`, in the new instance `Subscribe to the relay of
-updates of the bot: take <n> copies` and `Stop the relay of updates of the bot: <n> copies published, <n> sent to the
-next instance at once, <n> taken from the journal, <n> not kept in the full journal, at most <n> in the journal`.
+markers`, `Reach the clean point of the relay of updates of the bot after <n> relay markers; it waited for <what>`
+(what held the clean point: `relay markers`, `a PTS gap`, `postponed PTS updates`, `postponed updates`, `a seq gap`, `a
+QTS gap`, `held updates of channels`, or `nothing`), in the new instance `Subscribe to the relay of updates of the bot:
+take <n> copies` and `Stop the relay of updates of the bot: <n> copies published, <n> sent to the next instance at once,
+<n> taken from the journal, <n> not kept in the full journal, at most <n> in the journal`, and in every instance, which
+published copies, at its close `Close the relay of updates of the instance: <n> copies of its pushes published, <n> of
+them after its close started; the relay has ...` with the counters of the relay (report RC2, 7.4). Every
+`getDifference` of TDLib is numbered: `Run getDifference #<n> from <source> with PTS <PTS>, QTS <QTS>` and `Receive the
+result of getDifference #<n>: <kind>` with the numbers of its updates and its state, and a repair of one PTS logs
+`Receive the result of the repair #<n> of PTS <PTS>: <kind>` (at most 10 lines a second), and the update state, which
+an instance receives, as `Receive the update state with PTS <PTS>, QTS <QTS> from <source>`; the lines name no content.
 `Dropped` counts the
 messages and callback queries, which the instance received, but dropped, because it was closing, with at most 5
 numbers of the messages ([METRICS.md](METRICS.md#missing-messages)); it is logged by every instance, also of an
@@ -518,10 +526,10 @@ message"):
 | Line | Meaning |
 |---|---|
 | `Dropped <n> received messages (<id>, ...) and <m> callback queries of bot <id> while closing` | The closing instance dropped these messages and callback queries, which it had received; a message, which no other instance delivered, is counted by `tgbotapi_missing_messages_total` |
-| `Drop pushed <kind> ... after close` (td-patch 0005) | A push, which TDLib received after the close started, was dropped: an update without a sequence (a callback, inline, shipping or pre-checkout query, `updateBotWebhookJSON...`) in it is lost, unless a continued session gets it again; a message or another update with PTS or QTS is received again by the `getDifference` of the next instance |
+| `Drop pushed <kind> ... after close` (td-patch 0005) | A push, which TDLib received after the close started, was dropped. With session continuation the relay copied it to the new instance in the same step, in which the session parsed it (`Close the relay of updates of the instance: ..., <n> of them after its close started`), and the new instance delivers it. Without the relay an update without a sequence (a callback, inline, shipping or pre-checkout query, `updateBotWebhookJSON...`) in it is lost; a message or another update with PTS or QTS is received again only if the `getDifference` of the next instance returns it |
 | `<n> more pushes dropped after close by TDLib instances of this thread weren't logged` (td-patch 0005) | More such pushes, which the limit of 20 lines a second didn't log |
 | `Drop the result of updates.getDifference after close` (td-patch 0005) | The updates of this `getDifference` are received again by the next instance |
-| `Drop held updates at close ...` (td-patch 0005) | Alone not a loss: the next `getDifference` returns the held updates |
+| `Drop held updates at close ...` (td-patch 0005) | A loss of each listed message, unless another instance has it. With session continuation the relay copied every push, which the old instance received, to the new instance, which delivers the held messages from the copies; look them up by their numbers in the lines of the new instance. Without the relay only the `getDifference` of the next instance can return them, which isn't guaranteed: the analysis of v10.3.5 (report RC2, 3.4 and 5.6) refuted the earlier statement "alone not a loss" |
 | `Continued session_id <id> was created anew by the server ...` (td-patch 0008) | The server forgot the session with what it kept for it: its updates without a sequence are lost; messages come with `getDifference` |
 | `Don't continue session_id <id> ...` and `Give up continued session_id <id> ...` (td-patch 0008) | The session isn't continued or is given up, so what the server kept for it is lost, as without continuation |
 | `Close retired TDLib instance of bot <id> ..., because of the lifetime limit` | The old instance was closed with unhandled work, a failure; what it dropped is logged by `Dropped ... while closing`; the pushes it received were copied, but an update from the result of its own request, which TDLib held, can be lost (report RC2, K5) |
@@ -541,12 +549,26 @@ message"):
   edits of a message with the same type of content in the same second, the second one can be delivered twice or not at
   all. This applies to messages of all chats, since the old instance delivers messages of private chats and basic groups
   too (est. rare: the edit must come within about a second after the message is pushed to one instance).
-* Updates without a sequence (callback, inline, shipping and pre-checkout queries, custom events and queries), which
-  Telegram pushed to the main session `#0` of the old instance shortly before it closed, or to any main session of the
-  old instance without session continuation, and which the old instance didn't receive or acknowledge, are lost; so are
-  messages among them, which the `getDifference` of the new instance doesn't return. A bot drops the updates, which it
-  receives during its first `getDifference` after its start, so what the Telegram server queued for the session, which
-  prepared the key of the new instance, before the new instance started, is lost too (td-patch 0008).
+* Without session continuation, that is for a bot with `session_count` 0 or 1, whose sessions use no temporary keys,
+  or with `--tdlib-restart-no-session-continuation`, the behaviour of v10.3.4 stays: updates without a sequence
+  (callback, inline, shipping and pre-checkout queries, custom events and queries), which Telegram pushed to a main
+  session of the old instance shortly before it closed, and which the old instance didn't receive or acknowledge, are
+  lost, and so are messages among them, which the `getDifference` of the new instance doesn't return (report RC2, 5.6).
+  With session continuation nothing parked in a session of the old instance is lost, unless the continuation fails
+  (`Continued session_id <id> was created anew by the server`, `Don't continue session_id`, `Give up continued
+  session_id`; see the table above).
+* An update without an identifier (a chosen inline result, a poll state, a custom event), which the Telegram server
+  routes to two sessions, can be delivered twice or, if both copies also go through the relay, three times: the
+  deduplication skips the copy of the other instance once, and a repeat of the same content can't be told from a new
+  update. The same happens without hot handovers, when the server routes such an update to two sessions of one instance
+  (report RC2, 5.3 and K3 of the exhaustive model; the owner kept this behaviour). Updates with an identifier are
+  delivered once.
+* During the overlap the new instance can deliver the `edited_message` of a message, before the old instance delivers
+  the message itself as `message`, if the edit reaches the new instance first (K1 of the exhaustive model; v10.3.5
+  behaves the same, and delivering only through the new instance after the commit doesn't remove it, test/handover/model).
+* An old instance, which never becomes idle, is closed by its lifetime, a logged failure (`because of the lifetime
+  limit`): every push, which it received, was copied to the new instance, but an update, which only the result of one of
+  its own requests carried and TDLib still held, can be lost (K5 of the model).
 * Chat member updates, poll answers, join requests, reactions and the other updates of the QTS sequence, which
   Telegram pushes to a session of the old instance, aren't lost: the new instance receives them with its next
   `getDifference`. During the overlap that is within about a second (est.), but an update pushed shortly before the old
@@ -609,9 +631,15 @@ cmake --build <build dir> --target telegram-bot-api restart-test-fake-dc
 python3 test/restart/repeated_message_test.py <build dir>
 ```
 
-`test/restart/continuation_test.py` runs a whole hot handover with session continuation against the same fake DC in its
+`test/restart/continuation_test.py` runs whole hot handovers with session continuation against the same fake DC in its
 mode for both instances, with the MTProto session layer of a server; it needs the build of the harness of `handover/`,
-whose TDLib trusts the test RSA key of the fake DC ([handover/README.md](handover/README.md)). `log-tag-test` checks
+whose TDLib trusts the test RSA key of the fake DC ([handover/README.md](handover/README.md)). Its oracle is that every
+pushed update reaches `getUpdates` exactly once by its identity: messages of private chats, supergroups and channels,
+edits of messages, which the new instance never saw, callback queries, chosen inline results and poll states, pushed at
+every boundary of the phases, which the fake DC holds by facts (a held `getDifference` keeps the clean point of the
+pause, a push waits until a session has no connection in the cut or after the close, a held request keeps the old
+instance). Its scenarios also cover the lifetime of the old instance, the cancel of the pause and of the cut, a refused
+relay, two failures of the new instance and the rule S of a cold start ([VERIFICATION.md](VERIFICATION.md)). `log-tag-test` checks
 td-patch 0009 (see Log messages).
 
 The offline tests can't reproduce the traffic of real Telegram servers and downloading and sending of files; check

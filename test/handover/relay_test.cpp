@@ -4,8 +4,9 @@
 //
 // Component test of the relay of pushes of a hot handover, td/td/telegram/net/UpdateRelay.h of td-patch 0008 (report
 // RC2, 4.6 p. 1, 6.5 "Relay"): the journal before a subscription and the direct copies after it, the order of the
-// producer, the filter of the own copies, two bots, the erase, the limit, the end of an instance, and publications at
-// the same time as a subscription on real threads (P13), which the build under ThreadSanitizer checks for races. No
+// producer, the filter of the own copies, two bots, the erase, the limit, the end of an instance, the counts of each
+// instance for its line at its close (report 7.4), and publications at the same time as a subscription on real threads
+// (P13), which the build under ThreadSanitizer checks for races. No
 // check depends on time: the threads wait only for counts, which the other threads reach.
 //
 // Usage: relay-test
@@ -172,6 +173,35 @@ void test_end_of_instances() {
   }
 }
 
+void test_producer_stats() {
+  // report 7.4: the counts of each instance for its line at its close; the copies, which its Sessions publish after its
+  // close started, are counted separately
+  td::UpdateRelay relay(100);
+  relay.add_producer(&A);
+  relay.add_producer(&B);
+  relay.publish(&A, make("a1"), 1);
+  relay.publish(&B, make("b1"), 2);
+  relay.publish(&A, make("a2"), 3);
+  relay.mark_closing(&A);
+  relay.publish(&A, make("a3"), 4);
+  auto a = relay.get_producer_stats(&A);
+  auto b = relay.get_producer_stats(&B);
+  CHECK_TEST(a.published == 3 && a.published_closing == 1, "the copies of A and those after its close started: %d %d",
+             static_cast<int>(a.published), static_cast<int>(a.published_closing));
+  CHECK_TEST(b.published == 1 && b.published_closing == 0, "the copies of B");
+  CHECK_TEST(relay.get_producer_stats(&B2).published == 0, "an instance, which published nothing");
+  CHECK_TEST(!relay.remove_instance(&A), "B still publishes");
+  relay.publish(&B, make("b2"), 5);
+  CHECK_TEST(relay.get_producer_stats(&B).published == 2, "the counts of the others are kept after a close");
+  relay.erase();
+  CHECK_TEST(relay.get_producer_stats(&B).published == 0 && relay.get_producer_stats(&A).published == 0,
+             "an erase resets the counts");
+  // the closing mark ends with the instance: a later instance at the same address counts from the start
+  relay.add_producer(&A);
+  relay.publish(&A, make("a4"), 6);
+  CHECK_TEST(relay.get_producer_stats(&A).published_closing == 0, "a new instance isn't closing");
+}
+
 void test_limit() {
   td::UpdateRelay relay(3);
   relay.add_producer(&A);
@@ -302,6 +332,7 @@ int main() {
   test_own_copies_and_second_attempt();
   test_end_of_instances();
   test_limit();
+  test_producer_stats();
   test_two_bots_and_producer_index();
   test_producer_index_threads();
   for (int round = 0; round < 100; round++) {

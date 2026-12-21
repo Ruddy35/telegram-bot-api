@@ -1071,7 +1071,7 @@ int main(int argc, char **argv) {
     auto saved6 = copied_state(dir, work_dir + "/s11-copy6");
     auto log6 = get_log(inst.client, t6);
     string outcomes;          // 'O': too old, 'D': delivered, '?': other
-    int64 boundary_age = -1;  // the age of the newest message, which is too old
+    int64 guard_boundary = -1;  // the age of the newest message, which is too old
     for (int32 id = 20; id <= 28; id++) {
       string fields = PSTRING() << " skipped updateNewMessage with server message " << id << " in a private chat, PTS "
                                 << id + 92
@@ -1081,7 +1081,7 @@ int main(int argc, char **argv) {
       auto delivered = count_log(log6, {"[ 2]", ("Deliver" + fields + "added").c_str()});
       if (too_old.size() == 1 && delivered == 0 && count(id) == 0) {
         outcomes += 'O';
-        boundary_age = number_after(too_old[0].text, "it is too old, sent ");
+        guard_boundary = number_after(too_old[0].text, "it is too old, sent ");
       } else if (too_old.empty() && delivered == 1 && count(id) == 1) {
         outcomes += 'D';
       } else {
@@ -1098,9 +1098,9 @@ int main(int argc, char **argv) {
     check('P', outcomes[8] == 'D', "message 28, sent 496 seconds ago, is still delivered: 28 x" + str(count(28)));
     check('P',
           old_count != string::npos && old_count > 0 && outcomes.find_first_not_of('D', old_count) == string::npos &&
-              boundary_age == 500,
+              guard_boundary == 500,
           "the boundary: messages 20-28 are " + outcomes + " (O: too old, D: delivered), the newest too old one " +
-              "was sent " + td::to_string(boundary_age) +
+              "was sent " + td::to_string(guard_boundary) +
               " seconds ago (exactly 500), and the next one is delivered once");
 
     // known updates aren't delivered; they are counted in a summary, which is logged at most every 10 seconds, at the
@@ -1121,7 +1121,7 @@ int main(int argc, char **argv) {
     bool spaced = true;
     for (size_t i = 0; i < summaries.size(); i++) {
       known += number_after(summaries[i].text, summary);
-      unlogged += number_after(summaries[i].text, " known; ");
+      unlogged += number_after(summaries[i].text, " of them in channels; ");
       spaced &= i == 0 || summaries[i].time - summaries[i - 1].time >= 9.95;
     }
     check('B', pushed == 24 && count(13) == 1,
@@ -1388,7 +1388,7 @@ int main(int argc, char **argv) {
     int64 unlogged = 0;
     for (auto &line : summaries) {
       known += number_after(line.text, summary);
-      unlogged += number_after(line.text, " known; ");
+      unlogged += number_after(line.text, " of them in channels; ");
     }
     check('P', !summaries.empty() && known == 18 && unlogged == 0,
           "the summaries, the last one at close, count 18 known skipped updates (31 x2, 30, 35 x2, 34, 41, 42, 43 x7, "
@@ -1798,11 +1798,12 @@ int main(int argc, char **argv) {
                             "Drop held updates at close with current PTS 100: 7 pending and 0 postponed PTS updates, "
                             "7 of them updateNewMessage: server message 21 in PTS 102, server message 22 in PTS 103, "
                             "server message 23 out PTS 104, server message 24 in PTS 105, server message 25 in PTS "
-                            "106, ...; 0 postponed update chunks, 0 seq and 1 QTS updates"}) == 1 &&
+                            "106, server message 26 in PTS 107, server message 27 in PTS 108; 0 postponed update "
+                            "chunks, 0 seq and 1 QTS updates"}) == 1 &&
               count_log(log_a, {held}) == 1,
           "TDLib logs once \"Drop held updates at close with current PTS 100: 7 pending and 0 postponed PTS updates, 7 "
-          "of them updateNewMessage: server message 21 in PTS 102, ..., server message 25 in PTS 106, ...; 0 postponed "
-          "update chunks, 0 seq and 1 QTS updates\"");
+          "of them updateNewMessage: server message 21 in PTS 102, ..., server message 27 in PTS 108; 0 postponed "
+          "update chunks, 0 seq and 1 QTS updates\": every held message is listed (report 7.4)");
 
     // postponed: message 31 with PTS 102 waits for getDifference, which is running and gets messages 32 and 33
     Instance b;
@@ -1855,10 +1856,12 @@ int main(int argc, char **argv) {
           "only the instances, which hold updates at the close, log \"Drop held updates at close\"");
     check('P',
           summaries.size() == 2 &&
-              summaries[0].text.find(string(summary) + "1 known; 0 lines about other skipped updates weren't logged") !=
+              summaries[0].text.find(string(summary) + "1 known, 0 of them in channels; 0 lines about other skipped "
+                                                       "updates weren't logged, 0 of them in channels") !=
                   string::npos &&
               summaries[1].time >= t_close &&
-              summaries[1].text.find(string(summary) + "1 known; 0 lines about other skipped updates weren't logged") !=
+              summaries[1].text.find(string(summary) + "1 known, 0 of them in channels; 0 lines about other skipped "
+                                                       "updates weren't logged, 0 of them in channels") !=
                   string::npos,
           "the first copy is counted in a summary at once, and the second one in the summary at close: " +
               str(summaries.size()) + " summaries");
@@ -2056,12 +2059,15 @@ int main(int argc, char **argv) {
     log_a = get_log(a.client, a.start);
     const char *summary = "Don't deliver skipped updates since the previous summary: ";
     int64 known_a = 0;
+    int64 known_channel_a = 0;
     for (auto &line : find_log(log_a, {"[ 2]", summary})) {
       known_a += number_after(line.text, summary);
+      known_channel_a += number_after(line.text, " known, ");
     }
-    check('P', known_a == 3,
+    check('P', known_a == 3 && known_channel_a == 1,
           "the known skipped updates (71 edited at <date + 5> again, the older edit of 71, channel post 92 again) are "
-          "counted in the summaries: " + td::to_string(known_a));
+          "counted in the summaries, the channel post also as one of channels (report 5.4): " +
+              td::to_string(known_a) + " known, " + td::to_string(known_channel_a) + " of them in channels");
 
     // the next instance of a hot handover: no rule S, the updates of its first getDifference are postponed
     Instance b;

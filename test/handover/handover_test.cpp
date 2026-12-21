@@ -695,6 +695,63 @@ void test_message_gaps_in_order() {
              invalid.get_range_count());
 }
 
+// report 5.1 and 5.2: a range of missing identifiers, which can be own messages of the bot, which TDLib didn't confirm
+// (yet), gets the cause outgoing_unconfirmed instead of unseen, but only if the bot had at least as many unconfirmed
+// sends between the arrivals around the range
+void test_message_gaps_outgoing_unconfirmed() {
+  MessageGapDetector d;
+  d.on_message(100, INCOMING, 0.0);
+  // the bot sends a message; an incoming message arrives with the identifier after the one, which the send took
+  d.on_outgoing_message(true);
+  CHECK_TEST(d.get_unconfirmed_outgoing_count() == 1, "one unconfirmed send");
+  d.on_message(102, INCOMING, 1.0);
+  CHECK_GAPS(d, 1.0, "101-101:normal:outgoing_unconfirmed@1");
+  // the send is confirmed 197 seconds later, as in 5.2: the message is recovered under the cause outgoing_unconfirmed
+  auto late = d.on_message(101, Source::SendSucceeded, 198.0);
+  CHECK_TEST(late.is_recovered && late.range_cause == Cause::OutgoingUnconfirmed &&
+                 d.get_counts().recovered[static_cast<int>(Phase::Normal)][static_cast<int>(Cause::OutgoingUnconfirmed)] ==
+                     1 &&
+                 d.get_unconfirmed_outgoing_count() == 0,
+             "the late confirmation is a recovered outgoing_unconfirmed message");
+  // without a send a missing message is unseen
+  d.on_message(103, INCOMING, 200.0);
+  d.on_message(105, INCOMING, 201.0);
+  CHECK_GAPS(d, 201.0, "104-104:normal:unseen@201");
+  // a range larger than the unconfirmed sends is unseen: a real loss isn't hidden by a send
+  d.on_outgoing_message(true);
+  d.on_message(108, INCOMING, 202.0);
+  CHECK_GAPS(d, 202.0, "106-107:normal:unseen@202");
+  // a send, which was confirmed before the next arrival, ends before its identifier is checked: the next gap is unseen
+  d.on_message(109, Source::SendSucceeded, 203.0);
+  CHECK_TEST(d.get_unconfirmed_outgoing_count() == 0, "the confirmation ends the send");
+  d.on_message(111, INCOMING, 204.0);
+  CHECK_GAPS(d, 204.0, "110-110:normal:unseen@204");
+  // a send, which failed, may have taken an identifier, which never comes (5.1, H-e1): outgoing_unconfirmed
+  d.on_outgoing_message(true);
+  d.on_outgoing_message(false);
+  CHECK_TEST(d.get_unconfirmed_outgoing_count() == 0, "the failure ends the send");
+  d.on_message(113, INCOMING, 205.0);
+  CHECK_GAPS(d, 205.0, "112-112:normal:outgoing_unconfirmed@205");
+  // but only until the next arrival: a later gap is unseen
+  d.on_message(114, INCOMING, 206.0);
+  d.on_message(116, INCOMING, 207.0);
+  CHECK_GAPS(d, 207.0, "115-115:normal:unseen@207");
+  // a message, which the old instance of a hot handover drops, in a range of unconfirmed sends is a retired drop
+  d.set_phase(Phase::Overlap, 208.0);
+  d.on_outgoing_message(true);
+  d.on_outgoing_message(true);
+  d.on_message(119, INCOMING, 209.0);
+  d.on_message(117, DROPPED, 209.5);
+  CHECK_GAPS(d, 209.5, "117-117:overlap:retired_drop@209 118-118:overlap:outgoing_unconfirmed@209");
+  // a send is never counted below zero
+  MessageGapDetector e;
+  e.on_outgoing_message(false);
+  e.on_message(5, Source::SendSucceeded, 0.0);
+  CHECK_TEST(e.get_unconfirmed_outgoing_count() == 0, "no negative count");
+  auto names = std::string(MessageGapDetector::get_cause_name(Cause::OutgoingUnconfirmed).str());
+  CHECK_TEST(names == "outgoing_unconfirmed", "the name of the cause: %s", names.c_str());
+}
+
 void test_message_gaps_out_of_order() {
   // messages in another order within the timeout aren't missing
   MessageGapDetector detector;
@@ -1550,12 +1607,18 @@ void test_message_gap_metrics_and_log_lines() {
           "repeated{phase=\"normal\"} 0\nrepeated{phase=\"overlap\"} 0\nrepeated{phase=\"restart\"} 0\n"
           "# HELP missing M\n# TYPE missing counter\n"
           "missing{phase=\"normal\",cause=\"unseen\"} 0\nmissing{phase=\"normal\",cause=\"retired_drop\"} 0\n"
+          "missing{phase=\"normal\",cause=\"outgoing_unconfirmed\"} 0\n"
           "missing{phase=\"overlap\",cause=\"unseen\"} 0\nmissing{phase=\"overlap\",cause=\"retired_drop\"} 0\n"
+          "missing{phase=\"overlap\",cause=\"outgoing_unconfirmed\"} 0\n"
           "missing{phase=\"restart\",cause=\"unseen\"} 0\nmissing{phase=\"restart\",cause=\"retired_drop\"} 0\n"
+          "missing{phase=\"restart\",cause=\"outgoing_unconfirmed\"} 0\n"
           "# HELP recovered R\n# TYPE recovered counter\n"
           "recovered{phase=\"normal\",cause=\"unseen\"} 0\nrecovered{phase=\"normal\",cause=\"retired_drop\"} 0\n"
+          "recovered{phase=\"normal\",cause=\"outgoing_unconfirmed\"} 0\n"
           "recovered{phase=\"overlap\",cause=\"unseen\"} 0\nrecovered{phase=\"overlap\",cause=\"retired_drop\"} 0\n"
+          "recovered{phase=\"overlap\",cause=\"outgoing_unconfirmed\"} 0\n"
           "recovered{phase=\"restart\",cause=\"unseen\"} 0\nrecovered{phase=\"restart\",cause=\"retired_drop\"} 0\n"
+          "recovered{phase=\"restart\",cause=\"outgoing_unconfirmed\"} 0\n"
           "# HELP outcomes O\n# TYPE outcomes counter\n"
           "outcomes{outcome=\"queued\"} 0\noutcomes{outcome=\"not_queued\"} 0\noutcomes{outcome=\"skipped\"} 0\n"
           "outcomes{outcome=\"deduplicated\"} 0\noutcomes{outcome=\"not_update\"} 0\n"
@@ -1606,12 +1669,18 @@ void test_message_gap_metrics_and_log_lines() {
           "repeated{phase=\"normal\"} 0\nrepeated{phase=\"overlap\"} 40\nrepeated{phase=\"restart\"} 50\n"
           "# HELP missing M\n# TYPE missing counter\n"
           "missing{phase=\"normal\",cause=\"unseen\"} 1\nmissing{phase=\"normal\",cause=\"retired_drop\"} 0\n"
+          "missing{phase=\"normal\",cause=\"outgoing_unconfirmed\"} 0\n"
           "missing{phase=\"overlap\",cause=\"unseen\"} 0\nmissing{phase=\"overlap\",cause=\"retired_drop\"} 5\n"
+          "missing{phase=\"overlap\",cause=\"outgoing_unconfirmed\"} 0\n"
           "missing{phase=\"restart\",cause=\"unseen\"} 6\nmissing{phase=\"restart\",cause=\"retired_drop\"} 8\n"
+          "missing{phase=\"restart\",cause=\"outgoing_unconfirmed\"} 0\n"
           "# HELP recovered R\n# TYPE recovered counter\n"
           "recovered{phase=\"normal\",cause=\"unseen\"} 0\nrecovered{phase=\"normal\",cause=\"retired_drop\"} 0\n"
+          "recovered{phase=\"normal\",cause=\"outgoing_unconfirmed\"} 0\n"
           "recovered{phase=\"overlap\",cause=\"unseen\"} 4\nrecovered{phase=\"overlap\",cause=\"retired_drop\"} 0\n"
+          "recovered{phase=\"overlap\",cause=\"outgoing_unconfirmed\"} 0\n"
           "recovered{phase=\"restart\",cause=\"unseen\"} 7\nrecovered{phase=\"restart\",cause=\"retired_drop\"} 9\n"
+          "recovered{phase=\"restart\",cause=\"outgoing_unconfirmed\"} 0\n"
           "# HELP outcomes O\n# TYPE outcomes counter\n"
           "outcomes{outcome=\"queued\"} 2\noutcomes{outcome=\"not_queued\"} 0\noutcomes{outcome=\"skipped\"} 0\n"
           "outcomes{outcome=\"deduplicated\"} 0\noutcomes{outcome=\"not_update\"} 3\n"
@@ -2715,6 +2784,7 @@ int main(int argc, char **argv) {
   test_restart_errors();
   test_message_gaps_in_order();
   test_message_gaps_out_of_order();
+  test_message_gaps_outgoing_unconfirmed();
   test_message_gaps_declared();
   test_message_gaps_phases();
   test_message_gaps_retired_drops();

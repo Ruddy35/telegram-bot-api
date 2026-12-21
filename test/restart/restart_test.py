@@ -74,7 +74,8 @@ def server_failed_reasons(values):
 
 # labels of the counters of missing messages of private chats and basic groups (METRICS.md, "Missing messages")
 MESSAGE_PHASES = ['normal', 'overlap', 'restart']
-MESSAGE_GAP_LABELS = {(phase, cause) for phase in MESSAGE_PHASES for cause in ['unseen', 'retired_drop']}
+MESSAGE_GAP_LABELS = {(phase, cause) for phase in MESSAGE_PHASES for cause in ['unseen', 'retired_drop',
+                                                                             'outgoing_unconfirmed']}
 MESSAGE_SOURCES = ['send_succeeded', 'new_incoming', 'new_outgoing', 'dropped']
 MESSAGE_OUTCOMES = ['queued', 'not_queued', 'skipped', 'deduplicated', 'not_update', 'dropped', 'unknown',
                     'already_queued']

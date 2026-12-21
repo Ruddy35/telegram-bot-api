@@ -301,6 +301,7 @@ Values of `cause`:
 | `cause` | Meaning |
 |---|---|
 | `unseen` | no TDLib instance gave the message to the server |
+| `outgoing_unconfirmed` | no TDLib instance gave the message to the server, but it can be one of the bot's own messages: between the arrivals of the messages around the range the bot sent at least as many messages of private chats and basic groups, which TDLib hadn't confirmed (`updateMessageSendSucceeded`) or which failed (`updateMessageSendFailed`) or which the instance didn't finish before it was closed. The Telegram server can take a number for a send and confirm it late or never, for example for a part of a group of media, which failed: a message, which is confirmed later, is counted as recovered with this cause. Report RC2 (2026-12-20), 5.1 and 5.2: a production server counted such numbers as `unseen`, whose confirmations came 197-225 seconds later; a range larger than the number of such sends stays `unseen`, so a real loss isn't hidden by a send |
 | `retired_drop` | only the old instance of a hot handover gave the message, and it dropped it. Expected to be 0: the old instance drops messages of private chats and basic groups no more, it handles them through the deduplication ([RESTARTS.md](RESTARTS.md#hot-handover)). Until v10.3.2 it dropped them after the commit, because the new instance was assumed to receive them, but Telegram delivers each update through one randomly chosen session, also one of the old instance, so they were lost: 587 of the 886 messages, which a production server of v10.3.2 missed in 11 hours (the owner's logs, not in the repository), had this cause. With `phase` `restart` these were messages, which the old instance received after the cut and dropped at the commit; with `overlap` messages, which it received after the switch, for example in `getDifference` |
 
 The log line, with the verbosity level 2 (WARNING), names the range of `message_id` values and not the chat: the numbers
@@ -350,8 +351,11 @@ queries, custom events and queries, stopped drafts); the updates of the QTS sequ
 answers, join requests, chat boosts, message reactions, business connections and messages, purchased paid media,
 managed bots, guest queries, user subscriptions), whose sequence isn't visible without changes of TDLib; messages of
 supergroups and channels, which have their own message boxes, where bots in the privacy mode legitimately skip
-numbers; edits, deletions and reads of messages in private chats and basic groups, which don't use numbers, but are
-sent in the same sequence of updates, so missing messages are their proxy; losses after the update was received from
+numbers (TDLib with td-patch 0005 logs the outcome of every skipped update of a channel or a supergroup by its message,
+except the known ones, which the instance had delivered, which its summary line counts separately as `<c> of them in
+channels`; [td-patches/README.md](td-patches/README.md), report RC2 5.4); edits, deletions and reads of messages in
+private chats and basic groups, which don't use numbers, but are sent in the same sequence of updates, so missing
+messages are their proxy; losses after the update was received from
 TDLib, which other metrics count: `tgbotapi_bot_updates_total` with `result="failed"` or `filtered` and
 `tgbotapi_bot_webhook_dropped_updates_total`. Ranges, which are still open, when the bot is removed or the server
 stops, aren't counted.
@@ -365,7 +369,8 @@ Possible false positives, which are mostly recovered or rare:
   (td/td/telegram/MessagesManager.cpp:31122-31135, 31184-31192, 31195-31222), nor auto-deleted messages, whose time
   expired before they were received (31383-31393; the shortest auto-delete time is a day);
 * a sent message, which TDLib couldn't add after the server accepted it, for which TDLib reports the deletion
-  (MessagesManager.cpp:11990-11995, 12025-12035);
+  (MessagesManager.cpp:11990-11995, 12025-12035); it is counted with the cause `outgoing_unconfirmed`, like a send,
+  which TDLib confirms late or never (see the causes above);
 * basic groups with the privacy mode of the bot: it isn't known whether Telegram gives numbers of the bot's box to
   messages, which the bot doesn't receive; if so, they show as a steady `phase="normal",cause="unseen"` rate in bots
   with basic groups;

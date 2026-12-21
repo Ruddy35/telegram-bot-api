@@ -1919,6 +1919,7 @@ class Client final : public WebhookActor::Callback {
 
   struct YetUnsentMessage {
     int64 send_message_query_id = 0;
+    bool is_common_box = false;  // a message of a private chat or a basic group, see on_outgoing_common_box_message
   };
   td::FlatHashMap<MessageFullId, YetUnsentMessage, MessageFullIdHash> yet_unsent_messages_;
 

@@ -24,10 +24,12 @@ the bot and both fill gaps with getDifference about once a second.
   - not delivered and counted: before the first getDifference of the instance; with a PTS up to the start of the last
     getDifference, for example, an old update repeated after a restart; known, because the chat has the message, for
     example, from the answer of getDifference (add_message_to_dialog of a bot sends updateNewMessage again for an
-    existing message). The counts are logged as the warning "Don't deliver skipped updateNewMessage since the previous
-    summary: <known> known, <n> with PTS up to the start of getDifference, <n> before the first getDifference" at most
-    every 10 seconds, at the next such update, and at the close of the instance (MessagesManager::hangup), if a count
-    isn't 0; they are members of MessagesManager, so every instance of a process has its own.
+    existing message). The counts are logged as the warning "Don't deliver skipped updates since the previous summary:
+    <n> known, <n> of them in channels; <n> lines about other skipped updates weren't logged, <n> of them in channels"
+    at most every 10 seconds, at the next such update, and at the close of the instance (MessagesManager::hangup), if a
+    count isn't 0; they are members of MessagesManager, so every instance of a process has its own. (Since report RC2,
+    step 1, an update is decided by the identity of its message, see td-patches/README.md; the counts of channels and
+    supergroups are separate since its step 4, 5.4.)
   - not delivered and logged as the warning "Don't deliver skipped updateNewMessage with <message> in a <private
     chat|basic group>, PTS <PTS of the update>, current PTS <PTS>, getDifference from PTS <PTS>, from <source>: it is
     deleted" (TDLib wouldn't add it anyway, add_message_to_dialog), or with ": it is too old, sent <age> seconds ago,
@@ -81,8 +83,8 @@ Updates lost by an instance at its close are logged without the content of messa
   updates.getDifference, which it drops after Td::clear, as "Drop the result of updates.getDifference after close".
 - UpdatesManager::hangup destroys the held updates; if there are any, the warning "Drop held updates at close with
   current PTS <PTS>: <n> pending and <n> postponed PTS updates, <n> of them updateNewMessage: server message <id>
-  in|out PTS <PTS>, ... (at most 5 messages); <n> postponed update chunks, <n> seq and <n> QTS updates" is logged
-  before.
+  in|out PTS <PTS>, ... (every held message, at most 1000); <n> postponed update chunks, <n> seq and <n> QTS updates"
+  is logged before; a held update is lost, unless another instance has it (the relay of td-patch 0008).
 Other lines are changed to name messages by their server identifiers instead of their content:
 - the warning "Filling gap in PTS from <a> to <b>(-<pts_count>)-<c> <kind> with server message <id> by running
   getDifference ..." names the first held update by its kind and server message identifier instead of the whole update;
@@ -94,19 +96,25 @@ Other lines are changed to name messages by their server identifiers instead of 
 The patch is applied automatically by CMake. See td-patches/README.md.
 
 diff --git a/td/telegram/MessagesManager.cpp b/td/telegram/MessagesManager.cpp
-index fd3cc31..e990f4d 100644
+index fd3cc31..a972594 100644
 --- a/td/telegram/MessagesManager.cpp
 +++ b/td/telegram/MessagesManager.cpp
-@@ -4254,6 +4254,147 @@ bool MessagesManager::is_allowed_useless_update(const tl_object_ptr<telegram_api
+@@ -4254,6 +4254,160 @@ bool MessagesManager::is_allowed_useless_update(const tl_object_ptr<telegram_api
    return false;
  }
  
-+// logs and resets the counts of skipped messages and edits of a bot since the previous summary (td-patch 0005)
-+static void log_skipped_update_summary(int32 &known_count, int32 &unlogged_count) {
-+  LOG(WARNING) << "Don't deliver skipped updates since the previous summary: " << known_count << " known; "
-+               << unlogged_count << " lines about other skipped updates weren't logged";
++// logs and resets the counts of skipped messages and edits of a bot since the previous summary, with those of channels
++// and supergroups, which the detector of missing messages of the server doesn't see (td-patch 0005)
++static void log_skipped_update_summary(int32 &known_count, int32 &unlogged_count, int32 &known_channel_count,
++                                       int32 &unlogged_channel_count) {
++  LOG(WARNING) << "Don't deliver skipped updates since the previous summary: " << known_count << " known, "
++               << known_channel_count << " of them in channels; " << unlogged_count
++               << " lines about other skipped updates weren't logged, " << unlogged_channel_count
++               << " of them in channels";
 +  known_count = 0;
 +  unlogged_count = 0;
++  known_channel_count = 0;
++  unlogged_channel_count = 0;
 +}
 +
 +// td-patch 0005: the edit date of a message, or 0, if it wasn't edited
@@ -163,7 +171,8 @@ index fd3cc31..e990f4d 100644
 +  auto log_summary_if_due = [&] {
 +    if (now >= skipped_update_summary_time_ && skipped_update_known_count_ + skipped_update_unlogged_count_ > 0) {
 +      skipped_update_summary_time_ = now + 10;
-+      log_skipped_update_summary(skipped_update_known_count_, skipped_update_unlogged_count_);
++      log_skipped_update_summary(skipped_update_known_count_, skipped_update_unlogged_count_,
++                                 skipped_update_known_channel_count_, skipped_update_unlogged_channel_count_);
 +    }
 +  };
 +  Dialog *d = get_dialog_force(dialog_id, "skip_old_bot_message_update");
@@ -174,6 +183,9 @@ index fd3cc31..e990f4d 100644
 +  if (is_known) {
 +    // the frequent outcome is counted
 +    skipped_update_known_count_++;
++    if (is_channel) {
++      skipped_update_known_channel_count_++;
++    }
 +    log_summary_if_due();
 +    return true;
 +  }
@@ -224,6 +236,9 @@ index fd3cc31..e990f4d 100644
 +  }
 +  if (++skipped_update_line_count_ > 20) {
 +    skipped_update_unlogged_count_++;
++    if (is_channel) {
++      skipped_update_unlogged_channel_count_++;
++    }
 +    log_summary_if_due();
 +    return true;
 +  }
@@ -245,7 +260,7 @@ index fd3cc31..e990f4d 100644
  void MessagesManager::skip_old_pending_pts_update(tl_object_ptr<telegram_api::Update> &&update, int32 new_pts,
                                                    int32 old_pts, int32 pts_count, const char *source) {
    LOG(DEBUG) << "Skip old update with PTS = " << new_pts << ", current PTS = " << old_pts;
-@@ -4277,6 +4418,9 @@ void MessagesManager::skip_old_pending_pts_update(tl_object_ptr<telegram_api::Up
+@@ -4277,6 +4431,9 @@ void MessagesManager::skip_old_pending_pts_update(tl_object_ptr<telegram_api::Up
        return;
      }
    }
@@ -255,7 +270,7 @@ index fd3cc31..e990f4d 100644
    if (update->get_id() == updateSentMessage::ID) {
      auto update_sent_message = static_cast<updateSentMessage *>(update.get());
      if (being_sent_messages_.count(update_sent_message->random_id_) > 0) {
-@@ -5756,6 +5900,10 @@ void MessagesManager::add_pending_channel_update(DialogId dialog_id, tl_object_p
+@@ -5756,6 +5913,10 @@ void MessagesManager::add_pending_channel_update(DialogId dialog_id, tl_object_p
            return;
          }
        }
@@ -266,18 +281,19 @@ index fd3cc31..e990f4d 100644
  
        LOG_IF(WARNING, new_pts == old_pts && pts_count == 0 && !is_allowed_useless_update(update))
            << "Receive from " << source << " useless channel update " << oneline(to_string(update));
-@@ -10467,6 +10615,10 @@ void MessagesManager::tear_down() {
+@@ -10467,6 +10628,11 @@ void MessagesManager::tear_down() {
  }
  
  void MessagesManager::hangup() {
 +  // the counts since the last summary of skipped messages and edits aren't lost at close
 +  if (skipped_update_known_count_ + skipped_update_unlogged_count_ > 0) {
-+    log_skipped_update_summary(skipped_update_known_count_, skipped_update_unlogged_count_);
++    log_skipped_update_summary(skipped_update_known_count_, skipped_update_unlogged_count_,
++                               skipped_update_known_channel_count_, skipped_update_unlogged_channel_count_);
 +  }
    postponed_channel_updates_.clear();
  
    if (!G()->use_message_database()) {
-@@ -25709,6 +25861,8 @@ void MessagesManager::send_update_new_message(const Dialog *d, const Message *m)
+@@ -25709,6 +25875,8 @@ void MessagesManager::send_update_new_message(const Dialog *d, const Message *m)
    CHECK(d != nullptr);
    CHECK(m != nullptr);
    CHECK(d->is_update_new_chat_sent);
@@ -286,7 +302,7 @@ index fd3cc31..e990f4d 100644
    send_closure(
        G()->td(), &Td::send_update,
        td_api::make_object<td_api::updateNewMessage>(get_message_object(d->dialog_id, m, "send_update_new_message")));
-@@ -27056,6 +27210,7 @@ void MessagesManager::send_update_message_ephemeral_content(DialogId dialog_id,
+@@ -27056,6 +27224,7 @@ void MessagesManager::send_update_message_ephemeral_content(DialogId dialog_id,
  
  void MessagesManager::send_update_message_edited(DialogId dialog_id, const Message *m) {
    CHECK(m != nullptr);
@@ -295,7 +311,7 @@ index fd3cc31..e990f4d 100644
    auto edit_date = get_message_shown_edit_date(m);
    send_closure(G()->td(), &Td::send_update,
 diff --git a/td/telegram/MessagesManager.h b/td/telegram/MessagesManager.h
-index 06bcffb..848e95d 100644
+index 06bcffb..6350d28 100644
 --- a/td/telegram/MessagesManager.h
 +++ b/td/telegram/MessagesManager.h
 @@ -1251,6 +1251,11 @@ class MessagesManager final : public Actor {
@@ -310,7 +326,7 @@ index 06bcffb..848e95d 100644
  
      mutable uint64 send_message_log_event_id = 0;
  
-@@ -3319,6 +3324,18 @@ class MessagesManager final : public Actor {
+@@ -3319,6 +3324,21 @@ class MessagesManager final : public Actor {
    MessageHashMap<MessageId> update_message_ids_;  // new_message_id -> temporary_id
    FlatHashMap<EphemeralMessageFullId, MessageId, EphemeralMessageFullIdHash> update_ephemeral_message_ids_;
  
@@ -319,9 +335,12 @@ index 06bcffb..848e95d 100644
 +                                   bool is_channel, const char *source);
 +
 +  // td-patch 0005: skipped messages and edits of a bot since the last summary, which aren't logged one by one: known
-+  // ones, and the lines about the other ones, which weren't logged, because at most 20 of them are logged a second
++  // ones, and the lines about the other ones, which weren't logged, because at most 20 of them are logged a second;
++  // the second count of each is that of channels and supergroups
 +  int32 skipped_update_known_count_ = 0;
 +  int32 skipped_update_unlogged_count_ = 0;
++  int32 skipped_update_known_channel_count_ = 0;
++  int32 skipped_update_unlogged_channel_count_ = 0;
 +  double skipped_update_summary_time_ = 0;  // the time, after which the next summary can be logged
 +  double skipped_update_line_window_end_ = 0;
 +  int32 skipped_update_line_count_ = 0;
@@ -546,7 +565,7 @@ index 4cb107b..b139c14 100644
    if (stop_cnt_ == 0) {
      LOG(INFO) << "Stop Td";
 diff --git a/td/telegram/UpdatesManager.cpp b/td/telegram/UpdatesManager.cpp
-index 5c15f68..a9d5342 100644
+index 5c15f68..469dd6c 100644
 --- a/td/telegram/UpdatesManager.cpp
 +++ b/td/telegram/UpdatesManager.cpp
 @@ -106,8 +106,10 @@
@@ -583,7 +602,7 @@ index 5c15f68..a9d5342 100644
      skipped_postponed_updates_after_start_ = 0;
    }
  }
-@@ -314,7 +323,142 @@ void UpdatesManager::hangup_shared() {
+@@ -314,7 +323,143 @@ void UpdatesManager::hangup_shared() {
    }
  }
  
@@ -696,10 +715,11 @@ index 5c15f68..a9d5342 100644
 +}
 +
  void UpdatesManager::hangup() {
-+  // held updates are destroyed at close: they are logged without their content in one line of bounded length
++  // held updates are destroyed at close: they are logged without their content in one line of bounded length, which
++  // lists every held new message up to a limit, so that each of them can be looked for in the other instance
 +  if (!pending_pts_updates_.empty() || !postponed_pts_updates_.empty() || !postponed_updates_.empty() ||
 +      !pending_seq_updates_.empty() || !pending_qts_updates_.empty()) {
-+    constexpr int32 MAX_LISTED_MESSAGES = 5;
++    constexpr int32 MAX_LISTED_MESSAGES = 1000;
 +    int32 new_message_count = 0;
 +    string listed_messages;
 +    for (auto *updates : {&pending_pts_updates_, &postponed_pts_updates_}) {
@@ -726,7 +746,7 @@ index 5c15f68..a9d5342 100644
    pending_pts_updates_.clear();
    postponed_pts_updates_.clear();
    postponed_updates_.clear();
-@@ -402,9 +546,13 @@ void UpdatesManager::fill_pts_gap(void *td) {
+@@ -402,9 +547,13 @@ void UpdatesManager::fill_pts_gap(void *td) {
      max_pts = max(max_pts, updates_manager->postponed_pts_updates_.rbegin()->pts);
    }
    updates_manager->pts_gap_++;
@@ -743,7 +763,7 @@ index 5c15f68..a9d5342 100644
  }
  
  void UpdatesManager::fill_seq_gap(void *td) {
-@@ -515,6 +663,7 @@ void UpdatesManager::run_get_difference(bool is_recursive, const char *source) {
+@@ -515,6 +664,7 @@ void UpdatesManager::run_get_difference(bool is_recursive, const char *source) {
    if (!is_recursive) {
      min_postponed_update_pts_ = 0;
      min_postponed_update_qts_ = 0;
@@ -751,7 +771,7 @@ index 5c15f68..a9d5342 100644
    }
  
    auto promise = PromiseCreator::lambda([](Result<tl_object_ptr<telegram_api::updates_Difference>> result) {
-@@ -1383,6 +1532,9 @@ void UpdatesManager::on_get_updates_state(tl_object_ptr<telegram_api::updates_st
+@@ -1383,6 +1533,9 @@ void UpdatesManager::on_get_updates_state(tl_object_ptr<telegram_api::updates_st
  
      seq_ = state->seq_;
    }
@@ -761,7 +781,7 @@ index 5c15f68..a9d5342 100644
  
    if (running_get_difference_) {  // called from getUpdatesState
      running_get_difference_ = false;
-@@ -1889,6 +2041,9 @@ void UpdatesManager::init_state() {
+@@ -1889,6 +2042,9 @@ void UpdatesManager::init_state() {
      return;
    }
    pts_manager_.init(to_integer<int32>(pts_str));
@@ -771,7 +791,7 @@ index 5c15f68..a9d5342 100644
    last_confirmed_pts_ = get_pts();
    qts_manager_.init(to_integer<int32>(pmc->get("updates.qts")));
    last_confirmed_qts_ = get_qts();
-@@ -1964,8 +2119,9 @@ void UpdatesManager::process_get_difference_updates(
+@@ -1964,8 +2120,9 @@ void UpdatesManager::process_get_difference_updates(
      vector<tl_object_ptr<telegram_api::Message>> &&new_messages,
      vector<tl_object_ptr<telegram_api::EncryptedMessage>> &&new_encrypted_messages,
      vector<tl_object_ptr<telegram_api::Update>> &&other_updates) {
@@ -783,7 +803,7 @@ index 5c15f68..a9d5342 100644
                         << " other updates";
    for (auto &update : other_updates) {
      auto constructor_id = update->get_id();
-@@ -2172,11 +2328,15 @@ void UpdatesManager::on_get_difference(tl_object_ptr<telegram_api::updates_Diffe
+@@ -2172,11 +2329,15 @@ void UpdatesManager::on_get_difference(tl_object_ptr<telegram_api::updates_Diffe
        break;
      }
      case telegram_api::updates_differenceTooLong::ID: {
@@ -800,7 +820,7 @@ index 5c15f68..a9d5342 100644
        set_pts(difference->pts_, "differenceTooLong").set_value(Unit());
        get_difference("on updates_differenceTooLong");
        break;
-@@ -2256,7 +2416,36 @@ void UpdatesManager::on_get_pts_update(int32 pts,
+@@ -2256,7 +2417,36 @@ void UpdatesManager::on_get_pts_update(int32 pts,
        }
  
        CHECK(update_ptr != nullptr);
@@ -838,7 +858,7 @@ index 5c15f68..a9d5342 100644
        pts_fixed_short_gap_++;
        add_pending_pts_update(std::move(*update_ptr), pts, 1, Time::now(), Promise<Unit>(), "on_get_pts_update");
        break;
-@@ -3424,8 +3613,78 @@ void UpdatesManager::process_qts_update(tl_object_ptr<telegram_api::Update> &&up
+@@ -3424,8 +3614,78 @@ void UpdatesManager::process_qts_update(tl_object_ptr<telegram_api::Update> &&up
    promise.set_value(Unit());
  }
  
@@ -917,7 +937,7 @@ index 5c15f68..a9d5342 100644
    for (auto &update : pending_pts_updates_) {
      td_->messages_manager_->process_pts_update(std::move(update.update));
      update.promise.set_value(Unit());
-@@ -3508,6 +3767,10 @@ void UpdatesManager::process_postponed_pts_updates() {
+@@ -3508,6 +3768,10 @@ void UpdatesManager::process_postponed_pts_updates() {
        break;
      }
      CHECK(old_pts == new_pts - pts_count);

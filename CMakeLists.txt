@@ -74,11 +74,13 @@ foreach (TD_HANDOVER_CHECK
          "0004-successor-temp-key|net/SessionProxy.cpp|\"tmp_auth_successor\""
          "0005-deliver-skipped-messages|MessagesManager.cpp|\" of the cold start\""
          "0005-deliver-skipped-messages|UpdatesManager.cpp|static bool check_pts_chain("
+         "0005-deliver-skipped-messages|MessagesManager.cpp| of them in channels; "
          "0008-continue-main-sessions|net/Session.cpp|auth_data_.set_duplicate_checkers("
          "0008-continue-main-sessions|net/TempAuthKeyWatchdog.h|add_handed_over_tmp_auth_key_ids("
          "0008-continue-main-sessions|net/SessionMultiProxy.cpp|SessionMultiProxy::release_first_session("
          "0008-continue-main-sessions|net/Session.cpp|UpdateRelays::get_producer_relay(G())"
-         "0008-continue-main-sessions|UpdatesManager.cpp|void UpdatesManager::check_update_relay_clean() {")
+         "0008-continue-main-sessions|UpdatesManager.cpp|void UpdatesManager::check_update_relay_clean() {"
+         "0008-continue-main-sessions|Td.cpp|Close the relay of updates of the instance: ")
   string(REPLACE "|" ";" TD_HANDOVER_CHECK "${TD_HANDOVER_CHECK}")
   list(GET TD_HANDOVER_CHECK 0 TD_HANDOVER_PATCH)
   list(GET TD_HANDOVER_CHECK 1 TD_HANDOVER_FILE)

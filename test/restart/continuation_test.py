@@ -3,47 +3,56 @@
 # Distributed under the Boost Software License, Version 1.0. (See accompanying
 # file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 #
-"""Offline end-to-end test of a hot handover with session continuation (td-patch 0008; RESTARTS.md, "Session
-continuation"): a real server with --tdlib-restart-hot-handover and real TDLib, whose both instances of the bot are
-served by the fake DC of handover/fake_dc.h with the MTProto session layer of a server (restart-test-fake-dc
---handover). Without continuation the old instance A prepares the key of the new instance B by the key exchange with a
-test RSA key, which TDLib trusts only with the test-only patch handover/0007-test-only-trust-test-rsa-key.patch, so
-the test needs a build of the harness of handover/ (handover/README.md, "Offline tests"); with another build it is
-skipped.
+"""Offline end-to-end test of a hot handover (report RC2, 6.7; RESTARTS.md, "Hot handover" and "Session continuation"):
+a real server with --tdlib-restart-hot-handover and real TDLib, whose both instances of the bot are served by the fake
+DC of handover/fake_dc.h with the MTProto session layer of a server (restart-test-fake-dc --handover). Without
+continuation the old instance A prepares the key of the new instance B by the key exchange with a test RSA key, which
+TDLib trusts only with the test-only patch handover/0007-test-only-trust-test-rsa-key.patch, so the test needs a build
+of the harness of handover/ (handover/README.md, "Offline tests"); with another build it is skipped.
 
-A uses the main sessions #0-#2 with the bound temporary keys of the database (k0-k2). With continuation the pause of
-the server sends no new query to A's #0 and ends, when #0 has no query in flight (xfirst_main_session_idle); the cut
-releases #0 (xrelease_first_main_session) before the database is copied, and B's main session #0 continues A's #0 on
-k0 with its session_id; without continuation B's #0 uses the prepared key. B grows to 3 main sessions, when A is closed.
-Three requests, which the fake DC holds, are sent before the restart; one of them in A's #0 is answered only after
-the pause excluded #0 (the cut waits for it), the others keep A online after the switch. The fake DC pushes:
-- M0 (message 30) and Q0 (callback query 1000) to A's session #1; A delivers both; the acknowledgements of Q0 are lost,
-  as if A hadn't acknowledged it before its close;
-- Q1 (1001) to A's session #1 during the cut, while A is offline; A gets it after the cut; its acknowledgements are lost;
-- M1 (31) to A's session #1 after the switch; B's getDifference returns it too;
-- M3 (33) twice to A's session #1, under two PTS, and once to B's session #0 (the S13 double push across instances);
-- Q3 (1003) to A's session #0 after its release (with continuation), queued for it, and B's continued #0 gets it;
-- Q2 (1002) and M2 (32) to A's session #2 in the overlap, while A is online; getDifference never returns M2; with
-  continuation A copies them to B through the relay of td-patch 0008 (report RC2, step 3), so both instances get them,
-  and the server delivers each once.
-A request held by the fake DC keeps A online after the switch, until the pushes of the overlap are made. Then A is
-closed with its network on (the gate of report RC2), B continues A's sessions #1 and #2, and the fake DC sends again
-what A didn't acknowledge (Q0, Q1). Checks: getUpdates returns every message and query exactly once; B's continued
-session #1 drops the repeats of Q0 and Q1, which A received, by their msg_id (td-patch 0008 hands over the duplicate
-checkers of A's session), and B's line about its continued session #1 counts at least 2 repeated updates; the query ring
-of the server skips only the relay copies of the queries, which A received after the relay started (Q1, Q2), never Q0;
-the relay lines of TDLib: A relays and reaches the clean point before the cut, B subscribes and stops the relay after
-A's close; A never disables its network before its close; the log lines of the hand-over and the continuation; the fake
-DC sees no second live connection of a session (the model of AUTH_KEY_DUPLICATED) and B keeps the session_ids of A's
-sessions #1 and #2; no error is logged.
+The oracle is the one of report 6.2 at the Bot API: every update, which the fake DC pushes, reaches getUpdates exactly
+once by its identity: a message by its chat and identifier, an edit by its chat, identifier and edit date, a callback
+query by its identifier, a chosen inline result by its result identifier, a poll state by its poll, a channel post by
+its channel and identifier. The kinds are a message of the private chat (the common message box), an edit of a message,
+which the next instance never saw, a callback query, a chosen inline result and a poll state (no sequence), a post of a
+broadcast channel and a message of a supergroup (the PTS of a channel). The test waits only for facts: lines of the
+fake DC, lines of the log of the server and of TDLib, and updates; no check is about time. The steps of a hand-over are
+held at their boundaries by the fake DC, which holds queries and pushes to a session when it has no connection.
 
-With --without-continuation (the test hook disable_session_continuation) B opens new sessions, A is closed with network
-as before (an update, which Telegram pushes to A's sessions after its close, is lost; continuation-test C7 shows it),
-and nothing is repeated.
+Scenarios (the default is all of them):
+- kinds: A uses the main sessions #0-#2 with the bound temporary keys of the database (k0-k2), B continues them.
+  Every kind is pushed to A's sessions in the normal phase; in the pause, while A holds a message after a PTS gap and
+  its getDifference is held, so that the clean point of the relay waits (W1); in the cut, when A's sessions have no
+  connection (queued for A's #1 and #2, and for the released #0, which B continues); in the overlap, while B's first
+  getDifference is held (W7), to A's #1 and #2 and to B's continued #0; right after A's close, when its sessions #1 and
+  #2 have no connection (parked for the continuation by B); and to B's continued sessions. Requests held by the fake DC
+  keep A online after the switch. Checks: the oracle; the S13 double push across instances; the query ring skips only
+  relay copies; B drops the repeats of Q0 and Q1 by msg_id; the relay lines (the clean point with its markers and
+  what it waited for, the subscription, the stop, the counters at A's close); the release of #0 before the commit; no
+  key is prepared; A never disables its network before its close and is closed with network by its gate; B continues
+  A's sessions; no session has two live connections; no missing message; no error is logged.
+- lifetime: A is never idle (a held request); its lifetime (the test hook retired_lifetime_seconds) closes it while it
+  holds a message after a PTS gap (W10): the close is logged as a failure, "Drop held" lists the message, and B
+  delivers it from the copy of the relay.
+- cancel_pause: the clean point is never reported (ignore_relay_clean), and the pause is cancelled by its deadline;
+  updates of the pause and after the cancel are delivered once by A, which stops the relay.
+- cancel_cut: the answer of the saved database is lost (ignore_database_saved), and the cut is cancelled by its
+  deadline after #0 was released (W8): A's new #0 continues it, and what was pushed to it meanwhile is delivered once.
+- relay_refused: TDLib refuses the relay (fail_relay_updates): the restart is cancelled at once, nothing is lost.
+- successor_failure: the next instance fails to start twice (fail_successor_init=2): A gets #0 back and delivers
+  everything once; after A's close the bot is created again from the database copied at the cut and gets the messages
+  and posts, which A delivered after the cut, again: the documented residue of this emergency path (report 4.8, row 7,
+  "as today"), checked exactly; nothing is lost.
+- cold_start: the server is stopped and started again: a repeated old update with a PTS up to the start PTS isn't
+  delivered (the rule S of td-patch 0005, W27), a new one is.
+
+With --without-continuation (the test hook disable_session_continuation) only kinds runs: B opens new sessions, A is
+closed with network as before, and nothing is pushed to A's sessions after its close (an update, which Telegram pushes
+to them then, is lost; continuation-test C7 shows it).
 
 Usage:
   python3 test/restart/continuation_test.py <build dir with telegram-bot-api and restart-test-fake-dc>
-      [--without-continuation] [--fail-if-skipped]
+      [--without-continuation] [--fail-if-skipped] [<scenario> ...]
 --fail-if-skipped makes a build without the test-only patch a failure (test/run_all.sh with a harness build).
 """
 import os
@@ -58,10 +67,16 @@ import time
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 import testlib  # noqa: E402
-from testlib import BOT_ID, TOKEN, metric_by_label, wait_for  # noqa: E402
+from testlib import BOT_ID, TOKEN, metric_by_label, metric_sum, wait_for  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SCHEME = os.path.join(ROOT, 'td', 'td', 'generate', 'scheme')
+SCENARIOS = ['kinds', 'lifetime', 'cancel_pause', 'cancel_cut', 'relay_refused', 'successor_failure', 'cold_start']
+USER_CHAT = 5000001
+CHANNEL_CHAT = -1001000000001
+SUPERGROUP_CHAT = -1001000000002
+TAG_A = '%d.1' % BOT_ID
+TAG_B = '%d.2' % BOT_ID
 checks = []
 
 
@@ -96,7 +111,8 @@ class FakeDc:
                 self.condition.notify_all()
 
     def wait(self, prefix, timeout=30):
-        """Returns (time, line) of the first unclaimed line, which starts with the prefix, and claims it."""
+        """Returns (time, line) of the first unclaimed line, which starts with the prefix, and claims it; the timeout
+        only ends a test, which makes no progress."""
         deadline = time.time() + timeout
         with self.condition:
             while True:
@@ -106,9 +122,20 @@ class FakeDc:
                         return event[0], event[1]
                 left = deadline - time.time()
                 if left <= 0:
-                    raise AssertionError('timeout waiting for the fake DC line %r; last lines: %s' %
+                    raise AssertionError('no progress: no fake DC line %r; last lines: %s' %
                                          (prefix, [e[1] for e in self.events[-10:]]))
                 self.condition.wait(left)
+
+    def has(self, prefix):
+        with self.condition:
+            return any(not event[2] and event[1].startswith(prefix) for event in self.events)
+
+    def claim_all(self, prefix):
+        """Claims every line, which starts with the prefix, so far."""
+        with self.condition:
+            for event in self.events:
+                if event[1].startswith(prefix):
+                    event[2] = True
 
     def send(self, command):
         self.proc.stdin.write(command + '\n')
@@ -149,8 +176,61 @@ class FakeDc:
                 self.proc.wait()
 
 
+class Pushes:
+    """Pushes updates of every kind through the fake DC with new identifiers and keeps their identities, which
+    getUpdates must return exactly once. The messages of the private chat take consecutive identifiers, as Telegram
+    numbers them in the common message box, so that the detector of missing messages of the server sees no gap."""
+
+    KINDS = 'mqipcge'
+
+    def __init__(self, dc):
+        self.dc = dc
+        self.next_id = {'m': 30, 'q': 1000, 'i': 1, 'p': 7000, 'c': 1, 'g': 1}
+        self.edit_date = int(time.time()) + 1000
+        self.expected = []
+        self.editable = []  # messages of the private chat, which getUpdates returned, and which can be edited
+        self.edited = set()
+
+    def push(self, kind, slot, offline=False, option='', wait=True):
+        """Pushes an update of the kind; returns the event line of the fake DC, or None if wait is False."""
+        if kind == 'e':
+            message_id = [m for m in self.editable if m not in self.edited][0]
+            self.edited.add(message_id)
+            self.edit_date += 1
+            ident = message_id
+            extra = '%d %s' % (self.edit_date, option)
+            identity = ('edited_message', USER_CHAT, message_id, self.edit_date)
+        else:
+            ident = self.next_id[kind]
+            self.next_id[kind] += 1
+            extra = option
+            identity = {'m': ('message', USER_CHAT, ident), 'q': ('callback_query', ident),
+                        'i': ('chosen_inline_result', 'r%d' % ident), 'p': ('poll', str(ident)),
+                        'c': ('channel_post', CHANNEL_CHAT, ident), 'g': ('message', SUPERGROUP_CHAT, ident)}[kind]
+        is_gap = option.startswith('gap')
+        command = '%spush%s %s %d %s' % (kind, '-offline' if offline else ('-gap' if is_gap else ''), slot, ident,
+                                        option[4:] if is_gap else extra)
+        self.expected.append(identity)
+        self.dc.send(command.strip())
+        if not wait:
+            return ('%spushed %d ' % (kind, ident), identity)
+        return self.dc.wait('%spushed %d ' % (kind, ident))[1]
+
+    def push_all(self, slots, kinds=None, offline=False):
+        """Pushes every kind to each of the slots; returns the event lines."""
+        events = []
+        for slot in slots:
+            for kind in kinds or self.KINDS:
+                if kind == 'e' and not [m for m in self.editable if m not in self.edited]:
+                    continue
+                events.append(self.push(kind, slot, offline=offline, wait=not offline))
+        if offline:
+            return events  # (prefix, identity) to wait for, when the sessions have no connection
+        return events
+
+
 class Updates:
-    """Receives updates with getUpdates and keeps them as (kind, identifier) in their order."""
+    """Receives updates with getUpdates and keeps their identities in their order."""
 
     def __init__(self, server):
         self.server = server
@@ -159,22 +239,43 @@ class Updates:
 
     def fetch(self, timeout=1):
         answer, _ = self.server.api('getUpdates', offset=self.offset, timeout=timeout)
+        if not answer['ok'] and answer.get('error_code') == 429:
+            # the bot is being created again, for example after two failures of the next instance: the server says,
+            # when to ask again
+            time.sleep(answer['parameters']['retry_after'])
+            return
         assert answer['ok'], answer
         for update in answer['result']:
             self.offset = update['update_id'] + 1
-            if 'message' in update:
-                self.received.append(('message', update['message']['message_id']))
-            elif 'callback_query' in update:
-                self.received.append(('callback_query', int(update['callback_query']['id'])))
-            else:
-                self.received.append(('other', update['update_id']))
+            self.received.append(identity(update))
 
-    def wait(self, expected, timeout=30):
-        """Fetches until every expected (kind, identifier) is received or the timeout expires."""
+    def wait(self, expected, timeout=60):
+        """Fetches until every expected identity is received; the timeout only ends a test, which makes no
+        progress."""
         deadline = time.time() + timeout
         while not set(expected) <= set(self.received) and time.time() < deadline:
             self.fetch()
         return set(expected) <= set(self.received)
+
+
+def identity(update):
+    if 'message' in update:
+        return 'message', update['message']['chat']['id'], update['message']['message_id']
+    if 'edited_message' in update:
+        m = update['edited_message']
+        return 'edited_message', m['chat']['id'], m['message_id'], m.get('edit_date')
+    if 'channel_post' in update:
+        return 'channel_post', update['channel_post']['chat']['id'], update['channel_post']['message_id']
+    if 'edited_channel_post' in update:
+        m = update['edited_channel_post']
+        return 'edited_channel_post', m['chat']['id'], m['message_id'], m.get('edit_date')
+    if 'callback_query' in update:
+        return 'callback_query', int(update['callback_query']['id'])
+    if 'chosen_inline_result' in update:
+        return 'chosen_inline_result', update['chosen_inline_result']['result_id']
+    if 'poll' in update:
+        return 'poll', update['poll']['id']
+    return 'other', update['update_id']
 
 
 def server_lines(server, text):
@@ -187,224 +288,562 @@ def get_tag(line):
     return match.group(1) if match else None
 
 
-def line_time(line):
-    return float(line.split('][')[2])
+def text_of(lines):
+    return [line.split('\t')[-1] for line in lines]
+
+
+class Run:
+    """A run of a scenario: the fake DC, the server and the received updates."""
+
+    def __init__(self, build_dir, name, with_continuation=True, hooks='', args=()):
+        self.build_dir = build_dir
+        self.name = name
+        self.with_continuation = with_continuation
+        self.work = tempfile.mkdtemp(prefix='telegram-bot-api-continuation-test-%s-' % name)
+        bot_dir = os.path.join(self.work, TOKEN)
+        os.makedirs(bot_dir)
+        key_file = os.path.join(self.work, 'fake-dc-rsa.pem')
+        self.dc = FakeDc(build_dir, bot_dir, key_file)
+        self.dc.wait('port ')
+        with open(key_file) as f:
+            self.public_key = f.read()
+        if not with_continuation:
+            hooks = ','.join(h for h in ('disable_session_continuation=1', hooks) if h)
+        self.hooks = hooks
+        self.args = ['--tdlib-restart-hot-handover', '--tdlib-restart-cooldown-seconds=1'] + list(args) + (
+            ['-v', os.environ['CONTINUATION_TEST_VERBOSITY']] if 'CONTINUATION_TEST_VERBOSITY' in os.environ else [])
+        self.server = None
+        self.updates = None
+        self.pushes = Pushes(self.dc)
+        self.sessions_a = {}
+
+    def start_server(self):
+        self.server = testlib.Server(os.path.join(self.build_dir, 'telegram-bot-api'), self.work, self.args,
+                                     env={'XTEST_RSA_PUBLIC_KEY': self.public_key,
+                                          'TELEGRAM_BOT_API_TEST_HOOKS': self.hooks})
+        self.server.start()
+        if self.updates is None:
+            self.updates = Updates(self.server)
+        self.updates.server = self.server
+        check(self.server.api('getMe')[0]['ok'], '%s: getMe' % self.name)
+        self.updates.fetch(0)
+
+    def wait_ready(self, line_count=0):
+        """Waits for the main sessions #0-#2 and the end of the first synchronization of A: the update state or the
+        result of its first getDifference (td-patch 0008), before which a bot drops the received updates; line_count is
+        the number of lines of the log before the start of the server."""
+        wait_for(lambda: [line for line in self.lines('')[line_count:] if get_tag(line) == TAG_A and (
+            'Receive the update state with PTS ' in line or 'Receive the result of getDifference #' in line)], 30,
+                 'the first synchronization of A')
+        wait_for(lambda: {'k0', 'k1', 'k2'} <= self.dc.live_slots(), 30, 'the main sessions #0-#2')
+        self.sessions_a = {}
+        for slot, sid, live, _ in self.dc.sessions():
+            if slot in ('k0', 'k1', 'k2') and live:
+                self.sessions_a[slot] = sid
+
+    def lines(self, text):
+        return server_lines(self.server, text)
+
+    def deliver(self, what, expected=None):
+        """Checks that every pushed update is received; the waiting ends only by a test, which makes no progress."""
+        expected = self.pushes.expected if expected is None else expected
+        ok = self.updates.wait(expected)
+        missing = sorted(set(expected) - set(self.updates.received), key=str)
+        self.note_editable()
+        return check(ok, '%s: %s: every pushed update is delivered%s' % (
+            self.name, what, '' if ok else '; missing %s' % missing))
+
+    def note_editable(self):
+        for ident in self.updates.received:
+            if ident[0] == 'message' and ident[1] == USER_CHAT and ident[2] not in self.pushes.editable:
+                self.pushes.editable.append(ident[2])
+
+    def barrier(self, slots):
+        """A fact, after which nothing more is received: a message pushed to each of the sessions after the others is
+        delivered, so the updates and repeats, which the sessions got before it, were handled (a session and TDLib
+        handle them in order)."""
+        for slot in slots:
+            self.pushes.push('m', slot)
+        self.deliver('the barrier messages to %s' % ' '.join(slots))
+        self.updates.fetch(0)
+
+    def check_exactly_once(self, expected=None, allowed_duplicates=()):
+        """Checks the oracle; allowed_duplicates are the documented residue of an emergency path, which may be
+        received twice."""
+        expected = self.pushes.expected if expected is None else expected
+        received = self.updates.received
+        duplicates = sorted({x for x in received if received.count(x) > 1 and x not in allowed_duplicates}, key=str)
+        residue = sorted({x for x in received if received.count(x) > 1 and x in allowed_duplicates}, key=str)
+        unexpected = sorted(set(received) - set(expected), key=str)
+        missing = sorted(set(expected) - set(received), key=str)
+        ok = not duplicates and not unexpected and not missing and all(received.count(x) <= 2 for x in residue)
+        return check(ok, '%s: getUpdates returns each of the %d pushed updates exactly once%s%s' % (
+            self.name, len(expected), '' if not (duplicates or unexpected or missing) else
+            ': duplicates %s, unexpected %s, missing %s' % (duplicates, unexpected, missing),
+            '' if not residue else '; the documented residue twice: %s' % residue))
+
+    def check_common(self):
+        values = self.server.metrics()
+        missing = metric_sum(values, 'tgbotapi_bot_missing_messages_total', bot=BOT_ID)
+        checked = metric_sum(values, 'tgbotapi_bot_checked_messages_total', bot=BOT_ID)
+        check(missing == 0 and checked > 0, '%s: the detector checked %d messages, none is missing' % (
+            self.name, checked))
+        events = self.dc.lines('events', 'events end')
+        duplicates = [line for line in events if line.startswith('event duplicate ')]
+        check(not duplicates, '%s: no session has two live connections: %s' % (self.name, duplicates))
+        return values
+
+    def stop(self):
+        self.updates.fetch(0)  # confirms the received updates
+        code = self.server.stop()
+        check(code == 0, '%s: the server exits with the code 0' % self.name)
+        errors = [line for line in self.lines('') if line.startswith(('[ 0]', '[ 1]'))]
+        check(not errors, '%s: no errors are logged: %s' % (self.name, errors[:5]))
+
+    def close(self, keep):
+        if self.server is not None and self.server.proc is not None and self.server.proc.poll() is None:
+            self.server.stop()
+        self.dc.close()
+        if keep:
+            with open(os.path.join(self.work, 'fake-dc.txt'), 'w') as f:
+                f.write(''.join('%.3f %s\n' % (event[0], event[1]) for event in self.dc.events))
+            log('the working directory of %s is kept: %s' % (self.name, self.work))
+        else:
+            shutil.rmtree(self.work, ignore_errors=True)
+
+
+def start_held_requests(run, count=3):
+    """Requests held by the fake DC keep A online after the switch: requests to different chats are in flight in the
+    main sessions with the fewest queries; returns the threads with their slots."""
+    run.dc.send('hold messages.sendMessage')
+    threads = []
+    held = []
+    for i in range(count):
+        threads.append(threading.Thread(target=lambda chat_id=5000001 + i: held.append(run.server.api(
+            'sendMessage', chat_id=chat_id, text='held', http_timeout=120)[0]), daemon=True))
+        threads[-1].start()
+        _, event = run.dc.wait('query messages.sendMessage ')
+        threads[-1].slot = event.split()[-1]
+    log('the held requests are in flight in %s' % [thread.slot for thread in threads])
+    return threads
+
+
+def release_first_session_request(run, threads):
+    """The pause ends only after #0 has no query in flight: a held request in A's #0 is answered after the pause sent no
+    new query to #0."""
+    if 'k0' in [thread.slot for thread in threads]:
+        wait_for(lambda: run.lines('Send no new queries to the first main session'), 30, 'the exclusion of #0')
+        run.dc.send('release k0 messages.sendMessage')
+        run.dc.wait('released ')
+
+
+def scenario_kinds(run):
+    c = run.with_continuation
+    run.start_server()
+    run.wait_ready()
+    sessions_a = run.sessions_a
+    log('A uses the main sessions #0-#2 on the keys k0-k2: %s' % sessions_a)
+    b_slot = 'k0' if c else 's'  # B's main session #0: A's #0 continued on k0, or the key, which A prepared
+    p = run.pushes
+
+    # the normal phase: every kind to A's sessions; Q0 stays unacknowledged
+    p.push_all(['k1', 'k2'], 'mqipcg')
+    q0 = p.next_id['q']
+    p.push('q', 'k1', option='lose_acks')
+    run.deliver('normal phase')
+    p.push_all(['k1'], 'e')
+    run.deliver('normal phase, an edit')
+
+    threads = start_held_requests(run)
+    check(any(t.slot in ('k1', 'k2') for t in threads), 'kinds: a held request is in flight in A\'s #1 or #2')
+
+    if c:
+        # the pause: A holds a message after a PTS gap, and its getDifference is held, so the clean point of the relay
+        # waits (W1); every kind is pushed to A's sessions meanwhile and copied by the relay
+        run.dc.send('hold updates.getDifference')
+        gap_event = p.push('m', 'k1', option='gap')
+        run.dc.wait('query updates.getDifference ')
+        check(int(run.server.stats('?restart=%d' % BOT_ID)['tdlib_restart_requested']) == 1, 'kinds: restart requested')
+        wait_for(lambda: [line for line in run.lines('Relay updates of the bot; wait for ') if get_tag(line) == TAG_A],
+                 30, 'the relay of A')
+        release_first_session_request(run, threads)
+        p.push_all(['k1', 'k2'], 'mqipcg')
+        check(not run.lines('Reach the clean point of the relay') and not run.lines('to a new TDLib instance: cut in'),
+              'kinds: W1: the pause waits for the clean point, while A holds %s and its getDifference runs' %
+              gap_event)
+        # the cut: queued for A's sessions #1 and #2, when they have no connection, and for the released #0, which B
+        # continues
+        offline = p.push_all(['k1', 'k2', 'k0'], 'qicg', offline=True)
+        offline.append(p.push('q', 'k1', offline=True, option='lose_acks', wait=False))
+        # A's repair and getDifference are answered; the next getDifference, the first one of B, stays held (W7)
+        run.dc.send('release-held updates.getDifference')
+        run.dc.wait('released ')
+        run.dc.claim_all('query updates.getDifference ')
+    else:
+        offline = [p.push('q', 'k1', offline=True, option='lose_acks', wait=False)]
+        check(int(run.server.stats('?restart=%d' % BOT_ID)['tdlib_restart_requested']) == 1, 'kinds: restart requested')
+    for prefix, _ in offline:
+        _, event = run.dc.wait(prefix, 30)
+        check(event.endswith(' offline'), 'kinds: queued in the cut, when the session has no connection: %s' % event)
+    wait_for(lambda: run.lines('to a new TDLib instance: cut in'), 30, 'the switch')
+    wait_for(lambda: {'k1', 'k2', b_slot} <= run.dc.live_slots(), 30, 'A online again and B connected')
+    check(not run.lines('Disable network of retired TDLib instance'), 'kinds: A never disables its network before its '
+                                                                       'close')
+    if c:
+        # the overlap, while B's first getDifference is held: B postpones the copies of the relay and the pushes to its
+        # continued #0 (W7)
+        wait_for(lambda: run.dc.has('query updates.getDifference k0'), 30, 'the first getDifference of B')
+        p.push_all(['k1', 'k2', 'k0'], 'mqipcg')
+        p.push('e', 'k0')  # an edit of a message, which B never saw
+        run.dc.send('release k0')
+        run.dc.wait('released ')
+        run.dc.send('release-query updates.getDifference')
+        run.dc.wait('released ')
+    # the overlap: M3 twice to A under two PTS and once to B (S13)
+    m3 = p.next_id['m']
+    for slot in ('k1', 'k1', b_slot):
+        p.next_id['m'] = m3
+        p.expected.append(('message', USER_CHAT, m3))
+        run.dc.send('mpush %s %d' % (slot, m3))
+        run.dc.wait('mpushed %d ' % m3)
+    p.next_id['m'] = m3 + 1
+    p.expected = list(dict.fromkeys(p.expected))
+    p.push_all(['k1', 'k2', b_slot], 'mqipcg')
+    run.deliver('overlap')
+    if c:
+        # Q3 to A's released #0: queued for it, B's continued #0 gets it (td-patch 0008)
+        event = p.push('q', 'k0')
+        check(str(sessions_a['k0']) in event, 'kinds: a query pushed to A\'s #0 after its release reaches B\'s '
+                                              'continued #0: %s' % event)
+    # Q2 and M2 to A's #2 before the held requests are released: with continuation A copies them to B, and the server
+    # delivers each once; getDifference never returns M2
+    q2 = p.push('q', 'k2')
+    m2 = p.push('m', 'k2', option='omit')
+    check(not q2.endswith(' offline') and not m2.endswith(' offline') and str(sessions_a['k2']) in q2 and
+          str(sessions_a['k2']) in m2, 'kinds: Q2 and M2 are pushed to A\'s session #2: %s, %s' % (q2, m2))
+    run.deliver('overlap, Q2 and M2')
+    run.dc.send('release')
+    run.dc.wait('released ')
+    for thread in threads:
+        thread.join(30)
+    closes = wait_for(lambda: run.lines('Close retired TDLib instance of bot'), 30, 'the close of A')
+    if c:
+        # right after A's close its sessions #1 and #2 have no connection: the pushes are parked for B's continuation
+        p.push_all(['k1', 'k2'], 'mqic', offline=False)
+    offline_lines = run.lines('Disable network of retired TDLib instance of bot')
+    check(not offline_lines and len(closes) == 1 and get_tag(closes[0]) == TAG_A and ', offline for ' not in closes[0]
+          and 'lifetime' not in closes[0],
+          'kinds: A didn\'t disable its network and was closed with network by its gate: %s %s' % (
+              offline_lines, text_of(closes)))
+    wait_for(lambda: run.lines('Previous TDLib instance of bot'), 30, 'B after the close of A')
+    if c:
+        wait_for(lambda: {'k0', 'k1', 'k2'} <= run.dc.live_slots(), 30, 'B continues A\'s sessions')
+        p.push_all(['k0', 'k1', 'k2'], 'mqipcge')
+    run.deliver('after the close of A')
+    run.barrier(['k1', 'k2', b_slot] if c else [b_slot])
+    run.check_exactly_once()
+
+    values = run.check_common()
+    skip_lines = run.lines('Skip repeated callback_query ')
+    if c:
+        skipped = {int(m.group(1)) for m in (re.search(r'Skip repeated callback_query (\d+) ', line)
+                                             for line in skip_lines) if m}
+        check(q0 not in skipped, 'kinds: B never receives Q0 again, which A received before the relay and didn\'t '
+                                 'acknowledge: its continued session #1 drops its msg_id; the query ring skips only '
+                                 'relay copies of queries: %s' % sorted(skipped))
+        relay = [line for line in run.lines('Relay updates of the bot; wait for ') if get_tag(line) == TAG_A]
+        clean = [line for line in run.lines('Reach the clean point of the relay of updates of the bot after ')
+                 if get_tag(line) == TAG_A]
+        cut = run.lines('to a new TDLib instance: cut in')
+        all_lines = run.lines('')
+        check(relay and clean and cut and all_lines.index(clean[0]) < all_lines.index(cut[0]) and
+              re.search(r'after [1-9]\d* relay markers; it waited for .*(a PTS gap|postponed)', clean[0]),
+              'kinds: A relays its pushes from the pause and reaches the clean point before the cut, after its markers '
+              'and the held message: %s' % text_of(relay + clean[:1]))
+        subscribed = run.lines('Subscribe to the relay of updates of the bot: take ')
+        stopped = run.lines('Stop the relay of updates of the bot: ')
+        copies = [int(m.group(1)) for m in (re.search(r'take (\d+) copies', line) for line in subscribed) if m]
+        check(len(subscribed) == 1 and get_tag(subscribed[0]) == TAG_B and copies and copies[0] > 0 and
+              len(stopped) == 1 and get_tag(stopped[0]) == TAG_B,
+              'kinds: B subscribed to the relay, took the journal of the pause and the cut, and stopped the relay '
+              'after the close of A: %s' % text_of(subscribed + stopped))
+        relay_close = [line for line in run.lines('Close the relay of updates of the instance: ') if
+                       get_tag(line) == TAG_A]
+        published = [int(m.group(1)) for m in (re.search(r': (\d+) copies of its pushes published', line)
+                                               for line in relay_close) if m]
+        check(len(relay_close) == 1 and published and published[0] > 0,
+              'kinds: the relay counters of A at its close: %s' % text_of(relay_close))
+        release = run.lines('Release the first main session')
+        released = run.lines(', released by the running instance')
+        check(len(release) == 1 and len(released) == 1 and get_tag(released[0]) == TAG_A and len(cut) == 1 and
+              all_lines.index(released[0]) < all_lines.index(cut[0]),
+              'kinds: A released #0 at the cut before the commit: %s' % text_of(released))
+        check(not run.lines('Prepared temporary key') and run.lines(': the next instance continues the first main '
+                                                                   'session'),
+              'kinds: no key is prepared for B, whose #0 continues A\'s #0')
+        # B's getDifference isn't attributed to A's sessions: a copy doesn't change the statistics of the sessions
+        close_b = run.lines('Previous TDLib instance of bot')
+        a_keys = [str(0x7000000001 + i) for i in (1, 2)]
+        gap_b = [line for line in run.lines('Filling gap in ') if get_tag(line) == TAG_B and
+                 all_lines.index(line) < all_lines.index(close_b[0]) and any(k in line for k in a_keys)]
+        check(not gap_b, 'kinds: "Filling gap" of B before the close of A names no key of A\'s sessions #1 and #2: %s'
+              % text_of(gap_b))
+        repeated = metric_by_label(values, 'tgbotapi_bot_repeated_messages_total', 'phase', bot=BOT_ID)
+        messages = len([x for x in run.pushes.expected if x[0] == 'message' and x[1] == USER_CHAT])
+        check(repeated.get('overlap', 0) <= messages and repeated.get('normal', 0) == 0,
+              'kinds: repeated messages of the overlap are at most the %d messages, none in the normal phase: %s' % (
+                  messages, repeated))
+        getdiff = [line for line in run.lines('Run getDifference #') if get_tag(line) in (TAG_A, TAG_B)]
+        results = [line for line in run.lines('Receive the result of getDifference #') if get_tag(line) in (TAG_A,
+                                                                                                           TAG_B)]
+        check(getdiff and results, 'kinds: each getDifference is numbered with its source and the kind of its result: '
+                                   '%s' % text_of(results[:3]))
+    else:
+        check(not skip_lines, 'kinds: nothing is repeated without continuation: %s' % text_of(skip_lines))
+    outcomes = metric_by_label(values, 'tgbotapi_bot_repeated_message_outcomes_total', 'outcome', bot=BOT_ID)
+    check(outcomes.get('already_queued', 0) >= 1, 'kinds: the second copy of M3 in A is skipped as already queued: %s' %
+          outcomes)
+    hand_over = run.lines('Hand over session_id ')
+    continued = run.lines('Continue session_id ')
+    sessions = run.dc.sessions()
+    for slot in ('k0', 'k1', 'k2'):
+        ids = {session_id for s, session_id, _, _ in sessions if s == slot}
+        if c:
+            check(ids == {sessions_a[slot]}, 'kinds: B continues A\'s session on %s: %s' % (slot, ids))
+        elif slot != 'k0':
+            check(len(ids) == 2, 'kinds: B opens a new session on %s: %s' % (slot, ids))
+    if c:
+        check(len(hand_over) >= 2 and all(get_tag(line) == TAG_A for line in hand_over) and
+              len(continued) >= 2 and all(get_tag(line) == TAG_B for line in continued),
+              'kinds: A hands its sessions over, and B continues them')
+    else:
+        check(not hand_over and not continued, 'kinds: nothing is handed over without the option')
+    check(not run.lines('while closing'), 'kinds: A dropped nothing while closing')
+    run.stop()
+    if c:
+        # B's continued session #1 closed with the server: the line counts the updates dropped as repeated (the
+        # repeats of Q0 and Q1, which the duplicate checkers of A's session, handed over to B, know)
+        closes1 = run.lines('Close continued main session_id %s ' % sessions_a['k1'])
+        repeated1 = [int(m.group(1)) for m in (re.search(r' (\d+) repeated,', line) for line in closes1) if m]
+        check(repeated1 and max(repeated1) >= 1,
+              'kinds: B\'s continued session #1 dropped repeats by their msg_id: %s' % text_of(closes1))
+
+
+def scenario_lifetime(run):
+    run.start_server()
+    run.wait_ready()
+    p = run.pushes
+    p.push_all(['k1', 'k2'], 'mqc')
+    run.deliver('normal phase')
+    threads = start_held_requests(run)
+    run.server.stats('?restart=%d' % BOT_ID)
+    release_first_session_request(run, threads)
+    wait_for(lambda: run.lines('to a new TDLib instance: cut in'), 30, 'the switch')
+    wait_for(lambda: {'k1', 'k2', 'k0'} <= run.dc.live_slots(), 30, 'A online again and B connected')
+    p.push_all(['k1', 'k2', 'k0'], 'mqipcg')
+    run.deliver('overlap')
+    # A holds a message after a PTS gap, which getDifference never returns, and every getDifference is held: A is
+    # closed by its lifetime meanwhile, so only the copy of the relay gives the message to B
+    run.dc.send('hold updates.getDifference')
+    gap_event = p.push('m', 'k1', option='gap omit')
+    gap_id = int(gap_event.split()[1])
+    closes = wait_for(lambda: run.lines('Close retired TDLib instance of bot'), 60, 'the close of A by its lifetime')
+    check(len(closes) == 1 and 'because of the lifetime limit' in closes[0] and get_tag(closes[0]) == TAG_A,
+          'lifetime: W10: A, which never became idle, is closed by its lifetime, a logged failure: %s' %
+          text_of(closes))
+    held = wait_for(lambda: [line for line in run.lines('Drop held updates at close') if get_tag(line) == TAG_A], 30,
+                    'the line of the held updates')
+    check(('server message %d in' % gap_id) in held[0],
+          'lifetime: "Drop held" lists the held message %d: %s' % (gap_id, text_of(held)))
+    run.dc.send('release-query updates.getDifference')
+    run.dc.wait('released ')
+    wait_for(lambda: run.lines('Previous TDLib instance of bot'), 30, 'B after the close of A')
+    wait_for(lambda: {'k0', 'k1', 'k2'} <= run.dc.live_slots(), 30, 'B continues A\'s sessions')
+    p.push_all(['k0', 'k1', 'k2'], 'mqc')
+    run.deliver('after the close of A: B delivers the held message from the copy of the relay')
+    run.dc.send('release')
+    run.barrier(['k0', 'k1', 'k2'])
+    run.check_exactly_once()
+    run.check_common()
+    run.stop()
+
+
+def scenario_cancel_pause(run):
+    run.start_server()
+    run.wait_ready()
+    p = run.pushes
+    p.push_all(['k1', 'k2'], 'mqipcg')
+    run.deliver('normal phase')
+    run.server.stats('?restart=%d' % BOT_ID)
+    wait_for(lambda: run.lines('Relay updates of the bot; wait for '), 30, 'the relay')
+    p.push_all(['k0', 'k1', 'k2'], 'mqipcg')
+    cancels = wait_for(lambda: run.lines('Cancel graceful restart of TDLib instance: '), 60, 'the cancel')
+    check('the relay of updates didn\'t reach its clean point in time' in cancels[0],
+          'cancel_pause: the pause is cancelled by its deadline, a logged failure: %s' % text_of(cancels))
+    stopped = wait_for(lambda: [line for line in run.lines('Stop the relay of updates of the bot: ')
+                                if get_tag(line) == TAG_A], 30, 'the stop of the relay')
+    check(stopped, 'cancel_pause: A stops its relay at the cancel: %s' % text_of(stopped))
+    p.push_all(['k0', 'k1', 'k2'], 'mqipcg')
+    run.deliver('after the cancel')
+    run.barrier(['k0', 'k1', 'k2'])
+    run.check_exactly_once()
+    check(not run.lines('to a new TDLib instance: cut in'), 'cancel_pause: nothing was handed over')
+    run.check_common()
+    run.stop()
+
+
+def scenario_cancel_cut(run):
+    run.start_server()
+    run.wait_ready()
+    p = run.pushes
+    p.push_all(['k1', 'k2'], 'mqipcg')
+    run.deliver('normal phase')
+    k0 = run.sessions_a['k0']
+    # pushed to A's #0, when it has no connection: after its release at the cut, which is cancelled later
+    offline = p.push_all(['k0'], 'mqicg', offline=True)
+    run.server.stats('?restart=%d' % BOT_ID)
+    for prefix, _ in offline:
+        run.dc.wait(prefix, 30)
+    cancels = wait_for(lambda: run.lines('Cancel graceful restart of TDLib instance: '), 60, 'the cancel')
+    check('the cut wasn\'t finished in time' in cancels[0] and run.lines(', released by the running instance'),
+          'cancel_cut: W8: the cut is cancelled by its deadline after #0 was released: %s' % text_of(cancels))
+    wait_for(lambda: 'k0' in run.dc.live_slots(), 30, 'A\'s new #0')
+    p.push_all(['k0', 'k1', 'k2'], 'mqipcg')
+    run.deliver('after the cancel: A\'s new #0 continues the released one')
+    ids = {sid for slot, sid, _, _ in run.dc.sessions() if slot == 'k0'}
+    check(ids == {k0}, 'cancel_cut: A\'s new #0 continues the session_id of the released one: %s' % ids)
+    run.barrier(['k0', 'k1', 'k2'])
+    run.check_exactly_once()
+    run.check_common()
+    run.stop()
+
+
+def scenario_relay_refused(run):
+    run.start_server()
+    run.wait_ready()
+    p = run.pushes
+    p.push_all(['k1', 'k2'], 'mqipcg')
+    run.server.stats('?restart=%d' % BOT_ID)
+    cancels = wait_for(lambda: run.lines('Cancel graceful restart of TDLib instance: '), 60, 'the cancel')
+    check('failed to relay updates' in cancels[0], 'relay_refused: the restart is cancelled at once: %s' %
+          text_of(cancels))
+    p.push_all(['k0', 'k1', 'k2'], 'mqipcg')
+    run.deliver('after the cancel')
+    run.barrier(['k0', 'k1', 'k2'])
+    run.check_exactly_once()
+    run.check_common()
+    run.stop()
+
+
+def scenario_successor_failure(run):
+    run.start_server()
+    run.wait_ready()
+    p = run.pushes
+    p.push_all(['k1', 'k2'], 'mqipcg')
+    run.deliver('normal phase')
+    run.server.stats('?restart=%d' % BOT_ID)
+    back = wait_for(lambda: run.lines('Send queries to the first main session of the old TDLib instance'), 60,
+                    'the failures of B')
+    check(len(back) == 1 and get_tag(back[0]) == TAG_A and run.lines('(reason successor_failed)'),
+          'successor_failure: A gets #0 back after the second failure of B (4.8, row 7): %s' % text_of(back))
+    # A delivers what is pushed to its sessions, also to its new #0, which continues the one, which the failed
+    # instances handed back
+    wait_for(lambda: {'k0', 'k1', 'k2'} <= run.dc.live_slots(), 30, 'the sessions of A')
+    before = len(p.expected)
+    p.push_all(['k0', 'k1', 'k2'], 'mqipcg')
+    run.deliver('after the failures of B')
+    # A doesn't save its update state after the commit, so the bot, which is created again from the database copied at
+    # the cut, gets the messages and posts, which A delivered after the cut, again from getDifference: the residue of
+    # this emergency path, as in v10.3.5 (report RC2, 4.8, row 7: "as today, logged"); nothing is lost
+    residue = [x for x in p.expected[before:] if x[0] in ('message', 'channel_post')]
+    # A is closed, when it is idle, and the bot is created again at its next request: a new instance with a cold start
+    closed = wait_for(lambda: run.lines('Close retired TDLib instance of bot'), 60, 'the close of A')
+    line_count = run.lines('').index(closed[0])
+    wait_for(lambda: run.server.api('getMe')[0]['ok'], 60, 'the bot created again')
+    wait_for(lambda: [line for line in run.lines('')[line_count:] if
+                      'Receive the update state with PTS ' in line or 'Receive the result of getDifference #' in line],
+             30, 'the first synchronization of the new instance')
+    wait_for(lambda: {'k0', 'k1', 'k2'} <= run.dc.live_slots(), 30, 'the sessions of the new instance')
+    p.push_all(['k0', 'k1', 'k2'], 'mqipcg')
+    run.deliver('after the bot was created again')
+    run.barrier(['k0', 'k1', 'k2'])
+    run.check_exactly_once(allowed_duplicates=residue)
+    run.check_common()
+    run.stop()
+
+
+def scenario_cold_start(run):
+    run.start_server()
+    run.wait_ready()
+    p = run.pushes
+    p.push_all(['k1'], 'mc')
+    run.deliver('before the restart')
+    old = p.expected[0][2]
+    run.stop()
+    log('cold start: the server is started again on the same database')
+    line_count = len(run.lines(''))
+    run.start_server()
+    run.wait_ready(line_count)
+    run.dc.send('rpush k1 %d' % old)
+    run.dc.wait('rpushed %d ' % old)
+    p.push_all(['k1'], 'mc')
+    run.barrier(['k1', 'k2'])
+    run.check_exactly_once()
+    skipped = wait_for(lambda: run.lines('Don\'t deliver skipped updateNewMessage with server message %d ' % old), 30,
+                       'the line of the repeated old message')
+    check('of the cold start' in skipped[0], 'cold_start: W27: the repeated old message isn\'t delivered by the rule '
+                                             'S: %s' % text_of(skipped))
+    run.check_common()
+    run.stop()
 
 
 def main():
     args = [arg for arg in sys.argv[1:] if not arg.startswith('--')]
-    if len(args) != 1 or any(arg not in ('--without-continuation', '--fail-if-skipped')
-                             for arg in sys.argv[1:] if arg.startswith('--')):
+    options = [arg for arg in sys.argv[1:] if arg.startswith('--')]
+    if not args or any(arg not in ('--without-continuation', '--fail-if-skipped') for arg in options) or \
+            any(name not in SCENARIOS for name in args[1:]):
         print(__doc__)
         sys.exit(2)
-    with_continuation = '--without-continuation' not in sys.argv
+    with_continuation = '--without-continuation' not in options
     build_dir = os.path.abspath(args[0])
     binary = os.path.join(build_dir, 'telegram-bot-api')
     with open(binary, 'rb') as f:
         if b'XTEST_RSA_PUBLIC_KEY' not in f.read():
             print('SKIPPED: %s isn\'t built with the test-only patch handover/0007-test-only-trust-test-rsa-key.patch; '
                   'build the harness of handover/ (handover/README.md, "Offline tests")' % binary)
-            sys.exit(1 if '--fail-if-skipped' in sys.argv else 0)
-    work = tempfile.mkdtemp(prefix='telegram-bot-api-continuation-test-')
-    bot_dir = os.path.join(work, TOKEN)
-    os.makedirs(bot_dir)
-    key_file = os.path.join(work, 'fake-dc-rsa.pem')
-    dc = FakeDc(build_dir, bot_dir, key_file)
-    tag_a = '%d.1' % BOT_ID
-    tag_b = '%d.2' % BOT_ID
-    finished = False
-    try:
-        dc.wait('port ')
-        with open(key_file) as f:
-            public_key = f.read()
-        hooks = 'disable_session_continuation=1' if not with_continuation else ''
-        server = testlib.Server(binary, work, ['--tdlib-restart-hot-handover', '--tdlib-restart-cooldown-seconds=1'],
-                                env={'XTEST_RSA_PUBLIC_KEY': public_key, 'TELEGRAM_BOT_API_TEST_HOOKS': hooks})
-        with server:
-            log('server started in %s, %s continuation' % (work, 'with' if with_continuation else 'without'))
-            check(server.api('getMe')[0]['ok'], 'getMe')
-            updates = Updates(server)
-            updates.fetch(0)
-            wait_for(lambda: {'k0', 'k1', 'k2'} <= dc.live_slots(), 30, 'the main sessions #0-#2 of A')
-            sessions_a = {slot: session_id for slot, session_id, _, _ in dc.sessions() if slot in ('k0', 'k1', 'k2')}
-            log('A uses the main sessions #0-#2 on the keys k0-k2: %s' % sessions_a)
-            # B's main session #0: A's #0 continued on k0, or without continuation the key, which A prepared
-            b_slot = 'k0' if with_continuation else 's'
-
-            # a bot drops the updates, which it receives during its first synchronization after its start
-            dc.wait('query updates.getState')
-            time.sleep(1)
-
-            # M0 and Q0 to A's session #1; A delivers both; Q0 stays unacknowledged
-            dc.send('mpush k1 30')
-            dc.wait('mpushed 30 ')
-            dc.send('qpush k1 1000 lose_acks')
-            dc.wait('qpushed 1000 ')
-            check(updates.wait([('message', 30), ('callback_query', 1000)]), 'A delivers M0 and Q0: %s' %
-                  updates.received)
-
-            # active requests keep A online after the switch: three requests to three chats are in flight in the main
-            # sessions with the fewest queries; Q1 is pushed, when A's session #1 is offline in the cut
-            dc.send('hold messages.sendMessage')
-            held = []
-            threads = []
-            for i in range(3):
-                threads.append(threading.Thread(target=lambda chat_id=5000001 + i: held.append(server.api(
-                    'sendMessage', chat_id=chat_id, text='held', http_timeout=120)[0]), daemon=True))
-                threads[-1].start()
-                _, event = dc.wait('query messages.sendMessage ')
-                threads[-1].slot = event.split()[-1]
-            held_slots = [thread.slot for thread in threads]
-            log('the held requests are in flight in %s' % held_slots)
-            check(any(slot in ('k1', 'k2') for slot in held_slots), 'a held request is in flight in A\'s #1 or #2')
-            dc.send('qpush-offline k1 1001 lose_acks')
-            check(int(server.stats('?restart=%d' % BOT_ID)['tdlib_restart_requested']) == 1, 'restart requested')
-            if with_continuation and 'k0' in held_slots:
-                # the pause ends only after #0 has no query in flight: the request in #0 is answered after the pause
-                # sent no new query to #0
-                wait_for(lambda: server_lines(server, 'Send no new queries to the first main session'), 30,
-                         'the exclusion of #0')
-                dc.send('release k0')
-                dc.wait('released ')
-            _, event = dc.wait('qpushed 1001 ', 30)
-            check(event.endswith(' offline') and str(sessions_a['k1']) in event,
-                  'Q1 is queued for A\'s session #1 in the cut: %s' % event)
-            wait_for(lambda: server_lines(server, 'to a new TDLib instance: cut in'), 30, 'the switch')
-            wait_for(lambda: {'k1', 'k2', b_slot} <= dc.live_slots(), 30, 'A online again and B connected')
-            check(not server_lines(server, 'Disable network of retired TDLib instance'),
-                  'A never disables its network before its close')
-
-            # the overlap: M1 to A; M3 twice to A under two PTS and once to B
-            dc.send('mpush k1 31')
-            dc.wait('mpushed 31 ')
-            for _ in range(2):
-                dc.send('mpush k1 33')
-                dc.wait('mpushed 33 ')
-            dc.send('mpush %s 33' % b_slot)
-            _, event = dc.wait('mpushed 33 ')
-            log('M3 to B: %s' % event)
-            check(updates.wait([('callback_query', 1001), ('message', 31), ('message', 33)]),
-                  'Q1, M1 and M3 are delivered: %s' % updates.received)
-
-            if with_continuation:
-                # Q3 to A's released #0: queued for it, B's continued #0 gets it (td-patch 0008)
-                dc.send('qpush k0 1003')
-                _, event = dc.wait('qpushed 1003 ')
-                check(str(sessions_a['k0']) in event and updates.wait([('callback_query', 1003)]),
-                      'Q3, pushed to A\'s #0 after its release, reaches B\'s continued #0: %s' % event)
-            # A stays online until its close: Q2 and M2 are pushed to A's session #2 before the held request is
-            # released; with continuation A copies them to B through the relay, and the server delivers each once
-            dc.send('qpush k2 1002')
-            dc.send('mpush k2 32 omit')
-            if not with_continuation:
-                check(updates.wait([('callback_query', 1002), ('message', 32)]),
-                      'A delivers Q2 and M2: %s' % updates.received)
-            dc.send('release')
-            dc.wait('released ')
-            for thread in threads:
-                thread.join(30)
-            log('the held requests were answered: %s' % held)
-            q2_time, q2 = dc.wait('qpushed 1002 ', 30)
-            _, m2 = dc.wait('mpushed 32 ', 30)
-            check(not q2.endswith(' offline') and not m2.endswith(' offline') and str(sessions_a['k2']) in q2 and
-                  str(sessions_a['k2']) in m2, 'Q2 and M2 are pushed to A\'s session #2: %s, %s' % (q2, m2))
-            closes = wait_for(lambda: server_lines(server, 'Close retired TDLib instance of bot'), 30, 'the close of A')
-            offline = server_lines(server, 'Disable network of retired TDLib instance of bot')
-            check(not offline and len(closes) == 1 and get_tag(closes[0]) == tag_a and
-                  ', offline for ' not in closes[0] and 'lifetime' not in closes[0],
-                  'A didn\'t disable its network and was closed with network by its gate: %s %s' % (offline, closes))
-            log('Q2 was pushed %.3f seconds before A closed' % (line_time(closes[0]) - q2_time))
-            wait_for(lambda: server_lines(server, 'Previous TDLib instance of bot'), 30, 'B after the close of A')
-
-            queries = (1000, 1001, 1002, 1003) if with_continuation else (1000, 1001, 1002)
-            expected = [('message', m) for m in (30, 31, 32, 33)] + [('callback_query', q) for q in queries]
-            delivered = updates.wait(expected, 20)
-            time.sleep(2)  # repeats would come now
-            updates.fetch(1)
-            received = updates.received
-            check(delivered and sorted(received) == sorted(expected),
-                  'getUpdates returns every message and query exactly once: %s' % received)
-
-            values = server.metrics()
-            repeated = metric_by_label(values, 'tgbotapi_bot_repeated_queries_total', 'type', bot=BOT_ID)
-            total = metric_by_label(values, 'tgbotapi_repeated_queries_total', 'type')
-            skip_lines = server_lines(server, 'Skip repeated callback_query ')
-            if with_continuation:
-                skipped = {int(m.group(1)) for m in (re.search(r'Skip repeated callback_query (\d+) ', line)
-                                                     for line in skip_lines) if m}
-                check(skipped <= {1001, 1002} and 1000 not in skipped,
-                      'B never receives Q0 again, which A received before the relay and didn\'t acknowledge: its '
-                      'continued session #1 drops its msg_id; the query ring skips only the relay copies of Q1 and Q2, '
-                      'which A received after the relay started: %s' % sorted(skipped))
-                relay = server_lines(server, 'Relay updates of the bot; wait for ')
-                clean = server_lines(server, 'Reach the clean point of the relay of updates of the bot')
-                subscribed = server_lines(server, 'Subscribe to the relay of updates of the bot: take ')
-                stopped = server_lines(server, 'Stop the relay of updates of the bot: ')
-                cut = server_lines(server, 'to a new TDLib instance: cut in')
-                all_lines = server_lines(server, '')
-                check(relay and clean and get_tag(relay[0]) == tag_a and cut and
-                      all_lines.index(clean[0]) < all_lines.index(cut[0]),
-                      'A relays its pushes from the pause and reaches the clean point before the cut: %s' %
-                      [line.split('\t')[-1] for line in relay + clean[:1]])
-                check(len(subscribed) == 1 and get_tag(subscribed[0]) == tag_b and len(stopped) == 1 and
-                      get_tag(stopped[0]) == tag_b,
-                      'B subscribed to the relay and stopped it after the close of A: %s' %
-                      [line.split('\t')[-1] for line in subscribed + stopped])
-            else:
-                check(not repeated and not skip_lines, 'nothing is repeated without continuation: %s' % repeated)
-            outcomes = metric_by_label(values, 'tgbotapi_bot_repeated_message_outcomes_total', 'outcome', bot=BOT_ID)
-            check(outcomes.get('already_queued', 0) >= 1,
-                  'the second copy of M3 in A is skipped as already queued: %s' % outcomes)
-
-            hand_over = server_lines(server, 'Hand over session_id ')
-            continued = server_lines(server, 'Continue session_id ')
-            log('%d "Hand over" lines of A, %d "Continue" lines of B' % (len(hand_over), len(continued)))
-            sessions = dc.sessions()
-            for slot in ('k0', 'k1', 'k2'):
-                ids = {session_id for s, session_id, _, _ in sessions if s == slot}
-                if with_continuation:
-                    check(ids == {sessions_a[slot]}, 'B continues A\'s session on %s: %s' % (slot, ids))
-                elif slot != 'k0':
-                    check(len(ids) == 2, 'B opens a new session on %s: %s' % (slot, ids))
-            if with_continuation:
-                release = server_lines(server, 'Release the first main session')
-                released = server_lines(server, ', released by the running instance')
-                cut = server_lines(server, 'to a new TDLib instance: cut in')
-                check(len(release) == 1 and len(released) == 1 and get_tag(released[0]) == tag_a and len(cut) == 1 and
-                      server_lines(server, '').index(released[0]) < server_lines(server, '').index(cut[0]),
-                      'A released #0 at the cut before the commit: %s' % [line.split('\t')[-1] for line in released])
-                check(not server_lines(server, 'Prepared temporary key') and
-                      server_lines(server, ': the next instance continues the first main session'),
-                      'no key is prepared for B, whose #0 continues A\'s #0')
-            if with_continuation:
-                check(len(hand_over) >= 2 and all(get_tag(line) == tag_a for line in hand_over) and
-                      len(continued) >= 2 and all(get_tag(line) == tag_b for line in continued),
-                      'A hands its sessions over, and B continues them')
-            else:
-                check(not hand_over and not continued, 'nothing is handed over without the option')
-            events = dc.lines('events', 'events end')
-            duplicates = [line for line in events if line.startswith('event duplicate ')]
-            check(not duplicates, 'no session has two live connections: %s' % duplicates)
-            check(not server_lines(server, 'while closing'), 'A dropped nothing while closing')
-        check(server.proc.returncode == 0, 'the server exits with the code 0')
-        if with_continuation:
-            # B's continued session #1 closed with the server: the line counts the updates dropped as repeated
-            closes1 = server_lines(server, 'Close continued main session_id %s ' % sessions_a['k1'])
-            repeated1 = [int(m.group(1)) for m in (re.search(r' (\d+) repeated,', line) for line in closes1) if m]
-            check(repeated1 and max(repeated1) >= 2,
-                  'B\'s continued session #1 dropped the repeats of Q0 and Q1 by their msg_id: %s' %
-                  [line.split('\t')[-1] for line in closes1])
-        errors = [line for line in server_lines(server, '') if line.startswith(('[ 0]', '[ 1]'))]
-        check(not errors, 'no errors are logged: %s' % errors[:5])
-        finished = True
-    finally:
-        dc.close()
-        if finished and all(ok for ok, _ in checks):
-            shutil.rmtree(work, ignore_errors=True)
-        else:
-            log('the working directory is kept: %s' % work)
+            sys.exit(1 if '--fail-if-skipped' in options else 0)
+    names = args[1:] or (SCENARIOS if with_continuation else ['kinds'])
+    settings = {
+        'kinds': ('', []),
+        'lifetime': ('retired_lifetime_seconds=3', []),
+        'cancel_pause': ('ignore_relay_clean=1', ['--tdlib-restart-drain-timeout-seconds=3']),
+        'cancel_cut': ('ignore_database_saved=1,cut_timeout_seconds=2', []),
+        'relay_refused': ('fail_relay_updates=1', []),
+        'successor_failure': ('fail_successor_init=2', []),
+        'cold_start': ('', []),
+    }
+    failed_scenarios = []
+    for name in names:
+        hooks, extra = settings[name]
+        if not with_continuation and name != 'kinds':
+            continue
+        log('run scenario %s %s continuation' % (name, 'with' if with_continuation else 'without'))
+        before = len([ok for ok, _ in checks if not ok])
+        run = Run(build_dir, name, with_continuation, hooks, extra)
+        finished = False
+        try:
+            globals()['scenario_' + name](run)
+            finished = True
+        except Exception as e:  # noqa: B902
+            check(False, '%s: %r' % (name, e))
+        finally:
+            failed = len([ok for ok, _ in checks if not ok]) > before or not finished
+            run.close(keep=failed)
+        if failed:
+            failed_scenarios.append(name)
     failed = [what for ok, what in checks if not ok]
-    print('\nALL %d CHECKS PASSED' % len(checks) if not failed else '\n%d CHECKS FAILED' % len(failed))
+    print('\nALL %d CHECKS PASSED' % len(checks) if not failed else '\n%d CHECKS FAILED in %s' % (
+        len(failed), ' '.join(failed_scenarios)))
     sys.exit(0 if not failed else 1)
 
 

@@ -144,8 +144,8 @@ struct WireMessage {
   vector<string> chain;
   int wrap_count = 0;
   bool parse_error = false;
-  vector<int64> long_args;  // except_auth_keys of auth.dropTempAuthKeys
-  vector<int32> int_args;   // pts, date and qts of updates.getDifference
+  vector<int64> long_args;  // except_auth_keys of auth.dropTempAuthKeys; the channel of updates.getChannelDifference
+  vector<int32> int_args;   // pts, date and qts of updates.getDifference; pts of updates.getChannelDifference
   uint64 msg_id = 0;
   uint64 session_id = 0;
   string tag;  // lang_code of bots.setBotCommands, which the tests use to identify their queries; "pts_limit" for
@@ -627,6 +627,7 @@ class FakeDc {
     vector<OutboxMessage> outbox;  // content-related messages, which the client didn't acknowledge, by msg_id
     uint64 last_msg_id = 0;        // the last accepted client message
     int32 last_seq_no = 0;
+    uint64 last_query_msg_id = 0;  // the last accepted content-related client message, see on_msgs_state_req
   };
   enum class Relevance { Any, Content, NotContent };
   std::atomic<bool> session_layer_{false};
@@ -857,7 +858,33 @@ class FakeDc {
     }
     session.last_msg_id = msg_id;
     session.last_seq_no = seq_no;
+    if (relevance == Relevance::Content) {
+      session.last_query_msg_id = msg_id;
+    }
     return true;
+  }
+
+  // msgs_state_req msg_ids:Vector<long>, which TDLib sends for its queries of unknown state on a new connection, after
+  // the connection, which carried them, was closed: answered with msgs_state_info req_msg_id:long info:string, as a
+  // server does: 4 (received) for a message up to the last query received in the session, whose answer is in the outbox
+  // or comes later, 3 (not received, the msg_id is too high) for another one, which the client then sends again
+  void on_msgs_state_req(const WireMessage &base, uint64 msg_id, td::Slice body) {
+    if (!session_layer_ || body.size() < 12 || td::as<uint32>(body.begin() + 4) != 0x1cb5c415) {
+      return;
+    }
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    SessionKey key{base.key_id, base.session_id};
+    auto it = sessions_.find(key);
+    if (it == sessions_.end()) {
+      return;
+    }
+    auto count = td::as<uint32>(body.begin() + 8);
+    string info;
+    for (uint32 i = 0; i < count && 12 + 8 * (i + 1) <= body.size(); i++) {
+      auto asked = td::as<uint64>(body.begin() + 12 + 8 * i);
+      info += static_cast<char>(asked <= it->second.last_query_msg_id ? 4 : 3);
+    }
+    session_send(key, it->second, Tl().i32(0x04deb57d).i64(msg_id).raw(tl_bytes(info)).s, true, false);
   }
 
   // msgs_ack msg_ids:Vector<long>: the acknowledged messages leave the outbox
@@ -1294,6 +1321,9 @@ class FakeDc {
       if (id == 0x62d6b459) {
         on_client_ack(base, body);
       }
+      if (id == 0xda69fb52) {
+        on_msgs_state_req(base, msg_id, body);
+      }
       message.name = tl_name(id);
       if (auto_service_ && (id == 0xf3427b8c || id == 0x7abe77ec) && body.size() >= 12) {  // ping(_delay_disconnect)
         send_message(base.connection, Tl().i32(0x347773c5).i64(msg_id).i64(td::as<uint64>(body.begin() + 4)).s, true,
@@ -1399,6 +1429,17 @@ class FakeDc {
             auto n = parser.fetch_int();
             for (int i = 0; i < n && !parser.get_error(); i++) {
               message.long_args.push_back(parser.fetch_long());
+            }
+          }
+          // flags:# force:flags.0?true channel:InputChannel filter:ChannelMessagesFilter pts:int limit:int
+          if (message.name == "updates.getChannelDifference") {
+            parser.fetch_int();
+            if (static_cast<uint32>(parser.fetch_int()) == 0xf35aec28) {  // inputChannel channel_id access_hash
+              message.long_args.push_back(parser.fetch_long());
+              parser.fetch_long();
+              if (static_cast<uint32>(parser.fetch_int()) == 0x94d42ee7) {  // channelMessagesFilterEmpty
+                message.int_args = {parser.fetch_int()};
+              }
             }
           }
           if (message.name == "updates.getDifference") {  // flags:# pts:int pts_limit:flags.1?int

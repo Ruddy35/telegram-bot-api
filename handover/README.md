@@ -160,8 +160,9 @@ of a server (`FakeDc::set_session_layer` of `fake_dc.h`; without it the fake DC 
 pair (key, session_id) a server `seq_no` and an outbox of content-related messages until `msgs_ack`, a queue for
 messages to a session without a connection, the re-send of the outbox with the original `msg_id`s on the next
 connection of the session, `new_session_created` for an unknown or forgotten session, `bad_msg_notification` 16, 32,
-34 and 35 for a client's bad `msg_id` or `seq_no`, and a record of two live connections of one session (the
-`AUTH_KEY_DUPLICATED` case, a failure of any test). `getDifference` is answered from a log of new messages, whose omit
+34 and 35 for a client's bad `msg_id` or `seq_no`, `msgs_state_info` for `msgs_state_req` (a query, whose connection
+closed before the fake DC read it, is "not received", so that TDLib sends it again, as with a server), and a record of
+two live connections of one session (the `AUTH_KEY_DUPLICATED` case, a failure of any test). `getDifference` is answered from a log of new messages, whose omit
 mode passes the PTS of a message without returning it, as Telegram's answers sometimes do.
 
 Every scenario runs its own fake bot with its own permanent key, and the instances set `xcontinue_main_sessions`
@@ -232,13 +233,16 @@ The same handover with the real server: `test/restart/continuation_test.py` runs
 `--tdlib-restart-hot-handover` against `restart-test-fake-dc --handover`, the fake DC of `fake_dc.h` with the session
 layer, which serves both instances of the bot and creates the key of the new instance with the test RSA key, so both
 need TDLib with `0007` and are built in the build directory of the harness (`bot-api/` in it), where `CMakeLists.txt`
-of `handover/` includes the server. `getUpdates` must return every pushed message and callback query exactly once: Q0
-and Q1, which the old instance queued, but didn't acknowledge, are sent again to the new instance in the continued
-sessions and skipped by the server (`tgbotapi_bot_repeated_queries_total{type="callback_query"}` 2); Q2 and M2, which
-were queued for a main session of the old instance after it disabled its network before its close, are delivered by
-the new one; a message pushed twice to the old instance and once to the new one is delivered once. With
-`--without-continuation` (the test hook `disable_session_continuation`) the old instance is closed with its network
-on, as before the release, and delivers Q2 and M2, which are pushed to it before its close:
+of `handover/` includes the server. `getUpdates` must return every pushed update exactly once by its identity
+(report RC2, 6.7): messages of the private chat, supergroups and channels, edits of messages, which the new instance
+never saw, callback queries, chosen inline results and poll states, pushed at every boundary of the phases, which the
+fake DC holds by facts (a held `getDifference`, a push to a session without a connection, a held request); queries,
+which the old instance queued, but didn't acknowledge, are dropped by the continued sessions by their `msg_id`; a
+message pushed twice to the old instance and once to the new one is delivered once. More scenarios: the lifetime close
+of an old instance with a held message, the cancel of the pause and of the cut, a refused relay, two failures of the
+new instance and the rule S of a cold start (`python3 test/restart/continuation_test.py <dir> <scenario>`). With
+`--without-continuation` (the test hook `disable_session_continuation`) only the first scenario runs: the old instance
+is closed with its network on, as before the release, and nothing is pushed to its sessions after its close:
 
 ```
 cmake --build <harness build dir> --target telegram-bot-api restart-test-fake-dc
@@ -246,8 +250,9 @@ python3 test/restart/continuation_test.py <harness build dir>/bot-api
 python3 test/restart/continuation_test.py <harness build dir>/bot-api --without-continuation
 ```
 
-`test/run_all.sh <build dir> <harness build dir>` builds both targets in the harness build and runs both commands with
-`--fail-if-skipped`, so a build without `0007` fails instead of being skipped. The image of `handover/Dockerfile`
+`test/run_all.sh <build dir> <harness build dir>` builds both targets and `wire-test`, `continuation-test` and
+`successor-key-test` in the harness build, runs these three and both commands with `--fail-if-skipped`, so a build
+without `0007` fails instead of being skipped. The image of `handover/Dockerfile`
 doesn't contain the server, so `handover/run_tests.sh offline` doesn't run it; with the build directory of the server
 (without `0007`) the test reports that it was skipped.
 

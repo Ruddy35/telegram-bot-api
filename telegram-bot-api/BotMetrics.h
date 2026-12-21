@@ -142,6 +142,11 @@ class BotMetrics {
     message_gaps_.on_repeat_outcome(outcome);
   }
 
+  // see MessageGapDetector::on_outgoing_message
+  void on_outgoing_common_box_message(bool is_started) {
+    message_gaps_.on_outgoing_message(is_started);
+  }
+
   // see MessageGapDetector::is_queued and set_queued
   bool is_message_queued(td::int32 message_id) const {
     return message_gaps_.is_queued(message_id);

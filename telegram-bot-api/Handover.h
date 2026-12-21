@@ -242,6 +242,10 @@ class MessageGapDetector {
   enum class Cause : td::int8 {
     Unseen,       // no instance received the message
     RetiredDrop,  // only the old instance of a hot handover received the message and dropped it
+    // no instance received the message, but it can be one of the own messages of the bot, which TDLib hadn't confirmed:
+    // between the arrivals of the messages around the range the bot sent at least as many messages of private chats
+    // and basic groups, which weren't confirmed then, as the range has (report 5.1 and 5.2); see on_outgoing_message
+    OutgoingUnconfirmed,
     Size
   };
   // how an instance received a message
@@ -352,6 +356,18 @@ class MessageGapDetector {
   // during the overlap
   void on_repeat_outcome(RepeatOutcome outcome);
 
+  // an instance started to send a message of a private chat or a basic group (is_started), or failed to send it or was
+  // closed before it was sent; a message, which TDLib confirms, comes to on_message with the source SendSucceeded,
+  // which ends one send. A range of missing identifiers gets the cause OutgoingUnconfirmed, if it isn't larger than the
+  // number of such messages, which weren't confirmed at any time between the arrivals of the identifiers around it:
+  // they can be the identifiers, which the Telegram server took for the sends, but which TDLib didn't confirm yet or
+  // never will
+  void on_outgoing_message(bool is_started);
+
+  td::int64 get_unconfirmed_outgoing_count() const {
+    return unconfirmed_outgoing_count_;
+  }
+
   // returns true if an update of the message was added to the update queue as an update of the type "message"; only
   // one of the last FIRST_RECEIPT_COUNT identifiers, whose first receipt is remembered, can be queued
   bool is_queued(td::int32 message_id) const;
@@ -458,14 +474,17 @@ class MessageGapDetector {
   // the first receipts of the identifiers from max_id_ - FIRST_RECEIPT_COUNT + 1 to max_id_ by identifier %
   // FIRST_RECEIPT_COUNT; allocated at the first message
   td::vector<FirstReceipt> first_receipts_;
-  td::int64 max_id_ = 0;      // the highest received identifier; 0 if none
-  td::int64 base_id_ = 0;     // the identifier before the first received one
+  td::int64 max_id_ = 0;   // the highest received identifier; 0 if none
+  td::int64 base_id_ = 0;  // the identifier before the first received one
   Phase phase_ = Phase::Normal;
   Phase gap_phase_ = Phase::Normal;  // the most specific phase since the highest identifier was received
   double switch_time_ = 0.0;         // of the last switch of a hot handover; 0 if none
   double hold_until_ = 0.0;          // phase_ is kept after a return to Normal until this time; 0 if not
   Counts counts_;
   td::int64 early_count_ = 0;
+  td::int64 unconfirmed_outgoing_count_ = 0;  // the sends of the bot, which TDLib hasn't confirmed or failed yet
+  // the sends, which weren't confirmed at any time since the highest identifier was received
+  td::int64 recent_unconfirmed_outgoing_count_ = 0;
 
   void add_missing(const Range &range);
 
