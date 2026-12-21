@@ -43,6 +43,7 @@ BOUNDED_SETS = [
     ('m1,cs1', {}),
     ('u1,m1', {'duprouting': True}),
     ('m1,us1', {'duprouting': True}),
+    ('us1', {'duprouting': True, 'sessions': 3}),
     ('ch1,ch2,m1', {}),
     ('m1,c1', {'bfail': True}),
     ('m1,q1', {'bfail': True}),
@@ -103,6 +104,9 @@ MUST_KILL_BY_DELIVERY = {
     'successor_saves_state': 'loss',  # 4.8 rows 5 and 6: the second attempt starts from the cut state
     'journal_erased_at_close': 'loss',  # 4.8 row 6: the journal is kept for the second attempt
     'i6_limit_at_continuation': 'loss',  # I6: the limit is the seq of a getDifference after the continuation
+    'i6_no_getdifference_after_continuation': 'duplicate',  # I6, P8: B1 of the final verification
+    'i6_getdifference_not_repeated': 'duplicate',
+    'i6_first_continuation_forces_only': 'duplicate',
 }
 
 EXPECTED_VARIANTS = {
@@ -127,6 +131,13 @@ VARIANT_RUNS = ('i6_vanilla_in_normal', 'content_keys_kept', 'newest_version_gua
 
 def T(opts):
     return tuple(sorted(opts.items()))
+
+
+def normal_b_repeats(res):
+    """The deliveries of a dual-routed update in a container with a seq, created in the normal phase of B (A closed, B
+    normal), above one: vanilla TDLib drops the second copy by its old seq (P8), and so does B, because its limit of I6
+    is known, when it becomes normal."""
+    return {k: v for k, v in res['residue'].items() if k.startswith('us') and k.endswith(' normal-BB') and v > 1}
 
 
 def run_job(job):
@@ -265,6 +276,8 @@ def main():
                 if res['residue'].get('max ' + kind, 0) > limit:
                     fail('RC2 %s: a dual-routed %s delivered %d times' % (
                         label(res['job']), kind, res['residue']['max ' + kind]))
+            for key, count in sorted(normal_b_repeats(res).items()):
+                fail('RC2 %s: %s delivered %d times in the normal phase of B (P8)' % (label(res['job']), key, count))
     print('  known open issues of RC2, which the model shows:')
     for key, text in sorted(KNOWN.items()):
         print('    %s %s' % (key, text))
@@ -323,6 +336,9 @@ def main():
             for key, count in sorted(res['residue'].items()):
                 if key.startswith('max ') and count > b['residue'].get(key, 0):
                     why.append('dual routing %s=%d (RC2 %d)' % (key[4:], count, b['residue'].get(key, 0)))
+            for key, count in sorted(normal_b_repeats(res).items()):
+                if count > b['residue'].get(key, 0):
+                    why.append('duplicate %s delivered %d times (RC2 %d)' % (key, count, b['residue'].get(key, 0)))
             if why:
                 killers.append((items + ''.join(' ' + k for k, v in sorted(opts.items()) if v), why, res))
         delivery = set()
@@ -386,12 +402,13 @@ def main():
                                                         for i in key.split('+'))
                 if (r['lost'] and not k5) or r['dup']:
                     fail('i6_unbounded %s: %s' % (label(r['job']), outcome(r)))
-            # the limit of RC2 removes the P8 duplicate of the normal phase, where a getDifference followed the
-            # continuations (atomic getDifference: always)
-            rc2_normal = [by_job[('rc2', items, (), (), True, T(opts))]['residue'].get('us1 normal-BB', 0)
-                          for items, opts in sets if opts.get('duprouting') and 'us1' in items.split(',')]
+            # the limit of RC2 removes the P8 duplicate of the normal phase: a getDifference follows every
+            # continuation (atomic and non-atomic getDifference)
+            rc2_normal = [by_job[('rc2', items, (), (), atomic, T(opts))]['residue'].get('us1 normal-BB', 0)
+                          for items, opts in sets if opts.get('duprouting') and 'us1' in items.split(',')
+                          for atomic in (True, False)]
             unbounded_normal = [r['residue'].get('us1 normal-BB', 0) for r in rows]
-            print('    us1 normal-BB: RC2 (atomic) %s, i6_unbounded (non-atomic) %s' % (rc2_normal, unbounded_normal))
+            print('    us1 normal-BB: RC2 %s, i6_unbounded (non-atomic) %s' % (rc2_normal, unbounded_normal))
             if not rc2_normal or max(rc2_normal) > 1 or max(unbounded_normal or [0]) < 2:
                 fail('i6_unbounded: the limit of I6 does not remove the duplicate of the normal phase')
         if var == 'a_relay_only':

@@ -589,7 +589,10 @@ message"):
   container with a seq the second copy is dropped by its old seq as by vanilla TDLib, also in a session, which continues
   a session of a closed instance, as soon as a `getDifference`, which started after the continuation, told the seq, up
   to which the server can have kept containers for the session (`Drop the containers with an old seq above <seq> from
-  the continued sessions as usual`; P8); before that such a container is processed. Updates with an identifier are
+  the continued sessions as usual`; P8); before that such a container is processed. Every continued session forces such
+  a `getDifference`, and one, during which a session was continued, is followed by one more, so the new instance knows
+  the seq before it is normal, also when it continues many sessions at its resize; after a cancel the old instance,
+  which takes back its main session `#0`, knows it after its next `getDifference`. Updates with an identifier are
   delivered once.
 * During the overlap the new instance can deliver the `edited_message` of a message, before the old instance delivers
   the message itself as `message`, if the edit reaches the new instance first (K1 of the exhaustive model; v10.3.5

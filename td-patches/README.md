@@ -233,7 +233,12 @@ return them. With the patch:
   above the seq of the state, which a `getDifference` started after the last continuation returned: every container,
   which the server kept for a continued session, was created before, and a later one with an old `seq` is a repeat sent
   to another session too (P8; `Drop the containers with an old seq above <seq> from the continued sessions as usual`);
-  until such a `getDifference`, every one is processed. The Session tells Td the auth
+  until such a `getDifference`, every one is processed. Such a `getDifference` follows every continuation by facts:
+  every continued session of a closed instance forces one, and a `getDifference`, during which a session was
+  continued, is followed by one more (`Run getDifference #<n> from on a continuation during getDifference`), as when the
+  sessions of a resize are continued, while the `getDifference` forced by the first one runs; the session `#0`, which
+  the old instance released at the cut, is limited by the first `getDifference` of the next instance or the one after
+  it, and after a cancel, when the old instance takes it back, by its next `getDifference`. The Session tells Td the auth
   key of the continued session before its updates (`Td::on_continued_session`), through the same queue. A session lives
   in the table by events, not by time: until a Session continues it, and then until that Session is closed, or until
   another Session hands over a session with its name; one, which nothing continues, for example, of a bot closed for
@@ -241,9 +246,10 @@ return them. With the patch:
   was continued`), and a session, whose key expires within a minute, isn't continued (`Don't continue session_id ...,
   because the key expires`). So the next instance continues the sessions also when it is created long after the
   hand-over, and a second attempt to create it, after the first one failed, continues the sessions, which the failed one
-  handed back at its close. The first continued session of a closed instance starts `getDifference`, as a new session
-  does after `new_session_created`; the session released by a running instance doesn't count, because the next instance
-  starts with `getDifference` anyway. An answer to a query of the closed session, which the server sends again, is acknowledged at
+  handed back at its close. Every continued session of a closed instance starts `getDifference`, as a new session does
+  after `new_session_created` (Td ignores the request, while a `getDifference` runs, which repeats then for I6, see
+  above); the session released by a running instance doesn't count, because the next instance starts with
+  `getDifference` anyway. An answer to a query of the closed session, which the server sends again, is acknowledged at
   once and dropped without counting it as a dropped packet: `Session::on_message_result_ok` closes the connection after
   256 KiB of answers to unknown queries, before their acknowledgement goes out, so the server would send them again on
   every connection, until the session is given up. A `new_session_created` of the closed session, which it didn't
@@ -323,7 +329,8 @@ instance gets it from the relay of pushes:
   can't access` (P4).
 
 Limits: an update without an identifier, which the server routes to two sessions, can be delivered twice through a
-continued session, until a `getDifference` after the continuation limits the old seq; nothing is continued across a
+continued session, until a `getDifference` after the continuation limits the old seq (after a cancel, until the next
+`getDifference` of the old instance, which takes back `#0` without forcing one); nothing is continued across a
 restart of the process. The copies are sent to the next instance by
 an actor send from the thread of the old instance, so both must run in one `ConcurrentScheduler`, as all instances of
 the Bot API server do (`td::ClientManager` runs its instances in different groups of schedulers; the scenario R3 runs

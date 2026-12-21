@@ -37,7 +37,7 @@ index ee71045..a37c4a8 100644
      stop();
    }
 diff --git a/td/telegram/net/Session.cpp b/td/telegram/net/Session.cpp
-index 5d7a67e..a65e38b 100644
+index ea7f6eb..1929ccf 100644
 --- a/td/telegram/net/Session.cpp
 +++ b/td/telegram/net/Session.cpp
 @@ -253,11 +253,20 @@ class GenAuthKeyActor final : public Actor {

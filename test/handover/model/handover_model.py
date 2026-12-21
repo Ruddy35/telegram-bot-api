@@ -82,6 +82,15 @@ MUTATIONS = {
                                'second attempt of a failed B is coming (stage 4)',
     'i6_limit_at_continuation': 'the limit of I6 is the seq of the instance at the continuation, not the seq of a '
                                 'getDifference after it',
+    'i6_no_getdifference_after_continuation': 'only the first session of A, which B continues, forces getDifference, '
+                                              'and a getDifference, during which a session was continued, is not '
+                                              'repeated: the limit of I6 waits for an unrelated getDifference, when B '
+                                              'continues a session after the forced one started (the code before the '
+                                              'fix of B1 of the final verification)',
+    'i6_getdifference_not_repeated': 'the first half of i6_no_getdifference_after_continuation: a getDifference, '
+                                     'during which a session was continued, is not repeated',
+    'i6_first_continuation_forces_only': 'the second half of i6_no_getdifference_after_continuation: only the first '
+                                         'session of A, which B continues, forces getDifference',
 }
 
 VARIANTS = {
@@ -473,7 +482,8 @@ class Model:
 
     def continued(self, w, who):
         """A Session of the instance continues a session (UpdatesManager::on_continued_session): the limit of I6 is
-        unknown until the next getDifference requested after it is answered, if any."""
+        unknown until a getDifference requested after it is answered; a getDifference, during which a session was
+        continued, is followed by one more (difference)."""
         if not self.rc2:
             return
         i = w.inst(who)
@@ -620,6 +630,9 @@ class Model:
         i[I_GDDONE] = True
         i[I_GDFIRST] = False
         i[I_FORCED] = False
+        if i[I_OSLNEED] and not self.mut & {'i6_no_getdifference_after_continuation', 'i6_getdifference_not_repeated'}:
+            # a session was continued, while this getDifference ran: one more (UpdatesManager::after_get_difference)
+            i[I_FORCED] = True
         held = sorted(i[I_HELD], key=lambda h: self.num[h])
         i[I_HELD] = frozenset()
         for h in held:
@@ -1028,9 +1041,10 @@ class Model:
             out += self.rc2_b_ready(st)
         if st[F_RELAY][5] >= 0:
             out += self.step(st, 'B becomes the consumer of the relay', self.b_assign)
-        if pb in ('B2', 'B3') and pa == 'A7' and 'resized' not in fl:
+        if (pb in ('B2', 'B3') and pa == 'A7' and 'resized' not in fl) or (pb == 'B4' and self.to_continue(st)):
             out += self.rc2_b_resize(st)
-        if pb == 'B4' and not st[F_B][I_FORCED] and not st[F_B][I_GD] and st[F_B][I_GDDONE] and st[F_B][I_AUTH]:
+        if (pb == 'B4' and not st[F_B][I_FORCED] and not st[F_B][I_GD] and st[F_B][I_GDDONE] and st[F_B][I_AUTH] and
+                not self.to_continue(st)):
             relay = st[F_RELAY]
             read_all = relay[5] < 0 and ((len(relay[2]) == len(relay[1])) if isinstance(relay[2], frozenset) else (
                 relay[2] == len(relay[1])))
@@ -1192,25 +1206,43 @@ class Model:
         w.relay[4] = w.relay[4] | frozenset(range(w.relay[5], len(w.relay[1])))
         w.relay[5] = -1
 
+    def to_continue(self, st):
+        """The sessions #1.., which B still continues after its resize, in their order."""
+        if 'resized' not in st[F_FL]:
+            return []
+        return [k for k in range(1, self.nsess) if st[F_SESS][k][S_OWNER] == 'T']
+
     def rc2_b_resize(self, st):
+        """B grows after the close of A: its SessionMultiProxy creates the Sessions #1.. in their order, and each one
+        continues its session in a step of its own (Session::continue_session, Td::on_continued_session), so that the
+        getDifference forced by the first one can be requested and answered between them; the first step is the
+        resize."""
         out = []
-        ks = [k for k in range(1, self.nsess) if st[F_SESS][k][S_OWNER] == 'T']
+        first = 'resized' not in st[F_FL]
+        ks = [k for k in range(1, self.nsess) if st[F_SESS][k][S_OWNER] == 'T'][:1]
         w0 = W(st)
         for splits in product(*[self.splits(w0, k) for k in ks]):
             w = W(st)
-            self.cell(w, 'B', w.pb, 'predecessor_closed', 'to_B4')
-            w.pb = 'B4'
+            if first:
+                self.cell(w, 'B', w.pb, 'predecessor_closed', 'to_B4')
+                w.pb = 'B4'
             for k, split in zip(ks, splits):
                 self.scell(w, k, 'continue_B', 'to_B_CONN')
                 self.connect(w, k, 'B', True, split)
             if ks:
                 self.continued(w, 'B')
-            if 'orphan0' in self.mut and w.sess[0][S_OWNER] == 'T':
-                self.scell(w, 0, 'orphaned', 'to_ORPHAN')
-                w.sess[0][S_OWNER] = 'X'
-            w.B[I_FORCED] = True  # updatesTooLong of the first continued session (0008)
-            w.set('resized')
-            out.append(('B resizes: continues #1.. (prefixes %s acknowledged)' % (splits,), w.freeze()))
+            if first:
+                if 'orphan0' in self.mut and w.sess[0][S_OWNER] == 'T':
+                    self.scell(w, 0, 'orphaned', 'to_ORPHAN')
+                    w.sess[0][S_OWNER] = 'X'
+                w.set('resized')
+            if first or not self.mut & {'i6_no_getdifference_after_continuation', 'i6_first_continuation_forces_only'}:
+                # updatesTooLong of every session of the closed A, which B continues (before the fix of B1: of the
+                # first one only); B ignores it, while a getDifference runs (0008)
+                w.B[I_FORCED] = True
+            out.append(('%s %s (prefix %s acknowledged)' % (
+                'B resizes: continues' if first else 'B continues', ','.join(self.names[k] for k in ks) or 'nothing',
+                splits[0] if splits else None), w.freeze()))
         return out
 
     def rc2_b_normal(self, w):
@@ -1361,6 +1393,8 @@ class Model:
             for who in ('A', 'B'):
                 i = w.inst(who)
                 if i[I_ALIVE] and i[I_ONLINE] and not i[I_CLOSED] and (self.needs_gd(i) or i[I_GD]):
+                    if not i[I_GD]:
+                        i[I_OSLARM] = i[I_OSLNEED]  # requested now, after every continuation
                     self.difference(w, who, parked, i[I_GDSTART] if i[I_GD] else i[I_PTS])
                     progress = True
                 if i[I_ALIVE] and i[I_ONLINE] and not i[I_CLOSED] and i[I_CHHELD]:

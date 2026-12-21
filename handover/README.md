@@ -232,6 +232,15 @@ without it, `[continue]` checks with it.
   it doesn't give the limit) a PTS gap makes a `getDifference` after the continuation, which gives the limit seq 1; a
   container in sequence (Q92) and one with the old seq 1 (Q94) are processed, one with the old seq 2 above the limit
   (Q93) is dropped.
+* R12 (I6, P8, B1 of the final verification): A closes, and B grows from one main session to three at once: S_1 and S_2
+  are continued, and the limit comes from a `getDifference`, which started after both continuations (by the order of
+  the log lines; the order of the continuations and the `getDifference` forced by S_1 varies and is printed); Q1200,
+  routed in a container with the next seq to S_1 and to S_2, reaches the bot once. R12b, the order of B1 by facts: B
+  grows to two main sessions (the test-only `xtest_session_count`), the fake DC holds the `getDifference` forced by
+  S_1, B grows to three and continues S_2, and only then the `getDifference` is answered: B runs one more (`Run
+  getDifference #<n> from on a continuation during getDifference`), whose result sets the limit. R12c: S_2 is continued
+  after the `getDifference` forced by S_1 ended and forces one of its own. In both a callback query routed in the same
+  way reaches the bot once.
 * C10, B grows while A is alive and offline: A hands over nothing, and A reconnects its sessions; C10b, A closes with
   its network on, and B grows as soon as A handed over S_1. In every scenario no session has two live connections at
   once.

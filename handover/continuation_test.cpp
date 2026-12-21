@@ -72,9 +72,13 @@
 // R10 (hold point H2, I4 (a)), the clean point waits for a push held between Td and UpdatesManager.
 // R11 (I6, P8), a container with an old seq from a continued session is processed up to the seq of a getDifference
 //   after the continuation and dropped above it.
+// R12 (I6, P8), B continues S_1 and S_2 at its resize: the limit of I6 comes from a getDifference, which started after
+//   both continuations, and a callback query routed in a container with a seq to both sessions reaches the bot once;
+//   R12b, S_2 is continued, while the getDifference forced by S_1 runs (the order of B1 of the final verification);
+//   R12c, S_2 is continued after the getDifference forced by S_1 ended.
 //
 // Usage: continuation_test <work dir> <telegram_api.tl> <mtproto_api.tl>
-//                          [--only=C0,C1,C7,C5,C9b,C13,W23,C10,C11,C12,R0,R8,R3,R9,R9b,R10,R11]
+//                          [--only=C0,C1,C7,C5,C9b,C13,W23,C10,C11,C12,R0,R8,R3,R9,R9b,R10,R11,R12,R12b,R12c]
 // Every check must pass: "baseline" checks hold with and without the option, "today" checks hold without it, and
 // "continuation" checks with it.
 
@@ -249,6 +253,36 @@ vector<string> instance_lines(int client, const string &actor, const string &par
     }
   }
   return result;
+}
+
+// the indexes of the lines of the TDLib instance of the client, which contain all parts, from the index on
+vector<int64> instance_line_indexes(int client, const vector<string> &parts, size_t from) {
+  string tag = "[#" + td::to_string(client) + "]";
+  std::lock_guard<std::mutex> guard(log_mutex);
+  vector<int64> result;
+  for (size_t i = from; i < log_lines.size(); i++) {
+    bool ok = log_lines[i].text.find(tag) != string::npos;
+    for (auto &part : parts) {
+      ok &= log_lines[i].text.find(part) != string::npos;
+    }
+    if (ok) {
+      result.push_back(static_cast<int64>(i));
+    }
+  }
+  return result;
+}
+// the text of the log line from the part on, or "no line"
+string log_text(int64 index, const string &part) {
+  std::lock_guard<std::mutex> guard(log_mutex);
+  if (index < 0 || static_cast<size_t>(index) >= log_lines.size()) {
+    return "no line";
+  }
+  auto text = log_lines[static_cast<size_t>(index)].text;
+  while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) {
+    text.pop_back();
+  }
+  auto pos = text.find(part);
+  return pos == string::npos ? text : text.substr(pos);
 }
 
 // the number just before the suffix in the text, -1 if there is none
@@ -2491,6 +2525,164 @@ void run_old_seq_limit(Driver &driver, const TestRsaKey &rsa, int64 fingerprint,
   dc.stop();
 }
 
+// R12, R12b and R12c (I6, P8, B1 of the final verification of RC2): B continues S_1 and S_2 of the closed A after its
+// resize, and the limit of I6 comes from a getDifference, which started after both continuations (facts in the order of
+// the log lines, no time), because every continued session forces a getDifference and one, during which a session was
+// continued, is followed by one more:
+//   R12, B grows from one main session to three at once, as after the close of A in the server: the continuations and
+//     the getDifference forced by S_1 reach Td in either order (the order is printed);
+//   R12b, the order of B1: B grows to two main sessions (the test-only xtest_session_count of handover/0006), S_1
+//     forces a getDifference, which the fake DC holds, and B grows to three, so S_2 is continued while it runs;
+//   R12c, B grows to two main sessions, the getDifference forced by S_1 ends and sets the limit, and B grows to three:
+//     S_2, continued after it, forces one of its own.
+// Then a callback query, which the server routes in a container with the next seq to S_1 and S_2 (R4), reaches the bot
+// once: the copy of S_2 has an old seq above the limit, and B drops it as vanilla TDLib (P8)
+void run_resize_old_seq_limit(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const string &work_dir,
+                              const string &scenario) {
+  const int bot = scenario == "R12" ? 18 : scenario == "R12b" ? 19 : 20;
+  const int64 RELAY_ID = 7000000 + bot;
+  const uint64 K0 = tmp_key(0, bot).id;
+  const uint64 K1 = tmp_key(1, bot).id;
+  const uint64 K2 = tmp_key(2, bot).id;
+  auto server = create_server(rsa, fingerprint, bot);
+  auto &dc = *server->dc;
+  string dir_a = work_dir + "/" + scenario + "-a";
+  string dir_b = work_dir + "/" + scenario + "-b";
+  std::printf("%s the limit of I6 after the continuations of S_1 and S_2 at the resize of B%s\n", scenario.c_str(),
+              scenario == "R12"    ? ""
+              : scenario == "R12b" ? ": S_2 continued, while the getDifference forced by S_1 runs"
+                                   : ": S_2 continued after the getDifference forced by S_1 ended");
+  auto h = start_relay_and_cut(driver, *server, dir_a, dir_b, RELAY_ID, bot);
+  baseline(h.ok, "A started the relay, excluded and released #0, and its database was copied");
+  auto S0 = h.s[0];
+  auto S1 = h.s[1];
+  auto S2 = h.s[2];
+  auto t_b = now();
+  auto b = open_next_instance(driver, *server, dir_b, RELAY_ID, bot);
+  bool continued0 = driver.wait([&] { return continued_sessions(K0, t_b).count(S0) == 1; }, 10);
+  // the fact, that no getDifference of B runs before the resize: the one after the continuation of S_0 set the limit
+  bool limited0 = driver.wait(
+      [&] { return !instance_lines(b->client, "", "Drop the containers with an old seq above ", t_b).empty(); }, 10);
+  // A closes and hands S_1 and S_2 over; B stops the relay and grows, as the server does after the close of A
+  bool a_closed = close_instance(driver, *h.a);
+  bool stopped = is_ok(driver.call(b->client, set_option({"xrelay_updates", 'e'})));
+  baseline(b->ready && continued0 && limited0 && a_closed && stopped,
+           "B continued S_0, and a getDifference after it set the limit; A closed; B stopped the relay");
+
+  // the lines of B since the resize: the continuations, the getDifferences and the limits
+  auto from = log_size();
+  auto continuation = [&](uint64 session_id, uint64 key_id) {
+    auto lines = instance_line_indexes(
+        b->client, {"Continue session_id " + str(session_id) + " ", " " + str(key_id) + " "}, from);
+    return lines.size() == 1 ? lines[0] : -1;
+  };
+  auto first_after = [&](const string &part, int64 index) {
+    auto lines = instance_line_indexes(b->client, {part}, index < 0 ? log_size() : static_cast<size_t>(index));
+    return lines.empty() ? -1 : lines[0];
+  };
+  auto held_count = [&] {
+    std::lock_guard<std::mutex> guard(server->mutex);
+    return server->held.size();
+  };
+  if (scenario == "R12") {
+    driver.call(b->client, set_option({"xsingle_main_session", 'e'}));  // 3 main sessions: 4 allowed, 1 reserved
+  } else {
+    if (scenario == "R12b") {
+      std::lock_guard<std::mutex> guard(server->mutex);
+      server->hold_name = "updates.getDifference";
+      server->held.clear();
+    }
+    driver.call(b->client, set_integer_option("xtest_session_count", 3));  // test-only 0006: 2 main sessions
+    driver.call(b->client, set_option({"xsingle_main_session", 'e'}));
+    int64 l1 = -1;
+    bool first = driver.wait(
+        [&] {
+          auto c1 = continuation(S1, K1);
+          if (c1 < 0) {
+            return false;
+          }
+          if (scenario == "R12b") {
+            return held_count() == 1;
+          }
+          l1 = first_after("Drop the containers with an old seq above ", c1);
+          return l1 >= 0;
+        },
+        10);
+    baseline(first && continuation(S2, K2) < 0,
+             scenario == "R12b" ? "B grew to two main sessions and continued S_1, and the fake DC holds the "
+                                  "getDifference forced by it"
+                                : "B grew to two main sessions and continued S_1, and the getDifference forced by it "
+                                  "set the limit: " +
+                                      log_text(l1, "Drop the containers"));
+    driver.call(b->client, set_integer_option("xtest_session_count", 4));  // 3 main sessions
+    if (scenario == "R12b") {
+      bool continued2 = driver.wait([&] { return continuation(S2, K2) >= 0; }, 10);
+      vector<WireMessage> held;
+      {
+        std::lock_guard<std::mutex> guard(server->mutex);
+        server->hold_name.clear();
+        held = std::move(server->held);
+        server->held.clear();
+      }
+      baseline(continued2 && held.size() == 1,
+               "B grew to three main sessions and continued S_2, while the forced getDifference was held");
+      for (auto &m : held) {
+        server->handle(dc, m);
+      }
+    }
+  }
+  int64 c1 = -1;
+  int64 c2 = -1;
+  int64 limit = -1;
+  int64 run = -1;
+  bool limited = driver.wait(
+      [&] {
+        c1 = continuation(S1, K1);
+        c2 = continuation(S2, K2);
+        if (c1 < 0 || c2 < 0) {
+          return false;
+        }
+        limit = first_after("Drop the containers with an old seq above ", std::max(c1, c2));
+        if (limit < 0) {
+          return false;
+        }
+        run = -1;
+        for (auto i : instance_line_indexes(b->client, {"Run getDifference #"}, from)) {
+          if (i < limit) {
+            run = i;
+          }
+        }
+        return true;
+      },
+      10);
+  auto forced = first_after("Run getDifference #", c1);
+  std::printf("  the order of the lines of B: the continuation of S_1, %s, the continuation of S_2\n",
+              forced >= 0 && forced < c2 ? "the start of a getDifference" : "no start of a getDifference");
+  if (scenario == "R12b") {
+    baseline(forced > c1 && forced < c2, "B1: the getDifference forced by S_1 started before S_2 was continued: " +
+                                             log_text(forced, "Run getDifference"));
+  }
+  fix(limited && run > std::max(c1, c2) && run < limit,
+      "I6: the limit comes from a getDifference, which started after both continuations: " +
+          log_text(run, "Run getDifference") + "; " + log_text(limit, "Drop the containers"));
+
+  // R4: a callback query in a container with the next seq is routed to S_1 and S_2; the next one after it on S_2 is
+  // the fact, that B handled the copy of S_2 before
+  const int64 query_id = 1200 + 10 * (bot - 18);
+  auto q1 = dc.push_to_session(K1, S1, server->callback_query(query_id, 2));  // in sequence
+  bool got1 = driver.wait([&] { return driver.callback_query_count(b->client, query_id) == 1; }, 10);
+  auto q2 = dc.push_to_session(K2, S2, server->callback_query(query_id, 2));  // the old seq 2, above the limit
+  auto q3 = dc.push_to_session(K2, S2, server->callback_query(query_id + 1, 3));  // in sequence
+  bool got3 = driver.wait([&] { return driver.callback_query_count(b->client, query_id + 1) == 1; }, 10);
+  fix(q1 != 0 && q2 != 0 && q3 != 0 && got1 && got3 && driver.callback_query_count(b->client, query_id) == 1,
+      "P8: Q" + td::to_string(query_id) +
+          ", routed to S_1 in sequence and to S_2 with the old seq above the limit, reached the bot once (" +
+          td::to_string(driver.callback_query_count(b->client, query_id)) + " times)");
+  check_no_duplicate(*server, scenario.c_str());
+  close_instance(driver, *b);
+  dc.stop();
+}
+
 // R3 (report RC2, step 3), the relay of pushes and its clean point. A starts the relay with xrelay_updates, as the
 // server does in the pause, while it holds M62 in a gap and its getDifference is held by the fake DC: the request is
 // answered only after the gap is filled and A delivered M61 and M62, the clean point (W1, I4); the relay markers come
@@ -2646,7 +2838,7 @@ int main(int argc, char **argv) {
   if (argc < 4) {
     std::printf(
         "Usage: %s <work dir> <telegram_api.tl> <mtproto_api.tl> "
-        "[--only=C0,C1,C7,C5,C9b,C13,W23,C10,C11,C12,R0,R8,R3,R9,R9b,R10,R11]\n",
+        "[--only=C0,C1,C7,C5,C9b,C13,W23,C10,C11,C12,R0,R8,R3,R9,R9b,R10,R11,R12,R12b,R12c]\n",
         argv[0]);
     return 2;
   }
@@ -2845,6 +3037,12 @@ int main(int argc, char **argv) {
   if (want(only, "R11")) {
     Driver actor_driver(true);
     run_old_seq_limit(actor_driver, rsa, fingerprint, work_dir);
+  }
+  for (const char *scenario : {"R12", "R12b", "R12c"}) {
+    if (want(only, scenario)) {
+      Driver actor_driver(true);
+      run_resize_old_seq_limit(actor_driver, rsa, fingerprint, work_dir, scenario);
+    }
   }
 
   std::printf("baseline: %d passed, %d failed; today: %d passed, %d failed; continuation: %d passed, %d failed\n",
