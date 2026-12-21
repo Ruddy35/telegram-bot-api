@@ -125,6 +125,19 @@ The model shows six refinements of 6.4:
 
 The losses and duplicates of K2 and K4 of stage M are gone (step 3).
 
+**`--full`**, judged by `model_check.py` itself on the results of jobs run with 1-3 workers and kept between runs (a
+worker of a large mutation grows beyond 6 GB, and the container has 13.6 GB): 646 configurations, 406 477 682 states,
+passed: RC2 on all 26 sets, the matrix (103 of the 104 expected cells visited, nothing impossible), v10.3.5 and
+`old_events`, the seven variants, `relay_not_fifo` (survives, harmless) and the mutations `bfail_seeded_no_relay`,
+`cancel_without_reset`, `gate_ignores_held`, `guard_forgets_other_instance`, `guard_from_commit`,
+`i6_limit_at_continuation`, `identity_ignores_edit_date`, `identity_uses_have_message`, `journal_erased_at_close`,
+`markers_ignored`, `no_clean` and `no_relay` on all 26 sets (each killed). Not judged on the sets of `--full`: `no_seed`
+on `m1,m2,u1` with dual routing and on `m1,m2,c1` and `m1,e1,m2` with a failure of B (killed for lack of memory; on the
+other 23 sets it is killed), and `old_rule`, `oldseq_dropped`, `oldseq_unrestricted`, `orphan0`,
+`queued_bit_common_only`, `record_ttl_expires`, `relay_after_enqueue`, `release_not_awaited`, `s_rule_successor`,
+`subscribe_not_atomic`, `successor_drops_postponed` and `successor_saves_state`, which the bounded run kills: more sets
+only add kills to a mutation.
+
 ## Results of step 3 (2026-12-20)
 
 **Bounded configuration** with the rules of step 3 (`model_check.py`, 4 jobs, 361 seconds under load): 464
