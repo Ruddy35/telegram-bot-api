@@ -91,6 +91,9 @@ MUTATIONS = {
                                      'during which a session was continued, is not repeated',
     'i6_first_continuation_forces_only': 'the second half of i6_no_getdifference_after_continuation: only the first '
                                          'session of A, which B continues, forces getDifference',
+    'old_instance_repeats_getdifference': 'A, which released its #0, repeats a getDifference, during which it took '
+                                          'back #0 after a cancel, as B does (the code of the fix of B1, N1 of the '
+                                          'final verification)',
 }
 
 VARIANTS = {
@@ -179,7 +182,7 @@ class W:
 
 class Model:
     def __init__(self, items, design='rc2', mutations=(), variants=(), atomic_gd=True, sessions=2, duprouting=False,
-                 bfail=False, toolong=False, lifetime=True):
+                 bfail=False, toolong=False, lifetime=True, attribute=False):
         assert design in DESIGNS
         for m in mutations:
             assert m in MUTATIONS, m
@@ -209,6 +212,11 @@ class Model:
         self.relay_only = self.rc2 and 'a_relay_only' in self.var
         # the lifetime of A, a logged emergency transition, which a configuration can leave out to prove the gate
         self.lifetime = lifetime
+        # the cause of a loss of an update in a container with a seq, which an instance dropped as old: 'rc2', if a
+        # getDifference of the instance, which RC2 forced (a continuation of B) or repeated (after_get_difference), was
+        # answered after the update was created and before the drop, else 'gap' (only TDLib's own getDifference: the
+        # race of vanilla TDLib); the lost item is reported as <item>@<cause> (flags of the state, so it costs states)
+        self.attribute = attribute
         self.kind, self.seqt, self.num = [], [], []
         counters = {}
         for name in self.items:
@@ -479,11 +487,34 @@ class Model:
                 return
         if who == 'B':
             self.cell(w, 'B', w.pb, 'old_seq', 'drop')
+        if self.attribute:
+            cause = 'rc2' if ('rc2after', who, x) in w.fl else 'gap'
+            if ('dropped', x, 'rc2') not in w.fl:
+                w.fl = w.fl - {('dropped', x, 'gap')}
+                w.set(('dropped', x, cause))
+
+    def rc2_force(self, w, who):
+        """A getDifference, which RC2 forces: updatesTooLong of a continued session of B, or the repetition of
+        after_get_difference."""
+        w.inst(who)[I_FORCED] = True
+        if self.attribute:
+            w.set(('rc2force', who))
+
+    def gd_requested(self, w, who):
+        """The request of a getDifference: it is RC2's, if only a force of RC2 needs it (no gap, not the first one)."""
+        if not self.attribute:
+            return
+        i = w.inst(who)
+        if ('rc2force', who) in w.fl:
+            w.clear(('rc2force', who))
+            if not (i[I_HELD] or i[I_QHELD] or i[I_SHELD] or not i[I_GDDONE]):
+                w.set(('rc2run', who))
 
     def continued(self, w, who):
         """A Session of the instance continues a session (UpdatesManager::on_continued_session): the limit of I6 is
-        unknown until a getDifference requested after it is answered; a getDifference, during which a session was
-        continued, is followed by one more (difference)."""
+        unknown until a getDifference requested after it is answered; in B, a getDifference, during which a session was
+        continued, is followed by one more (difference); A, which released its #0, takes it back after a cancel and
+        waits for its next getDifference (K3)."""
         if not self.rc2:
             return
         i = w.inst(who)
@@ -621,6 +652,11 @@ class Model:
                 self.apply_new(w, who, x)
         i[I_QTS] = max(i[I_QTS], self.server_top(w, 'q'))
         i[I_SEQ] = max(i[I_SEQ], self.server_top(w, 's'))
+        if self.attribute and ('rc2run', who) in w.fl:
+            w.clear(('rc2run', who))
+            for x in range(w.created):
+                if self.seqt[x] == 's':
+                    w.set(('rc2after', who, x))
         if i[I_OSLNEED] and (self.atomic or i[I_OSLARM]):
             i[I_OSL] = i[I_SEQ]
             i[I_OSLNEED] = False
@@ -630,9 +666,14 @@ class Model:
         i[I_GDDONE] = True
         i[I_GDFIRST] = False
         i[I_FORCED] = False
-        if i[I_OSLNEED] and not self.mut & {'i6_no_getdifference_after_continuation', 'i6_getdifference_not_repeated'}:
-            # a session was continued, while this getDifference ran: one more (UpdatesManager::after_get_difference)
-            i[I_FORCED] = True
+        if self.attribute:
+            w.clear(('rc2force', who))
+        if (i[I_OSLNEED] and not self.mut & {'i6_no_getdifference_after_continuation', 'i6_getdifference_not_repeated'}
+                and (who == 'B' or 'old_instance_repeats_getdifference' in self.mut)):
+            # a session was continued, while this getDifference ran: one more (UpdatesManager::after_get_difference),
+            # only in B; A released its #0 and runs none, which vanilla TDLib wouldn't: one more would make a container
+            # with a seq, which is in flight on its own session S1, old, and it would be lost (N1)
+            self.rc2_force(w, who)
         held = sorted(i[I_HELD], key=lambda h: self.num[h])
         i[I_HELD] = frozenset()
         for h in held:
@@ -800,12 +841,14 @@ class Model:
                             w = W(st)
                             if who == 'A':
                                 self.cell(w, 'A', w.pa, 'E4', 'o')
+                            self.gd_requested(w, who)
                             self.difference(w, who, set(omit), w.inst(who)[I_PTS])
                             out.append(('%s getDifference omitting %s' % (who, ','.join(self.items[o] for o in omit)
                                                                            or '-'), w.freeze()))
                 else:
                     w = W(st)
                     j = w.inst(who)
+                    self.gd_requested(w, who)
                     j[I_GD] = 1
                     j[I_GDFIRST] = not j[I_GDDONE]
                     j[I_GDSTART] = j[I_PTS]
@@ -1239,7 +1282,7 @@ class Model:
             if first or not self.mut & {'i6_no_getdifference_after_continuation', 'i6_first_continuation_forces_only'}:
                 # updatesTooLong of every session of the closed A, which B continues (before the fix of B1: of the
                 # first one only); B ignores it, while a getDifference runs (0008)
-                w.B[I_FORCED] = True
+                self.rc2_force(w, 'B')
             out.append(('%s %s (prefix %s acknowledged)' % (
                 'B resizes: continues' if first else 'B continues', ','.join(self.names[k] for k in ks) or 'nothing',
                 splits[0] if splits else None), w.freeze()))
@@ -1395,6 +1438,7 @@ class Model:
                 if i[I_ALIVE] and i[I_ONLINE] and not i[I_CLOSED] and (self.needs_gd(i) or i[I_GD]):
                     if not i[I_GD]:
                         i[I_OSLARM] = i[I_OSLNEED]  # requested now, after every continuation
+                        self.gd_requested(w, who)
                     self.difference(w, who, parked, i[I_GDSTART] if i[I_GD] else i[I_PTS])
                     progress = True
                 if i[I_ALIVE] and i[I_ONLINE] and not i[I_CLOSED] and i[I_CHHELD]:
@@ -1439,6 +1483,14 @@ class Model:
         res['states'] = len(seen)
         return res
 
+    def loss_cause(self, st, x):
+        """'@rc2' or '@gap' for a lost item, which an instance dropped as old, if the losses are attributed."""
+        if self.attribute:
+            for cause in ('rc2', 'gap'):
+                if ('dropped', x, cause) in st[F_FL]:
+                    return '@' + cause
+        return ''
+
     @staticmethod
     def path(link):
         out = []
@@ -1450,7 +1502,7 @@ class Model:
     def judge(self, st, path, res, max_examples):
         counts, _, rollback, _, rollback_cross = st[F_BOT]
         dual = dict(st[F_DUAL])
-        lost = tuple(self.items[x] for x in range(len(self.items)) if counts[x] == 0)
+        lost = tuple(self.items[x] + self.loss_cause(st, x) for x in range(len(self.items)) if counts[x] == 0)
         if lost:
             ex = res['lost'].setdefault(lost, [0, []])
             ex[0] += 1
@@ -1606,10 +1658,11 @@ if __name__ == '__main__':
     p.add_argument('--bfail', action='store_true')
     p.add_argument('--toolong', action='store_true')
     p.add_argument('--nolifetime', action='store_true')
+    p.add_argument('--attribute', action='store_true', help='report a dropped lost item as <item>@rc2 or <item>@gap')
     p.add_argument('--examples', action='store_true')
     args = p.parse_args()
     model = Model(args.items.split(','), args.design, args.mutation, args.variant, not args.nonatomic, args.sessions,
-                  args.duprouting, args.bfail, args.toolong, not args.nolifetime)
+                  args.duprouting, args.bfail, args.toolong, not args.nolifetime, args.attribute)
     r = model.run()
     for line in describe(r):
         print(line)

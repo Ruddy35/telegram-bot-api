@@ -338,9 +338,9 @@ inline string tl_bool_true() {
 inline string tl_rpc_error(int32 code, const string &message) {
   return Tl().i32(0x2144ca19).i32(static_cast<uint32>(code)).raw(tl_string(message)).s;
 }
-inline string tl_updates_state(int32 pts, int32 qts, int32 date) {
+inline string tl_updates_state(int32 pts, int32 qts, int32 date, int32 seq = 1) {
   return Tl().i32(0xa56c2a3e).i32(static_cast<uint32>(pts)).i32(static_cast<uint32>(qts)).i32(static_cast<uint32>(date))
-      .i32(1).i32(0).s;
+      .i32(static_cast<uint32>(seq)).i32(0).s;
 }
 inline string tl_nearest_dc() {
   return Tl().i32(0x8e1a1775).raw(tl_string("NL")).i32(2).i32(2).s;

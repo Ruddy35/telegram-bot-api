@@ -69,7 +69,13 @@ and is destroyed right after it (close() ends with stop()), and the table gives 
 The unsequenced updates of a container with a seq, which the instance already has, are processed for a continued
 session (UpdatesManager::process_old_seq_updates) and dropped as old for others; for a continued session up to the seq
 of a getDifference, which started after the continuation, and dropped above it (I6, P8). A getDifference, during which
-a session was continued, is followed by one more, so such a getDifference follows every continuation.
+a session was continued, is followed by one more in an instance, which never released its #0 (the next instance of a
+hot handover), so such a getDifference follows every continuation there. The old instance, which released its #0
+(xrelease_first_main_session), runs no getDifference for the limit: after it took back its own #0 after a cancel, or
+continued the #0 of a next instance, which failed twice, the limit is the seq of its next getDifference ("Process the
+containers with an old seq from the continued sessions until the next getDifference: the old instance runs no extra
+one"), because one more would make a container with a seq, which is in flight on a session of its own, which continues
+nothing, old, and it would be dropped.
 
 The relay of pushes (td/telegram/net/UpdateRelay.h, report RC2, 4.6), keyed by the option xupdate_relay_id, which the
 server sets to the same value in every instance of a bot:
@@ -284,18 +290,21 @@ index 6350d28..b70272e 100644
  
    void force_create_dialog(DialogId dialog_id, const char *source, bool expect_no_access = false,
 diff --git a/td/telegram/OptionManager.cpp b/td/telegram/OptionManager.cpp
-index 9d1125b..5a9cd83 100644
+index 9d1125b..4879569 100644
 --- a/td/telegram/OptionManager.cpp
 +++ b/td/telegram/OptionManager.cpp
-@@ -1104,6 +1104,54 @@ void OptionManager::set_option(const string &name, td_api::object_ptr<td_api::Op
+@@ -1104,6 +1104,57 @@ void OptionManager::set_option(const string &name, td_api::object_ptr<td_api::Op
        if (name.size() > 255) {
          return promise.set_error(400, "Option name is too long");
        }
 +      if (name == "xrelease_first_main_session") {
 +        // td-patch 0008: a request, answered after the first main session was handed over to the next instance; before
 +        // the commit a full journal of the relay cancels the handover (report RC2, 4.8 row 8)
-+        if (td_->updates_manager_ != nullptr && td_->updates_manager_->is_update_relay_journal_full()) {
-+          return promise.set_error(400, "The journal of the relay of updates is full");
++        if (td_->updates_manager_ != nullptr) {
++          if (td_->updates_manager_->is_update_relay_journal_full()) {
++            return promise.set_error(400, "The journal of the relay of updates is full");
++          }
++          td_->updates_manager_->on_release_first_main_session();
 +        }
 +        return G()->net_query_dispatcher().release_first_main_session(std::move(promise));
 +      }
@@ -421,7 +430,7 @@ index 5272a52..35dccdf 100644
  
    bool can_ignore_background_updates() const {
 diff --git a/td/telegram/UpdatesManager.cpp b/td/telegram/UpdatesManager.cpp
-index 469dd6c..e084627 100644
+index 469dd6c..cf61b32 100644
 --- a/td/telegram/UpdatesManager.cpp
 +++ b/td/telegram/UpdatesManager.cpp
 @@ -50,6 +50,8 @@
@@ -584,7 +593,7 @@ index 469dd6c..e084627 100644
    get_difference("init_state");
  }
  
-@@ -2067,7 +2111,320 @@ uint64 UpdatesManager::get_most_unused_auth_key_id() {
+@@ -2067,7 +2111,325 @@ uint64 UpdatesManager::get_most_unused_auth_key_id() {
    return min_auth_key_id;
  }
  
@@ -600,7 +609,8 @@ index 469dd6c..e084627 100644
 +  // a getDifference runs, which started before, the next one after it (after_get_difference), as when the sessions of
 +  // a resize are continued while the getDifference forced by the first one runs; for the session released at the cut
 +  // the first getDifference of the next instance or the next one after it, and after a cancel the next getDifference
-+  // of the old instance; until then every container with an old seq from a continued session is processed
++  // of the old instance, which runs none for it (after_get_difference); until then every container with an old seq
++  // from a continued session is processed
 +  old_seq_limit_ = -1;
 +  need_old_seq_limit_ = true;
 +  old_seq_limit_generation_ = get_difference_generation_ + 1;
@@ -751,6 +761,10 @@ index 469dd6c..e084627 100644
 +
 +bool UpdatesManager::is_update_relay_journal_full() const {
 +  return producer_relay_ != nullptr && producer_relay_->is_journal_full();
++}
++
++void UpdatesManager::on_release_first_main_session() {
++  has_released_first_main_session_ = true;
 +}
 +
 +// td-patch 0008: the updates without a sequence of a container with an old seq are processed for a relay copy, and for
@@ -905,7 +919,7 @@ index 469dd6c..e084627 100644
    if (auth_key_id == 0) {
      return;
    }
-@@ -2200,13 +2557,54 @@ void UpdatesManager::process_get_difference_updates(
+@@ -2200,13 +2562,54 @@ void UpdatesManager::process_get_difference_updates(
    process_updates(std::move(other_updates), true, Promise<Unit>());
  }
  
@@ -960,7 +974,7 @@ index 469dd6c..e084627 100644
  
    LOG(DEBUG) << "Result of get difference: " << to_string(difference_ptr);
  
-@@ -2353,15 +2751,23 @@ void UpdatesManager::on_get_difference(tl_object_ptr<telegram_api::updates_Diffe
+@@ -2353,15 +2756,23 @@ void UpdatesManager::on_get_difference(tl_object_ptr<telegram_api::updates_Diffe
    }
  }
  
@@ -988,7 +1002,7 @@ index 469dd6c..e084627 100644
      return;
    }
  
-@@ -2478,6 +2884,15 @@ void UpdatesManager::confirm_pts_qts(int32 qts) {
+@@ -2478,6 +2889,15 @@ void UpdatesManager::confirm_pts_qts(int32 qts) {
  void UpdatesManager::after_get_difference() {
    CHECK(!running_get_difference_);
  
@@ -1004,7 +1018,7 @@ index 469dd6c..e084627 100644
    retry_timeout_.cancel_timeout();
    retry_time_ = 1;
  
-@@ -2508,11 +2923,12 @@ void UpdatesManager::after_get_difference() {
+@@ -2508,11 +2928,12 @@ void UpdatesManager::after_get_difference() {
        auto updates_seq_end = it->seq_end;
        auto receive_time = it->receive_time;
        auto promise = std::move(it->promise);
@@ -1018,19 +1032,24 @@ index 469dd6c..e084627 100644
        if (running_get_difference_) {
          VLOG(get_difference) << "Finish to apply postponed updates with " << postponed_updates_.size()
                               << " updates left after applied " << total_update_count
-@@ -2564,6 +2980,11 @@ void UpdatesManager::after_get_difference() {
+@@ -2564,6 +2985,16 @@ void UpdatesManager::after_get_difference() {
  
    try_reload_data();
    try_reload_often_data();
 +
 +  if (need_old_seq_limit_ && get_difference_generation_ < old_seq_limit_generation_) {  // td-patch 0008
 +    // a session was continued, while this getDifference ran, so its result can't tell the limit of I6; the next one can
-+    get_difference("on a continuation during getDifference");
++    if (has_released_first_main_session_) {
++      LOG(WARNING) << "Process the containers with an old seq from the continued sessions until the next "
++                      "getDifference: the old instance runs no extra one";
++    } else {
++      get_difference("on a continuation during getDifference");
++    }
 +  }
  }
  
  void UpdatesManager::schedule_data_reload() {
-@@ -2729,7 +3150,7 @@ void UpdatesManager::on_often_data_reloaded() {
+@@ -2729,7 +3160,7 @@ void UpdatesManager::on_often_data_reloaded() {
  
  void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Update>> &&updates, int32 seq_begin,
                                          int32 seq_end, int32 date, double receive_time, Promise<Unit> &&promise,
@@ -1039,7 +1058,7 @@ index 469dd6c..e084627 100644
    if (get_pts() == -1) {
      init_state();
    }
-@@ -2986,7 +3407,8 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
+@@ -2986,7 +3417,8 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
        LOG(ERROR) << "Run get difference while applying updates from " << source;
      }
      if (can_postpone) {
@@ -1049,7 +1068,7 @@ index 469dd6c..e084627 100644
      } else {
        lock.set_value(Unit());
      }
-@@ -3012,6 +3434,9 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
+@@ -3012,6 +3444,9 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
        LOG(INFO) << "Receive old updates with seq_begin = " << seq_begin << ", seq_end = " << seq_end
                  << ", but seq = " << seq_ << " from " << source;
      }
@@ -1059,7 +1078,7 @@ index 469dd6c..e084627 100644
      return lock.set_value(Unit());
    }
  
-@@ -3019,7 +3444,8 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
+@@ -3019,7 +3454,8 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
              << "] from " << source << ", but seq = " << seq_;
  
    if (can_postpone_updates()) {
@@ -1069,7 +1088,7 @@ index 469dd6c..e084627 100644
    } else {
      lock.set_value(Unit());
    }
-@@ -3027,6 +3453,27 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
+@@ -3027,6 +3463,27 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
    set_seq_gap_timeout(receive_time + MAX_UNFILLED_GAP_TIME - Time::now());
  }
  
@@ -1097,7 +1116,7 @@ index 469dd6c..e084627 100644
  void UpdatesManager::on_pending_updates_processed(Result<Unit> result, Promise<Unit> promise) {
    being_processed_updates_--;
    promise.set_result(std::move(result));
-@@ -3704,6 +4151,8 @@ void UpdatesManager::process_all_pending_pts_updates() {
+@@ -3704,6 +4161,8 @@ void UpdatesManager::process_all_pending_pts_updates() {
    set_pts(accumulated_pts_, "process_all_pending_pts_updates")
        .set_value(Unit());  // TODO can't set until updates are stored on persistent storage
    drop_all_pending_pts_updates();
@@ -1106,7 +1125,7 @@ index 469dd6c..e084627 100644
  }
  
  void UpdatesManager::drop_all_pending_pts_updates() {
-@@ -3804,6 +4253,9 @@ void UpdatesManager::process_postponed_pts_updates() {
+@@ -3804,6 +4263,9 @@ void UpdatesManager::process_postponed_pts_updates() {
  }
  
  void UpdatesManager::process_pending_pts_updates() {
@@ -1116,7 +1135,7 @@ index 469dd6c..e084627 100644
    if (pending_pts_updates_.empty()) {
      return;
    }
-@@ -3862,6 +4314,9 @@ void UpdatesManager::process_pending_pts_updates() {
+@@ -3862,6 +4324,9 @@ void UpdatesManager::process_pending_pts_updates() {
  }
  
  void UpdatesManager::process_pending_seq_updates() {
@@ -1126,7 +1145,7 @@ index 469dd6c..e084627 100644
    if (!pending_seq_updates_.empty()) {
      LOG(DEBUG) << "Trying to process " << pending_seq_updates_.size() << " pending seq updates";
      // must not return, because in case of seq overflow there are no pending seq updates
-@@ -3890,7 +4345,12 @@ void UpdatesManager::process_pending_seq_updates() {
+@@ -3890,7 +4355,12 @@ void UpdatesManager::process_pending_seq_updates() {
          LOG(ERROR) << "Receive updates with seq_begin = " << seq_begin << ", seq_end = " << seq_end
                     << ", but seq = " << seq_;
        }
@@ -1140,7 +1159,7 @@ index 469dd6c..e084627 100644
      }
      pending_seq_updates_.erase(update_it);
    }
-@@ -3919,6 +4379,9 @@ void UpdatesManager::process_pending_seq_updates() {
+@@ -3919,6 +4389,9 @@ void UpdatesManager::process_pending_seq_updates() {
  }
  
  void UpdatesManager::process_pending_qts_updates() {
@@ -1151,7 +1170,7 @@ index 469dd6c..e084627 100644
      return;
    }
 diff --git a/td/telegram/UpdatesManager.h b/td/telegram/UpdatesManager.h
-index dad80cb..53614b3 100644
+index dad80cb..fd68718 100644
 --- a/td/telegram/UpdatesManager.h
 +++ b/td/telegram/UpdatesManager.h
 @@ -20,6 +20,7 @@
@@ -1170,7 +1189,7 @@ index dad80cb..53614b3 100644
  
  class dummyUpdate final : public telegram_api::Update {
   public:
-@@ -100,6 +102,30 @@ class UpdatesManager final : public Actor {
+@@ -100,6 +102,33 @@ class UpdatesManager final : public Actor {
  
    void on_get_updates(tl_object_ptr<telegram_api::Updates> &&updates_ptr, Promise<Unit> &&promise);
  
@@ -1195,13 +1214,16 @@ index dad80cb..53614b3 100644
 +  void on_successor_last_attempt();
 +  // whether the journal of the relay, to which the instance publishes, didn't keep a copy (report RC2, 4.8 row 8)
 +  bool is_update_relay_journal_full() const;
++  // the instance releases its main session #0 to the next instance of a hot handover (xrelease_first_main_session): it
++  // is the old instance from now on
++  void on_release_first_main_session();
 +  // a change of what UpdatesManager or MessagesManager hold: the clean point is checked again
 +  void check_update_relay_clean();
 +
    void add_pending_pts_update(tl_object_ptr<telegram_api::Update> &&update, int32 new_pts, int32 pts_count,
                                double receive_time, Promise<Unit> &&promise, const char *source);
  
-@@ -242,15 +268,18 @@ class UpdatesManager final : public Actor {
+@@ -242,15 +271,18 @@ class UpdatesManager final : public Actor {
      double receive_time;
      mutable vector<tl_object_ptr<telegram_api::Update>> updates;
      mutable Promise<Unit> promise;
@@ -1222,7 +1244,7 @@ index dad80cb..53614b3 100644
      }
  
      bool operator<(const PendingSeqUpdates &other) const {
-@@ -348,6 +377,56 @@ class UpdatesManager final : public Actor {
+@@ -348,6 +380,61 @@ class UpdatesManager final : public Actor {
    };
    FlatHashMap<uint64, SessionInfo> session_infos_;
  
@@ -1236,6 +1258,11 @@ index dad80cb..53614b3 100644
 +  int32 old_seq_limit_ = -1;
 +  uint64 old_seq_limit_generation_ = 0;  // the first getDifference, whose result sets old_seq_limit_
 +  bool need_old_seq_limit_ = false;
++  // the old instance of a hot handover, which released its #0, runs no getDifference for the limit, which vanilla TDLib
++  // wouldn't run: after its own #0, which it takes back after a cancel, or the #0 of a next instance, which failed
++  // twice, the limit is the seq of its next getDifference (K3); one more would make a container with a seq, which is
++  // in flight on its own session, old, so that it would be dropped
++  bool has_released_first_main_session_ = false;
 +
 +  // td-patch 0008: the next instance of a hot handover keeps retired_qts_ at the QTS of the cut state, so that it
 +  // neither saves its update state nor confirms QTS beyond the cut state, until its Client is authorized
@@ -1279,7 +1306,7 @@ index dad80cb..53614b3 100644
    double next_notify_speed_limited_[2] = {0.0, 0.0};
  
    void start_up() final;
-@@ -395,7 +474,8 @@ class UpdatesManager final : public Actor {
+@@ -395,7 +482,8 @@ class UpdatesManager final : public Actor {
  
    void on_get_updates_state(tl_object_ptr<telegram_api::updates_state> &&state, const char *source);
  
@@ -1289,7 +1316,7 @@ index dad80cb..53614b3 100644
  
    void on_server_pong(tl_object_ptr<telegram_api::updates_state> &&state);
  
-@@ -411,10 +491,14 @@ class UpdatesManager final : public Actor {
+@@ -411,10 +499,14 @@ class UpdatesManager final : public Actor {
    void add_pending_qts_update(tl_object_ptr<telegram_api::Update> &&update, int32 qts, Promise<Unit> &&promise);
  
    void on_pending_updates(vector<tl_object_ptr<telegram_api::Update>> &&updates, int32 seq_begin, int32 seq_end,
@@ -1305,7 +1332,7 @@ index dad80cb..53614b3 100644
    void process_updates(vector<tl_object_ptr<telegram_api::Update>> &&updates, bool force_apply,
                         Promise<Unit> &&promise);
  
-@@ -454,7 +538,8 @@ class UpdatesManager final : public Actor {
+@@ -454,7 +546,8 @@ class UpdatesManager final : public Actor {
  
    void repair_pts_gap();
  

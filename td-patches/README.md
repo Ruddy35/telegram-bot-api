@@ -227,36 +227,44 @@ return them. With the patch:
   it, as the closed Session would drop it on a new connection, and processes the messages, which the closed Session
   didn't receive: `Continue session_id <id> of temp auth key <id> for main DC<n> handed over <t> seconds ago with seq_no
   <n>`. The updates without a sequence of a container with an old `seq`, which the server sends again in a continued
-  session, are processed without changing the `seq` (`UpdatesManager::process_old_seq_updates`, the warning `Process
-  <n> updates without a sequence of a container with seq <a>-<b>, but current seq <c>, from a continued session from
+  session, are processed without changing the `seq` (`UpdatesManager::process_old_seq_updates`, the warning `Process <n>
+  updates without a sequence of a container with seq <a>-<b>, but current seq <c>, from a continued session from
   <source>`); TDLib drops them for other sessions, where such a container is a repeat, and also for a continued session
   above the seq of the state, which a `getDifference` started after the last continuation returned: every container,
   which the server kept for a continued session, was created before, and a later one with an old `seq` is a repeat sent
   to another session too (P8; `Drop the containers with an old seq above <seq> from the continued sessions as usual`);
   until such a `getDifference`, every one is processed. Such a `getDifference` follows every continuation by facts:
-  every continued session of a closed instance forces one, and a `getDifference`, during which a session was
-  continued, is followed by one more (`Run getDifference #<n> from on a continuation during getDifference`), as when the
-  sessions of a resize are continued, while the `getDifference` forced by the first one runs; the session `#0`, which
-  the old instance released at the cut, is limited by the first `getDifference` of the next instance or the one after
-  it, and after a cancel, when the old instance takes it back, by its next `getDifference`. The Session tells Td the auth
-  key of the continued session before its updates (`Td::on_continued_session`), through the same queue. A session lives
-  in the table by events, not by time: until a Session continues it, and then until that Session is closed, or until
-  another Session hands over a session with its name; one, which nothing continues, for example, of a bot closed for
-  good, is dropped, when its temporary key expires (`Drop handed over session_id ... which expired before the session
-  was continued`), and a session, whose key expires within a minute, isn't continued (`Don't continue session_id ...,
-  because the key expires`). So the next instance continues the sessions also when it is created long after the
-  hand-over, and a second attempt to create it, after the first one failed, continues the sessions, which the failed one
-  handed back at its close. Every continued session of a closed instance starts `getDifference`, as a new session does
-  after `new_session_created` (Td ignores the request, while a `getDifference` runs, which repeats then for I6, see
-  above); the session released by a running instance doesn't count, because the next instance starts with
-  `getDifference` anyway. An answer to a query of the closed session, which the server sends again, is acknowledged at
-  once and dropped without counting it as a dropped packet: `Session::on_message_result_ok` closes the connection after
-  256 KiB of answers to unknown queries, before their acknowledgement goes out, so the server would send them again on
-  every connection, until the session is given up. A `new_session_created` of the closed session, which it didn't
-  acknowledge, is ignored; a new
-  one is logged as `Continued session_id <id> was created anew by the server ...` (the server forgot the session and its
-  messages; `getDifference` follows). After 3 connection errors within 60 seconds the session fails with `Give up
-  continued session_id <id> after 3 connection errors: <error>`, and a new `session_id` is used.
+  every continued session of a closed instance forces one, and a `getDifference`, during which a session was continued,
+  is followed by one more (`Run getDifference #<n> from on a continuation during getDifference`), as when the sessions
+  of a resize are continued, while the `getDifference` forced by the first one runs; the session `#0`, which the old
+  instance released at the cut, is limited by the first `getDifference` of the next instance or the one after it, and
+  after a cancel, when the old instance takes it back, by its next `getDifference`. The repetition runs only in an
+  instance, which never released its `#0`: the old instance, which did (`xrelease_first_main_session`,
+  `UpdatesManager::on_release_first_main_session`), runs no `getDifference` for the limit, which vanilla TDLib wouldn't
+  run (`Process the containers with an old seq from the continued sessions until the next getDifference: the old
+  instance runs no extra one`), neither after it takes back its `#0` after a cancel nor after it continues the `#0` of a
+  next instance, which failed twice (that continuation forces a `getDifference`, as vanilla TDLib does for a new
+  session, and Td ignores it while one runs), because one more `getDifference` would make a container with a seq, which
+  is in flight on a session of its own, which continues nothing, old, and its update would be dropped (N1 of the final
+  verification; continuation-test R13, the model mutation `old_instance_repeats_getdifference`). The Session tells Td
+  the auth key of the continued session before its updates (`Td::on_continued_session`), through the same queue. A
+  session lives in the table by events, not by time: until a Session continues it, and then until that Session is
+  closed, or until another Session hands over a session with its name; one, which nothing continues, for example, of a
+  bot closed for good, is dropped, when its temporary key expires (`Drop handed over session_id ... which expired before
+  the session was continued`), and a session, whose key expires within a minute, isn't continued (`Don't continue
+  session_id ..., because the key expires`). So the next instance continues the sessions also when it is created long
+  after the hand-over, and a second attempt to create it, after the first one failed, continues the sessions, which the
+  failed one handed back at its close. Every continued session of a closed instance starts `getDifference`, as a new
+  session does after `new_session_created` (Td ignores the request, while a `getDifference` runs, which the next
+  instance repeats then for I6, see above); the session released by a running instance doesn't count, because the next
+  instance starts with `getDifference` anyway. An answer to a query of the closed session, which the server sends again,
+  is acknowledged at once and dropped without counting it as a dropped packet: `Session::on_message_result_ok` closes
+  the connection after 256 KiB of answers to unknown queries, before their acknowledgement goes out, so the server would
+  send them again on every connection, until the session is given up. A `new_session_created` of the closed session,
+  which it didn't acknowledge, is ignored; a new one is logged as `Continued session_id <id> was created anew by the
+  server ...` (the server forgot the session and its messages; `getDifference` follows). After 3 connection errors
+  within 60 seconds the session fails with `Give up continued session_id <id> after 3 connection errors: <error>`, and a
+  new `session_id` is used.
 - `TempAuthKeyWatchdog` keeps the keys of the sessions of the bot in the table, which aren't continued yet or are
   continued by a running Session, in `auth.dropTempAuthKeys`, also before the new instance registers them.
 

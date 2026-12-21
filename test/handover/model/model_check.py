@@ -8,7 +8,9 @@ no time. Exits with a non-zero code if a criterion fails:
 
   1. RC2 (with the corrections of the report, 4.12): no loss, no duplicate, no deadlock and no rollback of an edit by
      one instance on every set, with the getDifference of TDLib atomic and non-atomic; the documented exceptions K1, K3 and K5
-     are listed in KNOWN and reported with their numbers;
+     are listed in KNOWN and reported with their numbers; in the sets with a PTS gap and an update in a container with
+     a seq (GAP_SEQ_SETS) a loss is allowed only as the race of vanilla TDLib: dropped as old after getDifference
+     calls of TDLib's own (<item>@gap), never after one, which RC2 forced or repeated (<item>@rc2);
   2. the state x event matrix (report, 6.4, refined): no impossible cell is visited and every required effect is;
   3. v10.3.5 and v10.3.5 with ideal events instead of its timers lose updates (regression documentation);
   4. every mutation of RC2 is killed: a loss or a duplicate, which RC2 doesn't show in the same set, a deadlock, a
@@ -64,6 +66,15 @@ FULL_SETS = BOUNDED_SETS + [
     ('m1,r1,m2', {'nolifetime': True}),
     ('m1,e1,m2', {'bfail': True}),
 ]
+# a PTS gap of A (m2 before m1) and an update in a container with a seq, which a getDifference can make old (N1 of the
+# final verification): any loss, whose path has a getDifference forced or repeated by RC2 of the instance, which drops
+# the update, fails; the other losses are the race of vanilla TDLib (README.md, round 3), and are reported
+GAP_SEQ_SETS = [
+    ('m1,m2,cs1', {'attribute': True}),
+    ('m1,m2,us1', {'duprouting': True, 'attribute': True}),
+]
+# the mutations run on GAP_SEQ_SETS too (non-atomic getDifference)
+GAP_MUTATIONS = ('old_instance_repeats_getdifference',)
 # the comparison of the strict clean point with its relaxation of 4.12 p. 2: A may get updatesTooLong in Pausing
 CLEAN_SETS_BOUNDED = [('m1,m2', {'toolong': True}), ('m1,c1', {'toolong': True})]
 CLEAN_SETS_FULL = CLEAN_SETS_BOUNDED + [('m1,m2,c1', {'toolong': True})]
@@ -107,6 +118,7 @@ MUST_KILL_BY_DELIVERY = {
     'i6_no_getdifference_after_continuation': 'duplicate',  # I6, P8: B1 of the final verification
     'i6_getdifference_not_repeated': 'duplicate',
     'i6_first_continuation_forces_only': 'duplicate',
+    'old_instance_repeats_getdifference': 'loss',  # N1: an update in a container with a seq dropped after it (@rc2)
 }
 
 EXPECTED_VARIANTS = {
@@ -145,7 +157,7 @@ def run_job(job):
     opts = dict(opts)
     model = hm.Model(items.split(','), design, muts, variants, atomic, opts.get('sessions', 2),
                      opts.get('duprouting', False), opts.get('bfail', False), opts.get('toolong', False),
-                     not opts.get('nolifetime', False))
+                     not opts.get('nolifetime', False), opts.get('attribute', False))
     started = time.time()
     r = model.run()
     residue = {}
@@ -221,7 +233,7 @@ def main():
     mutsets = [s for s in sets if not s[1].get('toolong')]
 
     jobs = []
-    for items, opts in sets:
+    for items, opts in sets + GAP_SEQ_SETS:
         for atomic in (True, False):
             jobs.append(('rc2', items, (), (), atomic, T(opts)))
     for items, opts in clean_sets:
@@ -232,7 +244,7 @@ def main():
             for atomic in (True, False):
                 jobs.append((design, items, (), (), atomic, T(opts)))
     for mut in sorted(hm.MUTATIONS):
-        for items, opts in mutsets:
+        for items, opts in mutsets + (GAP_SEQ_SETS if mut in GAP_MUTATIONS else []):
             jobs.append(('rc2', items, (mut,), (), False, T(opts)))
     for var in VARIANT_RUNS:
         for items, opts in mutsets:
@@ -257,7 +269,7 @@ def main():
     # 1. RC2
     print('=== 1. RC2 as specified (report 4, corrections 4.12)')
     cov = {}
-    for items, opts in sets:
+    for items, opts in sets + GAP_SEQ_SETS:
         for atomic in (True, False):
             res = by_job[('rc2', items, (), (), atomic, T(opts))]
             show(res)
@@ -268,7 +280,11 @@ def main():
             # K5 is a path of the lifetime of A: only an item r, and never without the lifetime
             k5 = not opts.get('nolifetime') and all(i.rstrip('0123456789') == 'r' for key in res['lost']
                                                     for i in key.split('+'))
-            if res['lost'] and not k5:
+            if (items, opts) in GAP_SEQ_SETS:
+                # only the race of vanilla TDLib: an item dropped as old after getDifference calls of TDLib's own
+                if any(not i.endswith('@gap') for key in res['lost'] for i in key.split('+')):
+                    fail('RC2 %s loses by RC2: %s' % (label(res['job']), outcome(res)))
+            elif res['lost'] and not k5:
                 fail('RC2 %s loses: %s' % (label(res['job']), outcome(res)))
             if res['rollback_cross'] and 'e' not in [i.rstrip('0123456789') for i in items.split(',')]:
                 fail('RC2 %s: a rollback without an edit' % label(res['job']))
@@ -278,6 +294,9 @@ def main():
                         label(res['job']), kind, res['residue']['max ' + kind]))
             for key, count in sorted(normal_b_repeats(res).items()):
                 fail('RC2 %s: %s delivered %d times in the normal phase of B (P8)' % (label(res['job']), key, count))
+    print('  the losses of GAP_SEQ_SETS are the race of vanilla TDLib (README.md, round 3): an update in a container '
+          'with a seq, dropped as old after a getDifference of TDLib\'s own (<item>@gap), never after one, which RC2 '
+          'forced or repeated (<item>@rc2)')
     print('  known open issues of RC2, which the model shows:')
     for key, text in sorted(KNOWN.items()):
         print('    %s %s' % (key, text))
@@ -307,11 +326,12 @@ def main():
     # 4. mutations
     print('=== 4. mutations of RC2 (report 6.3), non-atomic getDifference')
     base = {(items, tuple(sorted(opts.items()))): by_job[('rc2', items, (), (), False, T(opts))]
-            for items, opts in mutsets}
+            for items, opts in mutsets + GAP_SEQ_SETS}
     for mut in sorted(hm.MUTATIONS):
         killers = []
         states = finals = 0
-        for items, opts in mutsets:
+        msets = mutsets + (GAP_SEQ_SETS if mut in GAP_MUTATIONS else [])
+        for items, opts in msets:
             res = by_job[('rc2', items, (mut,), (), False, T(opts))]
             states += res['states']
             finals += res['finals']
@@ -347,7 +367,7 @@ def main():
         if mut in MUST_KILL_BY_DELIVERY and MUST_KILL_BY_DELIVERY[mut] not in delivery:
             fail('mutation %s is not killed by a %s' % (mut, MUST_KILL_BY_DELIVERY[mut]))
         status = 'KILLED' if killers else 'SURVIVED'
-        print('  %-30s %-8s states %d, finals %d over %d sets' % (mut, status, states, finals, len(mutsets)))
+        print('  %-30s %-8s states %d, finals %d over %d sets' % (mut, status, states, finals, len(msets)))
         for name, why, res in killers:
             print('      {%s}: %s; %s' % (name, numbers(res), '; '.join(why)))
             if args.examples and res['example']:

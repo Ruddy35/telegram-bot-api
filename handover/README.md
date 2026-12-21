@@ -248,6 +248,13 @@ without it, `[continue]` checks with it.
   getDifference #<n> from on a continuation during getDifference`), whose result sets the limit. R12c: S_2 is continued
   after the `getDifference` forced by S_1 ended and forces one of its own. In both a callback query routed in the same
   way reaches the bot once.
+* R13 (N1 of the final verification): A excludes and releases S_0; `updatesTooLong` on S_1 starts a `getDifference` of
+  A, which the fake DC holds; the cancel: A's new `#0` takes back S_0, while it runs. After the answer A, which released
+  its `#0`, runs no extra `getDifference` (`Process the containers with an old seq from the continued sessions until
+  the next getDifference: the old instance runs no extra one`), and Q1300, sent in a container with the next seq to A's
+  own S_1 after the answer, reaches the bot once; Q1301 with the seq after it is the fact, that A handled S_1 so far.
+  With the repetition in the old instance (the TDLib mutation TM39, the code of round 2) the fake DC holds the extra
+  `getDifference`, Q1300 comes during it, and its answer, which has the seq of Q1300, makes it old: dropped.
 * C10, B grows while A is alive and offline: A hands over nothing, and A reconnects its sessions; C10b, A closes with
   its network on, and B grows as soon as A handed over S_1. In every scenario no session has two live connections at
   once.

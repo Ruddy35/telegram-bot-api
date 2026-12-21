@@ -76,11 +76,14 @@
 //   both continuations, and a callback query routed in a container with a seq to both sessions reaches the bot once;
 //   R12b, S_2 is continued, while the getDifference forced by S_1 runs (the order of B1 of the final verification);
 //   R12c, S_2 is continued after the getDifference forced by S_1 ended.
+// R13 (N1), a cancel after the release of #0, while the fake DC holds a getDifference of A: A takes back S_0 and,
+//   having released its #0, runs no extra getDifference after the answer, so a callback query in a container with the
+//   next seq on A's own S_1 reaches the bot once.
 //
 // The scenarios W1-W28 of report RC2, 6.6, each in every order of its held events (all_orders.h; "orders" runs all).
 //
 // Usage: continuation_test <work dir> <telegram_api.tl> <mtproto_api.tl>
-//     [--only=C0,C1,C7,C5,C9b,C13,W23,C10,C11,C12,R0,R8,R3,R9,R9b,R9c,R9d,R10,R11,R12,R12b,R12c,orders,W1,...]
+//     [--only=C0,C1,C7,C5,C9b,C13,W23,C10,C11,C12,R0,R8,R3,R9,R9b,R9c,R9d,R10,R11,R12,R12b,R12c,R13,orders,W1,...]
 // Every check must pass: "baseline" checks hold with and without the option, "today" checks hold without it, and
 // "continuation" checks with it.
 
@@ -709,6 +712,7 @@ struct Server {
   };
   vector<LoggedMessage> pts_log;  // new messages of the user in the private chat with the bot, by PTS
   int32 state_pts = 100;
+  int32 state_seq = 1;  // the seq of the state in the answers of getState and getDifference
   vector<Difference> differences;
   std::map<string, vector<double>> answered;  // query name -> the times of its arrivals
   bool fail_first_bind = false;               // C11: the first bindTempAuthKey is answered and fails its session
@@ -718,14 +722,16 @@ struct Server {
   // all_orders.h: answers the query instead of handle(), if it returns true; called under the mutex
   std::function<bool(FakeDc &, const WireMessage &)> extra;
 
-  void handle(FakeDc &fake_dc, const WireMessage &m) {
+  // can_hold = false: the answer to a held query, while new ones with the name are still held (R13)
+  void handle(FakeDc &fake_dc, const WireMessage &m, bool can_hold = true) {
     if (m.key != "temp" && m.key != "main") {
       return;
     }
     std::lock_guard<std::mutex> guard(mutex);
     answered[m.name].push_back(m.time);
     string answer;
-    if (!hold_name.empty() && m.name == hold_name && (hold_sessions.empty() || hold_sessions.count(m.session_id))) {
+    if (can_hold && !hold_name.empty() && m.name == hold_name &&
+        (hold_sessions.empty() || hold_sessions.count(m.session_id))) {
       held.push_back(m);
       return;
     } else if (extra && extra(fake_dc, m)) {
@@ -741,7 +747,7 @@ struct Server {
     } else if (m.name == "help.getConfig") {
       answer = tl_config(N, date);
     } else if (m.name == "updates.getState") {
-      answer = tl_updates_state(state_pts, 50, date);
+      answer = tl_updates_state(state_pts, 50, date, state_seq);
     } else if (m.name == "updates.getDifference") {
       Difference difference{m.time, m.key_id, m.session_id, m.int_args.empty() ? 0 : m.int_args[0], {}, state_pts};
       vector<string> messages;
@@ -752,8 +758,8 @@ struct Server {
         }
       }
       answer = state_pts > difference.pts
-                   ? tl_difference(messages, {tl_user(USER_ID)}, tl_updates_state(state_pts, 50, date))
-                   : tl_difference_empty(date, 1);
+                   ? tl_difference(messages, {tl_user(USER_ID)}, tl_updates_state(state_pts, 50, date, state_seq))
+                   : tl_difference_empty(date, state_seq);
       differences.push_back(difference);
     } else if (m.name == "help.getNearestDc") {
       answer = tl_nearest_dc();
@@ -2827,6 +2833,110 @@ void run_resize_old_seq_limit(Driver &driver, const TestRsaKey &rsa, int64 finge
   dc.stop();
 }
 
+// R13 (N1 of the final verification of RC2): a cancel after the release of #0, while a getDifference of A runs, which
+// the fake DC holds across the cancel; A's new #0 takes back its released S_0 meanwhile, a continuation. A released
+// its #0, so after the answer it runs no extra getDifference for the limit of I6 (the limit waits for its next one,
+// K3), and a callback query Q, which the server sends in a container with the next seq to A's own session S_1 after
+// the answer, reaches the bot once. With the repetition of the fix of B1 in the old instance (TDLib mutation TM39) the
+// fake DC holds the extra getDifference, Q comes during it, and its answer, which has the seq of Q, makes Q old: S_1
+// continues nothing, so Q is dropped. Every step waits for a fact: a held query, a log line, a delivery.
+void run_take_back_get_difference(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const string &work_dir) {
+  const int bot = 21;
+  const uint64 K0 = tmp_key(0, bot).id;
+  const uint64 K1 = tmp_key(1, bot).id;
+  auto server = create_server(rsa, fingerprint, bot);
+  auto &dc = *server->dc;
+  std::printf("R13 a cancel after the release of #0, while A's getDifference is held: no extra getDifference of A\n");
+  auto a_run = start_three(driver, *server, work_dir + "/r13-a", true, start_options(false, true), bot);
+  auto &a = *a_run.instance;
+  auto S0 = a_run.s[0];
+  auto S1 = a_run.s[1];
+  baseline(a_run.ok, "A runs main sessions S_0-S_2");
+  auto held_count = [&] {
+    std::lock_guard<std::mutex> guard(server->mutex);
+    return server->held.size();
+  };
+  // answers the held getDifference calls, while new ones are still held
+  auto answer_held = [&] {
+    vector<WireMessage> held;
+    {
+      std::lock_guard<std::mutex> guard(server->mutex);
+      held = std::move(server->held);
+      server->held.clear();
+    }
+    for (auto &m : held) {
+      server->handle(dc, m, false);
+    }
+    return held.size();
+  };
+
+  // the pause and the release of #0, as the server does at the cut (R8)
+  bool idle = exclude_first_session(driver, a) != 0;
+  auto released = driver.call(a.client, set_option({"xrelease_first_main_session", 'b'}));
+  baseline(idle && is_ok(released), "A excluded and released S_0 (" + describe(released) + ")");
+
+  // updatesTooLong on S_1 starts a getDifference of A, which the fake DC holds; the cancel: A's new #0 continues S_0
+  {
+    std::lock_guard<std::mutex> guard(server->mutex);
+    server->hold_name = "updates.getDifference";
+    server->held.clear();
+  }
+  auto from = log_size();
+  auto too_long = dc.push_to_session(K1, S1, tl_updates_too_long());
+  bool held = driver.wait([&] { return held_count() == 1; }, 10);
+  auto t_cancel = now();
+  driver.call(a.client, set_option({"xfirst_main_session", 'e'}));
+  bool continued = driver.wait([&] { return continued_sessions(K0, t_cancel) == std::set<uint64>{S0}; }, 10);
+  auto run = instance_line_indexes(a.client, {"Run getDifference #", "from updatesTooLong"}, from);
+  baseline(too_long != 0 && held && continued && run.size() == 1,
+           "A's getDifference after updatesTooLong is held, while A's new #0 took back S_0: " +
+               log_text(run.empty() ? -1 : run[0], "Run getDifference"));
+
+  // the answer, then the fact of A's decision: an extra getDifference (held), or the line of the old instance
+  auto from_answer = log_size();
+  auto answered = answer_held();
+  int64 extra = -1;
+  int64 waits = -1;
+  bool decided = driver.wait(
+      [&] {
+        auto runs = instance_line_indexes(a.client, {"Run getDifference #", "on a continuation during getDifference"},
+                                          from_answer);
+        auto lines = instance_line_indexes(a.client, {"the old instance runs no extra one"}, from_answer);
+        extra = runs.empty() ? -1 : runs[0];
+        waits = lines.empty() ? -1 : lines[0];
+        return (extra >= 0 && held_count() == 1) || waits >= 0;
+      },
+      10);
+  fix(answered == 1 && decided && extra < 0 && waits >= 0,
+      "N1: after the getDifference, during which A took back its released S_0, A runs no extra getDifference: " +
+          log_text(extra >= 0 ? extra : waits, extra >= 0 ? "Run getDifference" : "Process the containers"));
+
+  // Q in a container with the next seq to S_1, while an extra getDifference of A, if any, is held; the server's seq is
+  // Q's from now on; then the held getDifference, if any, is answered, and Q2 with the seq after it on S_1 is the fact,
+  // that A handled what S_1 sent before
+  const int64 query_id = 1300;
+  {
+    std::lock_guard<std::mutex> guard(server->mutex);
+    server->state_seq = 2;
+  }
+  auto q = dc.push_to_session(K1, S1, server->callback_query(query_id, 2));
+  auto answered_extra = answer_held();
+  {
+    std::lock_guard<std::mutex> guard(server->mutex);
+    server->hold_name.clear();
+    server->state_seq = 3;
+  }
+  auto q2 = dc.push_to_session(K1, S1, server->callback_query(query_id + 1, 3));
+  bool got2 = driver.wait([&] { return driver.callback_query_count(a.client, query_id + 1) == 1; }, 10);
+  fix(q != 0 && q2 != 0 && got2 && driver.callback_query_count(a.client, query_id) == 1,
+      "N1: Q" + td::to_string(query_id) + ", sent in a container with the next seq to A's own session S_1 after the "
+      "answer, reached the bot once (" + td::to_string(driver.callback_query_count(a.client, query_id)) +
+          " times; " + td::to_string(answered_extra) + " extra getDifference answered after it)");
+  check_no_duplicate(*server, "R13");
+  close_instance(driver, a);
+  dc.stop();
+}
+
 // R3 (report RC2, step 3), the relay of pushes and its clean point. A starts the relay with xrelay_updates, as the
 // server does in the pause, while it holds M62 in a gap and its getDifference is held by the fake DC: the request is
 // answered only after the gap is filled and A delivered M61 and M62, the clean point (W1, I4); the relay markers come
@@ -2984,7 +3094,8 @@ int main(int argc, char **argv) {
   if (argc < 4) {
     std::printf(
         "Usage: %s <work dir> <telegram_api.tl> <mtproto_api.tl> "
-        "[--only=C0,C1,C7,C5,C9b,C13,W23,C10,C11,C12,R0,R8,R3,R9,R9b,R9c,R9d,R10,R11,R12,R12b,R12c,orders,W1,...]\n",
+        "[--only=C0,C1,C7,C5,C9b,C13,W23,C10,C11,C12,R0,R8,R3,R9,R9b,R9c,R9d,R10,R11,R12,R12b,R12c,R13,orders,W1,...]"
+        "\n",
         argv[0]);
     return 2;
   }
@@ -3195,6 +3306,10 @@ int main(int argc, char **argv) {
       Driver actor_driver(true);
       run_resize_old_seq_limit(actor_driver, rsa, fingerprint, work_dir, scenario);
     }
+  }
+  if (want(only, "R13")) {
+    Driver actor_driver(true);
+    run_take_back_get_difference(actor_driver, rsa, fingerprint, work_dir);
   }
 
   // report RC2, 6.6: the scenarios W1-W28 in every order of their held events (all_orders.h)
