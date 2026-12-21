@@ -1874,6 +1874,9 @@ class Client final : public WebhookActor::Callback {
   // no update from a result of its requests, which no push carried, so the relay has no copy of it (report RC2, K5)
   bool is_retired_relay_clean_requested_ = false;
   bool is_retired_relay_clean_ = false;
+  // TDLib answered, that the journal of the relay didn't keep some copies, and the next instance isn't authorized: the
+  // gate waits (report RC2, 4.8 row 8)
+  bool is_retired_relay_journal_broken_ = false;
   // the number of the last request of the gate, whose answer counts; after the next instance failed twice the gate asks
   // TDLib to take over the copies, which the next instance published (report RC2, 4.8 row 7)
   td::uint64 retired_relay_check_generation_ = 0;

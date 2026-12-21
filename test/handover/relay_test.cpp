@@ -4,7 +4,8 @@
 //
 // Component test of the relay of pushes of a hot handover, td/td/telegram/net/UpdateRelay.h of td-patch 0008 (report
 // RC2, 4.6 p. 1, 6.5 "Relay"): the journal before a subscription and the direct copies after it, the order of the
-// producer, the filter of the own copies, two bots, the erase, the limit, the end of an instance, the counts of each
+// producer, the filter of the own copies, two bots, the erase, the limits of copies and bytes, the exact copies, the
+// broken journal (4.8 row 8), the end of an instance, the counts of each
 // instance for its line at its close (report 7.4), the end of the journal at the authorization of the next instance,
 // the takeover by the old instance after two failures of the next one, the journal kept for a second attempt, which
 // comes after the close of the old instance (4.8 rows 5-8), the index of the producers of each thread, and publications
@@ -84,6 +85,9 @@ std::vector<std::string> texts(const td::vector<td::UpdateRelay::Copy> &copies) 
   return result;
 }
 
+// a bound of the bytes of a journal, which no test reaches, except test_journal_bytes
+const size_t BIG = static_cast<size_t>(1) << 20;
+
 // the identifiers of the instances in the relays (UpdateRelays::new_instance_id in TDLib)
 const td::uint64 A = 1;
 const td::uint64 B = 2;
@@ -91,7 +95,7 @@ const td::uint64 B2 = 3;
 const td::uint64 B3 = 4;
 
 void test_journal_then_direct() {
-  td::UpdateRelay relay(100);
+  td::UpdateRelay relay(100, BIG);
   relay.add_producer(A);
   relay.publish(A, make("u1"), 11);
   relay.publish(A, make("u2"), 12);
@@ -111,7 +115,7 @@ void test_journal_then_direct() {
 
 void test_own_copies_and_second_attempt() {
   // K2: the next instance copies its own pushes too; it doesn't get them back, but its second attempt gets everything
-  td::UpdateRelay relay(100);
+  td::UpdateRelay relay(100, BIG);
   relay.add_producer(A);
   relay.add_producer(B);
   relay.publish(A, make("a1"), 1);
@@ -139,7 +143,7 @@ void test_own_copies_and_second_attempt() {
 void test_end_of_instances() {
   {
     // the old instance is closed before the next one subscribed: nothing has read the journal, so it is kept
-    td::UpdateRelay relay(100);
+    td::UpdateRelay relay(100, BIG);
     relay.add_producer(A);
     relay.publish(A, make("a1"), 1);
     CHECK_TEST(!relay.remove_instance(A), "the journal of an unread relay is kept");
@@ -150,7 +154,7 @@ void test_end_of_instances() {
   {
     // the old instance is closed, then the consumer, after which the server creates no other next instance: nothing
     // can need the journal anymore
-    td::UpdateRelay relay(100);
+    td::UpdateRelay relay(100, BIG);
     relay.add_producer(A);
     relay.publish(A, make("a1"), 1);
     Received received;
@@ -162,7 +166,7 @@ void test_end_of_instances() {
   }
   {
     // the authorized next instance is closed after the old one: its journal was stopped, no second attempt can come
-    td::UpdateRelay relay(100);
+    td::UpdateRelay relay(100, BIG);
     relay.add_producer(A);
     relay.add_producer(B);
     Received received;
@@ -173,7 +177,7 @@ void test_end_of_instances() {
   }
   {
     // the next instance became normal: an explicit erase; a cancel of the old instance is the same
-    td::UpdateRelay relay(100);
+    td::UpdateRelay relay(100, BIG);
     relay.add_producer(A);
     relay.publish(A, make("a1"), 1);
     Received received;
@@ -194,7 +198,7 @@ void test_end_of_instances() {
 // second attempt subscribed; the journal is kept for it, because the consumer left by a failure, while the old instance
 // still published
 void test_second_attempt_after_close() {
-  td::UpdateRelay relay(100);
+  td::UpdateRelay relay(100, BIG);
   relay.add_producer(A);
   relay.add_producer(B);
   relay.publish(A, make("a1"), 1);
@@ -219,7 +223,7 @@ void test_second_attempt_after_close() {
 // the old one, so the server creates a second attempt; the journal is kept, until the server says that the failed
 // next instance has none
 void test_second_attempt_after_failure_after_close() {
-  td::UpdateRelay relay(100);
+  td::UpdateRelay relay(100, BIG);
   relay.add_producer(A);
   relay.add_producer(B);
   relay.publish(A, make("a1"), 1);
@@ -240,7 +244,7 @@ void test_second_attempt_after_failure_after_close() {
   CHECK_TEST(relay.remove_instance(B2), "the last attempt failed too: the journal is erased");
   CHECK_TEST(relay.get_stats().size == 0, "erased");
   // the server said, that the next instance is the last attempt, before it failed (the old instance was closed)
-  td::UpdateRelay late(100);
+  td::UpdateRelay late(100, BIG);
   late.add_producer(A);
   late.add_producer(B);
   late.publish(A, make("a1"), 1);
@@ -250,7 +254,7 @@ void test_second_attempt_after_failure_after_close() {
   CHECK_TEST(late.mark_last_attempt(B) && !late.mark_last_attempt(B), "an instance is marked once");
   CHECK_TEST(late.remove_instance(B), "the last attempt left: the journal is erased");
   // the last attempt fails, while the old instance still publishes: the old one takes it over or erases it at its close
-  td::UpdateRelay alive(100);
+  td::UpdateRelay alive(100, BIG);
   alive.add_producer(A);
   alive.add_producer(B2);
   alive.mark_last_attempt(B2);
@@ -260,7 +264,7 @@ void test_second_attempt_after_failure_after_close() {
   CHECK_TEST(!alive.remove_instance(B2) && alive.get_stats().size == 1, "the old instance still publishes");
   CHECK_TEST(alive.remove_instance(A), "no second attempt can subscribe: the journal is erased at the close of A");
   // a mark is forgotten with the erased journal: it never applies to the instances of a later handover
-  td::UpdateRelay next(100);
+  td::UpdateRelay next(100, BIG);
   next.add_producer(A);
   next.mark_last_attempt(B);
   next.erase();
@@ -275,7 +279,7 @@ void test_second_attempt_after_failure_after_close() {
 // report RC2, 4.8 rows 5 and 6 end at the authorization of the next instance: no second attempt can come, so its own
 // copies and the journal aren't needed anymore; the consumer still gets every copy of the old instance at once
 void test_journal_stopped() {
-  td::UpdateRelay relay(100);
+  td::UpdateRelay relay(100, BIG);
   relay.add_producer(A);
   relay.add_producer(B);
   relay.publish(A, make("a1"), 1);
@@ -300,7 +304,7 @@ void test_journal_stopped() {
 // report RC2, 4.8 row 7: the next instance failed twice; the old instance takes the copies, which the failed attempts
 // published, and no instance handled, and stops publishing; the journal is erased
 void test_take_over() {
-  td::UpdateRelay relay(100);
+  td::UpdateRelay relay(100, BIG);
   relay.add_producer(A);
   relay.add_producer(B);
   relay.publish(A, make("a1"), 1);
@@ -327,7 +331,7 @@ void test_take_over() {
 
 // report RC2, 4.8 row 8: a full journal is a failure, which the release of #0 reports before the commit
 void test_journal_full() {
-  td::UpdateRelay relay(2);
+  td::UpdateRelay relay(2, BIG);
   relay.add_producer(A);
   relay.publish(A, make("u1"), 1);
   relay.publish(A, make("u2"), 2);
@@ -338,9 +342,68 @@ void test_journal_full() {
   CHECK_TEST(!relay.is_journal_full(), "an erase ends the failure");
 }
 
+// the bytes of the journal are bounded too, and the journal keeps exact copies, which don't keep the network buffer of
+// a push alive (review findings E6, T3)
+void test_journal_bytes() {
+  td::UpdateRelay relay(100, 10);
+  relay.add_producer(A);
+  auto packet = make("0123456789abcdef");
+  // a push, which a Session parses, is a part of the buffer of its packet
+  auto push = packet.from_slice(packet.as_slice().substr(0, 4));
+  relay.publish(A, push, 1);
+  packet.as_mutable_slice()[0] = 'X';
+  relay.publish(A, make("abcd"), 2);
+  CHECK_TEST(relay.get_stats().bytes == 8 && !relay.is_journal_full(), "a journal below its bound in bytes: %d",
+             static_cast<int>(relay.get_stats().bytes));
+  relay.publish(A, make("abc"), 3);
+  CHECK_TEST(relay.is_journal_full() && relay.get_stats().dropped == 1 && relay.get_stats().size == 2,
+             "a copy above the bound in bytes isn't kept");
+  relay.publish(A, make("ab"), 4);
+  CHECK_TEST(relay.get_stats().bytes == 10 && relay.get_stats().size == 3, "a copy within the bound in bytes is kept");
+  auto copies = relay.subscribe(B, nullptr);
+  CHECK_TEST(texts(copies) == std::vector<std::string>({"0123", "abcd", "ab"}),
+             "the journal keeps exact copies, which a later change of the buffer of the packet doesn't change: %s",
+             copies.empty() ? "" : text(copies[0].update).c_str());
+  relay.stop_journal(B);
+  CHECK_TEST(relay.get_stats().bytes == 0, "the stop of the journal frees its bytes");
+  relay.unsubscribe(B);
+  relay.erase();
+  relay.add_producer(A);
+  relay.publish(A, make("0123"), 5);
+  relay.erase();
+  relay.add_producer(A);
+  relay.publish(A, make("0123456789"), 6);
+  CHECK_TEST(relay.get_stats().bytes == 10 && !relay.is_journal_full(), "an erase frees the bytes of the journal");
+}
+
+// after the commit a journal, which didn't keep a copy, is broken until the next instance is authorized or the old
+// one takes it over: the old instance isn't closed meanwhile (report RC2, 4.8 row 8)
+void test_journal_broken() {
+  for (int end = 0; end < 3; end++) {
+    td::UpdateRelay relay(1, BIG);
+    relay.add_producer(A);
+    relay.publish(A, make("u1"), 1);
+    CHECK_TEST(!relay.is_journal_broken(), "a journal at its limit isn't broken");
+    relay.publish(A, make("u2"), 2);
+    CHECK_TEST(relay.is_journal_broken(), "a journal, which didn't keep a copy, is broken");
+    relay.subscribe(B, nullptr);
+    CHECK_TEST(relay.is_journal_broken(), "a subscription of the next instance doesn't end it: a second attempt can come");
+    if (end == 0) {
+      relay.stop_journal(B);
+      CHECK_TEST(!relay.is_journal_broken() && relay.is_journal_full(), "the authorization of the next instance ends it");
+    } else if (end == 1) {
+      relay.take_over(A);
+      CHECK_TEST(!relay.is_journal_broken(), "the takeover by the old instance ends it");
+    } else {
+      relay.erase();
+      CHECK_TEST(!relay.is_journal_broken(), "an erase ends it");
+    }
+  }
+}
+
 // a new handover erases the journal of an earlier one, but not one, which another instance of the bot still uses
 void test_other_instances() {
-  td::UpdateRelay relay(100);
+  td::UpdateRelay relay(100, BIG);
   CHECK_TEST(!relay.has_other_instances(A), "an empty relay");
   relay.add_producer(A);
   CHECK_TEST(!relay.has_other_instances(A) && relay.has_other_instances(B), "only the instance itself publishes");
@@ -355,7 +418,7 @@ void test_other_instances() {
 void test_producer_stats() {
   // report 7.4: the counts of each instance for its line at its close; the copies, which its Sessions publish after its
   // close started, are counted separately
-  td::UpdateRelay relay(100);
+  td::UpdateRelay relay(100, BIG);
   relay.add_producer(A);
   relay.add_producer(B);
   relay.publish(A, make("a1"), 1);
@@ -382,7 +445,7 @@ void test_producer_stats() {
 }
 
 void test_limit() {
-  td::UpdateRelay relay(3);
+  td::UpdateRelay relay(3, BIG);
   relay.add_producer(A);
   Received received;
   for (int i = 1; i <= 5; i++) {
@@ -484,7 +547,7 @@ void test_producer_index_threads() {
 void test_threads(int round) {
   const int PRODUCERS = 3;
   const int COPIES = 300;
-  td::UpdateRelay relay(PRODUCERS * COPIES);
+  td::UpdateRelay relay(PRODUCERS * COPIES, BIG);
   td::uint64 producers[PRODUCERS];
   for (int p = 0; p < PRODUCERS; p++) {
     producers[p] = 100 + p;
@@ -545,6 +608,8 @@ int main() {
   test_journal_stopped();
   test_take_over();
   test_journal_full();
+  test_journal_bytes();
+  test_journal_broken();
   test_other_instances();
   test_two_bots_and_producer_index();
   test_producer_index_threads();

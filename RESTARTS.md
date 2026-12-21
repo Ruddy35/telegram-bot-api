@@ -480,6 +480,8 @@ Hand over bot <id> to a new TDLib instance: cut in <seconds> seconds, copied <by
 Handed over bot <id> to a new TDLib instance for restart in <seconds> seconds; have <N> delayed queries
 Route requests of bot <id> to the new TDLib instance <seconds> seconds after the switch: <connected|timeout>
 Failed to check the relay of updates of retired TDLib instance of bot <id>: <error>
+Keep retired TDLib instance of bot <id>: The journal of the relay of updates is full, and the next instance isn't authorized
+The next instance of bot <id> was authorized or failed twice: retired TDLib instance can be closed
 Failed to disable network of the old TDLib instance of bot <id> after the new one failed twice: <error>
 Close retired TDLib instance of bot <id> after <seconds> seconds[, because of the lifetime limit]: <d> updates dropped[ (<type> <count>, ...)], <f> forwarded, <k> duplicates skipped
 Dropped <n> received messages[ (<message_id>, ...)] and <m> callback queries of bot <id> while closing
@@ -495,8 +497,12 @@ of the old TDLib instance` reports an error of that request, and the instance is
 markers`, `Reach the clean point of the relay of updates of the bot after <n> relay markers; it waited for <what>`
 (what held the clean point: `relay markers`, `a PTS gap`, `postponed PTS updates`, `postponed updates`, `a seq gap`, `a
 QTS gap`, `held updates of channels`, `a running getDifference`, or `nothing`), at once, when the journal of the relay
-didn't keep a copy, `The journal of the relay of updates of the bot is full: <n> copies; later copies aren't kept for a
-second attempt of the next instance`, in the new instance `Subscribe to the relay of updates of the bot:
+didn't keep a copy, `The journal of the relay of updates of the bot is full: <n> copies of at most <n>, <n> bytes of at
+most <n>; later copies aren't kept for a second attempt of the next instance`, in an instance, whose `getDifference`
+from the QTS of the cut state brought again updates with QTS, which it applied before, `Skip <n> updates with QTS up to
+<QTS>, which the instance applied before, from getDifference #<n> with QTS <QTS>; the QTS of the instance is <QTS>`
+(the old instance after the cut, the new one until its authorization; without it the bot would receive such an update
+once more), in the new instance `Subscribe to the relay of updates of the bot:
 take <n> copies` and `Stop the relay of updates of the bot: <n> copies published, <n> sent to the next instance at once,
 <n> taken from the journal, <n> not kept in the full journal, at most <n> in the journal`, and in every instance, which
 published copies, at its close `Close the relay of updates of the instance: <n> copies of its pushes published, <n> of
@@ -565,7 +571,7 @@ message"):
 | `Don't continue session_id <id> ...` and `Give up continued session_id <id> ...` (td-patch 0008) | The session isn't continued or is given up, so what the server kept for it is lost, as without continuation |
 | `Close retired TDLib instance of bot <id> ..., because of the lifetime limit` | The old instance was closed with unhandled work, a failure; what it dropped is logged by `Dropped ... while closing`; the pushes it received were copied, but an update from the result of its own request, which TDLib held, can be lost (report RC2, K5) |
 | `Failure of the duplicate guard of the hot handover: 65536 <what> are remembered, ...` and `The duplicate guard of the hot handover forgot <n> remembered updates at the limit ...` | A long overlap reached the safety net of memory of the duplicate guard: the oldest queries, poll updates or message versions (`<what>`) were forgotten, and a late copy of a forgotten one can be delivered again, a duplicate |
-| `The journal of the relay of updates of the bot is full: ...` and `Stop the relay of updates of the bot: ..., <n> not kept in the full journal, ...` (td-patch 0008) | The journal of the relay was full (100000 copies), a failure (report RC2, 4.8 row 8). Before the commit the release of `#0` fails, and the handover is cancelled (`failed to release the first main session: The journal of the relay of updates is full`). After the commit the new instance got the later copies at once, if it had subscribed, and the old instance handled the pushes itself, while it wasn't closing, so a second attempt of the new instance can miss a copy, and so can the new instance, if the old one was closing before it subscribed (only after requests were routed to it by the timeout, or at the lifetime of the old instance): the gate isn't held for the subscription after the commit, an open part of row 8; the journal keeps copies only until the new instance is authorized |
+| `The journal of the relay of updates of the bot is full: ...` and `Stop the relay of updates of the bot: ..., <n> not kept in the full journal, ...` (td-patch 0008) | The journal of the relay was full (100000 copies or 64 MiB of their bytes; it keeps exact copies, so its memory is bounded), a failure (report RC2, 4.8 row 8). Before the commit the release of `#0` fails, and the handover is cancelled (`failed to release the first main session: The journal of the relay of updates is full`). After the commit the journal is broken, until the new instance is authorized or the old one takes it over: the check of the old instance before its close fails with the error 409, and the server keeps it (`Keep retired TDLib instance of bot <id>: The journal of the relay of updates is full, and the next instance isn't authorized`, then `The next instance of bot <id> was authorized or failed twice: retired TDLib instance can be closed`), at the latest until its lifetime; so a push, which it receives during its close, reaches the authorized new instance at once, and every copy, which the journal didn't keep, is of a push, which the old instance handled itself. A residue: if the new instance fails before its authorization, while the journal is full, its second attempt can miss a copy of a push, which the failed attempt received on its own sessions; the journal keeps copies only until the new instance is authorized |
 
 ### Limits
 

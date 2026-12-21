@@ -9353,11 +9353,28 @@ void Client::on_retired_relay_clean(td::uint64 check_generation, object_ptr<td_a
   }
   is_retired_relay_clean_requested_ = false;
   if (result->get_id() == td_api::error::ID) {
+    auto error = static_cast<const td_api::error *>(result.get());
+    if (error->code_ == 409) {
+      // the journal of the relay didn't keep some copies, and the next instance isn't authorized: a push, which this
+      // instance received during its close, could reach no instance, so it isn't closed until the next instance is
+      // authorized or failed twice, at the latest by its lifetime; it is asked again at the next check (report RC2, 4.8
+      // row 8)
+      if (!is_retired_relay_journal_broken_) {
+        is_retired_relay_journal_broken_ = true;
+        LOG(WARNING) << "Keep retired TDLib instance of bot " << get_bot_label() << ": " << td::oneline(error->message_);
+      }
+      return set_timeout_in(RESTART_CHECK_INTERVAL);
+    }
     // the relay can't be checked: the instance is closed as without session continuation, with network, when it is idle
     LOG(WARNING) << "Failed to check the relay of updates of retired TDLib instance of bot " << get_bot_label() << ": "
-                 << td::oneline(static_cast<const td_api::error *>(result.get())->message_);
+                 << td::oneline(error->message_);
     is_retired_relay_clean_ = true;
     return check_retired_close();
+  }
+  if (is_retired_relay_journal_broken_) {
+    is_retired_relay_journal_broken_ = false;
+    LOG(WARNING) << "The next instance of bot " << get_bot_label()
+                 << " was authorized or failed twice: retired TDLib instance can be closed";
   }
   // the handler of the request is in handlers_ until it returns, so whether the instance is still idle is checked after
   send_closure_later(actor_id(this), &Client::on_retired_relay_clean_answered, check_generation);

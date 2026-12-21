@@ -2820,7 +2820,11 @@ void test_query_and_close_calls(const char *client_source_path) {
       // the answer counts only for the last request and only if the instance is still idle (K5)
       {"void Client::on_retired_relay_clean(",
        {"if (check_generation != retired_relay_check_generation_ || need_close_ || closing_ || logging_out_) {",
-        "is_retired_relay_clean_requested_ = false;", "Failed to check the relay of updates of retired TDLib",
+        "is_retired_relay_clean_requested_ = false;",
+        // a broken journal of the relay keeps the instance until the next one is authorized (report RC2, 4.8 row 8)
+        "if (error->code_ == 409) {", "Keep retired TDLib instance of bot ",
+        "return set_timeout_in(RESTART_CHECK_INTERVAL);", "Failed to check the relay of updates of retired TDLib",
+        "is_retired_relay_clean_ = true;",
         "send_closure_later(actor_id(this), &Client::on_retired_relay_clean_answered, check_generation);"}},
       // ... and only if no request was sent to TDLib after it: TDLib can answer before such a request finishes, and
       // the result can be handled before the answer (review finding S4)
@@ -2934,6 +2938,61 @@ void test_query_and_close_calls(const char *client_source_path) {
 
 }  // namespace
 
+// the data races of vanilla TDLib at the close of an instance, which ThreadSanitizer reports in the all-orders scenarios
+// of continuation-test, are harmless because of these facts of the TDLib sources; a check fails, if an update of TDLib
+// changes one of them, so that the races are assessed again (handover/README.md, "ThreadSanitizer")
+void test_close_race_premises(const std::string &client_source_path) {
+  auto root = client_source_path.substr(0, client_source_path.rfind("telegram-bot-api/Client.cpp"));
+  auto td = read(root + "td/td/telegram/Td.cpp");
+  auto watchdog = read(root + "td/td/telegram/net/TempAuthKeyWatchdog.h");
+  auto dispatcher = read(root + "td/td/telegram/net/NetQueryDispatcher.cpp");
+  auto auth_data = read(root + "td/td/telegram/net/AuthDataShared.cpp");
+  auto session = read(root + "td/td/telegram/net/Session.h");
+  auto actor_id = read(root + "td/tdactor/td/actor/impl/ActorId.h");
+  auto object_pool = read(root + "td/tdutils/td/utils/ObjectPool.h");
+  // (a) Td::clear resets the watchdog of Global, while a Session of the instance, which starts on a thread of the
+  // network, reads it to register its key: the close flag is set before, and the watchdog sends no
+  // auth.dropTempAuthKeys after it, so a registration, which is lost or reaches the watchdog, which is being closed,
+  // changes nothing
+  CHECK_TEST(has_in_order(get_function_source(td, "void Td::close_impl(bool destroy_flag) {"),
+                          {"close_flag_ = 1;", "G()->set_close_flag();"}) &&
+                 has_in_order(get_function_source(td, "void Td::clear() {"),
+                              {"G()->net_query_dispatcher().stop();",
+                               "G()->set_temp_auth_key_watchdog(ActorOwn<TempAuthKeyWatchdog>());"}),
+             "Td sets the close flag and stops the dispatcher before it resets the watchdog");
+  CHECK_TEST(has_in_order(watchdog, {"void timeout_expired() final {", "if (!G()->close_flag()) {",
+                                     "telegram_api::auth_dropTempAuthKeys(", "void on_result(NetQueryPtr query) final {"}),
+             "TempAuthKeyWatchdog sends auth.dropTempAuthKeys only before the close flag");
+  // the identifier of an actor, which is read while it is reset, names the old actor or none: a message to an actor,
+  // which no longer lives, is dropped by the generation of its slot, whose memory the pool frees only in its destructor
+  CHECK_TEST(has_in_order(actor_id, {"ActorInfo *ActorId<ActorType>::get_actor_info() const {", "if (ptr_.is_alive()) {",
+                                     "return nullptr;"}),
+             "a message to an actor, which no longer lives, isn't dropped by the generation of its slot");
+  auto pool_destructor = object_pool.find("~ObjectPool() {");
+  auto pool_delete = object_pool.find(" delete ");
+  CHECK_TEST(pool_destructor != std::string::npos && pool_delete != std::string::npos && pool_delete > pool_destructor &&
+                 object_pool.find(" delete ", pool_delete + 1) == std::string::npos,
+             "ObjectPool frees the memory of a slot before its destructor");
+  // (b) Td::close_impl writes close_flag_, while Td::send_update reads it for the server time update of a Session: the
+  // update is dropped only after close_flag_ is 5, which is set only after every Session released the reference of
+  // AuthDataShared to Td, so every value, which the Session can read, gives the same result
+  CHECK_TEST(has_in_order(get_function_source(td, "void Td::send_update(tl_object_ptr<td_api::Update> &&object) {"),
+                          {"if (close_flag_ >= 5 && object_id != td_api::updateAuthorizationState::ID) {",
+                           "callback_->on_result(0, std::move(object));"}),
+             "Td::send_update compares close_flag_ not only with 5");
+  auto on_closed = get_function_source(td, "void Td::on_closed() {");
+  CHECK_TEST(has_in_order(on_closed, {"close_flag_ = 5;"}) &&
+                 has_in_order(get_function_source(td, "void Td::dec_actor_refcnt() {"),
+                              {"if (actor_refcnt_ == 0) {", "G()->set_option_manager(nullptr);", "close_flag_ = 4;",
+                               "} else if (close_flag_ == 4) {", "on_closed();"}),
+             "close_flag_ is 5 before the references to Td were released");
+  CHECK_TEST(has_in_order(dispatcher, {"td_guard_ = create_shared_lambda_guard([actor = create_reference()] {});"}) &&
+                 has_in_order(dispatcher, {"AuthDataShared::create(dc_id, std::move(public_rsa_key), td_guard_)"}) &&
+                 has_in_order(auth_data, {"guard_(std::move(guard))"}) &&
+                 has_in_order(session, {"std::shared_ptr<AuthDataShared> shared_auth_data_;"}),
+             "a Session doesn't keep the reference to Td through AuthDataShared");
+}
+
 int main(int argc, char **argv) {
   if (argc != 2) {
     std::printf("Usage: %s <path to telegram-bot-api/Client.cpp>\n", argv[0]);
@@ -2941,6 +3000,7 @@ int main(int argc, char **argv) {
   }
   std::setvbuf(stdout, nullptr, _IOLBF, 0);
   test_retired_update_actions(argv[1]);
+  test_close_race_premises(argv[1]);
   test_retired_drop_description();
   test_dedup();
   test_successor_methods();

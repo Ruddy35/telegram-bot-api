@@ -301,7 +301,13 @@ instance gets it from the relay of pushes:
   model). Until then it keeps the loaded update state as the cut state (`retired_qts_` of `0003`): it neither saves its
   PTS and QTS nor confirms QTS beyond it, so a second attempt starts from the cut state and gets again by its
   `getDifference` what the failed attempt received, but never delivered (`Keep the saved update state with PTS <PTS> and
-  QTS <QTS> until the instance is authorized`). The request `xsuccessor_authorized` of the server at the authorization
+  QTS <QTS> until the instance is authorized`). Every `getDifference` before the authorization is therefore requested
+  from the QTS of the cut state (as every one of the old instance after the cut), and its answer brings again the
+  updates with QTS, which the instance applied after it; vanilla TDLib applies the updates of a `getDifference` without
+  a check of their QTS, so the instance skips those up to its own QTS, as it skips an applied push, also if it was
+  authorized while that `getDifference` ran: `Skip <n> updates with QTS up to <QTS>, which the instance applied before,
+  from getDifference #<n> with QTS <QTS>; the QTS of the instance is <QTS>` (otherwise the bot received such an update
+  once per `getDifference`; W26b of `handover/`). The request `xsuccessor_authorized` of the server at the authorization
   saves the state, stops copying the own pushes and erases the journal, which then only sends the copies of the old
   instance to the consumer (`Save the update state ...: the instance is authorized`, `Stop copying the own pushes and
   erase the journal of the relay of updates of the bot: the instance is authorized`). It
@@ -321,10 +327,19 @@ instance gets it from the relay of pushes:
   close`); the option is persistent, so a relay, which starts later, reads it. Otherwise the journal is erased, when no
   producer and no consumer is left after a consumer read it. A next instance, which fails in the moment between the
   close of the old one and the option, leaves the journal until the next handover of the bot erases it (memory only,
-  at most 100000 copies). A new handover erases a journal only, if no other instance of the
-  bot publishes or consumes. It keeps at most 100000 copies, later ones reach only a consumer, which subscribed already;
-  the first copy, which isn't kept, is logged at once: `The journal of the relay of updates of the bot is full: <n>
-  copies; later copies aren't kept for a second attempt of the next instance`. A Session finds the relay of its instance
+  at most the bounds below; no instance takes such a journal, because a new handover erases it, when no other instance
+  of the bot uses the relay). A new handover erases a journal only, if no other instance of the
+  bot publishes or consumes. It keeps at most 100000 copies and 64 MiB of their bytes (`UpdateRelays::MAX_JOURNAL_SIZE`
+  and `MAX_JOURNAL_BYTES`) as exact copies, so that the journal doesn't keep the network buffers of the pushes alive
+  and its memory is bounded; later copies reach only a consumer, which subscribed already; the first copy, which isn't
+  kept, is logged at once: `The journal of the relay of updates of the bot is full: <n> copies of at most <n>, <n>
+  bytes of at most <n>; later copies aren't kept for a second attempt of the next instance`. Before the commit the
+  release of `#0` fails then, so the server cancels the handover; after it the journal is broken, until the next
+  instance is authorized or the old one takes it over: the check of the old instance before its close
+  (`xrelay_updates=true` again) fails with the error 409, and the server keeps it meanwhile, at the latest until its
+  lifetime (report RC2, 4.8 row 8): a push, which it receives during its close, then reaches the authorized next
+  instance at once, and a copy, which the journal didn't keep, is of a push, which the old instance handled itself. A
+  Session finds the relay of its instance
   in a copy of the index of its thread, which is renewed only after a change of the index (one atomic load without
   producers, two with them; no global mutex per push); a push of a producer takes only the mutex of the relay of its
   bot, under which it is journaled and counted by its producer in a `std::map` and a `std::set` of at most three

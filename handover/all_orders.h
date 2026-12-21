@@ -435,14 +435,15 @@ struct Bot {
     driver.send(instance.client, set_option({"xsingle_main_session", 'e'}));
     driver.send(instance.client, set_option({"xkeep_temp_auth_keys", 'e'}));
   }
-  // A starts the relay and is cut, B starts with the relay and subscribes
-  bool handover_until_b() {
+  // A starts the relay and is cut, B starts with the relay and subscribes; the server authorizes B, unless a scenario
+  // does it in its steps
+  bool handover_until_b(bool authorize = true) {
     if (!start_a() || !relay_on() || !cut()) {
       return false;
     }
     start_b_async(b, dir + "-b");
     return driver.wait([&] { return is_ready(b) && subscribed(b); }, 15) &&
-           is_ok(driver.call(b->client, set_option({"xsuccessor_authorized", 'b'})));
+           (!authorize || is_ok(driver.call(b->client, set_option({"xsuccessor_authorized", 'b'}))));
   }
   // the server authorizes the next instance, as soon as it is ready (Client.cpp, authorizationStateReady): TDLib saves
   // its update state and stops copying its own pushes
@@ -482,7 +483,7 @@ struct Bot {
       server->held.clear();
     }
     for (auto &m : held) {
-      server->handle(*dc, m);
+      server->handle(*dc, m, false);  // answered, also if the queries with the name are still held
     }
   }
   // the step, which answers the held getDifferences of the instance; done, when the instance handled the results
@@ -1840,9 +1841,10 @@ void w19(Run &run, Context &context) {
 }
 
 // ---------------------------------------------------------------- W20: the channel becomes private in the pause
-// A holds C2001 in a channel gap at the start of the relay; getChannelDifference answers CHANNEL_PRIVATE: the clean
-// point comes, in every order of the answer and of the marker (H3s), and no post is delivered twice (vanilla TDLib logs
-// the drop of the pending update only at verbosity 3)
+// A holds C2002 in a channel gap (C2001 is missing) at the start of the relay; getChannelDifference answers
+// CHANNEL_PRIVATE: the pending update of C2002 is removed with the warning of td-patch 0008 (report 6.6: the removal is
+// in the log; vanilla TDLib logs it only at verbosity 3; TM43), the clean point comes, in every order of the answer and
+// of the marker (H3s), and no post is delivered twice
 void w20(Run &run, Context &context) {
   Bot bot(run.driver, context, "w20");
   auto extra = add_extra(*bot.server);
@@ -1902,6 +1904,10 @@ void w20(Run &run, Context &context) {
   run.check(is_ok(clean), "xrelay_updates: " + describe(clean));
   run.check(clean_after_marker(steps, bot.log_start, a.client),
             "the clean point came before the held relay marker (TM22)");
+  run.check(!lines_since(bot.log_start, a.client,
+                         {"Drop postponed update ", " of server message 2002 in chat ", ", which the bot can't access"})
+                 .empty(),
+            "the pending update of C2002 wasn't removed with a line after CHANNEL_PRIVATE (P4)");
   driver.call(a.client, set_option({"xrelay_updates", 'e'}));
   run.check(bot.close_all(), "an instance didn't close");
   run.check(driver.new_message_count(a.client, 2001) <= 1 && driver.new_message_count(a.client, 2002) <= 1,
@@ -2039,6 +2045,95 @@ void w26(Run &run, Context &context) {
   run.check(bot.close_all(), "an instance didn't close");
   once_other(run, bot, "s" + td::to_string(USER_ID));
   once_other(run, bot, "s" + td::to_string(USER_ID + 1));
+}
+
+// ---------------------------------------------------------------- W26b: a QTS update fetched again before authorization
+// B isn't authorized yet: it requests every getDifference from the QTS of the cut state (td-patch 0008), so that a
+// second attempt of it would get again what it never delivered. The bot-stopped update of user 2 (QTS 52) comes to B's
+// S_0 in a QTS gap (QTS 51 of user 1 is missing); the getDifference, which the fake DC holds, brings both; then M263
+// comes after a PTS gap of two (M261, M262: no repair of one PTS of td-patch 0005), and the next getDifference brings
+// QTS 51 and 52 again. The server authorizes B in every
+// order, also while that getDifference is held: B delivers each update once, because it skips the updates with QTS,
+// which it applied before (TM40 restores the code before)
+void w26b(Run &run, Context &context) {
+  Bot bot(run.driver, context, "w26b");
+  auto extra = add_extra(*bot.server);
+  if (!run.check(bot.handover_until_b(false), "the handover until B failed")) {
+    return;
+  }
+  {
+    std::lock_guard<std::mutex> guard(bot.server->mutex);
+    extra->qts_log.push_back({51, tl_update_bot_stopped(USER_ID, bot.server->date, 51)});
+    extra->qts_log.push_back({52, tl_update_bot_stopped(USER_ID + 1, bot.server->date, 52)});
+    extra->qts = 52;
+  }
+  bot.hold_queries("updates.getDifference");
+  vector<Step> steps;
+  steps.push_back(action_step("push QTS 52 to S_0", {}, [&] {
+    bot.dc->push_to_session(bot.K[0], bot.S[0], tl_one_update(*bot.server, extra->qts_log[1].second));
+  }));
+  steps.push_back(bot.get_difference_step("B's getDifference answered", {"push QTS 52 to S_0"}, bot.b, false));
+  steps.push_back(action_step("push M263 after a PTS gap", {"B's getDifference answered"}, [&] {
+    bot.server->new_message(261, false);
+    bot.server->new_message(262, false);
+    bot.dc->push_to_session(bot.K[0], bot.S[0], bot.server->new_message(263, false));
+  }));
+  steps.push_back(bot.get_difference_step("B's next getDifference answered", {"push M263 after a PTS gap"}, bot.b, true));
+  steps.push_back(bot.authorize_step("B authorized", {}, bot.b));
+  if (!run.play(steps)) {
+    return;
+  }
+  bot.wait_delivered({{'m', 261}, {'m', 262}, {'m', 263}});
+  wait_other(bot, {"s" + td::to_string(USER_ID), "s" + td::to_string(USER_ID + 1)});
+  run.check(bot.close_all(), "an instance didn't close");
+  once_other(run, bot, "s" + td::to_string(USER_ID));
+  once_other(run, bot, "s" + td::to_string(USER_ID + 1));
+  for (int32 id = 261; id <= 263; id++) {
+    bot.once(run, 'm', id);
+  }
+}
+
+// ---------------------------------------------------------------- W29: a broken journal of the relay after the commit
+// The journal of the relay of A keeps at most 1 byte (the test option xtest_relay_journal_bytes of handover/0090), so
+// it is empty at the release of #0, and after the cut it doesn't keep the copy of M290, which A receives on S_1 before
+// B exists: the journal is broken. The check of A before its close (xrelay_updates again, Client::check_retired_close)
+// fails with the error 409, so that the server keeps A, also after B subscribed, until B is authorized; then it is
+// answered at the clean point, and M290 is delivered once, by A (report RC2, 4.8 row 8; TM41 and TM42)
+void w29(Run &run, Context &context) {
+  Bot bot(run.driver, context, "w29");
+  auto &driver = run.driver;
+  if (!run.check(bot.start_a(), "A didn't start")) {
+    return;
+  }
+  auto &a = *bot.a;
+  driver.call(a.client, set_option({"xtest_relay_journal_bytes", 'i', 1}));
+  if (!run.check(bot.relay_on() && bot.cut(), "the relay or the cut of A failed")) {
+    return;
+  }
+  bot.dc->push_to_session(bot.K[1], bot.S[1], bot.server->new_message(290, false));
+  bool got = driver.wait([&] { return driver.new_message_count(a.client, 290) == 1; }, 15);
+  bool full = driver.wait(
+      [&] { return !lines_since(bot.log_start, a.client, {"The journal of the relay of updates of the bot is full"}).empty(); },
+      15);
+  if (!run.check(got && full, "A didn't deliver M290 or its journal didn't drop its copy")) {
+    return;
+  }
+  auto is_broken = [](const td_api::object_ptr<td_api::Object> &result) {
+    return result != nullptr && result->get_id() == td_api::error::ID &&
+           static_cast<const td_api::error &>(*result).code_ == 409;
+  };
+  auto check = driver.call(a.client, set_option({"xrelay_updates", 'b'}), 15);
+  run.check(is_broken(check), "the check of A before its close with a broken journal before B: " + describe(check));
+  bot.start_b_async(bot.b, bot.dir + "-b");
+  run.check(driver.wait([&] { return bot.is_ready(bot.b) && bot.subscribed(bot.b); }, 15), "B didn't subscribe");
+  check = driver.call(a.client, set_option({"xrelay_updates", 'b'}), 15);
+  run.check(is_broken(check),
+            "the check of A before its close with a broken journal after B's subscription: " + describe(check));
+  run.check(is_ok(driver.call(bot.b->client, set_option({"xsuccessor_authorized", 'b'}))), "B wasn't authorized");
+  check = driver.call(a.client, set_option({"xrelay_updates", 'b'}), 15);
+  run.check(is_ok(check), "the check of A before its close after B's authorization: " + describe(check));
+  run.check(bot.close_all(), "an instance didn't close");
+  bot.once(run, 'm', 290);
 }
 
 // ---------------------------------------------------------------- W27: a cold restart
@@ -2232,6 +2327,14 @@ void run_all_orders(const TestRsaKey &rsa, int64 fingerprint, const string &work
       {"W26", "a QTS update held at the start of the relay",
        [&](Run &run) {
          w26(run, context);
+       }},
+      {"W26b", "a QTS update fetched again before the authorization of B",
+       [&](Run &run) {
+         w26b(run, context);
+       }},
+      {"W29", "a broken journal of the relay after the commit",
+       [&](Run &run) {
+         w29(run, context);
        }},
       {"W27", "a cold restart and an old message again",
        [&](Run &run) {

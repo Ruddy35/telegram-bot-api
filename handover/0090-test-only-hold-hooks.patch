@@ -33,6 +33,10 @@ Session (H1a) or before it is passed to Td (H1b), never between the two steps of
 (handover/continuation_test.cpp, the all-orders scenarios W1-W28) releases them in every order; the fake DC holds H9
 (acknowledgements, the re-send of an outbox on a new connection and the answers of getDifference) itself.
 
+The option xtest_relay_journal_bytes, set before the relay of an instance starts, lowers the bound of the bytes of the
+journal of its relay (64 MiB, td/telegram/net/UpdateRelay.h), so that a test fills it with a few pushes: the journal
+is broken after the commit, until the next instance is authorized (W29, report RC2, 4.8 row 8).
+
 The patch changes lines of td-patches 0003 and 0008, so after it is applied CMake no longer detects them as applied:
 configure a tree with this patch only once (the Docker image does), as with handover/0006.
 
@@ -674,3 +678,42 @@ index 5828f75..fb9497a 100644
    }
  
    void unregister_auth_key_id_impl(int64 id) {
+diff --git a/td/telegram/net/UpdateRelay.h b/td/telegram/net/UpdateRelay.h
+--- a/td/telegram/net/UpdateRelay.h
++++ b/td/telegram/net/UpdateRelay.h
+@@ -233,6 +233,12 @@
+     erase_impl();
+   }
+ 
++  // test only: a lower bound of the bytes of the journal (the option xtest_relay_journal_bytes)
++  void test_set_max_bytes(size_t max_bytes) {
++    std::lock_guard<std::mutex> guard(mutex_);
++    max_bytes_ = max_bytes;
++  }
++
+   // whether the journal didn't keep a copy, because it was full (report RC2, 4.8 row 8)
+   bool is_journal_full() const {
+     std::lock_guard<std::mutex> guard(mutex_);
+@@ -267,7 +273,7 @@
+ 
+   mutable std::mutex mutex_;
+   const size_t max_size_;
+-  const size_t max_bytes_;
++  size_t max_bytes_;  // test only: the bound of a relay of the test can be lower
+   std::deque<Entry> journal_;
+   size_t journal_bytes_ = 0;
+   std::set<uint64> producers_;
+diff --git a/td/telegram/UpdatesManager.cpp b/td/telegram/UpdatesManager.cpp
+--- a/td/telegram/UpdatesManager.cpp
++++ b/td/telegram/UpdatesManager.cpp
+@@ -2143,6 +2143,10 @@
+   }
+   if (producer_relay_ == nullptr) {
+     producer_relay_ = UpdateRelays::get(relay_id);
++    auto test_max_bytes = G()->get_option_integer("xtest_relay_journal_bytes");
++    if (test_max_bytes > 0) {
++      producer_relay_->test_set_max_bytes(static_cast<size_t>(test_max_bytes));
++    }
+     if (!producer_relay_->has_other_instances(get_relay_instance_id())) {
+       // the copies of an earlier handover of the bot are obsolete: it ended before this one could start
+       producer_relay_->erase();

@@ -264,7 +264,7 @@ without it, `[continue]` checks with it.
   sessions only.
 
 The wire level of report RC2, 6.6 (`handover/all_orders.h`, run by `continuation-test` with the other scenarios, or
-alone with `--only=orders` or `--only=W1,W12,...`): the scenarios W1-W28 (and W1b, W18b, W23b), each played in every
+alone with `--only=orders` or `--only=W1,W12,...`): the scenarios W1-W29 (and W1b, W18b, W23b, W26b), each played in every
 order of its held events. The hold points of `0090-test-only-hold-hooks.patch` keep an event of TDLib, as if it were
 still in flight, until the test releases it: H1a and H1b, a push in a Session before and after its publication in the
 relay; H2, the path from Td to UpdatesManager (an option); H3s and H3r, the send of a relay marker by the proxy of the
@@ -283,21 +283,57 @@ reaches the bot exactly once by its identity (no instance delivers it twice, at 
 instance closed; an update without an identity at most as the documented residue (W19: three deliveries, RESTARTS.md).
 The hooks hold only events, whose order the code doesn't fix, so no explored order is impossible in production (P14):
 a push before its Session parses it, a marker on its way, the creation of a Session, a registration with the watchdog,
-a close request; the next instance is authorized (`xsuccessor_authorized`) after its subscription, as the server does.
-The orders explored (2026-12-21): W1 8, W1b 8, W2 12, W3 4, W4 3, W5 2, W6 2, W7 15, W8 4, W9 7, W10 3, W11 3, W12 12,
-W13 10, W14 10, W15 40, W16 5, W17 8, W18 12, W18b 18, W19 2, W20 3, W21 12, W22 12, W23 8, W23b 6, W24 15, W25 6, W26
-3, W27 2, W28 2: 257 runs in about 140 s. The pushes, which only the relay brings to the next instance, are omitted by
-the `getDifference` of the fake DC, so the relay is needed for them. Mutations of TDLib killed by the scenarios:
-TM1, TM4-TM7, TM10, TM12-TM14, TM16, TM18, TM20, TM21, TM23, TM24 and TM34 (VERIFICATION.md lists which scenario kills
-which). Under ThreadSanitizer every scenario passes; its reports (4 to 8) are data races of vanilla TDLib at the
-close of an instance: `Td::clear` resets the watchdog of `Global` while a starting Session registers its key, and
-`Td::close_impl` writes `close_flag_` while `Td::send_update` reads it for a server time update of a Session. W12 found that the clean point wasn't checked again, when a repair of
+a close request; the next instance is authorized (`xsuccessor_authorized`) after its subscription, as the server does,
+and in W26b at every point of its steps (the server authorizes it, when its Client is ready, which can come before or
+after any of them). The orders explored (2026-12-21): W1 8, W1b 8, W2 12, W3 4, W4 3, W5 2, W6 2, W7 15, W8 4, W9 7, W10
+3, W11 3, W12 12, W13 10, W14 10, W15 40, W16 5, W17 8, W18 12, W18b 18, W19 2, W20 3, W21 12, W22 12, W23 8, W23b 6,
+W24 15, W25 6, W26 3, W26b 5, W27 2, W28 2, W29 1: 263 runs in about 150 s. The pushes, which only the relay brings to
+the next instance, are omitted by the `getDifference` of the fake DC, so the relay is needed for them. Mutations of TDLib
+killed by the scenarios: TM1, TM4-TM7, TM10, TM12-TM14, TM16, TM18, TM20, TM21, TM23, TM24, TM34 and TM40-TM43
+(VERIFICATION.md lists which scenario kills which). Under ThreadSanitizer every scenario passes; its reports (4 to 8 in a run of all scenarios) are two data races
+of vanilla TDLib at the close of an instance, which neither td-patches nor hooks touch, and which are harmless by
+the code (round 3 of the final verification; `handover-test` checks these facts of the sources, so that an update of
+TDLib, which changes one of them, fails it, and the source mutations SM1-SM6 are killed):
+(a) `Td::clear` resets the `TempAuthKeyWatchdog` of `Global`, while a Session of the same instance, whose start was
+queued on a thread of the network before `NetQueryDispatcher::stop` (a `SessionProxy::start_up` or a query, which
+opens a session), reads it in its constructor to register its key. It is reachable in production with and without
+the td-patches (any close of an instance shortly after a session was opened, for example a failed next instance), but
+the identifier of an actor is two aligned words, of which the reader gets each old or new; a message to an actor,
+which doesn't live anymore or is being closed, is dropped by the generation of its slot (`ActorId::get_actor_info`),
+whose memory `ObjectPool` frees only in its destructor at the end of the process, and the watchdog sends no
+`auth.dropTempAuthKeys` after the close flag, which `Td::close_impl` sets before `Td::clear`: the registration of a
+key of a closing instance is lost or reaches a watchdog, which does nothing anymore; no use after free, no crash.
+(b) `Td::close_impl` writes `close_flag_` (1 to 4), while `Td::send_update` reads it on the thread of a Session
+for the server time update (`OptionManager::on_update_server_time_difference`, which vanilla TDLib calls from any
+thread): the update is dropped only for 5, which `Td::on_closed` sets only after every reference to Td was released,
+and every Session keeps one through `AuthDataShared` (the guard of `NetQueryDispatcher`), so every value, which the
+Session can read, gives the same result, and the Td and its `OptionManager` live while the Session calls them; the
+server's `TdCallback::check_context` on the same path writes its `last_context_` from both threads, which at worst
+registers a context for the CPU metrics twice, which `Client::on_tdlib_context` ignores. W12 found that the clean point wasn't checked again, when a repair of
 td-patch 0005 (a `getDifference` of one PTS) filled the gap and the held updates were applied
 (`process_all_pending_pts_updates`): in 3 of 12 orders `xrelay_updates` was never answered; td-patch 0008 now checks it
 there (`TM34-no_check_after_repair` restores the code before and is killed by W12). W23b makes the window of
 `TM18-entry_dropped_at_continue` controllable: the registrations of the continued keys K_1 and K_2 are held (H8w), and
 after each release the watchdog syncs; while a registration is held, the record of the continued session keeps its key
 in the except list of `auth.dropTempAuthKeys`, which TM18 drops (killed in 4 of 6 orders).
+
+Round 3 of the final verification added three checks. W26b: the next instance B isn't authorized at once, so it
+requests every `getDifference` from the QTS of the cut state; the bot-stopped update QTS 52 comes to its `S_0` in a QTS
+gap, its held `getDifference` brings QTS 51 and 52, and M263 after a PTS gap of two (a gap of one would be repaired by
+td-patch 0005 without a `getDifference`) makes the next `getDifference`, which brings 51 and 52 again; the server
+authorizes B in every order of these steps. B delivers each update once, because it skips the updates with QTS, which
+it applied (`Skip 2 updates with QTS up to 52, which the instance applied before, from getDifference #4 with QTS 50`
+in the 2 orders, in which the authorization comes after the request of the next `getDifference`, also while it is
+held); `TM40-applied_difference_qts_updates_not_skipped` restores the code before: B delivers both twice in these 2
+of 5 orders. W29: the journal of the relay of A keeps at most 1 byte (the test-only option
+`xtest_relay_journal_bytes` of `0090`), so it is empty at the release of `#0` and doesn't keep the copy of M290, which A
+receives after the cut before B exists: the check of A before its close (`xrelay_updates` again) fails with the error
+409 before B starts and after B subscribed, and is answered at the clean point after B was authorized; M290 is
+delivered once (`TM41-retired_closed_with_broken_journal` and `TM42-broken_journal_ends_at_subscription` are killed).
+W20 asserts the removal of the pending update of the channel after `CHANNEL_PRIVATE` by the warning of td-patch 0008
+(`Drop postponed update <id> with PTS 13 of server message 2002 in chat <chat>, which the bot can't access`), which the
+log has at the default verbosity; vanilla TDLib removes it too, but logs it only at verbosity 3
+(`TM43-inaccessible_channel_update_applied_again` lets vanilla TDLib handle it again: killed in 3 of 3 orders).
 
 Every check of the run must pass (`ALL OK`). `CONTINUATION_TEST_VERBOSITY=<n>` raises the verbosity of `tdlib.log` in
 the work directory for debugging.

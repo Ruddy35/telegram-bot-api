@@ -106,7 +106,12 @@ server sets to the same value in every instance of a bot:
   is closed before its authorization, is a failed next instance, so the journal is kept for its second attempt, also
   after the old instance was closed, until the server says by the option xsuccessor_last_attempt of the next instance,
   that it creates no other one (the second attempt, or a next instance without the old one). It keeps at most
-  100000 copies; later copies reach only a consumer, which subscribed already. A producer logs its counters at its
+  100000 copies and 64 MiB of their bytes, as exact copies, which don't keep the network buffers of the pushes alive;
+  later copies reach only a consumer, which subscribed already ("The journal of the relay of updates of the bot is
+  full: ..."). Before the commit the release of #0 fails then; after it the journal is broken, until the next
+  instance is authorized or the old one takes it over, and the request xrelay_updates=true of the old instance before
+  its close fails with the error 409, so that the server doesn't close it meanwhile (report RC2, 4.8 row 8). A
+  producer logs its counters at its
   close: "Close the relay of updates of the instance: <n> copies of its pushes published, <n> of them after its close
   started; the relay has ..." (report RC2, 7.4).
 - Each getDifference is numbered with its source and the kind of its result ("Run getDifference #<n> from <source> with
@@ -116,6 +121,10 @@ server sets to the same value in every instance of a bot:
   content (report RC2, 7.4, the owner's point 2).
 - A postponed update of a channel, which the bot can't access anymore, is dropped with the warning "Drop postponed
   update <id> with PTS <n> of <message> in <chat>, which the bot can't access" (P4).
+- An instance, which requests getDifference from the QTS of the cut state below its own QTS (the old instance after
+  the cut, the next instance until its authorization), skips the updates with QTS of the answer, which it applied
+  before, as an applied push is skipped: "Skip <n> updates with QTS up to <QTS>, which the instance applied before,
+  from getDifference #<n> with QTS <QTS>; the QTS of the instance is <QTS>" (W26b of handover/).
 
 Limits: an update without an identifier, which the server routes to two sessions, can be delivered twice; nothing is
 continued across a restart of the process.
@@ -430,7 +439,7 @@ index 5272a52..35dccdf 100644
  
    bool can_ignore_background_updates() const {
 diff --git a/td/telegram/UpdatesManager.cpp b/td/telegram/UpdatesManager.cpp
-index 469dd6c..cf61b32 100644
+index 469dd6c..3de3cdc 100644
 --- a/td/telegram/UpdatesManager.cpp
 +++ b/td/telegram/UpdatesManager.cpp
 @@ -50,6 +50,8 @@
@@ -475,17 +484,18 @@ index 469dd6c..cf61b32 100644
          }
        });
    td_->create_handler<GetPtsUpdateQuery>(std::move(promise))->send(pts - 1);
-@@ -658,6 +665,9 @@ void UpdatesManager::run_get_difference(bool is_recursive, const char *source) {
+@@ -658,6 +665,10 @@ void UpdatesManager::run_get_difference(bool is_recursive, const char *source) {
  
    VLOG(get_difference) << "-----BEGIN GET DIFFERENCE----- from " << source << " with PTS = " << pts << ", QTS = " << qts
                         << ", date = " << date;
 +  // td-patch 0008: each getDifference is numbered, so that its result can be matched with its start and source
 +  LOG(WARNING) << "Run getDifference #" << ++get_difference_generation_ << " from " << source << " with PTS " << pts
 +               << ", QTS " << qts << (is_recursive ? ", the next part" : "");
++  get_difference_request_qts_ = qts;
  
    before_get_difference(false);
  
-@@ -1330,11 +1340,18 @@ bool UpdatesManager::is_acceptable_update(const telegram_api::Update *update) co
+@@ -1330,11 +1341,18 @@ bool UpdatesManager::is_acceptable_update(const telegram_api::Update *update) co
  }
  
  void UpdatesManager::on_get_updates(tl_object_ptr<telegram_api::Updates> &&updates_ptr, Promise<Unit> &&promise) {
@@ -506,7 +516,7 @@ index 469dd6c..cf61b32 100644
    CHECK(updates_ptr != nullptr);
    promise = PromiseCreator::lambda(
        [promise = std::move(promise), update_ids = get_update_ids(updates_ptr.get())](Result<Unit> result) mutable {
-@@ -1433,7 +1450,7 @@ void UpdatesManager::on_get_updates_impl(telegram_api::object_ptr<telegram_api::
+@@ -1433,7 +1451,7 @@ void UpdatesManager::on_get_updates_impl(telegram_api::object_ptr<telegram_api::
        td_->user_manager_->on_get_users(std::move(updates->users_), "updatesCombined");
        td_->chat_manager_->on_get_chats(std::move(updates->chats_), "updatesCombined");
        on_pending_updates(std::move(updates->updates_), updates->seq_start_, updates->seq_, updates->date_, Time::now(),
@@ -515,7 +525,7 @@ index 469dd6c..cf61b32 100644
        break;
      }
      case telegram_api::updates::ID: {
-@@ -1447,7 +1464,7 @@ void UpdatesManager::on_get_updates_impl(telegram_api::object_ptr<telegram_api::
+@@ -1447,7 +1465,7 @@ void UpdatesManager::on_get_updates_impl(telegram_api::object_ptr<telegram_api::
        td_->user_manager_->on_get_users(std::move(updates->users_), source);
        td_->chat_manager_->on_get_chats(std::move(updates->chats_), source);
        on_pending_updates(std::move(updates->updates_), updates->seq_, updates->seq_, updates->date_, Time::now(),
@@ -524,7 +534,7 @@ index 469dd6c..cf61b32 100644
        break;
      }
      case telegram_api::updateShortSentMessage::ID:
-@@ -1461,6 +1478,9 @@ void UpdatesManager::on_get_updates_impl(telegram_api::object_ptr<telegram_api::
+@@ -1461,6 +1479,9 @@ void UpdatesManager::on_get_updates_impl(telegram_api::object_ptr<telegram_api::
  }
  
  void UpdatesManager::on_failed_get_updates_state(Status &&error) {
@@ -534,7 +544,7 @@ index 469dd6c..cf61b32 100644
    if (G()->close_flag() || !td_->auth_manager_->is_authorized()) {
      return;
    }
-@@ -1473,6 +1493,9 @@ void UpdatesManager::on_failed_get_updates_state(Status &&error) {
+@@ -1473,6 +1494,9 @@ void UpdatesManager::on_failed_get_updates_state(Status &&error) {
  }
  
  void UpdatesManager::on_failed_get_difference(Status &&error) {
@@ -544,7 +554,7 @@ index 469dd6c..cf61b32 100644
    if (G()->close_flag() || !td_->auth_manager_->is_authorized()) {
      return;
    }
-@@ -1508,9 +1531,15 @@ void UpdatesManager::schedule_get_difference(const char *source) {
+@@ -1508,9 +1532,15 @@ void UpdatesManager::schedule_get_difference(const char *source) {
  }
  
  void UpdatesManager::on_get_updates_state(tl_object_ptr<telegram_api::updates_state> &&state, const char *source) {
@@ -560,7 +570,7 @@ index 469dd6c..cf61b32 100644
    // TODO use state->unread_count;
  
    if (get_pts() == std::numeric_limits<int32>::max()) {
-@@ -2028,6 +2057,8 @@ void UpdatesManager::init_state() {
+@@ -2028,6 +2058,8 @@ void UpdatesManager::init_state() {
        running_get_difference_ = true;
  
        before_get_difference(true);
@@ -569,7 +579,7 @@ index 469dd6c..cf61b32 100644
  
        auto promise = PromiseCreator::lambda([](Result<tl_object_ptr<telegram_api::updates_state>> result) {
          if (result.is_ok()) {
-@@ -2048,10 +2079,23 @@ void UpdatesManager::init_state() {
+@@ -2048,10 +2080,23 @@ void UpdatesManager::init_state() {
    last_confirmed_pts_ = get_pts();
    qts_manager_.init(to_integer<int32>(pmc->get("updates.qts")));
    last_confirmed_qts_ = get_qts();
@@ -593,7 +603,7 @@ index 469dd6c..cf61b32 100644
    get_difference("init_state");
  }
  
-@@ -2067,7 +2111,325 @@ uint64 UpdatesManager::get_most_unused_auth_key_id() {
+@@ -2067,7 +2112,330 @@ uint64 UpdatesManager::get_most_unused_auth_key_id() {
    return min_auth_key_id;
  }
  
@@ -620,6 +630,11 @@ index 469dd6c..cf61b32 100644
 +  auto relay_id = G()->get_option_integer("xupdate_relay_id");
 +  if (relay_id == 0 || !td_->auth_manager_->is_bot() || successor_relay_ != nullptr) {
 +    return promise.set_error(400, "The relay of updates can't be started");
++  }
++  if (producer_relay_ != nullptr && producer_relay_->is_journal_broken()) {
++    // the check of the old instance before its close after the commit (report RC2, 4.8 row 8): the journal didn't keep
++    // some copies, so the instance must stay, until the next instance is authorized or it takes the journal over
++    return promise.set_error(409, "The journal of the relay of updates is full, and the next instance isn't authorized");
 +  }
 +  if (producer_relay_ == nullptr) {
 +    producer_relay_ = UpdateRelays::get(relay_id);
@@ -919,10 +934,40 @@ index 469dd6c..cf61b32 100644
    if (auth_key_id == 0) {
      return;
    }
-@@ -2200,13 +2562,54 @@ void UpdatesManager::process_get_difference_updates(
+@@ -2197,16 +2565,84 @@ void UpdatesManager::process_get_difference_updates(
+                  Promise<Unit>());
+   }
+ 
++  skip_applied_difference_qts_updates(other_updates);  // td-patch 0008
    process_updates(std::move(other_updates), true, Promise<Unit>());
  }
  
++// td-patch 0008: an instance, which requests getDifference from the QTS of the cut state below its own QTS (the old
++// instance after the cut, the next instance until its authorization), so that it acknowledges to the server nothing,
++// which a second attempt of the next instance must receive again, gets again the updates with QTS, which it applied
++// after that state; they are applied without a check of their QTS (process_updates with force_apply), so they are
++// skipped here, as add_pending_qts_update skips an applied push; otherwise the bot would receive them again
++void UpdatesManager::skip_applied_difference_qts_updates(vector<tl_object_ptr<telegram_api::Update>> &updates) {
++  int32 skipped_count = 0;
++  int32 max_skipped_qts = 0;
++  for (auto &update : updates) {
++    if (update == nullptr || !is_qts_update(update.get())) {
++      continue;
++    }
++    auto qts = get_update_qts(update.get());
++    if (get_difference_request_qts_ < qts && qts <= get_qts()) {
++      skipped_count++;
++      max_skipped_qts = max(max_skipped_qts, qts);
++      update = nullptr;
++    }
++  }
++  if (skipped_count > 0) {
++    LOG(WARNING) << "Skip " << skipped_count << " updates with QTS up to " << max_skipped_qts
++                 << ", which the instance applied before, from getDifference #" << get_difference_generation_
++                 << " with QTS " << get_difference_request_qts_ << "; the QTS of the instance is " << get_qts();
++  }
++}
++
 +// td-patch 0008: the kind of a result of getDifference or of a repair of one PTS with the number of its updates and
 +// its state, without their content
 +struct LoggedDifference {
@@ -974,7 +1019,7 @@ index 469dd6c..cf61b32 100644
  
    LOG(DEBUG) << "Result of get difference: " << to_string(difference_ptr);
  
-@@ -2353,15 +2756,23 @@ void UpdatesManager::on_get_difference(tl_object_ptr<telegram_api::updates_Diffe
+@@ -2353,15 +2789,23 @@ void UpdatesManager::on_get_difference(tl_object_ptr<telegram_api::updates_Diffe
    }
  }
  
@@ -1002,7 +1047,7 @@ index 469dd6c..cf61b32 100644
      return;
    }
  
-@@ -2478,6 +2889,15 @@ void UpdatesManager::confirm_pts_qts(int32 qts) {
+@@ -2478,6 +2922,15 @@ void UpdatesManager::confirm_pts_qts(int32 qts) {
  void UpdatesManager::after_get_difference() {
    CHECK(!running_get_difference_);
  
@@ -1018,7 +1063,7 @@ index 469dd6c..cf61b32 100644
    retry_timeout_.cancel_timeout();
    retry_time_ = 1;
  
-@@ -2508,11 +2928,12 @@ void UpdatesManager::after_get_difference() {
+@@ -2508,11 +2961,12 @@ void UpdatesManager::after_get_difference() {
        auto updates_seq_end = it->seq_end;
        auto receive_time = it->receive_time;
        auto promise = std::move(it->promise);
@@ -1032,7 +1077,7 @@ index 469dd6c..cf61b32 100644
        if (running_get_difference_) {
          VLOG(get_difference) << "Finish to apply postponed updates with " << postponed_updates_.size()
                               << " updates left after applied " << total_update_count
-@@ -2564,6 +2985,16 @@ void UpdatesManager::after_get_difference() {
+@@ -2564,6 +3018,16 @@ void UpdatesManager::after_get_difference() {
  
    try_reload_data();
    try_reload_often_data();
@@ -1049,7 +1094,7 @@ index 469dd6c..cf61b32 100644
  }
  
  void UpdatesManager::schedule_data_reload() {
-@@ -2729,7 +3160,7 @@ void UpdatesManager::on_often_data_reloaded() {
+@@ -2729,7 +3193,7 @@ void UpdatesManager::on_often_data_reloaded() {
  
  void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Update>> &&updates, int32 seq_begin,
                                          int32 seq_end, int32 date, double receive_time, Promise<Unit> &&promise,
@@ -1058,7 +1103,7 @@ index 469dd6c..cf61b32 100644
    if (get_pts() == -1) {
      init_state();
    }
-@@ -2986,7 +3417,8 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
+@@ -2986,7 +3450,8 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
        LOG(ERROR) << "Run get difference while applying updates from " << source;
      }
      if (can_postpone) {
@@ -1068,7 +1113,7 @@ index 469dd6c..cf61b32 100644
      } else {
        lock.set_value(Unit());
      }
-@@ -3012,6 +3444,9 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
+@@ -3012,6 +3477,9 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
        LOG(INFO) << "Receive old updates with seq_begin = " << seq_begin << ", seq_end = " << seq_end
                  << ", but seq = " << seq_ << " from " << source;
      }
@@ -1078,7 +1123,7 @@ index 469dd6c..cf61b32 100644
      return lock.set_value(Unit());
    }
  
-@@ -3019,7 +3454,8 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
+@@ -3019,7 +3487,8 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
              << "] from " << source << ", but seq = " << seq_;
  
    if (can_postpone_updates()) {
@@ -1088,7 +1133,7 @@ index 469dd6c..cf61b32 100644
    } else {
      lock.set_value(Unit());
    }
-@@ -3027,6 +3463,27 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
+@@ -3027,6 +3496,27 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
    set_seq_gap_timeout(receive_time + MAX_UNFILLED_GAP_TIME - Time::now());
  }
  
@@ -1116,7 +1161,7 @@ index 469dd6c..cf61b32 100644
  void UpdatesManager::on_pending_updates_processed(Result<Unit> result, Promise<Unit> promise) {
    being_processed_updates_--;
    promise.set_result(std::move(result));
-@@ -3704,6 +4161,8 @@ void UpdatesManager::process_all_pending_pts_updates() {
+@@ -3704,6 +4194,8 @@ void UpdatesManager::process_all_pending_pts_updates() {
    set_pts(accumulated_pts_, "process_all_pending_pts_updates")
        .set_value(Unit());  // TODO can't set until updates are stored on persistent storage
    drop_all_pending_pts_updates();
@@ -1125,7 +1170,7 @@ index 469dd6c..cf61b32 100644
  }
  
  void UpdatesManager::drop_all_pending_pts_updates() {
-@@ -3804,6 +4263,9 @@ void UpdatesManager::process_postponed_pts_updates() {
+@@ -3804,6 +4296,9 @@ void UpdatesManager::process_postponed_pts_updates() {
  }
  
  void UpdatesManager::process_pending_pts_updates() {
@@ -1135,7 +1180,7 @@ index 469dd6c..cf61b32 100644
    if (pending_pts_updates_.empty()) {
      return;
    }
-@@ -3862,6 +4324,9 @@ void UpdatesManager::process_pending_pts_updates() {
+@@ -3862,6 +4357,9 @@ void UpdatesManager::process_pending_pts_updates() {
  }
  
  void UpdatesManager::process_pending_seq_updates() {
@@ -1145,7 +1190,7 @@ index 469dd6c..cf61b32 100644
    if (!pending_seq_updates_.empty()) {
      LOG(DEBUG) << "Trying to process " << pending_seq_updates_.size() << " pending seq updates";
      // must not return, because in case of seq overflow there are no pending seq updates
-@@ -3890,7 +4355,12 @@ void UpdatesManager::process_pending_seq_updates() {
+@@ -3890,7 +4388,12 @@ void UpdatesManager::process_pending_seq_updates() {
          LOG(ERROR) << "Receive updates with seq_begin = " << seq_begin << ", seq_end = " << seq_end
                     << ", but seq = " << seq_;
        }
@@ -1159,7 +1204,7 @@ index 469dd6c..cf61b32 100644
      }
      pending_seq_updates_.erase(update_it);
    }
-@@ -3919,6 +4389,9 @@ void UpdatesManager::process_pending_seq_updates() {
+@@ -3919,6 +4422,9 @@ void UpdatesManager::process_pending_seq_updates() {
  }
  
  void UpdatesManager::process_pending_qts_updates() {
@@ -1170,7 +1215,7 @@ index 469dd6c..cf61b32 100644
      return;
    }
 diff --git a/td/telegram/UpdatesManager.h b/td/telegram/UpdatesManager.h
-index dad80cb..fd68718 100644
+index dad80cb..3763845 100644
 --- a/td/telegram/UpdatesManager.h
 +++ b/td/telegram/UpdatesManager.h
 @@ -20,6 +20,7 @@
@@ -1244,7 +1289,7 @@ index dad80cb..fd68718 100644
      }
  
      bool operator<(const PendingSeqUpdates &other) const {
-@@ -348,6 +380,61 @@ class UpdatesManager final : public Actor {
+@@ -348,6 +380,64 @@ class UpdatesManager final : public Actor {
    };
    FlatHashMap<uint64, SessionInfo> session_infos_;
  
@@ -1267,6 +1312,9 @@ index dad80cb..fd68718 100644
 +  // td-patch 0008: the next instance of a hot handover keeps retired_qts_ at the QTS of the cut state, so that it
 +  // neither saves its update state nor confirms QTS beyond the cut state, until its Client is authorized
 +  bool is_successor_authorized_ = false;
++  // the QTS, from which the running getDifference was requested: below the QTS of the instance, if it requests from the
++  // QTS of the cut state (retired_qts_)
++  int32 get_difference_request_qts_ = 0;
 +  // the source of a container with an old seq, whose updates without a sequence are processed (I6): a relay copy, or a
 +  // session with the auth key, which continues a session of a closed instance; 0 for every other source
 +  static constexpr uint64 RELAYED_UPDATES = 1;
@@ -1306,7 +1354,7 @@ index dad80cb..fd68718 100644
    double next_notify_speed_limited_[2] = {0.0, 0.0};
  
    void start_up() final;
-@@ -395,7 +482,8 @@ class UpdatesManager final : public Actor {
+@@ -395,12 +485,15 @@ class UpdatesManager final : public Actor {
  
    void on_get_updates_state(tl_object_ptr<telegram_api::updates_state> &&state, const char *source);
  
@@ -1316,7 +1364,14 @@ index dad80cb..fd68718 100644
  
    void on_server_pong(tl_object_ptr<telegram_api::updates_state> &&state);
  
-@@ -411,10 +499,14 @@ class UpdatesManager final : public Actor {
+   void on_get_difference(tl_object_ptr<telegram_api::updates_Difference> &&difference_ptr);
+ 
++  void skip_applied_difference_qts_updates(vector<tl_object_ptr<telegram_api::Update>> &updates);
++
+   void process_get_difference_updates(vector<tl_object_ptr<telegram_api::Message>> &&new_messages,
+                                       vector<tl_object_ptr<telegram_api::EncryptedMessage>> &&new_encrypted_messages,
+                                       vector<tl_object_ptr<telegram_api::Update>> &&other_updates);
+@@ -411,10 +504,14 @@ class UpdatesManager final : public Actor {
    void add_pending_qts_update(tl_object_ptr<telegram_api::Update> &&update, int32 qts, Promise<Unit> &&promise);
  
    void on_pending_updates(vector<tl_object_ptr<telegram_api::Update>> &&updates, int32 seq_begin, int32 seq_end,
@@ -1332,7 +1387,7 @@ index dad80cb..fd68718 100644
    void process_updates(vector<tl_object_ptr<telegram_api::Update>> &&updates, bool force_apply,
                         Promise<Unit> &&promise);
  
-@@ -454,7 +546,8 @@ class UpdatesManager final : public Actor {
+@@ -454,7 +551,8 @@ class UpdatesManager final : public Actor {
  
    void repair_pts_gap();
  
@@ -2139,10 +2194,10 @@ index f622818..5828f75 100644
        G()->net_query_dispatcher().dispatch_with_callback(std::move(query), actor_shared(this));
 diff --git a/td/telegram/net/UpdateRelay.h b/td/telegram/net/UpdateRelay.h
 new file mode 100644
-index 0000000..879227b
+index 0000000..a3ab32d
 --- /dev/null
 +++ b/td/telegram/net/UpdateRelay.h
-@@ -0,0 +1,381 @@
+@@ -0,0 +1,402 @@
 +//
 +// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
 +//
@@ -2202,6 +2257,7 @@ index 0000000..879227b
 +    uint64 dropped = 0;     // copies not kept, because the journal was full
 +    size_t max_size = 0;    // the largest size of the journal
 +    size_t size = 0;        // the current size of the journal
++    size_t bytes = 0;       // the current size of the copies in the journal in bytes
 +    int32 producers = 0;    // the instances, which publish
 +    bool has_consumer = false;
 +    bool is_journal_stopped = false;  // the next instance was authorized: copies are only sent to the consumer
@@ -2213,7 +2269,7 @@ index 0000000..879227b
 +    uint64 published_closing = 0;  // of them after its close started (mark_closing)
 +  };
 +
-+  explicit UpdateRelay(size_t max_size) : max_size_(max_size) {
++  UpdateRelay(size_t max_size, size_t max_bytes) : max_size_(max_size), max_bytes_(max_bytes) {
 +  }
 +
 +  void add_producer(uint64 producer) {
@@ -2232,8 +2288,11 @@ index 0000000..879227b
 +    }
 +    if (is_journal_stopped_) {
 +      // no second attempt of the next instance can come anymore
-+    } else if (journal_.size() < max_size_) {
-+      journal_.push_back(Entry{producer, update.clone(), auth_key_id});
++    } else if (journal_.size() < max_size_ && update.size() <= max_bytes_ - journal_bytes_) {
++      // an exact copy: a clone would keep the whole network buffer of the push alive, so the bytes of the journal
++      // wouldn't bound its memory (review findings E6, T3)
++      journal_.push_back(Entry{producer, update.copy(), auth_key_id});
++      journal_bytes_ += update.size();
 +      if (journal_.size() > stats_.max_size) {
 +        stats_.max_size = journal_.size();
 +      }
@@ -2242,8 +2301,9 @@ index 0000000..879227b
 +      // isn't needed, but a copy of a push of the next instance is lost for its second attempt, and a copy of a push of
 +      // the old instance after its close started is lost, if no consumer gets it at once
 +      if (stats_.dropped++ == 0) {
-+        LOG(WARNING) << "The journal of the relay of updates of the bot is full: " << max_size_
-+                     << " copies; later copies aren't kept for a second attempt of the next instance";
++        LOG(WARNING) << "The journal of the relay of updates of the bot is full: " << journal_.size() << " copies of at most "
++                     << max_size_ << ", " << journal_bytes_ << " bytes of at most " << max_bytes_
++                     << "; later copies aren't kept for a second attempt of the next instance";
 +      }
 +    }
 +    if (consumer_ != 0 && consumer_ != producer) {
@@ -2322,6 +2382,7 @@ index 0000000..879227b
 +    producers_.erase(instance);
 +    closing_producers_.erase(instance);
 +    journal_.clear();
++    journal_bytes_ = 0;
 +    is_journal_stopped_ = true;
 +    may_resubscribe_ = false;
 +  }
@@ -2342,6 +2403,7 @@ index 0000000..879227b
 +    consumer_ = 0;
 +    consumer_callback_ = nullptr;
 +    journal_.clear();
++    journal_bytes_ = 0;
 +    is_journal_stopped_ = true;
 +    may_resubscribe_ = false;
 +    return result;
@@ -2377,10 +2439,19 @@ index 0000000..879227b
 +    return stats_.dropped != 0;
 +  }
 +
++  // whether the journal didn't keep a copy, and the copies can still be needed: the next instance isn't authorized,
++  // and the old instance didn't take them over; after the commit the old instance isn't closed meanwhile, so that a
++  // push, which it receives during its close, reaches an authorized next instance at once (report RC2, 4.8 row 8)
++  bool is_journal_broken() const {
++    std::lock_guard<std::mutex> guard(mutex_);
++    return stats_.dropped != 0 && !is_journal_stopped_;
++  }
++
 +  Stats get_stats() const {
 +    std::lock_guard<std::mutex> guard(mutex_);
 +    auto stats = stats_;
 +    stats.size = journal_.size();
++    stats.bytes = journal_bytes_;
 +    stats.producers = static_cast<int32>(producers_.size());
 +    stats.has_consumer = consumer_ != 0;
 +    stats.is_journal_stopped = is_journal_stopped_;
@@ -2396,7 +2467,9 @@ index 0000000..879227b
 +
 +  mutable std::mutex mutex_;
 +  const size_t max_size_;
++  const size_t max_bytes_;
 +  std::deque<Entry> journal_;
++  size_t journal_bytes_ = 0;
 +  std::set<uint64> producers_;
 +  std::set<uint64> closing_producers_;
 +  std::set<uint64> last_attempts_;  // the next instances, after which the server creates no other one
@@ -2410,6 +2483,7 @@ index 0000000..879227b
 +
 +  void erase_impl() {
 +    journal_.clear();
++    journal_bytes_ = 0;
 +    last_attempts_.clear();
 +    producer_stats_.clear();
 +    stats_ = Stats();
@@ -2425,14 +2499,16 @@ index 0000000..879227b
 +// publish late
 +class UpdateRelays {
 + public:
++  // the bounds of the journal of a bot: the number of the copies and their bytes (report RC2, 4.8 row 8)
 +  static constexpr size_t MAX_JOURNAL_SIZE = 100000;
++  static constexpr size_t MAX_JOURNAL_BYTES = static_cast<size_t>(64) << 20;
 +
 +  static UpdateRelay *get(int64 relay_id) {
 +    auto &self = instance();
 +    std::lock_guard<std::mutex> guard(self.mutex_);
 +    auto &relay = self.relays_[relay_id];
 +    if (relay == nullptr) {
-+      relay = new UpdateRelay(MAX_JOURNAL_SIZE);
++      relay = new UpdateRelay(MAX_JOURNAL_SIZE, MAX_JOURNAL_BYTES);
 +    }
 +    return relay;
 +  }
