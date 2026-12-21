@@ -86,6 +86,7 @@ check step3-0005-applied-manually "0001 0002 0003 0004 0005" "" 0005-deliver-ski
 check step3-0008-applied-manually "0001 0002 0003 0004 0005 0008" "" 0008-continue-main-sessions 20f7627 0008
 check step4-0008-applied-manually "0001 0002 0003 0004 0005 0008" "" 0008-continue-main-sessions bc7d42d 0008
 check review-0008-applied-manually "0001 0002 0003 0004 0005 0008" "" 0008-continue-main-sessions 6ca5df5 0008
+check round2-0008-applied-manually "0001 0002 0003 0004 0005 0008" "" 0008-continue-main-sessions 73f9f8a 0008
 check deleted-0003-file "" 0003 0003-hot-handover-sessions
 check deleted-0004-file "" 0004 0004-successor-temp-key
 check deleted-0005-file "" 0005 0005-deliver-skipped-messages

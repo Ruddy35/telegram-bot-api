@@ -46,7 +46,8 @@ Scenarios (the default is all of them):
 - successor_takeover: the next instance continues the released #0, receives a callback query there and fails before
   its authorization, and so does its second attempt (the test hook fail_successor_at_query=2; report RC2, 4.8 rows 6
   and 7): the second attempt takes the copy of the first one from the relay, and A takes over the copy of the failed
-  attempts, delivers the query once and is closed offline.
+  attempts, delivers the query once and is closed offline; the server tells only the second attempt, that it is the
+  last one, so that TDLib keeps the journal for it after the failure of the first one (review finding E2).
 - cold_start: the server is stopped and started again: a repeated old update with a PTS up to the start PTS isn't
   delivered (the rule S of td-patch 0005, W27), a new one is.
 
@@ -804,6 +805,11 @@ def scenario_successor_takeover(run):
     check(len(take) == 1 and 'Take 1 copies' in take[0],
           'successor_takeover: T1: A took over the copy of the query, which the failed attempts received: %s' %
           text_of(take))
+    last = run.lines('No other next instance of the bot is created, if this one fails')
+    check(len(last) == 1 and get_tag(last[0]) not in (TAG_A, TAG_B) and
+          run.lines('').index(last[0]) > run.lines('').index(failures[0]),
+          'successor_takeover: E2: only the second attempt was told by the server, that it is the last one: %s' %
+          text_of(last))
     run.deliver('after the failures of B')
     closed = wait_for(lambda: run.lines('Close retired TDLib instance of bot'), 60, 'the close of A')
     offline_failed = run.lines('Failed to disable network of the old TDLib instance of bot')

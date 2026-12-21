@@ -463,7 +463,13 @@ let TDLib skip them, so the server skips them by what it queued, for all instanc
 From the start of a hot handover until the old instance is closed, nothing of the queries, the poll states and the
 versions is forgotten, also beyond 4096, and what was remembered then is kept until 120 seconds after the close, so
 that a relay copy, which the new instance handles after a long pause of the handover or after many other updates, is
-skipped (`HandoverDedup::forget_old_queries`).
+skipped (`HandoverDedup::forget_old_queries`). A safety net bounds the memory of a long overlap (the old instance lives
+up to 3600 seconds): at most 65536 queries, poll updates and versions each (`HANDOVER_RING_LIMIT`; at most about 25 MB
+for a bot, est. from about 60 bytes for a query and 150 bytes for a poll update or a version with its key) are remembered during a handover; forgetting the oldest one beyond it is a failure, which is logged at
+once (`Failure of the duplicate guard of the hot handover: 65536 <what> are remembered, ...`) and with its count at
+the end of the handover (`The duplicate guard of the hot handover forgot <n> remembered updates at the limit ...`),
+because a late copy of a forgotten update can be delivered again. A version key is stored once, in the map of
+versions, which its queue refers to.
 
 The Telegram server sends an update again only within seconds after the close of the old instance: TDLib acknowledges a
 received message within 30 seconds (`ACK_DELAY` of `td/td/mtproto/SessionConnection.h`), usually with its next ping

@@ -15,6 +15,8 @@
 #include "td/utils/Status.h"
 #include "td/utils/VectorQueue.h"
 
+#include <unordered_map>
+
 namespace telegram_bot_api {
 
 class MetricsWriter;
@@ -76,6 +78,14 @@ class HandoverDedup {
     CustomQuery,
     Size
   };
+
+  HandoverDedup() = default;
+  // the queue of versions refers to the keys of the map of versions
+  HandoverDedup(const HandoverDedup &) = delete;
+  HandoverDedup &operator=(const HandoverDedup &) = delete;
+  HandoverDedup(HandoverDedup &&) = delete;
+  HandoverDedup &operator=(HandoverDedup &&) = delete;
+  ~HandoverDedup() = default;
 
   // returns a new identifier for an instance
   td::int32 add_instance();
@@ -171,6 +181,17 @@ class HandoverDedup {
   // at most so many last queued queries and updates of polls are remembered
   static constexpr std::size_t QUERY_RING_SIZE = 4096;
   static constexpr std::size_t MAX_POLL_STATES = 4096;
+  // a safety net of memory for long handovers, during which nothing is forgotten (the old instance lives at most
+  // RETIRED_INSTANCE_MAX_LIFETIME): at most so many queries, updates of polls and versions each are remembered then;
+  // forgetting one more is a failure, which is logged and counted, because a late copy of the forgotten update can be
+  // added to the update queue again (review finding E4)
+  static constexpr std::size_t HANDOVER_RING_LIMIT = 16 * QUERY_RING_SIZE;
+
+  // returns the number of queries, updates of polls and versions forgotten because of HANDOVER_RING_LIMIT since the
+  // last start
+  td::int64 get_ring_limit_forgotten_count() const {
+    return ring_limit_forgotten_count_;
+  }
 
  private:
   struct Entry {
@@ -204,11 +225,15 @@ class HandoverDedup {
     double time = 0.0;
   };
   struct QueuedVersion {
-    td::string key;
+    const td::string *key = nullptr;  // the key in queued_versions_, whose elements never move
     double time = 0.0;
   };
   // forgets a queued update of a poll; the state of the poll is forgotten with its last queued update
   void forget_poll_update(const QueuedPoll &poll);
+  // forgets a queued version
+  void forget_version(const QueuedVersion &version);
+  // an update of the ring was forgotten during a handover because of HANDOVER_RING_LIMIT: a failure, which is logged
+  void on_ring_limit(td::Slice ring);
 
   td::FlatHashMap<td::string, Entry> entries_;
   // the queries of the last QUERY_KEEP_TIME seconds, at most QUERY_RING_SIZE, in the order of their queueing
@@ -219,8 +244,9 @@ class HandoverDedup {
   td::FlatHashMap<td::int64, PollState> poll_states_;
   td::VectorQueue<QueuedPoll> poll_queue_;
   // the instance, which queued a version, by its key, and the queued versions of the last QUERY_KEEP_TIME seconds, at
-  // most QUERY_RING_SIZE, in the order of their queueing
-  td::FlatHashMap<td::string, td::int32> queued_versions_;
+  // most QUERY_RING_SIZE, in the order of their queueing; the queue refers to the keys of the map, so that a key is
+  // stored once (review finding S9)
+  std::unordered_map<td::string, td::int32> queued_versions_;
   td::VectorQueue<QueuedVersion> version_queue_;
   td::uint64 poll_update_count_ = 0;
   td::int32 last_instance_id_ = 0;
@@ -230,6 +256,7 @@ class HandoverDedup {
   // whether the queries, the updates of polls and the versions, which were queued at the time, can be forgotten now
   bool can_forget(double time, double now) const;
   td::int64 skipped_count_ = 0;
+  td::int64 ring_limit_forgotten_count_ = 0;
   double next_gc_time_ = 0.0;
 };
 

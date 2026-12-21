@@ -128,10 +128,15 @@ td::int32 HandoverDedup::add_instance() {
 void HandoverDedup::start() {
   is_overlap_ = true;
   skipped_count_ = 0;
+  ring_limit_forgotten_count_ = 0;
 }
 
 void HandoverDedup::cancel(td::int32 instance_id) {
   is_overlap_ = false;
+  if (ring_limit_forgotten_count_ != 0) {
+    LOG(WARNING) << "The duplicate guard of the cancelled hot handover forgot " << ring_limit_forgotten_count_
+                 << " remembered updates at the limit of " << HANDOVER_RING_LIMIT << " in a ring";
+  }
   td::table_remove_if(entries_, [&](const auto &it) { return it.second.instance_id == instance_id; });
 }
 
@@ -163,6 +168,11 @@ bool HandoverDedup::is_duplicate(td::int32 instance_id, td::string key, double n
 
 void HandoverDedup::on_old_instance_closed(td::int32 old_instance_id, double now) {
   is_overlap_ = false;
+  if (ring_limit_forgotten_count_ != 0) {
+    LOG(WARNING) << "The duplicate guard of the hot handover forgot " << ring_limit_forgotten_count_
+                 << " remembered updates at the limit of " << HANDOVER_RING_LIMIT
+                 << " in a ring, so their late copies could be delivered again";
+  }
   overlap_end_time_ = now;
   td::table_remove_if(entries_, [&](const auto &it) { return it.second.instance_id != old_instance_id; });
   for (auto &it : entries_) {
@@ -187,6 +197,9 @@ void HandoverDedup::on_query_queued(QueryKind kind, td::int64 query_id, double n
   }
   if (query_queue_.size() >= QUERY_RING_SIZE && can_forget(query_queue_.front().time, now)) {
     queued_queries_.erase(query_queue_.pop().key);
+  } else if (query_queue_.size() >= HANDOVER_RING_LIMIT) {
+    queued_queries_.erase(query_queue_.pop().key);
+    on_ring_limit("queries");
   }
   query_queue_.push(QueuedQuery{key, now});
 }
@@ -200,6 +213,9 @@ void HandoverDedup::on_poll_state_queued(td::int64 poll_id, td::string state, do
   forget_old_queries(now);
   if (poll_queue_.size() >= MAX_POLL_STATES && can_forget(poll_queue_.front().time, now)) {
     forget_poll_update(poll_queue_.pop());
+  } else if (poll_queue_.size() >= HANDOVER_RING_LIMIT) {
+    forget_poll_update(poll_queue_.pop());
+    on_ring_limit("updates of polls");
   }
   auto &poll_state = poll_states_[poll_id];
   poll_state.state = std::move(state);
@@ -218,16 +234,31 @@ bool HandoverDedup::skip_queued_version(td::int32 instance_id, const td::string 
 
 void HandoverDedup::on_version_queued(td::int32 instance_id, td::string key, double now) {
   forget_old_queries(now);
-  auto &queued_instance_id = queued_versions_[key];
-  if (queued_instance_id != 0) {
-    queued_instance_id = instance_id;
+  auto it = queued_versions_.emplace(std::move(key), instance_id);
+  if (!it.second) {
+    it.first->second = instance_id;
     return;
   }
-  queued_instance_id = instance_id;
   if (version_queue_.size() >= QUERY_RING_SIZE && can_forget(version_queue_.front().time, now)) {
-    queued_versions_.erase(version_queue_.pop().key);
+    forget_version(version_queue_.pop());
+  } else if (version_queue_.size() >= HANDOVER_RING_LIMIT) {
+    forget_version(version_queue_.pop());
+    on_ring_limit("versions of messages");
   }
-  version_queue_.push(QueuedVersion{std::move(key), now});
+  version_queue_.push(QueuedVersion{&it.first->first, now});
+}
+
+void HandoverDedup::forget_version(const QueuedVersion &version) {
+  auto it = queued_versions_.find(*version.key);
+  CHECK(it != queued_versions_.end());
+  queued_versions_.erase(it);
+}
+
+void HandoverDedup::on_ring_limit(td::Slice ring) {
+  if (ring_limit_forgotten_count_++ == 0) {
+    LOG(WARNING) << "Failure of the duplicate guard of the hot handover: " << HANDOVER_RING_LIMIT << " " << ring
+                 << " are remembered, so the oldest ones are forgotten, and their late copies can be delivered again";
+  }
 }
 
 void HandoverDedup::forget_poll_update(const QueuedPoll &poll) {
@@ -265,7 +296,7 @@ void HandoverDedup::forget_old_queries(double now) {
   }
   if (!version_queue_.empty() && version_queue_.front().time < min_time) {
     while (!version_queue_.empty() && version_queue_.front().time < min_time) {
-      queued_versions_.erase(version_queue_.pop().key);
+      forget_version(version_queue_.pop());
     }
     if (version_queue_.empty()) {
       td::reset_to_empty(version_queue_);

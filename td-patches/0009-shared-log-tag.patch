@@ -22,7 +22,7 @@ messages"); without a tag nothing visible changed. The patch is applied automati
 td-patches/README.md.
 
 diff --git a/td/telegram/Td.cpp b/td/telegram/Td.cpp
-index ee71045..a37c4a8 100644
+index 8b9e6ba..45b5298 100644
 --- a/td/telegram/Td.cpp
 +++ b/td/telegram/Td.cpp
 @@ -818,6 +818,10 @@ void Td::dec_stop_cnt() {

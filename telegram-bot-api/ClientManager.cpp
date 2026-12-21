@@ -204,6 +204,10 @@ void ClientManager::create_client_actor(td::uint64 id) {
   client_info->is_client_authorized_ = false;
   if (is_successor) {
     send_closure(client_info->old_client_, &Client::set_successor, client_info->client_.get());
+    if (client_info->is_successor_recreated_) {
+      // the second attempt of the next instance is the last one (report RC2, 4.8 row 6)
+      send_closure(client_info->client_, &Client::on_last_successor_attempt);
+    }
     send_closure(client_info->client_, &Client::wait_connected,
                  td::PromiseCreator::lambda([actor_id = actor_id(this), id,
                                              switch_count = client_info->switch_count_](td::Result<td::Unit> result) {

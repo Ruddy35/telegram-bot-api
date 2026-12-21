@@ -304,14 +304,24 @@ instance gets it from the relay of pushes:
   relay of updates of the bot: <n> copies published, <n> sent to the next instance at once, <n> taken from the journal,
   <n> not kept in the full journal, at most <n> in the journal`.
 - A closed instance publishes and consumes nothing more (`Td::on_closed`); the journal is kept while another instance
-  publishes, and also after the close of the last producer, when the consumer was closed while another instance still
-  published: a failed next instance, whose second attempt comes (4.8 row 6); otherwise it is erased, when no producer
-  and no consumer is left after a consumer read it. A new handover erases a journal only, if no other instance of the
+  publishes, and also after the close of the last producer, when the consumer was closed before its authorization: a
+  failed next instance, whose second attempt the server can create (4.8 row 6), also after the old instance was closed,
+  because the server decides that only after it handled that close (review finding E2). The server says by the option
+  `xsuccessor_last_attempt` of the next instance, that it creates no other one: at the start of the second attempt, and
+  in the first one, when the old instance was closed before its authorization (TDLib logs `No other next instance of the
+  bot is created, if this one fails: the journal of the relay of updates isn't kept for a second attempt at its
+  close`); the option is persistent, so a relay, which starts later, reads it. Otherwise the journal is erased, when no
+  producer and no consumer is left after a consumer read it. A next instance, which fails in the moment between the
+  close of the old one and the option, leaves the journal until the next handover of the bot erases it (memory only,
+  at most 100000 copies). A new handover erases a journal only, if no other instance of the
   bot publishes or consumes. It keeps at most 100000 copies, later ones reach only a consumer, which subscribed already;
   the first copy, which isn't kept, is logged at once: `The journal of the relay of updates of the bot is full: <n>
   copies; later copies aren't kept for a second attempt of the next instance`. A Session finds the relay of its instance
   in a copy of the index of its thread, which is renewed only after a change of the index (one atomic load without
-  producers, two with them; no mutex per push). The relays identify an instance by an identifier, which no later
+  producers, two with them; no global mutex per push); a push of a producer takes only the mutex of the relay of its
+  bot, under which it is journaled and counted by its producer in a `std::map` and a `std::set` of at most three
+  instances (the old one, the next one and its second attempt), as cheap as a search in a vector of three (review
+  finding S8, kept). The relays identify an instance by an identifier, which no later
   instance gets (`UpdateRelays::new_instance_id`), not by the address of its `Global`: the second attempt of a failed
   next instance can get the address of the first one, and would take its copies for its own and skip them (found by
   `continuation_test.py successor_takeover` in stage 5). An instance, which published, logs its counters

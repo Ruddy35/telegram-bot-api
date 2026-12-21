@@ -414,7 +414,15 @@ class HandoverDc {
     for (auto &logged : pts_log_) {
       if (logged.pts > pts && !logged.omit && (!is_repair || logged.pts == pts + 1)) {
         if (logged.is_deletion) {
-          other_updates.push_back(fake_dc::tl_update_delete_messages(1, logged.pts));
+          // in the answer to a repair of one PTS the deletion comes with pts_count 0, as TDLib expects it from the
+          // Telegram server and logs an error otherwise (UpdatesManager::on_get_pts_update)
+          other_updates.push_back(is_repair ? fake_dc::Tl()
+                                                  .i32(0xa20db0e5)
+                                                  .vec({fake_dc::Tl().i32(1).s})
+                                                  .i32(static_cast<td::uint32>(logged.pts))
+                                                  .i32(0)
+                                                  .s
+                                            : fake_dc::tl_update_delete_messages(1, logged.pts));
           returned += " d";
         } else if (logged.edit_date == 0) {
           messages.push_back(message(logged.message_id));

@@ -80,7 +80,7 @@
 // The scenarios W1-W28 of report RC2, 6.6, each in every order of its held events (all_orders.h; "orders" runs all).
 //
 // Usage: continuation_test <work dir> <telegram_api.tl> <mtproto_api.tl>
-//     [--only=C0,C1,C7,C5,C9b,C13,W23,C10,C11,C12,R0,R8,R3,R9,R9b,R10,R11,R12,R12b,R12c,orders,W1,...]
+//     [--only=C0,C1,C7,C5,C9b,C13,W23,C10,C11,C12,R0,R8,R3,R9,R9b,R9c,R9d,R10,R11,R12,R12b,R12c,orders,W1,...]
 // Every check must pass: "baseline" checks hold with and without the option, "today" checks hold without it, and
 // "continuation" checks with it.
 
@@ -2395,6 +2395,96 @@ void run_successor_failures(Driver &driver, const TestRsaKey &rsa, int64 fingerp
   dc.stop();
 }
 
+// R9c and R9d (report RC2, 4.8 row 6, review finding E2): the old instance A is closed first, then the next instance B
+// fails before its authorization. In R9c it fails before the server told it, that no second attempt comes, as when it
+// fails before the server handled the close of A: the journal is kept, and the second attempt B', which gets
+// xsuccessor_last_attempt at its start as from the server, takes the copies of M76 and Q77, which B received, and
+// delivers them once; at the failure of B' the journal is erased. In R9d the server tells B, that it is the last
+// attempt, after the close of A, as at the server's on_predecessor_closed: the journal is erased at the failure of B.
+void run_failure_after_close(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const string &work_dir,
+                             bool is_told_late) {
+  const char *name = is_told_late ? "R9d" : "R9c";
+  const int bot = is_told_late ? 19 : 18;
+  const int64 RELAY_ID = 7000000 + bot;
+  const uint64 K0 = tmp_key(0, bot).id;
+  const int32 message_id = is_told_late ? 78 : 76;
+  const int64 query_id = is_told_late ? 1079 : 1077;
+  auto server = create_server(rsa, fingerprint, bot);
+  auto &dc = *server->dc;
+  string dir_a = work_dir + "/" + td::to_lower(td::Slice(name)) + "-a";
+  string dir_b = work_dir + "/" + td::to_lower(td::Slice(name)) + "-b";
+  std::printf("%s the old instance closes, then the next one fails before its authorization%s\n", name,
+              is_told_late ? ", told that it is the last attempt" : "");
+  auto h = start_relay_and_cut(driver, *server, dir_a, dir_b, RELAY_ID, bot);
+  baseline(h.ok, "A started the relay, excluded and released #0, and its database was copied");
+  auto &a = *h.a;
+  auto S0 = h.s[0];
+  auto t_b = now();
+  auto b = open_next_instance(driver, *server, dir_b, RELAY_ID, bot);
+  bool continued0 = driver.wait([&] { return continued_sessions(K0, t_b).count(S0) == 1; }, 10);
+  auto m = dc.push_to_session(K0, S0, server->new_message(message_id, false));
+  auto q = dc.push_to_session(K0, S0, server->callback_query(query_id));
+  bool got = driver.wait(
+      [&] {
+        return driver.new_message_count(b->client, message_id) == 1 &&
+               driver.callback_query_count(b->client, query_id) == 1;
+      },
+      10);
+  driver.pump(0.3);
+  baseline(b->ready && continued0 && m != 0 && q != 0 && got,
+           "B continued S_0 and received the message and the query there, but isn't authorized");
+  auto t_a = now();
+  bool a_closed = close_instance(driver, a);
+  const string ERASE = "Erase the relay of updates of the bot at the close";
+  const string LAST = "No other next instance of the bot is created, if this one fails";
+  bool told = true;
+  if (is_told_late) {
+    told = is_ok(driver.call(b->client, set_option({"xsuccessor_last_attempt", 'b'})));
+  }
+  bool b_closed = close_instance(driver, *b);
+  auto erased_a = instance_lines(a.client, "", ERASE, t_a);
+  auto erased_b = instance_lines(b->client, "", ERASE, t_a);
+  auto last_b = instance_lines(b->client, "", LAST, t_b);
+  if (is_told_late) {
+    fix(a_closed && told && b_closed && erased_a.empty() && last_b.size() == 1 && erased_b.size() == 1,
+        "E2: B, which the server told after the close of A, that it is the last attempt, erases the journal at its "
+        "failure");
+    check_no_duplicate(*server, name);
+    print_events(*server);
+    dc.stop();
+    return;
+  }
+  fix(a_closed && b_closed && erased_a.empty() && last_b.empty() && erased_b.empty(),
+      "E2: the journal is kept at the failure of B after the close of A, because the server can still create a "
+      "second attempt");
+  auto t_b2 = now();
+  auto options = start_options(true, true);
+  options.push_back({"xupdate_relay_id", 'i', RELAY_ID});
+  options.push_back({"xsuccessor_last_attempt", 'b'});
+  auto b2 = open_instance(driver, *server, dir_b, false, options, bot);
+  bool got2 = driver.wait(
+      [&] {
+        return driver.new_message_count(b2->client, message_id) == 1 &&
+               driver.callback_query_count(b2->client, query_id) == 1;
+      },
+      10);
+  driver.pump(0.3);
+  auto subscribed = instance_lines(b2->client, "", "Subscribe to the relay of updates of the bot: take ", t_b2);
+  auto taken =
+      subscribed.empty() ? 0 : parse_after(subscribed[0], "Subscribe to the relay of updates of the bot: take ");
+  fix(b2->ready && taken >= 2 && got2,
+      "E2: the second attempt took the copies of B after the close of A and delivered the message and the query once: " +
+          (subscribed.empty() ? string("no line") : subscribed[0].substr(subscribed[0].find("take"))));
+  bool b2_closed = close_instance(driver, *b2);
+  auto last_b2 = instance_lines(b2->client, "", LAST, t_b2);
+  auto erased_b2 = instance_lines(b2->client, "", ERASE, t_b2);
+  fix(b2_closed && last_b2.size() == 1 && erased_b2.size() == 1,
+      "E2: the second attempt, which the server created as the last one, erases the journal at its failure");
+  check_no_duplicate(*server, name);
+  print_events(*server);
+  dc.stop();
+}
+
 // R9b (report RC2, 4.8 row 7, review finding T1): the next instance fails twice, after each attempt received a callback
 // query on the continued S_0 (Q73, Q74); the old instance A takes over the copies, which they published, delivers both
 // queries once and stops the relay; the answer comes at its clean point
@@ -2894,7 +2984,7 @@ int main(int argc, char **argv) {
   if (argc < 4) {
     std::printf(
         "Usage: %s <work dir> <telegram_api.tl> <mtproto_api.tl> "
-        "[--only=C0,C1,C7,C5,C9b,C13,W23,C10,C11,C12,R0,R8,R3,R9,R9b,R10,R11,R12,R12b,R12c,orders,W1,...]\n",
+        "[--only=C0,C1,C7,C5,C9b,C13,W23,C10,C11,C12,R0,R8,R3,R9,R9b,R9c,R9d,R10,R11,R12,R12b,R12c,orders,W1,...]\n",
         argv[0]);
     return 2;
   }
@@ -3086,6 +3176,12 @@ int main(int argc, char **argv) {
   if (want(only, "R9b")) {
     Driver actor_driver(true);
     run_takeover(actor_driver, rsa, fingerprint, work_dir);
+  }
+  for (const char *scenario : {"R9c", "R9d"}) {
+    if (want(only, scenario)) {
+      Driver actor_driver(true);
+      run_failure_after_close(actor_driver, rsa, fingerprint, work_dir, string(scenario) == "R9d");
+    }
   }
   if (want(only, "R10")) {
     run_markers(driver, rsa, fingerprint, work_dir);

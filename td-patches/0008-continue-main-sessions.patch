@@ -96,7 +96,10 @@ server sets to the same value in every instance of a bot:
   "Stop the relay of updates of the bot: <n> copies published, <n> sent to the next instance at once, <n> taken from the
   journal, <n> not kept in the full journal, at most <n> in the journal").
 - An instance, which is closed, publishes and consumes nothing more (Td::on_closed); the journal is kept while another
-  instance publishes, and erased, when no producer and no consumer is left after a consumer read it. It keeps at most
+  instance publishes, and erased, when no producer and no consumer is left after a consumer read it; a consumer, which
+  is closed before its authorization, is a failed next instance, so the journal is kept for its second attempt, also
+  after the old instance was closed, until the server says by the option xsuccessor_last_attempt of the next instance,
+  that it creates no other one (the second attempt, or a next instance without the old one). It keeps at most
   100000 copies; later copies reach only a consumer, which subscribed already. A producer logs its counters at its
   close: "Close the relay of updates of the instance: <n> copies of its pushes published, <n> of them after its close
   started; the relay has ..." (report RC2, 7.4).
@@ -281,10 +284,10 @@ index 6350d28..b70272e 100644
  
    void force_create_dialog(DialogId dialog_id, const char *source, bool expect_no_access = false,
 diff --git a/td/telegram/OptionManager.cpp b/td/telegram/OptionManager.cpp
-index 9d1125b..e6012b8 100644
+index 9d1125b..5a9cd83 100644
 --- a/td/telegram/OptionManager.cpp
 +++ b/td/telegram/OptionManager.cpp
-@@ -1104,6 +1104,39 @@ void OptionManager::set_option(const string &name, td_api::object_ptr<td_api::Op
+@@ -1104,6 +1104,54 @@ void OptionManager::set_option(const string &name, td_api::object_ptr<td_api::Op
        if (name.size() > 255) {
          return promise.set_error(400, "Option name is too long");
        }
@@ -321,11 +324,26 @@ index 9d1125b..e6012b8 100644
 +        td_->updates_manager_->on_successor_authorized();
 +        return promise.set_value(Unit());
 +      }
++      if (name == "xsuccessor_last_attempt") {
++        // td-patch 0008: true, when the server creates no other next instance of the hot handover, if this one fails; the
++        // journal of the relay is kept for a second attempt until then (report RC2, 4.8 row 6); the value is persistent,
++        // so that the relay, which starts after the option is set, gets it too
++        if (value_constructor_id == td_api::optionValueBoolean::ID &&
++            static_cast<const td_api::optionValueBoolean *>(value.get())->value_) {
++          set_option_boolean(name, true);
++          if (td_->updates_manager_ != nullptr) {
++            td_->updates_manager_->on_successor_last_attempt();
++          }
++        } else {
++          set_option_empty(name);
++        }
++        return promise.set_value(Unit());
++      }
        switch (value_constructor_id) {
          case td_api::optionValueBoolean::ID:
            set_option_boolean(name, static_cast<const td_api::optionValueBoolean *>(value.get())->value_);
 diff --git a/td/telegram/Td.cpp b/td/telegram/Td.cpp
-index b139c14..ee71045 100644
+index b139c14..8b9e6ba 100644
 --- a/td/telegram/Td.cpp
 +++ b/td/telegram/Td.cpp
 @@ -64,6 +64,7 @@
@@ -355,7 +373,7 @@ index b139c14..ee71045 100644
  void Td::on_closed() {
    close_flag_ = 5;
 +  // td-patch 0008 (relay): the instance receives no pushes anymore, so it publishes and consumes no copies; the journal
-+  // is kept, while another instance of the bot publishes, for a second attempt of the next instance
++  // is kept for a second attempt of the next instance, which failed, until the server says that none can come
 +  auto relay_instance = UpdateRelays::get_instance_relay(G());
 +  auto *update_relay = relay_instance.relay;
 +  if (update_relay != nullptr) {
@@ -403,7 +421,7 @@ index 5272a52..35dccdf 100644
  
    bool can_ignore_background_updates() const {
 diff --git a/td/telegram/UpdatesManager.cpp b/td/telegram/UpdatesManager.cpp
-index 469dd6c..8616b1d 100644
+index 469dd6c..e084627 100644
 --- a/td/telegram/UpdatesManager.cpp
 +++ b/td/telegram/UpdatesManager.cpp
 @@ -50,6 +50,8 @@
@@ -566,7 +584,7 @@ index 469dd6c..8616b1d 100644
    get_difference("init_state");
  }
  
-@@ -2067,7 +2111,309 @@ uint64 UpdatesManager::get_most_unused_auth_key_id() {
+@@ -2067,7 +2111,320 @@ uint64 UpdatesManager::get_most_unused_auth_key_id() {
    return min_auth_key_id;
  }
  
@@ -656,6 +674,9 @@ index 469dd6c..8616b1d 100644
 +  is_successor_update_relay_started_ = true;
 +  successor_relay_ = UpdateRelays::get(relay_id);
 +  successor_relay_->add_producer(get_relay_instance_id());
++  if (G()->get_option_boolean("xsuccessor_last_attempt")) {
++    on_successor_last_attempt();
++  }
 +  UpdateRelays::set_instance_relay(G(), successor_relay_, get_relay_instance_id());
 +  UpdateRelays::set_producer_relay(G(), successor_relay_, get_relay_instance_id());
 +}
@@ -717,6 +738,14 @@ index 469dd6c..8616b1d 100644
 +      LOG(WARNING) << "Stop copying the own pushes and erase the journal of the relay of updates of the bot: the "
 +                      "instance is authorized";
 +    }
++  }
++}
++
++void UpdatesManager::on_successor_last_attempt() {
++  // the relay, which starts later, reads the option at its start
++  if (successor_relay_ != nullptr && successor_relay_->mark_last_attempt(get_relay_instance_id())) {
++    LOG(WARNING) << "No other next instance of the bot is created, if this one fails: the journal of the relay of "
++                    "updates isn't kept for a second attempt at its close";
 +  }
 +}
 +
@@ -876,7 +905,7 @@ index 469dd6c..8616b1d 100644
    if (auth_key_id == 0) {
      return;
    }
-@@ -2200,13 +2546,54 @@ void UpdatesManager::process_get_difference_updates(
+@@ -2200,13 +2557,54 @@ void UpdatesManager::process_get_difference_updates(
    process_updates(std::move(other_updates), true, Promise<Unit>());
  }
  
@@ -931,7 +960,7 @@ index 469dd6c..8616b1d 100644
  
    LOG(DEBUG) << "Result of get difference: " << to_string(difference_ptr);
  
-@@ -2353,15 +2740,23 @@ void UpdatesManager::on_get_difference(tl_object_ptr<telegram_api::updates_Diffe
+@@ -2353,15 +2751,23 @@ void UpdatesManager::on_get_difference(tl_object_ptr<telegram_api::updates_Diffe
    }
  }
  
@@ -959,7 +988,7 @@ index 469dd6c..8616b1d 100644
      return;
    }
  
-@@ -2478,6 +2873,15 @@ void UpdatesManager::confirm_pts_qts(int32 qts) {
+@@ -2478,6 +2884,15 @@ void UpdatesManager::confirm_pts_qts(int32 qts) {
  void UpdatesManager::after_get_difference() {
    CHECK(!running_get_difference_);
  
@@ -975,7 +1004,7 @@ index 469dd6c..8616b1d 100644
    retry_timeout_.cancel_timeout();
    retry_time_ = 1;
  
-@@ -2508,11 +2912,12 @@ void UpdatesManager::after_get_difference() {
+@@ -2508,11 +2923,12 @@ void UpdatesManager::after_get_difference() {
        auto updates_seq_end = it->seq_end;
        auto receive_time = it->receive_time;
        auto promise = std::move(it->promise);
@@ -989,7 +1018,7 @@ index 469dd6c..8616b1d 100644
        if (running_get_difference_) {
          VLOG(get_difference) << "Finish to apply postponed updates with " << postponed_updates_.size()
                               << " updates left after applied " << total_update_count
-@@ -2564,6 +2969,11 @@ void UpdatesManager::after_get_difference() {
+@@ -2564,6 +2980,11 @@ void UpdatesManager::after_get_difference() {
  
    try_reload_data();
    try_reload_often_data();
@@ -1001,7 +1030,7 @@ index 469dd6c..8616b1d 100644
  }
  
  void UpdatesManager::schedule_data_reload() {
-@@ -2729,7 +3139,7 @@ void UpdatesManager::on_often_data_reloaded() {
+@@ -2729,7 +3150,7 @@ void UpdatesManager::on_often_data_reloaded() {
  
  void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Update>> &&updates, int32 seq_begin,
                                          int32 seq_end, int32 date, double receive_time, Promise<Unit> &&promise,
@@ -1010,7 +1039,7 @@ index 469dd6c..8616b1d 100644
    if (get_pts() == -1) {
      init_state();
    }
-@@ -2986,7 +3396,8 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
+@@ -2986,7 +3407,8 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
        LOG(ERROR) << "Run get difference while applying updates from " << source;
      }
      if (can_postpone) {
@@ -1020,7 +1049,7 @@ index 469dd6c..8616b1d 100644
      } else {
        lock.set_value(Unit());
      }
-@@ -3012,6 +3423,9 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
+@@ -3012,6 +3434,9 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
        LOG(INFO) << "Receive old updates with seq_begin = " << seq_begin << ", seq_end = " << seq_end
                  << ", but seq = " << seq_ << " from " << source;
      }
@@ -1030,7 +1059,7 @@ index 469dd6c..8616b1d 100644
      return lock.set_value(Unit());
    }
  
-@@ -3019,7 +3433,8 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
+@@ -3019,7 +3444,8 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
              << "] from " << source << ", but seq = " << seq_;
  
    if (can_postpone_updates()) {
@@ -1040,7 +1069,7 @@ index 469dd6c..8616b1d 100644
    } else {
      lock.set_value(Unit());
    }
-@@ -3027,6 +3442,27 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
+@@ -3027,6 +3453,27 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
    set_seq_gap_timeout(receive_time + MAX_UNFILLED_GAP_TIME - Time::now());
  }
  
@@ -1068,7 +1097,7 @@ index 469dd6c..8616b1d 100644
  void UpdatesManager::on_pending_updates_processed(Result<Unit> result, Promise<Unit> promise) {
    being_processed_updates_--;
    promise.set_result(std::move(result));
-@@ -3704,6 +4140,8 @@ void UpdatesManager::process_all_pending_pts_updates() {
+@@ -3704,6 +4151,8 @@ void UpdatesManager::process_all_pending_pts_updates() {
    set_pts(accumulated_pts_, "process_all_pending_pts_updates")
        .set_value(Unit());  // TODO can't set until updates are stored on persistent storage
    drop_all_pending_pts_updates();
@@ -1077,7 +1106,7 @@ index 469dd6c..8616b1d 100644
  }
  
  void UpdatesManager::drop_all_pending_pts_updates() {
-@@ -3804,6 +4242,9 @@ void UpdatesManager::process_postponed_pts_updates() {
+@@ -3804,6 +4253,9 @@ void UpdatesManager::process_postponed_pts_updates() {
  }
  
  void UpdatesManager::process_pending_pts_updates() {
@@ -1087,7 +1116,7 @@ index 469dd6c..8616b1d 100644
    if (pending_pts_updates_.empty()) {
      return;
    }
-@@ -3862,6 +4303,9 @@ void UpdatesManager::process_pending_pts_updates() {
+@@ -3862,6 +4314,9 @@ void UpdatesManager::process_pending_pts_updates() {
  }
  
  void UpdatesManager::process_pending_seq_updates() {
@@ -1097,7 +1126,7 @@ index 469dd6c..8616b1d 100644
    if (!pending_seq_updates_.empty()) {
      LOG(DEBUG) << "Trying to process " << pending_seq_updates_.size() << " pending seq updates";
      // must not return, because in case of seq overflow there are no pending seq updates
-@@ -3890,7 +4334,12 @@ void UpdatesManager::process_pending_seq_updates() {
+@@ -3890,7 +4345,12 @@ void UpdatesManager::process_pending_seq_updates() {
          LOG(ERROR) << "Receive updates with seq_begin = " << seq_begin << ", seq_end = " << seq_end
                     << ", but seq = " << seq_;
        }
@@ -1111,7 +1140,7 @@ index 469dd6c..8616b1d 100644
      }
      pending_seq_updates_.erase(update_it);
    }
-@@ -3919,6 +4368,9 @@ void UpdatesManager::process_pending_seq_updates() {
+@@ -3919,6 +4379,9 @@ void UpdatesManager::process_pending_seq_updates() {
  }
  
  void UpdatesManager::process_pending_qts_updates() {
@@ -1122,7 +1151,7 @@ index 469dd6c..8616b1d 100644
      return;
    }
 diff --git a/td/telegram/UpdatesManager.h b/td/telegram/UpdatesManager.h
-index dad80cb..9b77785 100644
+index dad80cb..53614b3 100644
 --- a/td/telegram/UpdatesManager.h
 +++ b/td/telegram/UpdatesManager.h
 @@ -20,6 +20,7 @@
@@ -1141,7 +1170,7 @@ index dad80cb..9b77785 100644
  
  class dummyUpdate final : public telegram_api::Update {
   public:
-@@ -100,6 +102,27 @@ class UpdatesManager final : public Actor {
+@@ -100,6 +102,30 @@ class UpdatesManager final : public Actor {
  
    void on_get_updates(tl_object_ptr<telegram_api::Updates> &&updates_ptr, Promise<Unit> &&promise);
  
@@ -1161,6 +1190,9 @@ index dad80cb..9b77785 100644
 +  // the Client of the next instance was authorized, so no second attempt of it can come: it saves and confirms its
 +  // update state, which it kept at the cut state until now, and stops copying its own pushes
 +  void on_successor_authorized();
++  // the server creates no other next instance, if this one fails (the option xsuccessor_last_attempt): the journal of
++  // the relay is erased, when this instance leaves it after every producer (report RC2, 4.8 row 6)
++  void on_successor_last_attempt();
 +  // whether the journal of the relay, to which the instance publishes, didn't keep a copy (report RC2, 4.8 row 8)
 +  bool is_update_relay_journal_full() const;
 +  // a change of what UpdatesManager or MessagesManager hold: the clean point is checked again
@@ -1169,7 +1201,7 @@ index dad80cb..9b77785 100644
    void add_pending_pts_update(tl_object_ptr<telegram_api::Update> &&update, int32 new_pts, int32 pts_count,
                                double receive_time, Promise<Unit> &&promise, const char *source);
  
-@@ -242,15 +265,18 @@ class UpdatesManager final : public Actor {
+@@ -242,15 +268,18 @@ class UpdatesManager final : public Actor {
      double receive_time;
      mutable vector<tl_object_ptr<telegram_api::Update>> updates;
      mutable Promise<Unit> promise;
@@ -1190,7 +1222,7 @@ index dad80cb..9b77785 100644
      }
  
      bool operator<(const PendingSeqUpdates &other) const {
-@@ -348,6 +374,56 @@ class UpdatesManager final : public Actor {
+@@ -348,6 +377,56 @@ class UpdatesManager final : public Actor {
    };
    FlatHashMap<uint64, SessionInfo> session_infos_;
  
@@ -1247,7 +1279,7 @@ index dad80cb..9b77785 100644
    double next_notify_speed_limited_[2] = {0.0, 0.0};
  
    void start_up() final;
-@@ -395,7 +471,8 @@ class UpdatesManager final : public Actor {
+@@ -395,7 +474,8 @@ class UpdatesManager final : public Actor {
  
    void on_get_updates_state(tl_object_ptr<telegram_api::updates_state> &&state, const char *source);
  
@@ -1257,7 +1289,7 @@ index dad80cb..9b77785 100644
  
    void on_server_pong(tl_object_ptr<telegram_api::updates_state> &&state);
  
-@@ -411,10 +488,14 @@ class UpdatesManager final : public Actor {
+@@ -411,10 +491,14 @@ class UpdatesManager final : public Actor {
    void add_pending_qts_update(tl_object_ptr<telegram_api::Update> &&update, int32 qts, Promise<Unit> &&promise);
  
    void on_pending_updates(vector<tl_object_ptr<telegram_api::Update>> &&updates, int32 seq_begin, int32 seq_end,
@@ -1273,7 +1305,7 @@ index dad80cb..9b77785 100644
    void process_updates(vector<tl_object_ptr<telegram_api::Update>> &&updates, bool force_apply,
                         Promise<Unit> &&promise);
  
-@@ -454,7 +535,8 @@ class UpdatesManager final : public Actor {
+@@ -454,7 +538,8 @@ class UpdatesManager final : public Actor {
  
    void repair_pts_gap();
  
@@ -2080,10 +2112,10 @@ index f622818..5828f75 100644
        G()->net_query_dispatcher().dispatch_with_callback(std::move(query), actor_shared(this));
 diff --git a/td/telegram/net/UpdateRelay.h b/td/telegram/net/UpdateRelay.h
 new file mode 100644
-index 0000000..15c2c90
+index 0000000..879227b
 --- /dev/null
 +++ b/td/telegram/net/UpdateRelay.h
-@@ -0,0 +1,371 @@
+@@ -0,0 +1,381 @@
 +//
 +// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
 +//
@@ -2102,7 +2134,8 @@ index 0000000..15c2c90
 +// P13). Only the copies of the other producers are sent to the consumer: the next instance copies its own pushes too,
 +// until it is authorized, for its own second attempt (K2). The journal is erased only explicitly (a cancel, the next
 +// instance authorized or normal, the old instance taking it over after the next one failed twice, or a new handover),
-+// or when its last instance left and no second attempt of the next instance can subscribe anymore.
++// or when its last instance left and no second attempt of the next instance can subscribe anymore: the server says so
++// (the option xsuccessor_last_attempt of the next instance), because only it decides whether it creates one.
 +//
 +// The consumer gets the copies through an actor send from the thread of the producer, so the producer and the consumer
 +// must run in one ConcurrentScheduler, as all TDLib instances of the Bot API server do (td::ClientManager runs its
@@ -2218,20 +2251,27 @@ index 0000000..15c2c90
 +    }
 +  }
 +
++  // the server creates no other next instance, if this one fails: it is the second attempt, or the old instance was
++  // closed (report RC2, 4.8 row 6; review finding E2); returns false, if the instance was marked before
++  bool mark_last_attempt(uint64 instance) {
++    std::lock_guard<std::mutex> guard(mutex_);
++    return last_attempts_.insert(instance).second;
++  }
++
 +  // the instance is closed: it publishes and consumes nothing anymore; the journal is erased, when nothing can need it:
 +  // no producer is left, and a consumer has read it and left without a second attempt to come; a consumer, which is
-+  // closed while another instance still publishes, is a failed next instance, whose second attempt subscribes later,
-+  // also after the old instance was closed (report RC2, 4.8 row 6); returns whether the journal was erased
++  // closed before the journal was stopped, is a failed next instance, whose second attempt subscribes later, also after
++  // the old instance was closed, unless the server said that it creates none (report RC2, 4.8 row 6); returns whether
++  // the journal was erased
 +  bool remove_instance(uint64 instance) {
 +    std::lock_guard<std::mutex> guard(mutex_);
 +    producers_.erase(instance);
 +    closing_producers_.erase(instance);
++    bool is_last_attempt = last_attempts_.erase(instance) != 0;
 +    if (consumer_ == instance) {
 +      consumer_ = 0;
 +      consumer_callback_ = nullptr;
-+      if (!producers_.empty()) {
-+        may_resubscribe_ = true;
-+      }
++      may_resubscribe_ = !is_journal_stopped_ && !is_last_attempt;
 +    }
 +    if (producers_.empty() && consumer_ == 0 && was_consumed_ && !may_resubscribe_) {
 +      erase_impl();
@@ -2332,16 +2372,18 @@ index 0000000..15c2c90
 +  std::deque<Entry> journal_;
 +  std::set<uint64> producers_;
 +  std::set<uint64> closing_producers_;
++  std::set<uint64> last_attempts_;  // the next instances, after which the server creates no other one
 +  std::map<uint64, ProducerStats> producer_stats_;
 +  uint64 consumer_ = 0;
 +  Consumer consumer_callback_;
 +  bool was_consumed_ = false;
-+  bool may_resubscribe_ = false;     // the consumer was closed, while another instance published
++  bool may_resubscribe_ = false;     // the consumer was closed by a failure, and the server can create another one
 +  bool is_journal_stopped_ = false;  // the next instance was authorized or the old one took the journal over
 +  Stats stats_;
 +
 +  void erase_impl() {
 +    journal_.clear();
++    last_attempts_.clear();
 +    producer_stats_.clear();
 +    stats_ = Stats();
 +    was_consumed_ = false;

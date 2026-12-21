@@ -98,6 +98,10 @@ class Client final : public WebhookActor::Callback {
   // the previous Client of the bot was stopped after a hot handover
   void on_predecessor_closed();
 
+  // this next instance of a hot handover is the last attempt: if it fails, the server creates no other one, because it
+  // is the second attempt or the old instance was closed (report RC2, 4.8 row 6; review finding E2)
+  void on_last_successor_attempt();
+
   void on_successor_failed();
 
   // the promise is resolved when the TDLib instance is connected to Telegram for the first time or receives its first
@@ -1853,6 +1857,7 @@ class Client final : public WebhookActor::Callback {
   bool is_first_session_idle_ = false;       // the session #0 has no queries in flight and gets no new ones
   bool is_relay_clean_ = false;  // xrelay_updates was answered: the instance handled every push, which wasn't copied
   bool is_predecessor_closed_ = false;  // the old instance was closed before this one was authorized
+  bool is_last_successor_attempt_ = false;  // no other next instance is created, if this one fails
   bool is_update_buffering_ = false;         // updates received after the cut are kept until the commit
   bool is_copying_ = false;                  // the database is being copied
   bool is_copy_retried_ = false;
@@ -1872,6 +1877,10 @@ class Client final : public WebhookActor::Callback {
   // the number of the last request of the gate, whose answer counts; after the next instance failed twice the gate asks
   // TDLib to take over the copies, which the next instance published (report RC2, 4.8 row 7)
   td::uint64 retired_relay_check_generation_ = 0;
+  // the number of requests sent to TDLib, when the last request of the gate was sent: its answer counts only if no
+  // request was sent after it, because TDLib can answer it before such a request finishes and holds an update from its
+  // result (report RC2, K5; review finding S4)
+  td::uint64 retired_relay_clean_request_count_ = 0;
   bool is_successor_failed_ = false;
   // after the next instance failed twice, the instance disables its network before its close, because nothing copies
   // the pushes, which it would receive after its close started
@@ -2043,6 +2052,7 @@ class Client final : public WebhookActor::Callback {
   std::queue<PromisedQueryPtr> cmd_queue_;
   td::vector<object_ptr<td_api::Object>> pending_updates_;
   td::Container<td::unique_ptr<TdQueryCallback>> handlers_;
+  td::uint64 sent_request_count_ = 0;  // the number of requests sent to TDLib
 
   static constexpr int32 LONG_POLL_MAX_TIMEOUT = 50;
   static constexpr double LONG_POLL_MAX_DELAY = 0.002;

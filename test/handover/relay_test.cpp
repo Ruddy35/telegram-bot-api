@@ -148,15 +148,28 @@ void test_end_of_instances() {
     CHECK_TEST((texts(taken) == std::vector<std::string>{"a1"}), "the late next instance gets the copies");
   }
   {
-    // the old instance is closed, then the consumer: nothing can need the journal anymore
+    // the old instance is closed, then the consumer, after which the server creates no other next instance: nothing
+    // can need the journal anymore
     td::UpdateRelay relay(100);
     relay.add_producer(A);
     relay.publish(A, make("a1"), 1);
     Received received;
     relay.subscribe(B, received.callback());
+    relay.mark_last_attempt(B);
     CHECK_TEST(!relay.remove_instance(A), "the consumer is still there");
     CHECK_TEST(relay.remove_instance(B), "the journal is erased, when no producer and no consumer is left");
     CHECK_TEST(relay.get_stats().size == 0, "erased");
+  }
+  {
+    // the authorized next instance is closed after the old one: its journal was stopped, no second attempt can come
+    td::UpdateRelay relay(100);
+    relay.add_producer(A);
+    relay.add_producer(B);
+    Received received;
+    relay.subscribe(B, received.callback());
+    relay.stop_journal(B);
+    CHECK_TEST(!relay.remove_instance(A), "the consumer is still there");
+    CHECK_TEST(relay.remove_instance(B), "the relay is erased after the authorized next instance");
   }
   {
     // the next instance became normal: an explicit erase; a cancel of the old instance is the same
@@ -197,9 +210,36 @@ void test_second_attempt_after_close() {
   auto taken = relay.subscribe(B2, second.callback());
   CHECK_TEST((texts(taken) == std::vector<std::string>{"a1", "b1", "a2"}),
              "the second attempt takes the copies of both instances after the close of the old one");
+  relay.mark_last_attempt(B2);
   CHECK_TEST(relay.remove_instance(B2), "no producer is left, and the consumer, which left, has no second attempt");
   CHECK_TEST(relay.get_stats().size == 0, "erased");
-  // the next instance fails after the old one was closed: no second attempt comes, the journal is erased
+}
+
+// review finding E2: the old instance is closed, and the next instance fails before the server handled the close of
+// the old one, so the server creates a second attempt; the journal is kept, until the server says that the failed
+// next instance has none
+void test_second_attempt_after_failure_after_close() {
+  td::UpdateRelay relay(100);
+  relay.add_producer(A);
+  relay.add_producer(B);
+  relay.publish(A, make("a1"), 1);
+  Received first;
+  relay.subscribe(B, first.callback());
+  relay.publish(B, make("b1"), 2);
+  relay.publish(A, make("a2"), 3);
+  CHECK_TEST(!relay.remove_instance(A), "the old instance is closed first");
+  CHECK_TEST(!relay.remove_instance(B), "the journal is kept after the failure of the next instance without producers");
+  CHECK_TEST(relay.get_stats().size == 3, "with all copies: %zu", relay.get_stats().size);
+  Received second;
+  relay.add_producer(B2);
+  relay.mark_last_attempt(B2);
+  auto taken = relay.subscribe(B2, second.callback());
+  CHECK_TEST((texts(taken) == std::vector<std::string>{"a1", "b1", "a2"}),
+             "the second attempt takes the copies of the old instance and of the failed next instance");
+  relay.publish(B2, make("b2"), 4);
+  CHECK_TEST(relay.remove_instance(B2), "the last attempt failed too: the journal is erased");
+  CHECK_TEST(relay.get_stats().size == 0, "erased");
+  // the server said, that the next instance is the last attempt, before it failed (the old instance was closed)
   td::UpdateRelay late(100);
   late.add_producer(A);
   late.add_producer(B);
@@ -207,7 +247,29 @@ void test_second_attempt_after_close() {
   Received consumer;
   late.subscribe(B, consumer.callback());
   CHECK_TEST(!late.remove_instance(A), "the consumer is there");
-  CHECK_TEST(late.remove_instance(B), "the last instance left");
+  CHECK_TEST(late.mark_last_attempt(B) && !late.mark_last_attempt(B), "an instance is marked once");
+  CHECK_TEST(late.remove_instance(B), "the last attempt left: the journal is erased");
+  // the last attempt fails, while the old instance still publishes: the old one takes it over or erases it at its close
+  td::UpdateRelay alive(100);
+  alive.add_producer(A);
+  alive.add_producer(B2);
+  alive.mark_last_attempt(B2);
+  Received last;
+  alive.subscribe(B2, last.callback());
+  alive.publish(A, make("a1"), 1);
+  CHECK_TEST(!alive.remove_instance(B2) && alive.get_stats().size == 1, "the old instance still publishes");
+  CHECK_TEST(alive.remove_instance(A), "no second attempt can subscribe: the journal is erased at the close of A");
+  // a mark is forgotten with the erased journal: it never applies to the instances of a later handover
+  td::UpdateRelay next(100);
+  next.add_producer(A);
+  next.mark_last_attempt(B);
+  next.erase();
+  next.add_producer(A);
+  next.publish(A, make("a1"), 1);
+  Received again;
+  next.subscribe(B, again.callback());
+  CHECK_TEST(!next.remove_instance(B) && !next.remove_instance(A) && next.get_stats().size == 1,
+             "the mark of an earlier handover is erased");
 }
 
 // report RC2, 4.8 rows 5 and 6 end at the authorization of the next instance: no second attempt can come, so its own
@@ -479,6 +541,7 @@ int main() {
   test_limit();
   test_producer_stats();
   test_second_attempt_after_close();
+  test_second_attempt_after_failure_after_close();
   test_journal_stopped();
   test_take_over();
   test_journal_full();

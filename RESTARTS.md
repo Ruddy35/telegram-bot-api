@@ -276,9 +276,9 @@ accepts the options, whose names begin with `x`, without checks except that a na
    its network on, by facts, never after a quiet wait: every push, which it parses until its sessions are closed, is
    copied to the new instance, which continues its main sessions and gets what the Telegram server kept for them. With
    [session continuation](#session-continuation), if its pause started the relay, it asks TDLib once more for the
-   clean point (`xrelay_updates`) and is closed at the answer, if it is still idle then, otherwise it asks again, when it
-   is idle again; so TDLib holds no update from the result of one of its own requests, which no push carried and the
-   relay therefore has no copy of. Without session continuation it is closed with network, when it has
+   clean point (`xrelay_updates`) and is closed at the answer, if it is still idle then and sent no request to TDLib
+   after it asked, otherwise it asks again, when it is idle again; so TDLib holds no update from the result of one of
+   its own requests, which no push carried and the relay therefore has no copy of. Without session continuation it is closed with network, when it has
    no work left, as before. In any case it is closed after 3600 seconds, a failure, which is logged (`because of the
    lifetime limit`); then its remaining requests fail. Its work includes uploads, which it delays by
    less than 6 seconds, when files of the same size are sent in a burst. After that the new instance uses all its main
@@ -414,7 +414,11 @@ failed twice, the old instance takes its `#0` back until it is closed.
 The new instance keeps the update state, which it loaded, as the cut state: it neither saves it nor confirms QTS beyond
 it, until its Client is authorized (`Keep the saved update state with PTS <PTS> and QTS <QTS> until the instance is
 authorized`), and until then it copies its own pushes to the relay too; the journal of the relay is kept, also after
-the close of the old instance, while a second attempt of the new instance can come. A second attempt therefore starts
+the close of the old instance, while a second attempt of the new instance can come: until the server tells the new
+instance, that it creates no other one, because it is the second attempt or the old instance was closed (the option
+`xsuccessor_last_attempt`; TDLib logs `No other next instance of the bot is created, if this one fails: ...`), so a
+failure of the new instance just after the close of the old one, before the server handled that close, leaves the
+journal to the second attempt too. A second attempt therefore starts
 from the cut state and gets again from `getDifference` and from the journal everything, which the failed attempt
 received, but whose Client never delivered it (report RC2, 4.8 rows 5 and 6). At its authorization the new instance
 saves its state and stops copying its own pushes, and the journal is erased (`Save the update state with PTS <PTS> and
@@ -433,7 +437,10 @@ skipped by TDLib or by the deduplication of messages; updates without a sequence
 identifiers of what it queued for any instance of the bot in the last 120 seconds: the queries (at most 4096), the state
 of the last update of each poll (at most 4096 poll updates); from the start of a hot handover until the old instance is
 closed nothing of them is forgotten, and what was remembered then is kept until 120 seconds after the close, so that a
-relay copy, which the new instance handles after a long pause, isn't delivered again; and, for chosen inline results,
+relay copy, which the new instance handles after a long pause, isn't delivered again; a safety net bounds the memory
+of a long overlap: at most 65536 queries, poll updates and message versions each are remembered, and forgetting one
+more is a failure, which is logged at once (`Failure of the duplicate guard of the hot handover: 65536 <what> are
+remembered, ...`) and with its count at the end of the handover; and, for chosen inline results,
 stopped drafts and custom events, which have no identifier, the copies of the other instance until 60 seconds after the
 old instance was closed
 ([METRICS.md](METRICS.md#repeated-queries)). An answer to a query of the old instance, which the server sends again in a
@@ -557,6 +564,7 @@ message"):
 | `Continued session_id <id> was created anew by the server ...` (td-patch 0008) | The server forgot the session with what it kept for it: its updates without a sequence are lost; messages come with `getDifference` |
 | `Don't continue session_id <id> ...` and `Give up continued session_id <id> ...` (td-patch 0008) | The session isn't continued or is given up, so what the server kept for it is lost, as without continuation |
 | `Close retired TDLib instance of bot <id> ..., because of the lifetime limit` | The old instance was closed with unhandled work, a failure; what it dropped is logged by `Dropped ... while closing`; the pushes it received were copied, but an update from the result of its own request, which TDLib held, can be lost (report RC2, K5) |
+| `Failure of the duplicate guard of the hot handover: 65536 <what> are remembered, ...` and `The duplicate guard of the hot handover forgot <n> remembered updates at the limit ...` | A long overlap reached the safety net of memory of the duplicate guard: the oldest queries, poll updates or message versions (`<what>`) were forgotten, and a late copy of a forgotten one can be delivered again, a duplicate |
 | `The journal of the relay of updates of the bot is full: ...` and `Stop the relay of updates of the bot: ..., <n> not kept in the full journal, ...` (td-patch 0008) | The journal of the relay was full (100000 copies), a failure (report RC2, 4.8 row 8). Before the commit the release of `#0` fails, and the handover is cancelled (`failed to release the first main session: The journal of the relay of updates is full`). After the commit the new instance got the later copies at once, if it had subscribed, and the old instance handled the pushes itself, while it wasn't closing, so a second attempt of the new instance can miss a copy, and so can the new instance, if the old one was closing before it subscribed (only after requests were routed to it by the timeout, or at the lifetime of the old instance): the gate isn't held for the subscription after the commit, an open part of row 8; the journal keeps copies only until the new instance is authorized |
 
 ### Limits

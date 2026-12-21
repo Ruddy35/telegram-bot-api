@@ -9344,6 +9344,7 @@ void Client::request_retired_relay_clean() {
       make_object<td_api::setOption>("xrelay_updates", make_object<td_api::optionValueBoolean>(!is_successor_failed_)),
       td::make_unique<TdOnRestartStepCallback>(this, ++retired_relay_check_generation_,
                                                &Client::on_retired_relay_clean));
+  retired_relay_clean_request_count_ = sent_request_count_;
 }
 
 void Client::on_retired_relay_clean(td::uint64 check_generation, object_ptr<td_api::Object> result) {
@@ -9366,9 +9367,10 @@ void Client::on_retired_relay_clean_answered(td::uint64 check_generation) {
   if (check_generation != retired_relay_check_generation_ || need_close_ || closing_ || logging_out_) {
     return;
   }
-  if (!can_close_for_restart()) {
-    // the instance got something to handle after it asked TDLib, and its result can be held by TDLib: the clean point
-    // is asked again, when the instance is idle again (report RC2, K5)
+  if (sent_request_count_ != retired_relay_clean_request_count_ || !can_close_for_restart()) {
+    // the instance sent a request to TDLib after it asked TDLib, or got something to handle: TDLib could answer before
+    // the request finished, and can hold an update from its result, also if the result was already handled; the clean
+    // point is asked again, when the instance is idle again (report RC2, K5; review finding S4)
     return check_retired_close();
   }
   is_retired_relay_clean_ = true;
@@ -9426,10 +9428,30 @@ void Client::on_predecessor_closed() {
   LOG(WARNING) << "Previous TDLib instance of bot " << get_bot_label() << " was closed";
   if (!was_authorized_) {
     // the instance starts as the next instance of the handover, so that it takes the copies of the relay of the old one,
-    // and uses all main sessions after it was authorized
+    // and uses all main sessions after it was authorized; without the old instance the server creates no second
+    // attempt anymore
+    on_last_successor_attempt();
     return;
   }
   finish_successor_start();
+}
+
+void Client::on_last_successor_attempt() {
+  if (!is_successor_ || is_last_successor_attempt_ || was_authorized_) {
+    // after the authorization TDLib keeps no journal of the relay for a second attempt anymore
+    return;
+  }
+  is_last_successor_attempt_ = true;
+  if (authorization_state_ == nullptr || td_client_.empty() || closing_ || logging_out_) {
+    // the option is set with the other options of hot handovers at the start; a failing instance doesn't need it: the
+    // journal is then kept for a second attempt, which doesn't come, until the next handover of the bot
+    return;
+  }
+  // TDLib keeps the journal of the relay for a second attempt of the next instance, which failed, until the server
+  // says that none can come, also after the old instance was closed (td-patch 0008)
+  do_send_request(
+      make_object<td_api::setOption>("xsuccessor_last_attempt", make_object<td_api::optionValueBoolean>(true)),
+      td::make_unique<TdOnOkCallback>());
 }
 
 void Client::finish_successor_start() {
@@ -10398,6 +10420,7 @@ void Client::send_request(object_ptr<td_api::Function> &&f, td::unique_ptr<TdQue
 void Client::do_send_request(object_ptr<td_api::Function> &&f, td::unique_ptr<TdQueryCallback> handler) {
   CHECK(!td_client_.empty());
   auto id = handlers_.create(std::move(handler));
+  sent_request_count_++;
   send_closure(td_client_, &td::ClientActor::request, id, std::move(f));
 }
 
@@ -10478,6 +10501,8 @@ void Client::on_update_authorization_state() {
         set_handover_option("xfirst_main_session", false);
         // the next instance of the bot continues the main sessions of this one, when it is closed (td-patch 0008)
         set_handover_option("xcontinue_main_sessions", is_session_continuation_enabled());
+        // whether the server creates no other next instance, if this one fails (td-patch 0008)
+        set_handover_option("xsuccessor_last_attempt", is_last_successor_attempt_);
         // the relay of pushes between the instances of the bot in the process (td-patch 0008); the identifier is the
         // same in every instance of the bot and differs between bots
         object_ptr<td_api::OptionValue> relay_id = make_object<td_api::optionValueEmpty>();

@@ -226,6 +226,12 @@ without it, `[continue]` checks with it.
   `xsuccessor_authorized` B' saves its state and stops its journal.
 * R9b (4.8 row 7): B and B' fail after each received a callback query on S_0; A takes over their 2 copies
   (`xrelay_updates=false`) and delivers both queries once; a second request takes nothing.
+* R9c and R9d (4.8 row 6, review finding E2): A is closed first, then B fails before its authorization, after it
+  received a message and a callback query on S_0. R9c: B wasn't told `xsuccessor_last_attempt`, as when it fails before
+  the server handled the close of A, so the journal is kept at its failure, and B', which gets the option at its start
+  like a second attempt of the server, takes B's copies, delivers both once and erases the journal at its failure. R9d:
+  B gets the option after the close of A, as from the server's `on_predecessor_closed`, and erases the journal at its
+  failure.
 * R10 (hold point H2, I4 (a), 4.12 p. 2): M80, which A parsed before the relay, is held between Td and UpdatesManager,
   and the relay markers behind it, so `xrelay_updates` isn't answered until it is passed on and handled; a check of the
   clean point isn't answered, while a `getDifference` after `updatesTooLong` runs (the strict clean point).

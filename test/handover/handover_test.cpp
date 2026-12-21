@@ -2644,6 +2644,67 @@ void test_rings_pinned_during_handovers() {
   CHECK_TEST(!cancelled.is_query_queued(Kind::CallbackQuery, 1), "forgotten after the cancel");
 }
 
+// review finding E4: during a long handover the rings forget nothing, but at most HANDOVER_RING_LIMIT entries each are
+// remembered; forgetting one more is a counted failure (and a logged one), never a silent eviction; without a handover
+// the usual ring size applies, and a new handover counts from zero
+void test_ring_safety_limit() {
+  using Kind = HandoverDedup::QueryKind;
+  const auto LIMIT = static_cast<td::int64>(HandoverDedup::HANDOVER_RING_LIMIT);
+  const td::int64 OVER = 5;
+  HandoverDedup dedup;
+  auto a = dedup.add_instance();
+  auto b = dedup.add_instance();
+  auto version = [](td::int64 i) {
+    return telegram_bot_api::get_message_dedup_key(-1004, i, 0, 7);
+  };
+  dedup.start();
+  for (td::int64 id = 1; id <= LIMIT; id++) {
+    dedup.on_query_queued(Kind::CallbackQuery, id, 2.0);
+    dedup.on_poll_state_queued(id, "s", 2.0);
+    dedup.on_version_queued(a, version(id), 2.0);
+  }
+  CHECK_TEST(dedup.get_ring_limit_forgotten_count() == 0 && dedup.get_query_count() == static_cast<size_t>(LIMIT) &&
+                 dedup.get_poll_count() == static_cast<size_t>(LIMIT) &&
+                 dedup.get_version_count() == static_cast<size_t>(LIMIT),
+             "nothing is forgotten up to the limit: %d, %zu, %zu, %zu",
+             static_cast<int>(dedup.get_ring_limit_forgotten_count()), dedup.get_query_count(), dedup.get_poll_count(),
+             dedup.get_version_count());
+  for (td::int64 id = LIMIT + 1; id <= LIMIT + OVER; id++) {
+    dedup.on_query_queued(Kind::CallbackQuery, id, 3.0);
+    dedup.on_poll_state_queued(id, "s", 3.0);
+    dedup.on_version_queued(a, version(id), 3.0);
+  }
+  CHECK_TEST(dedup.get_query_count() == static_cast<size_t>(LIMIT) &&
+                 dedup.get_poll_count() == static_cast<size_t>(LIMIT) &&
+                 dedup.get_version_count() == static_cast<size_t>(LIMIT),
+             "the memory is bounded by the limit: %zu, %zu, %zu", dedup.get_query_count(), dedup.get_poll_count(),
+             dedup.get_version_count());
+  CHECK_TEST(!dedup.is_query_queued(Kind::CallbackQuery, OVER) && dedup.is_query_queued(Kind::CallbackQuery, OVER + 1) &&
+                 !dedup.is_poll_state_queued(OVER, "s") && dedup.is_poll_state_queued(OVER + 1, "s") &&
+                 !dedup.skip_queued_version(b, version(OVER)) && dedup.skip_queued_version(b, version(OVER + 1)),
+             "the oldest entries are forgotten first");
+  CHECK_TEST(dedup.get_ring_limit_forgotten_count() == 3 * OVER, "every forgotten entry is counted: %d",
+             static_cast<int>(dedup.get_ring_limit_forgotten_count()));
+  // a version queued again by the other instance takes its key over and isn't counted
+  dedup.on_version_queued(b, version(LIMIT), 3.0);
+  CHECK_TEST(dedup.skip_queued_version(a, version(LIMIT)) && dedup.get_version_count() == static_cast<size_t>(LIMIT) &&
+                 dedup.get_ring_limit_forgotten_count() == 3 * OVER,
+             "a repeated version keeps its place");
+  // the end of the handover: the usual limits apply QUERY_KEEP_TIME after it
+  dedup.on_old_instance_closed(a, 10.0);
+  dedup.forget_old_queries(11.0 + HandoverDedup::QUERY_KEEP_TIME);
+  CHECK_TEST(dedup.get_query_count() == 0 && dedup.get_poll_count() == 0 && dedup.get_version_count() == 0,
+             "all forgotten after the handover: %zu, %zu, %zu", dedup.get_query_count(), dedup.get_poll_count(),
+             dedup.get_version_count());
+  for (td::int64 id = 1; id <= static_cast<td::int64>(HandoverDedup::QUERY_RING_SIZE) + OVER; id++) {
+    dedup.on_query_queued(Kind::InlineQuery, id, 200.0);
+  }
+  CHECK_TEST(dedup.get_query_count() == HandoverDedup::QUERY_RING_SIZE && dedup.get_ring_limit_forgotten_count() == 3 * OVER,
+             "without a handover the ring size applies, and nothing is counted as a failure");
+  dedup.start();
+  CHECK_TEST(dedup.get_ring_limit_forgotten_count() == 0, "a new handover counts from zero");
+}
+
 // every update without a sequence passes the ring or the cross-instance keys; the retired instance is closed with its
 // network disabled
 // K4 of report RC2: a version of a message outside of the common box or of an edit is queued once by the instances of a
@@ -2751,16 +2812,22 @@ void test_query_and_close_calls(const char *client_source_path) {
       {"void Client::request_retired_relay_clean() {",
        {"is_retired_relay_clean_requested_ = true;", "\"xrelay_updates\"",
         "make_object<td_api::optionValueBoolean>(!is_successor_failed_)", "++retired_relay_check_generation_",
-        "&Client::on_retired_relay_clean"}},
+        "&Client::on_retired_relay_clean", "retired_relay_clean_request_count_ = sent_request_count_;"}},
+      // every request to TDLib is counted (review finding S4)
+      {"void Client::do_send_request(",
+       {"auto id = handlers_.create(std::move(handler));", "sent_request_count_++;",
+        "send_closure(td_client_, &td::ClientActor::request, id, std::move(f));"}},
       // the answer counts only for the last request and only if the instance is still idle (K5)
       {"void Client::on_retired_relay_clean(",
        {"if (check_generation != retired_relay_check_generation_ || need_close_ || closing_ || logging_out_) {",
         "is_retired_relay_clean_requested_ = false;", "Failed to check the relay of updates of retired TDLib",
         "send_closure_later(actor_id(this), &Client::on_retired_relay_clean_answered, check_generation);"}},
+      // ... and only if no request was sent to TDLib after it: TDLib can answer before such a request finishes, and
+      // the result can be handled before the answer (review finding S4)
       {"void Client::on_retired_relay_clean_answered(td::uint64 check_generation) {",
        {"if (check_generation != retired_relay_check_generation_ || need_close_ || closing_ || logging_out_) {",
-        "if (!can_close_for_restart()) {", "return check_retired_close();", "is_retired_relay_clean_ = true;",
-        "check_retired_close();"}},
+        "if (sent_request_count_ != retired_relay_clean_request_count_ || !can_close_for_restart()) {",
+        "return check_retired_close();", "is_retired_relay_clean_ = true;", "check_retired_close();"}},
       {"bool Client::is_session_continuation_enabled() const {",
        {"return parameters_->tdlib_restart_hot_handover_ && parameters_->tdlib_restart_session_continuation_ &&",
         "get_test_hook(\"disable_session_continuation\", 0) == 0;"}},
@@ -2800,7 +2867,14 @@ void test_query_and_close_calls(const char *client_source_path) {
       // the next instance takes the copies of the relay at its start and finishes the handover after its
       // authorization, also if the old instance was closed before
       {"void Client::on_predecessor_closed() {",
-       {"is_predecessor_closed_ = true;", "if (!was_authorized_) {", "return;", "finish_successor_start();"}},
+       {"is_predecessor_closed_ = true;", "if (!was_authorized_) {", "on_last_successor_attempt();", "return;",
+        "finish_successor_start();"}},
+      // review finding E2: TDLib keeps the journal of the relay for a second attempt of a failed next instance, until
+      // the server says that it creates none: the second attempt and a next instance without the old one are the last
+      {"void Client::on_last_successor_attempt() {",
+       {"if (!is_successor_ || is_last_successor_attempt_ || was_authorized_) {", "is_last_successor_attempt_ = true;",
+        "if (authorization_state_ == nullptr || td_client_.empty() || closing_ || logging_out_) {",
+        "\"xsuccessor_last_attempt\", make_object<td_api::optionValueBoolean>(true)"}},
       {"void Client::finish_successor_start() {",
        {"is_successor_ = false;", "\"xrelay_updates\", make_object<td_api::optionValueEmpty>()",
         "\"xsingle_main_session\", make_object<td_api::optionValueEmpty>()"}},
@@ -2825,6 +2899,7 @@ void test_query_and_close_calls(const char *client_source_path) {
   CHECK_TEST(has_in_order(get_function_source(client, "void Client::on_update_authorization_state() {"),
                           {"set_handover_option(\"xsuccessor_key_ready\", false);",
                            "set_handover_option(\"xcontinue_main_sessions\", is_session_continuation_enabled());",
+                           "set_handover_option(\"xsuccessor_last_attempt\", is_last_successor_attempt_);",
                            "if (is_session_continuation_enabled()) {",
                            "relay_id = make_object<td_api::optionValueInteger>(tqueue_id_);",
                            "make_object<td_api::setOption>(\"xupdate_relay_id\", std::move(relay_id))",
@@ -2833,7 +2908,17 @@ void test_query_and_close_calls(const char *client_source_path) {
   // the queries and polls of old updates are forgotten every second for every bot, also without new updates
   std::string client_manager_path = client_source_path;
   client_manager_path.replace(client_manager_path.rfind("Client.cpp"), 10, "ClientManager.cpp");
-  auto periodic = get_function_source(read(client_manager_path), "void ClientManager::run_periodic_tasks() {");
+  auto client_manager = read(client_manager_path);
+  // review finding E2: the second attempt of the next instance is the last one
+  CHECK_TEST(has_in_order(get_function_source(client_manager, "void ClientManager::create_client_actor(td::uint64 id) {"),
+                          {"if (is_successor) {", "if (client_info->is_successor_recreated_) {",
+                           "send_closure(client_info->client_, &Client::on_last_successor_attempt);"}),
+             "the second attempt of the next instance isn't told that it is the last one");
+  CHECK_TEST(has_in_order(get_function_source(client_manager, "void ClientManager::hangup_shared() {"),
+                          {"if (!close_flag_ && !info->is_client_authorized_ && !info->is_successor_recreated_) {",
+                           "info->is_successor_recreated_ = true;", "create_client_actor(id);"}),
+             "the second attempt isn't created only once and only before the old instance was released");
+  auto periodic = get_function_source(client_manager, "void ClientManager::run_periodic_tasks() {");
   CHECK_TEST(has_in_order(periodic, {"for (auto id : clients_.ids()) {", "if (client_info->dedup_ != nullptr) {",
                                      "client_info->dedup_->forget_old_queries(now);"}),
              "ClientManager::run_periodic_tasks doesn't forget old queries");
@@ -2882,6 +2967,7 @@ int main(int argc, char **argv) {
   test_query_ring();
   test_queued_versions();
   test_rings_pinned_during_handovers();
+  test_ring_safety_limit();
   test_query_and_close_calls(argv[1]);
   test_message_gaps_performance();
 

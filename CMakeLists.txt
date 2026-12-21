@@ -82,7 +82,8 @@ foreach (TD_HANDOVER_CHECK
          "0008-continue-main-sessions|UpdatesManager.cpp|void UpdatesManager::check_update_relay_clean() {"
          "0008-continue-main-sessions|Td.cpp|Close the relay of updates of the instance: "
          "0008-continue-main-sessions|UpdatesManager.cpp|void UpdatesManager::take_over_update_relay("
-         "0008-continue-main-sessions|UpdatesManager.cpp|get_difference(\"on a continuation during getDifference\")")
+         "0008-continue-main-sessions|UpdatesManager.cpp|get_difference(\"on a continuation during getDifference\")"
+         "0008-continue-main-sessions|net/UpdateRelay.h|bool mark_last_attempt(uint64 instance) {")
   string(REPLACE "|" ";" TD_HANDOVER_CHECK "${TD_HANDOVER_CHECK}")
   list(GET TD_HANDOVER_CHECK 0 TD_HANDOVER_PATCH)
   list(GET TD_HANDOVER_CHECK 1 TD_HANDOVER_FILE)
