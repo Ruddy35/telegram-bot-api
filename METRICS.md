@@ -439,8 +439,11 @@ counted it as received. The `Client` logs such drops once, when its instance is 
 Dropped <n> received messages (<message_id>, ..., ...) and <m> callback queries of bot <id> while closing
 ```
 
-The old instance of a hot handover disables its network before its close, so that it receives nothing it drops then
-([RESTARTS.md](RESTARTS.md#phases)), so this line means a message lost by the close.
+With session continuation the old instance of a hot handover is closed with its network on, and the relay copies
+every push, which it receives after its close started, to the new instance, which delivers it
+([RESTARTS.md](RESTARTS.md#phases)); only after the new instance failed twice the old one is closed with its network
+off. So this line means a message lost by the close only, if no other instance delivered it, which the detector of
+missing messages counts.
 
 ### Repeated queries
 
@@ -455,13 +458,20 @@ let TDLib skip them, so the server skips them by what it queued, for all instanc
 | callback queries (also of inline and business messages), inline queries, shipping and pre-checkout queries, custom queries | the kind and the identifier of the query | 120 seconds after it was queued, at most the last 4096 queued queries of the bot |
 | polls | the state of the last queued update of the poll: TDLib sends `updatePoll` only when the poll changes, so the same state again is a repeat; a state, which comes back after another one, is delivered | 120 seconds after the last queued update of the poll, at most the last 4096 queued poll updates of the bot |
 | chosen inline results, stopped drafts, custom events, which have no identifier | the user, query, result and inline message; the chat, topic and draft; the data | only a copy, which the other instance delivered during the overlap or within 60 seconds after the old instance closed; a later identical update is a new one |
+| messages of supergroups and channels, edits of all messages (K4 of report RC2) | the chat, the message, the edit date and the type of the content | always, not only during hot handovers: 120 seconds after it was queued, at most the last 4096 queued versions of the bot; an instance never skips its own version |
+
+From the start of a hot handover until the old instance is closed, nothing of the queries, the poll states and the
+versions is forgotten, also beyond 4096, and what was remembered then is kept until 120 seconds after the close, so
+that a relay copy, which the new instance handles after a long pause of the handover or after many other updates, is
+skipped (`HandoverDedup::forget_old_queries`).
 
 The Telegram server sends an update again only within seconds after the close of the old instance: TDLib acknowledges a
 received message within 30 seconds (`ACK_DELAY` of `td/td/mtproto/SessionConnection.h`), usually with its next ping
-within about 2 seconds (`ping_must_delay` of an online connection is `rtt()`, at least 2 seconds), the old instance
-receives nothing after it disabled its network before its close, and the new instance continues the sessions within 10
-seconds after the close and gives a session up after 3 connection errors within 60 seconds. So 120 seconds keep every
-update, which can come again, and the memory of a bot is that of its queries of the last 2 minutes, about 50 bytes each
+within about 2 seconds (`ping_must_delay` of an online connection is `rtt()`, at least 2 seconds), the new instance
+continues the sessions of the old one at its close (the table of td-patch 0008 keeps them by events, not for a fixed
+time) and gives a session up after 3 connection errors within 60 seconds, and the relay sends the copies of the old
+instance to the new one, as they are published. So 120 seconds after the close keep every update, which can come again
+(a limit of memory, not of correctness: report RC2, 4.10), and the memory of a bot is that of its queries of the last 2 minutes, about 50 bytes each
 (est.), and nothing for a quiet bot: old entries are forgotten with the next queued query and once a second. A query, which wasn't queued, for example, because `allowed_updates` excluded it, isn't
 remembered. A skipped update
 is counted in `tgbotapi_bot_repeated_queries_total` and `tgbotapi_repeated_queries_total` by its type and logged with

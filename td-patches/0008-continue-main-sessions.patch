@@ -277,35 +277,51 @@ index 6350d28..b70272e 100644
  
    void force_create_dialog(DialogId dialog_id, const char *source, bool expect_no_access = false,
 diff --git a/td/telegram/OptionManager.cpp b/td/telegram/OptionManager.cpp
-index 9d1125b..6a34e21 100644
+index 9d1125b..e6012b8 100644
 --- a/td/telegram/OptionManager.cpp
 +++ b/td/telegram/OptionManager.cpp
-@@ -1104,6 +1104,23 @@ void OptionManager::set_option(const string &name, td_api::object_ptr<td_api::Op
+@@ -1104,6 +1104,39 @@ void OptionManager::set_option(const string &name, td_api::object_ptr<td_api::Op
        if (name.size() > 255) {
          return promise.set_error(400, "Option name is too long");
        }
 +      if (name == "xrelease_first_main_session") {
-+        // td-patch 0008: a request, answered after the first main session was handed over to the next instance
++        // td-patch 0008: a request, answered after the first main session was handed over to the next instance; before
++        // the commit a full journal of the relay cancels the handover (report RC2, 4.8 row 8)
++        if (td_->updates_manager_ != nullptr && td_->updates_manager_->is_update_relay_journal_full()) {
++          return promise.set_error(400, "The journal of the relay of updates is full");
++        }
 +        return G()->net_query_dispatcher().release_first_main_session(std::move(promise));
 +      }
 +      if (name == "xrelay_updates") {
 +        // td-patch 0008 (relay): true starts the relay of pushes of a hot handover, if needed, and is answered at its
-+        // clean point; another value stops it and erases its copies
++        // clean point; false takes over the copies of a next instance, which failed twice, stops the relay and is
++        // answered at the clean point; another value stops it and erases its copies
 +        if (td_->updates_manager_ == nullptr) {
 +          return promise.set_error(400, "The instance isn't initialized");
 +        }
-+        if (value_constructor_id == td_api::optionValueBoolean::ID &&
-+            static_cast<const td_api::optionValueBoolean *>(value.get())->value_) {
-+          return td_->updates_manager_->start_update_relay(std::move(promise));
++        if (value_constructor_id == td_api::optionValueBoolean::ID) {
++          if (static_cast<const td_api::optionValueBoolean *>(value.get())->value_) {
++            return td_->updates_manager_->start_update_relay(std::move(promise));
++          }
++          return td_->updates_manager_->take_over_update_relay(std::move(promise));
 +        }
 +        td_->updates_manager_->stop_update_relay();
++        return promise.set_value(Unit());
++      }
++      if (name == "xsuccessor_authorized") {
++        // td-patch 0008: the Client of the next instance of a hot handover was authorized, so no second attempt of it
++        // can come anymore
++        if (td_->updates_manager_ == nullptr) {
++          return promise.set_error(400, "The instance isn't initialized");
++        }
++        td_->updates_manager_->on_successor_authorized();
 +        return promise.set_value(Unit());
 +      }
        switch (value_constructor_id) {
          case td_api::optionValueBoolean::ID:
            set_option_boolean(name, static_cast<const td_api::optionValueBoolean *>(value.get())->value_);
 diff --git a/td/telegram/Td.cpp b/td/telegram/Td.cpp
-index b139c14..d6e6389 100644
+index b139c14..ee71045 100644
 --- a/td/telegram/Td.cpp
 +++ b/td/telegram/Td.cpp
 @@ -64,6 +64,7 @@
@@ -330,16 +346,18 @@ index b139c14..d6e6389 100644
  void Td::on_result(NetQueryPtr query) {
    query->debug("Td: received from DcManager");
    VLOG(net_query) << "Receive result of " << query;
-@@ -779,6 +787,23 @@ void Td::dec_actor_refcnt() {
+@@ -779,6 +787,25 @@ void Td::dec_actor_refcnt() {
  
  void Td::on_closed() {
    close_flag_ = 5;
 +  // td-patch 0008 (relay): the instance receives no pushes anymore, so it publishes and consumes no copies; the journal
 +  // is kept, while another instance of the bot publishes, for a second attempt of the next instance
-+  auto *update_relay = UpdateRelays::get_producer_relay(G());
++  auto relay_instance = UpdateRelays::get_instance_relay(G());
++  auto *update_relay = relay_instance.relay;
 +  if (update_relay != nullptr) {
 +    UpdateRelays::set_producer_relay(G(), nullptr);
-+    auto producer_stats = update_relay->get_producer_stats(G());
++    UpdateRelays::set_instance_relay(G(), nullptr);
++    auto producer_stats = update_relay->get_producer_stats(relay_instance.id);
 +    auto stats = update_relay->get_stats();
 +    LOG(WARNING) << "Close the relay of updates of the instance: " << producer_stats.published
 +                 << " copies of its pushes published, " << producer_stats.published_closing
@@ -347,21 +365,21 @@ index b139c14..d6e6389 100644
 +                 << stats.sent << " sent to the next instance at once, " << stats.taken << " taken from the journal, "
 +                 << stats.dropped << " not kept in the full journal, " << stats.size << " in the journal, at most "
 +                 << stats.max_size << ", " << (stats.has_consumer ? "a" : "no") << " consumer";
-+    if (update_relay->remove_instance(G())) {
++    if (update_relay->remove_instance(relay_instance.id)) {
 +      LOG(WARNING) << "Erase the relay of updates of the bot at the close";
 +    }
 +  }
    send_update(
        td_api::make_object<td_api::updateAuthorizationState>(td_api::make_object<td_api::authorizationStateClosed>()));
    dec_stop_cnt();
-@@ -977,6 +1002,11 @@ void Td::close_impl(bool destroy_flag) {
+@@ -977,6 +1004,11 @@ void Td::close_impl(bool destroy_flag) {
    state_ = State::Close;
    close_flag_ = 1;
    G()->set_close_flag();
 +  // td-patch 0008 (relay): the copies, which the Sessions publish from now on, are counted at the close
-+  auto *closing_update_relay = UpdateRelays::get_producer_relay(G());
-+  if (closing_update_relay != nullptr) {
-+    closing_update_relay->mark_closing(G());
++  auto closing_relay = UpdateRelays::get_producer_relay(G());
++  if (closing_relay.relay != nullptr) {
++    closing_relay.relay->mark_closing(closing_relay.id);
 +  }
    send_closure(auth_manager_actor_, &AuthManager::on_closing, destroy_flag);
    updates_manager_->timeout_expired();  // save PTS and QTS
@@ -381,7 +399,7 @@ index 5272a52..35dccdf 100644
  
    bool can_ignore_background_updates() const {
 diff --git a/td/telegram/UpdatesManager.cpp b/td/telegram/UpdatesManager.cpp
-index 469dd6c..fd21198 100644
+index 469dd6c..c099d70 100644
 --- a/td/telegram/UpdatesManager.cpp
 +++ b/td/telegram/UpdatesManager.cpp
 @@ -50,6 +50,8 @@
@@ -442,15 +460,15 @@ index 469dd6c..fd21198 100644
  void UpdatesManager::on_get_updates(tl_object_ptr<telegram_api::Updates> &&updates_ptr, Promise<Unit> &&promise) {
 -  send_closure_later(actor_id(this), &UpdatesManager::on_get_updates_impl, std::move(updates_ptr), std::move(promise));
 +  // td-patch 0008: Td::on_update calls on_update_from_auth_key_id right before
-+  auto is_from_continued_session = is_next_update_from_continued_session_;
-+  is_next_update_from_continued_session_ = false;
++  auto old_seq_source = next_update_continued_auth_key_id_;
++  next_update_continued_auth_key_id_ = 0;
 +  send_closure_later(actor_id(this), &UpdatesManager::on_get_updates_impl, std::move(updates_ptr), std::move(promise),
-+                     is_from_continued_session);
++                     old_seq_source);
  }
  
  void UpdatesManager::on_get_updates_impl(telegram_api::object_ptr<telegram_api::Updates> updates_ptr,
 -                                         Promise<Unit> promise) {
-+                                         Promise<Unit> promise, bool is_from_continued_session) {
++                                         Promise<Unit> promise, uint64 old_seq_source) {
 +  SCOPE_EXIT {
 +    check_update_relay_clean();  // td-patch 0008 (relay)
 +  };
@@ -462,7 +480,7 @@ index 469dd6c..fd21198 100644
        td_->chat_manager_->on_get_chats(std::move(updates->chats_), "updatesCombined");
        on_pending_updates(std::move(updates->updates_), updates->seq_start_, updates->seq_, updates->date_, Time::now(),
 -                         std::move(promise), "telegram_api::updatesCombined");
-+                         std::move(promise), "telegram_api::updatesCombined", is_from_continued_session);
++                         std::move(promise), "telegram_api::updatesCombined", old_seq_source);
        break;
      }
      case telegram_api::updates::ID: {
@@ -471,7 +489,7 @@ index 469dd6c..fd21198 100644
        td_->chat_manager_->on_get_chats(std::move(updates->chats_), source);
        on_pending_updates(std::move(updates->updates_), updates->seq_, updates->seq_, updates->date_, Time::now(),
 -                         std::move(promise), "telegram_api::updates");
-+                         std::move(promise), "telegram_api::updates", is_from_continued_session);
++                         std::move(promise), "telegram_api::updates", old_seq_source);
        break;
      }
      case telegram_api::updateShortSentMessage::ID:
@@ -520,7 +538,20 @@ index 469dd6c..fd21198 100644
  
        auto promise = PromiseCreator::lambda([](Result<tl_object_ptr<telegram_api::updates_state>> result) {
          if (result.is_ok()) {
-@@ -2052,6 +2083,10 @@ void UpdatesManager::init_state() {
+@@ -2048,10 +2079,23 @@ void UpdatesManager::init_state() {
+   last_confirmed_pts_ = get_pts();
+   qts_manager_.init(to_integer<int32>(pmc->get("updates.qts")));
+   last_confirmed_qts_ = get_qts();
++  if (is_hot_handover_successor_ && !is_successor_authorized_) {
++    // td-patch 0008: the next instance of a hot handover starts from the cut state, which it neither saves nor confirms
++    // beyond until its Client is authorized, as the old instance after its retirement: a second attempt of it starts
++    // from the same database and gets again by its getDifference what the failed one received, but never delivered
++    // (report RC2, 4.8 rows 5 and 6)
++    retired_qts_ = max(get_qts(), 0);
++    LOG(WARNING) << "Keep the saved update state with PTS " << get_pts() << " and QTS " << retired_qts_
++                 << " until the instance is authorized";
++  }
+   date_ = to_integer<int32>(pmc->get("updates.date"));
    date_source_ = "database";
    LOG(DEBUG) << "Init: " << get_pts() << " " << get_qts() << " " << date_;
  
@@ -531,7 +562,7 @@ index 469dd6c..fd21198 100644
    get_difference("init_state");
  }
  
-@@ -2067,7 +2102,219 @@ uint64 UpdatesManager::get_most_unused_auth_key_id() {
+@@ -2067,7 +2111,306 @@ uint64 UpdatesManager::get_most_unused_auth_key_id() {
    return min_auth_key_id;
  }
  
@@ -542,6 +573,12 @@ index 469dd6c..fd21198 100644
 +    return send_closure_later(actor_id(this), &UpdatesManager::on_update_relay_marker);
 +  }
 +  continued_session_auth_key_ids_.insert(auth_key_id);
++  // the limit of the seq of the containers, which the server kept for the session, is the seq of the next
++  // getDifference, which starts after the continuation, for example the forced one after the first continued session;
++  // until then every container with an old seq from a continued session is processed
++  old_seq_limit_ = -1;
++  need_old_seq_limit_ = true;
++  old_seq_limit_generation_ = get_difference_generation_ + 1;
 +}
 +
 +void UpdatesManager::start_update_relay(Promise<Unit> &&promise) {
@@ -551,11 +588,14 @@ index 469dd6c..fd21198 100644
 +  }
 +  if (producer_relay_ == nullptr) {
 +    producer_relay_ = UpdateRelays::get(relay_id);
-+    // the copies of an earlier handover of the bot are obsolete: it ended before this one could start
-+    producer_relay_->erase();
-+    producer_relay_->add_producer(G());
++    if (!producer_relay_->has_other_instances(get_relay_instance_id())) {
++      // the copies of an earlier handover of the bot are obsolete: it ended before this one could start
++      producer_relay_->erase();
++    }
++    producer_relay_->add_producer(get_relay_instance_id());
++    UpdateRelays::set_instance_relay(G(), producer_relay_, get_relay_instance_id());
 +    // from now on every push, which a Session parses, is copied
-+    UpdateRelays::set_producer_relay(G(), producer_relay_);
++    UpdateRelays::set_producer_relay(G(), producer_relay_, get_relay_instance_id());
 +  }
 +  // every push parsed before the relay was turned on is queued before a marker
 +  auto marker_count = G()->net_query_dispatcher().send_update_relay_markers();
@@ -578,8 +618,9 @@ index 469dd6c..fd21198 100644
 +  }
 +  auto stats = relay->get_stats();
 +  UpdateRelays::set_producer_relay(G(), nullptr);
-+  relay->remove_producer(G());
-+  relay->unsubscribe(G());
++  UpdateRelays::set_instance_relay(G(), nullptr);
++  relay->remove_producer(get_relay_instance_id());
++  relay->unsubscribe(get_relay_instance_id());
 +  relay->erase();
 +  LOG(WARNING) << "Stop the relay of updates of the bot: " << stats.published << " copies published, " << stats.sent
 +               << " sent to the next instance at once, " << stats.taken << " taken from the journal, " << stats.dropped
@@ -607,8 +648,81 @@ index 469dd6c..fd21198 100644
 +  }
 +  is_successor_update_relay_started_ = true;
 +  successor_relay_ = UpdateRelays::get(relay_id);
-+  successor_relay_->add_producer(G());
-+  UpdateRelays::set_producer_relay(G(), successor_relay_);
++  successor_relay_->add_producer(get_relay_instance_id());
++  UpdateRelays::set_instance_relay(G(), successor_relay_, get_relay_instance_id());
++  UpdateRelays::set_producer_relay(G(), successor_relay_, get_relay_instance_id());
++}
++
++// td-patch 0008 (relay): the identifier of the instance in the relays, which no later instance has, unlike its Global
++uint64 UpdatesManager::get_relay_instance_id() {
++  if (relay_instance_id_ == 0) {
++    relay_instance_id_ = UpdateRelays::new_instance_id();
++  }
++  return relay_instance_id_;
++}
++
++void UpdatesManager::take_over_update_relay(Promise<Unit> &&promise) {
++  if (producer_relay_ != nullptr) {
++    // the copies of the old instance itself were handled by it; the copies of the next instance and of its second
++    // attempt are of pushes, which no instance handled, and whose repeats the continued sessions drop by msg_id
++    auto copies = producer_relay_->take_over(get_relay_instance_id());
++    UpdateRelays::set_producer_relay(G(), nullptr);
++    UpdateRelays::set_instance_relay(G(), nullptr);
++    LOG(WARNING) << "Take " << copies.size()
++                 << " copies of the pushes of the failed next instance from the relay of updates of the bot and stop "
++                    "the relay";
++    for (auto &copy : copies) {
++      send_closure_later(actor_id(this), &UpdatesManager::on_relayed_update, std::move(copy.update),
++                         copy.auth_key_id);
++    }
++    producer_relay_ = nullptr;
++  }
++  // the clean point is checked after the copies were handled
++  send_closure_later(actor_id(this), &UpdatesManager::finish_take_over_update_relay, std::move(promise));
++}
++
++void UpdatesManager::finish_take_over_update_relay(Promise<Unit> &&promise) {
++  update_relay_clean_promises_.push_back(std::move(promise));
++  check_update_relay_clean();
++}
++
++void UpdatesManager::on_successor_authorized() {
++  if (is_successor_authorized_) {
++    return;
++  }
++  is_successor_authorized_ = true;
++  if (is_hot_handover_successor_ && retired_qts_ >= 0) {
++    retired_qts_ = -1;
++    if (get_pts() != -1) {
++      last_pts_save_time_ = last_qts_save_time_ = Time::now() - 2 * MAX_PTS_SAVE_DELAY;
++      save_pts(pts_manager_.db_pts());
++      save_qts(qts_manager_.db_pts());
++    }
++    LOG(WARNING) << "Save the update state with PTS " << get_pts() << " and QTS " << get_qts()
++                 << ": the instance is authorized";
++  }
++  if (successor_relay_ != nullptr) {
++    // the copies of the old instance, which were published before, were taken by the subscription
++    subscribe_to_update_relay();
++    if (successor_relay_ != nullptr) {
++      successor_relay_->stop_journal(get_relay_instance_id());
++      UpdateRelays::set_producer_relay(G(), nullptr);
++      LOG(WARNING) << "Stop copying the own pushes and erase the journal of the relay of updates of the bot: the "
++                      "instance is authorized";
++    }
++  }
++}
++
++bool UpdatesManager::is_update_relay_journal_full() const {
++  return producer_relay_ != nullptr && producer_relay_->is_journal_full();
++}
++
++// td-patch 0008: the updates without a sequence of a container with an old seq are processed for a relay copy, and for
++// a continued session, if the container can be one, which the server kept for the session at its continuation (I6); a
++// later one is dropped as by vanilla TDLib (P8)
++bool UpdatesManager::can_process_old_seq_updates(uint64 old_seq_source, int32 seq_end) const {
++  return old_seq_source == RELAYED_UPDATES ||
++         (old_seq_source != 0 && (old_seq_limit_ < 0 || seq_end <= old_seq_limit_));
 +}
 +
 +void UpdatesManager::subscribe_to_update_relay() {
@@ -619,7 +733,7 @@ index 469dd6c..fd21198 100644
 +  is_update_relay_subscribed_ = true;
 +  // the journal is taken and this instance becomes the consumer under one mutex, so that no copy is lost or reordered
 +  auto copies = successor_relay_->subscribe(
-+      G(), [actor_id = actor_id(this)](BufferSlice &&update, uint64 auth_key_id) {
++      get_relay_instance_id(), [actor_id = actor_id(this)](BufferSlice &&update, uint64 auth_key_id) {
 +        send_closure_later(actor_id, &UpdatesManager::on_relayed_update, std::move(update), auth_key_id);
 +      });
 +  LOG(WARNING) << "Subscribe to the relay of updates of the bot: take " << copies.size() << " copies";
@@ -646,7 +760,7 @@ index 469dd6c..fd21198 100644
 +  }
 +  // a copy doesn't change the statistics of the sessions (session_infos_), whose keys belong to the old instance; the
 +  // updates without a sequence of a container with an old seq are processed, as for continued sessions (I6)
-+  on_get_updates_impl(std::move(updates), Promise<Unit>(), true);
++  on_get_updates_impl(std::move(updates), Promise<Unit>(), RELAYED_UPDATES);
 +}
 +
 +void UpdatesManager::on_update_relay_marker() {
@@ -656,14 +770,14 @@ index 469dd6c..fd21198 100644
 +  check_update_relay_clean();
 +}
 +
-+// a running getDifference isn't waited for (report RC2, 4.12 p. 2): what it returns was sent to a session, whose copy
-+// or repeat the next instance gets, or is returned to the next instance by its own getDifference (R3); the updates
-+// received during it are postponed and held; the exhaustive model reaches the same states with this rule as with the
-+// strict one (test/handover/model, variant clean_ignores_getdifference)
++// the strict form of I4 (b) (report RC2, 4.12 p. 2): also no getDifference runs; on_get_difference and
++// on_failed_get_difference check the clean point again at its end; only the first synchronization of the instance,
++// which never ended, for example without network, isn't waited for: every push is postponed until it ends, so the
++// instance holds nothing, if it holds no postponed update
 +bool UpdatesManager::is_update_state_clean() const {
-+  return pending_pts_updates_.empty() && postponed_pts_updates_.empty() && postponed_updates_.empty() &&
-+         pending_seq_updates_.empty() && pending_qts_updates_.empty() &&
-+         !td_->messages_manager_->has_held_channel_updates();
++  return !(running_get_difference_ && was_synchronized_) && pending_pts_updates_.empty() &&
++         postponed_pts_updates_.empty() && postponed_updates_.empty() && pending_seq_updates_.empty() &&
++         pending_qts_updates_.empty() && !td_->messages_manager_->has_held_channel_updates();
 +}
 +
 +// td-patch 0008: what the clean point of the relay waits for now, for its log line
@@ -674,7 +788,8 @@ index 469dd6c..fd21198 100644
 +  RelayWaitPostponedUpdates = 8,
 +  RelayWaitSeqGap = 16,
 +  RelayWaitQtsGap = 32,
-+  RelayWaitChannels = 64
++  RelayWaitChannels = 64,
++  RelayWaitGetDifference = 128
 +};
 +
 +uint32 UpdatesManager::get_update_relay_wait_reasons() const {
@@ -700,6 +815,9 @@ index 469dd6c..fd21198 100644
 +  if (td_->messages_manager_->has_held_channel_updates()) {
 +    reasons |= RelayWaitChannels;
 +  }
++  if (running_get_difference_ && was_synchronized_) {
++    reasons |= RelayWaitGetDifference;
++  }
 +  return reasons;
 +}
 +
@@ -708,7 +826,7 @@ index 469dd6c..fd21198 100644
 +      {RelayWaitMarkers, "relay markers"},           {RelayWaitPtsGap, "a PTS gap"},
 +      {RelayWaitPostponedPts, "postponed PTS updates"}, {RelayWaitPostponedUpdates, "postponed updates"},
 +      {RelayWaitSeqGap, "a seq gap"},                {RelayWaitQtsGap, "a QTS gap"},
-+      {RelayWaitChannels, "held updates of channels"}};
++      {RelayWaitChannels, "held updates of channels"}, {RelayWaitGetDifference, "a running getDifference"}};
 +  string result;
 +  for (auto &name : names) {
 +    if ((reasons & name.first) != 0) {
@@ -746,12 +864,12 @@ index 469dd6c..fd21198 100644
 +}
 +
  void UpdatesManager::on_update_from_auth_key_id(uint64 auth_key_id) {
-+  is_next_update_from_continued_session_ =
-+      auth_key_id != 0 && continued_session_auth_key_ids_.count(auth_key_id) != 0;  // td-patch 0008
++  next_update_continued_auth_key_id_ =
++      auth_key_id != 0 && continued_session_auth_key_ids_.count(auth_key_id) != 0 ? auth_key_id : 0;  // td-patch 0008
    if (auth_key_id == 0) {
      return;
    }
-@@ -2200,13 +2447,54 @@ void UpdatesManager::process_get_difference_updates(
+@@ -2200,13 +2543,54 @@ void UpdatesManager::process_get_difference_updates(
    process_updates(std::move(other_updates), true, Promise<Unit>());
  }
  
@@ -806,7 +924,7 @@ index 469dd6c..fd21198 100644
  
    LOG(DEBUG) << "Result of get difference: " << to_string(difference_ptr);
  
-@@ -2353,15 +2641,23 @@ void UpdatesManager::on_get_difference(tl_object_ptr<telegram_api::updates_Diffe
+@@ -2353,15 +2737,23 @@ void UpdatesManager::on_get_difference(tl_object_ptr<telegram_api::updates_Diffe
    }
  }
  
@@ -834,67 +952,84 @@ index 469dd6c..fd21198 100644
      return;
    }
  
-@@ -2508,11 +2804,12 @@ void UpdatesManager::after_get_difference() {
+@@ -2478,6 +2870,15 @@ void UpdatesManager::confirm_pts_qts(int32 qts) {
+ void UpdatesManager::after_get_difference() {
+   CHECK(!running_get_difference_);
+ 
++  was_synchronized_ = true;  // td-patch 0008 (relay)
++
++  if (need_old_seq_limit_ && get_difference_generation_ >= old_seq_limit_generation_) {  // td-patch 0008
++    need_old_seq_limit_ = false;
++    old_seq_limit_ = seq_;
++    LOG(WARNING) << "Drop the containers with an old seq above " << old_seq_limit_
++                 << " from the continued sessions as usual";
++  }
++
+   retry_timeout_.cancel_timeout();
+   retry_time_ = 1;
+ 
+@@ -2508,11 +2909,12 @@ void UpdatesManager::after_get_difference() {
        auto updates_seq_end = it->seq_end;
        auto receive_time = it->receive_time;
        auto promise = std::move(it->promise);
-+      auto is_from_continued_session = it->is_from_continued_session;
++      auto old_seq_source = it->old_seq_source;
        // ignore it->date, because it may be too old
        postponed_updates_.erase(it);
        auto update_count = updates.size();
        on_pending_updates(std::move(updates), updates_seq_begin, updates_seq_end, 0, receive_time, std::move(promise),
 -                         "postponed updates");
-+                         "postponed updates", is_from_continued_session);
++                         "postponed updates", old_seq_source);
        if (running_get_difference_) {
          VLOG(get_difference) << "Finish to apply postponed updates with " << postponed_updates_.size()
                               << " updates left after applied " << total_update_count
-@@ -2729,7 +3026,7 @@ void UpdatesManager::on_often_data_reloaded() {
+@@ -2729,7 +3131,7 @@ void UpdatesManager::on_often_data_reloaded() {
  
  void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Update>> &&updates, int32 seq_begin,
                                          int32 seq_end, int32 date, double receive_time, Promise<Unit> &&promise,
 -                                        const char *source) {
-+                                        const char *source, bool is_from_continued_session) {
++                                        const char *source, uint64 old_seq_source) {
    if (get_pts() == -1) {
      init_state();
    }
-@@ -2986,7 +3283,8 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
+@@ -2986,7 +3388,8 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
        LOG(ERROR) << "Run get difference while applying updates from " << source;
      }
      if (can_postpone) {
 -      postponed_updates_.emplace(seq_begin, seq_end, date, receive_time, std::move(updates), std::move(lock));
 +      postponed_updates_.emplace(seq_begin, seq_end, date, receive_time, std::move(updates), std::move(lock),
-+                                 is_from_continued_session);
++                                 old_seq_source);
      } else {
        lock.set_value(Unit());
      }
-@@ -3012,6 +3310,9 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
+@@ -3012,6 +3415,9 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
        LOG(INFO) << "Receive old updates with seq_begin = " << seq_begin << ", seq_end = " << seq_end
                  << ", but seq = " << seq_ << " from " << source;
      }
-+    if (is_from_continued_session) {
++    if (can_process_old_seq_updates(old_seq_source, seq_end)) {
 +      return process_old_seq_updates(std::move(updates), seq_begin, seq_end, std::move(lock), source);
 +    }
      return lock.set_value(Unit());
    }
  
-@@ -3019,7 +3320,8 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
+@@ -3019,7 +3425,8 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
              << "] from " << source << ", but seq = " << seq_;
  
    if (can_postpone_updates()) {
 -    pending_seq_updates_.emplace(seq_begin, seq_end, date, receive_time, std::move(updates), std::move(lock));
 +    pending_seq_updates_.emplace(seq_begin, seq_end, date, receive_time, std::move(updates), std::move(lock),
-+                                 is_from_continued_session);
++                                 old_seq_source);
    } else {
      lock.set_value(Unit());
    }
-@@ -3027,6 +3329,26 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
+@@ -3027,6 +3434,27 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
    set_seq_gap_timeout(receive_time + MAX_UNFILLED_GAP_TIME - Time::now());
  }
  
 +// td-patch 0008: the updates without a sequence of a container with an old seq from a session, which continues a session
 +// of a closed instance, are processed without changing the seq: the server sends again in the session what the closed
 +// instance didn't acknowledge or didn't receive, with the seq of that time; repeats of what the closed instance received
-+// are dropped by msg_id before, and the Bot API removes repeated queries by their identifiers
++// are dropped by msg_id before, and the Bot API removes repeated queries by their identifiers; the same for relay copies
++// of the pushes of the old instance of a hot handover
 +void UpdatesManager::process_old_seq_updates(vector<tl_object_ptr<telegram_api::Update>> &&updates, int32 seq_begin,
 +                                             int32 seq_end, Promise<Unit> &&promise, const char *source) {
 +  size_t update_count = 0;
@@ -914,7 +1049,7 @@ index 469dd6c..fd21198 100644
  void UpdatesManager::on_pending_updates_processed(Result<Unit> result, Promise<Unit> promise) {
    being_processed_updates_--;
    promise.set_result(std::move(result));
-@@ -3804,6 +4126,9 @@ void UpdatesManager::process_postponed_pts_updates() {
+@@ -3804,6 +4232,9 @@ void UpdatesManager::process_postponed_pts_updates() {
  }
  
  void UpdatesManager::process_pending_pts_updates() {
@@ -924,7 +1059,7 @@ index 469dd6c..fd21198 100644
    if (pending_pts_updates_.empty()) {
      return;
    }
-@@ -3862,6 +4187,9 @@ void UpdatesManager::process_pending_pts_updates() {
+@@ -3862,6 +4293,9 @@ void UpdatesManager::process_pending_pts_updates() {
  }
  
  void UpdatesManager::process_pending_seq_updates() {
@@ -934,12 +1069,12 @@ index 469dd6c..fd21198 100644
    if (!pending_seq_updates_.empty()) {
      LOG(DEBUG) << "Trying to process " << pending_seq_updates_.size() << " pending seq updates";
      // must not return, because in case of seq overflow there are no pending seq updates
-@@ -3890,7 +4218,12 @@ void UpdatesManager::process_pending_seq_updates() {
+@@ -3890,7 +4324,12 @@ void UpdatesManager::process_pending_seq_updates() {
          LOG(ERROR) << "Receive updates with seq_begin = " << seq_begin << ", seq_end = " << seq_end
                     << ", but seq = " << seq_;
        }
 -      update.promise.set_value(Unit());
-+      if (update.is_from_continued_session) {
++      if (can_process_old_seq_updates(update.old_seq_source, seq_end)) {
 +        process_old_seq_updates(std::move(update.updates), seq_begin, seq_end, std::move(update.promise),
 +                                "pending seq updates");
 +      } else {
@@ -948,7 +1083,7 @@ index 469dd6c..fd21198 100644
      }
      pending_seq_updates_.erase(update_it);
    }
-@@ -3919,6 +4252,9 @@ void UpdatesManager::process_pending_seq_updates() {
+@@ -3919,6 +4358,9 @@ void UpdatesManager::process_pending_seq_updates() {
  }
  
  void UpdatesManager::process_pending_qts_updates() {
@@ -959,7 +1094,7 @@ index 469dd6c..fd21198 100644
      return;
    }
 diff --git a/td/telegram/UpdatesManager.h b/td/telegram/UpdatesManager.h
-index dad80cb..735483c 100644
+index dad80cb..9b77785 100644
 --- a/td/telegram/UpdatesManager.h
 +++ b/td/telegram/UpdatesManager.h
 @@ -20,6 +20,7 @@
@@ -978,7 +1113,7 @@ index dad80cb..735483c 100644
  
  class dummyUpdate final : public telegram_api::Update {
   public:
-@@ -100,6 +102,19 @@ class UpdatesManager final : public Actor {
+@@ -100,6 +102,27 @@ class UpdatesManager final : public Actor {
  
    void on_get_updates(tl_object_ptr<telegram_api::Updates> &&updates_ptr, Promise<Unit> &&promise);
  
@@ -992,22 +1127,30 @@ index dad80cb..735483c 100644
 +  void start_update_relay(Promise<Unit> &&promise);
 +  // a cancel of the handover, a failure of the next instance or the next instance became normal: the copies are erased
 +  void stop_update_relay();
++  // the next instance failed twice (report RC2, 4.8 row 7): the old instance handles the copies, which the next one
++  // published and no instance handled, stops the relay, and the promise is fulfilled at the clean point
++  void take_over_update_relay(Promise<Unit> &&promise);
++  // the Client of the next instance was authorized, so no second attempt of it can come: it saves and confirms its
++  // update state, which it kept at the cut state until now, and stops copying its own pushes
++  void on_successor_authorized();
++  // whether the journal of the relay, to which the instance publishes, didn't keep a copy (report RC2, 4.8 row 8)
++  bool is_update_relay_journal_full() const;
 +  // a change of what UpdatesManager or MessagesManager hold: the clean point is checked again
 +  void check_update_relay_clean();
 +
    void add_pending_pts_update(tl_object_ptr<telegram_api::Update> &&update, int32 new_pts, int32 pts_count,
                                double receive_time, Promise<Unit> &&promise, const char *source);
  
-@@ -242,15 +257,18 @@ class UpdatesManager final : public Actor {
+@@ -242,15 +265,18 @@ class UpdatesManager final : public Actor {
      double receive_time;
      mutable vector<tl_object_ptr<telegram_api::Update>> updates;
      mutable Promise<Unit> promise;
-+    bool is_from_continued_session = false;  // td-patch 0008
++    uint64 old_seq_source = 0;  // td-patch 0008
  
      PendingSeqUpdates(int32 seq_begin, int32 seq_end, int32 date, double receive_time,
 -                      vector<tl_object_ptr<telegram_api::Update>> &&updates, Promise<Unit> &&promise)
 +                      vector<tl_object_ptr<telegram_api::Update>> &&updates, Promise<Unit> &&promise,
-+                      bool is_from_continued_session = false)
++                      uint64 old_seq_source = 0)
          : seq_begin(seq_begin)
          , seq_end(seq_end)
          , date(date)
@@ -1015,28 +1158,43 @@ index dad80cb..735483c 100644
          , updates(std::move(updates))
 -        , promise(std::move(promise)) {
 +        , promise(std::move(promise))
-+        , is_from_continued_session(is_from_continued_session) {
++        , old_seq_source(old_seq_source) {
      }
  
      bool operator<(const PendingSeqUpdates &other) const {
-@@ -348,6 +366,38 @@ class UpdatesManager final : public Actor {
+@@ -348,6 +374,56 @@ class UpdatesManager final : public Actor {
    };
    FlatHashMap<uint64, SessionInfo> session_infos_;
  
-+  // td-patch 0008: the auth keys of the main sessions, which continue sessions of a closed instance, and whether the
-+  // updates, which Td::on_update passes next, came through such a session
++  // td-patch 0008: the auth keys of the main sessions, which continue sessions of a closed instance, and the source of
++  // the updates, which Td::on_update passes next: the key of such a session or 0
 +  FlatHashSet<uint64> continued_session_auth_key_ids_;
-+  bool is_next_update_from_continued_session_ = false;
++  uint64 next_update_continued_auth_key_id_ = 0;
++  // the seq of the state, which a getDifference started after the last continuation returned, or -1 until it is known:
++  // every container, which the server kept for a continued session, was created before, so it has a seq up to this one;
++  // a later container with an old seq is the same updates sent to another session too, and is dropped (R4, P8)
++  int32 old_seq_limit_ = -1;
++  uint64 old_seq_limit_generation_ = 0;  // the first getDifference, whose result sets old_seq_limit_
++  bool need_old_seq_limit_ = false;
++
++  // td-patch 0008: the next instance of a hot handover keeps retired_qts_ at the QTS of the cut state, so that it
++  // neither saves its update state nor confirms QTS beyond the cut state, until its Client is authorized
++  bool is_successor_authorized_ = false;
++  // the source of a container with an old seq, whose updates without a sequence are processed (I6): a relay copy, or a
++  // session with the auth key, which continues a session of a closed instance; 0 for every other source
++  static constexpr uint64 RELAYED_UPDATES = 1;
 +
 +  // td-patch 0008 (relay): the relay, to which this instance publishes from the pause, the relay of the next instance,
 +  // which it consumes and publishes to until it is normal, the markers, which haven't come yet, and the requests of
 +  // the clean point
 +  UpdateRelay *producer_relay_ = nullptr;
 +  UpdateRelay *successor_relay_ = nullptr;
++  uint64 relay_instance_id_ = 0;  // the identifier of the instance in the relays, see get_relay_instance_id
 +  bool is_update_relay_subscribed_ = false;
 +  bool is_successor_update_relay_started_ = false;
 +  bool need_stop_update_relay_ = false;
 +  bool is_update_relay_check_scheduled_ = false;
++  bool was_synchronized_ = false;  // the first synchronization of the instance ended
 +  int32 pending_update_relay_markers_ = 0;
 +  int32 sent_update_relay_markers_ = 0;  // since the last clean point
 +  uint32 update_relay_wait_reasons_ = 0;  // what the clean point waited for since the last one: UpdateRelayWait bits
@@ -1048,6 +1206,9 @@ index dad80cb..735483c 100644
 +
 +  void start_successor_update_relay();
 +  void subscribe_to_update_relay();
++  void finish_take_over_update_relay(Promise<Unit> &&promise);
++  uint64 get_relay_instance_id();
++  bool can_process_old_seq_updates(uint64 old_seq_source, int32 seq_end) const;
 +  void on_relayed_update(BufferSlice update, uint64 auth_key_id);
 +  void on_update_relay_marker();
 +  void on_update_relay_check();
@@ -1058,23 +1219,23 @@ index dad80cb..735483c 100644
    double next_notify_speed_limited_[2] = {0.0, 0.0};
  
    void start_up() final;
-@@ -395,7 +445,8 @@ class UpdatesManager final : public Actor {
+@@ -395,7 +471,8 @@ class UpdatesManager final : public Actor {
  
    void on_get_updates_state(tl_object_ptr<telegram_api::updates_state> &&state, const char *source);
  
 -  void on_get_updates_impl(tl_object_ptr<telegram_api::Updates> updates_ptr, Promise<Unit> promise);
 +  void on_get_updates_impl(tl_object_ptr<telegram_api::Updates> updates_ptr, Promise<Unit> promise,
-+                           bool is_from_continued_session);
++                           uint64 old_seq_source);
  
    void on_server_pong(tl_object_ptr<telegram_api::updates_state> &&state);
  
-@@ -411,10 +462,14 @@ class UpdatesManager final : public Actor {
+@@ -411,10 +488,14 @@ class UpdatesManager final : public Actor {
    void add_pending_qts_update(tl_object_ptr<telegram_api::Update> &&update, int32 qts, Promise<Unit> &&promise);
  
    void on_pending_updates(vector<tl_object_ptr<telegram_api::Update>> &&updates, int32 seq_begin, int32 seq_end,
 -                          int32 date, double receive_time, Promise<Unit> &&promise, const char *source);
 +                          int32 date, double receive_time, Promise<Unit> &&promise, const char *source,
-+                          bool is_from_continued_session = false);
++                          uint64 old_seq_source = 0);
  
    void on_pending_updates_processed(Result<Unit> result, Promise<Unit> promise);
  
@@ -1084,7 +1245,7 @@ index dad80cb..735483c 100644
    void process_updates(vector<tl_object_ptr<telegram_api::Update>> &&updates, bool force_apply,
                         Promise<Unit> &&promise);
  
-@@ -454,7 +509,8 @@ class UpdatesManager final : public Actor {
+@@ -454,7 +535,8 @@ class UpdatesManager final : public Actor {
  
    void repair_pts_gap();
  
@@ -1158,7 +1319,7 @@ index fee9548..c8aa89c 100644
    void update_session_count();
    void destroy_auth_keys(Promise<> promise);
 diff --git a/td/telegram/net/Session.cpp b/td/telegram/net/Session.cpp
-index 49a7bed..2d4bed6 100644
+index 49a7bed..5d7a67e 100644
 --- a/td/telegram/net/Session.cpp
 +++ b/td/telegram/net/Session.cpp
 @@ -14,6 +14,7 @@
@@ -1610,9 +1771,9 @@ index 49a7bed..2d4bed6 100644
    last_activity_timestamp_ = Time::now();
 +  // td-patch 0008 (relay): during a hot handover the push is copied to the next instance in this step of the Session,
 +  // before its receipt can be acknowledged and whatever the close flag of the instance is
-+  auto *relay = UpdateRelays::get_producer_relay(G());
-+  if (relay != nullptr) {
-+    relay->publish(G(), packet, auth_data_.get_auth_key().id());
++  auto relay = UpdateRelays::get_producer_relay(G());
++  if (relay.relay != nullptr) {
++    relay.relay->publish(relay.id, packet, auth_data_.get_auth_key().id());
 +  }
    callback_->on_update(std::move(packet), auth_data_.get_auth_key().id());
    return Status::OK();
@@ -1895,10 +2056,10 @@ index f622818..5828f75 100644
        G()->net_query_dispatcher().dispatch_with_callback(std::move(query), actor_shared(this));
 diff --git a/td/telegram/net/UpdateRelay.h b/td/telegram/net/UpdateRelay.h
 new file mode 100644
-index 0000000..807a39d
+index 0000000..15c2c90
 --- /dev/null
 +++ b/td/telegram/net/UpdateRelay.h
-@@ -0,0 +1,250 @@
+@@ -0,0 +1,371 @@
 +//
 +// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
 +//
@@ -1911,11 +2072,13 @@ index 0000000..807a39d
 +//
 +// Every push, which a Session of a producer (an instance with the relay on) parses, is copied here in the same step of
 +// the Session actor, before its receipt can be acknowledged to the server and whatever the close flag of the instance
-+// is. The copies are kept in a journal in the order of their publication, which is replayable until the consumer (the
-+// next instance) has read everything and the old instance is closed, so that a second attempt of the next instance gets
-+// everything too; a subscription takes the journal and becomes the consumer under one mutex, so that no copy is lost
-+// or reordered between them (report RC2, 4.6 p. 1, P13). Only the copies of the other producers are sent to the
-+// consumer: the next instance copies its own pushes too, until it is normal, for its own second attempt (K2).
++// is. The copies are kept in a journal in the order of their publication, which is replayable until the next instance
++// is authorized, so that a second attempt of the next instance gets everything too; a subscription takes the journal
++// and becomes the consumer under one mutex, so that no copy is lost or reordered between them (report RC2, 4.6 p. 1,
++// P13). Only the copies of the other producers are sent to the consumer: the next instance copies its own pushes too,
++// until it is authorized, for its own second attempt (K2). The journal is erased only explicitly (a cancel, the next
++// instance authorized or normal, the old instance taking it over after the next one failed twice, or a new handover),
++// or when its last instance left and no second attempt of the next instance can subscribe anymore.
 +//
 +// The consumer gets the copies through an actor send from the thread of the producer, so the producer and the consumer
 +// must run in one ConcurrentScheduler, as all TDLib instances of the Bot API server do (td::ClientManager runs its
@@ -1925,6 +2088,7 @@ index 0000000..807a39d
 +
 +#include "td/utils/buffer.h"
 +#include "td/utils/common.h"
++#include "td/utils/logging.h"
 +
 +#include <atomic>
 +#include <deque>
@@ -1956,6 +2120,7 @@ index 0000000..807a39d
 +    size_t size = 0;        // the current size of the journal
 +    int32 producers = 0;    // the instances, which publish
 +    bool has_consumer = false;
++    bool is_journal_stopped = false;  // the next instance was authorized: copies are only sent to the consumer
 +  };
 +
 +  // the copies of one producer since the journal was erased, for the log line at its close
@@ -1967,13 +2132,13 @@ index 0000000..807a39d
 +  explicit UpdateRelay(size_t max_size) : max_size_(max_size) {
 +  }
 +
-+  void add_producer(const void *producer) {
++  void add_producer(uint64 producer) {
 +    std::lock_guard<std::mutex> guard(mutex_);
 +    producers_.insert(producer);
 +  }
 +
 +  // publishes a copy of an update parsed by a Session of the producer
-+  void publish(const void *producer, const BufferSlice &update, uint64 auth_key_id) {
++  void publish(uint64 producer, const BufferSlice &update, uint64 auth_key_id) {
 +    std::lock_guard<std::mutex> guard(mutex_);
 +    stats_.published++;
 +    auto &producer_stats = producer_stats_[producer];
@@ -1981,15 +2146,23 @@ index 0000000..807a39d
 +    if (closing_producers_.count(producer) != 0) {
 +      producer_stats.published_closing++;
 +    }
-+    if (journal_.size() < max_size_) {
++    if (is_journal_stopped_) {
++      // no second attempt of the next instance can come anymore
++    } else if (journal_.size() < max_size_) {
 +      journal_.push_back(Entry{producer, update.clone(), auth_key_id});
 +      if (journal_.size() > stats_.max_size) {
 +        stats_.max_size = journal_.size();
 +      }
 +    } else {
-+      stats_.dropped++;
++      // report RC2, 4.8 row 8: a failure, which is logged at once; a copy of a push, which its producer handled itself,
++      // isn't needed, but a copy of a push of the next instance is lost for its second attempt, and a copy of a push of
++      // the old instance after its close started is lost, if no consumer gets it at once
++      if (stats_.dropped++ == 0) {
++        LOG(WARNING) << "The journal of the relay of updates of the bot is full: " << max_size_
++                     << " copies; later copies aren't kept for a second attempt of the next instance";
++      }
 +    }
-+    if (consumer_ != nullptr && consumer_ != producer) {
++    if (consumer_ != 0 && consumer_ != producer) {
 +      stats_.sent++;
 +      consumer_callback_(update.clone(), auth_key_id);
 +    }
@@ -1997,7 +2170,7 @@ index 0000000..807a39d
 +
 +  // the consumer takes the copies of the other producers in the order of their publication and gets every later copy
 +  // through the callback; a later subscription replaces the consumer
-+  vector<Copy> subscribe(const void *consumer, Consumer callback) {
++  vector<Copy> subscribe(uint64 consumer, Consumer callback) {
 +    std::lock_guard<std::mutex> guard(mutex_);
 +    vector<Copy> result;
 +    for (auto &entry : journal_) {
@@ -2009,48 +2182,94 @@ index 0000000..807a39d
 +    consumer_ = consumer;
 +    consumer_callback_ = std::move(callback);
 +    was_consumed_ = true;
++    may_resubscribe_ = false;
 +    return result;
 +  }
 +
-+  void unsubscribe(const void *consumer) {
++  void unsubscribe(uint64 consumer) {
 +    std::lock_guard<std::mutex> guard(mutex_);
 +    if (consumer_ == consumer) {
-+      consumer_ = nullptr;
++      consumer_ = 0;
 +      consumer_callback_ = nullptr;
 +    }
 +  }
 +
 +  // the instance is closed: it publishes and consumes nothing anymore; the journal is erased, when nothing can need it:
-+  // no producer is left, and a consumer has read it and left; returns whether it was erased
-+  bool remove_instance(const void *instance) {
++  // no producer is left, and a consumer has read it and left without a second attempt to come; a consumer, which is
++  // closed while another instance still publishes, is a failed next instance, whose second attempt subscribes later,
++  // also after the old instance was closed (report RC2, 4.8 row 6); returns whether the journal was erased
++  bool remove_instance(uint64 instance) {
 +    std::lock_guard<std::mutex> guard(mutex_);
 +    producers_.erase(instance);
 +    closing_producers_.erase(instance);
 +    if (consumer_ == instance) {
-+      consumer_ = nullptr;
++      consumer_ = 0;
 +      consumer_callback_ = nullptr;
++      if (!producers_.empty()) {
++        may_resubscribe_ = true;
++      }
 +    }
-+    if (producers_.empty() && consumer_ == nullptr && was_consumed_) {
++    if (producers_.empty() && consumer_ == 0 && was_consumed_ && !may_resubscribe_) {
 +      erase_impl();
 +      return true;
 +    }
 +    return false;
 +  }
 +
++  // whether an instance other than the given one publishes or consumes; a new handover doesn't erase the journal of
++  // such a relay
++  bool has_other_instances(uint64 instance) const {
++    std::lock_guard<std::mutex> guard(mutex_);
++    return (consumer_ != 0 && consumer_ != instance) || producers_.size() > producers_.count(instance);
++  }
++
++  // the next instance was authorized, so no second attempt of it can come (report RC2, 4.8 rows 5 and 6 end here): it
++  // stops publishing, and the journal is erased and keeps nothing anymore; the consumer gets every later copy of the
++  // other producers at once
++  void stop_journal(uint64 instance) {
++    std::lock_guard<std::mutex> guard(mutex_);
++    producers_.erase(instance);
++    closing_producers_.erase(instance);
++    journal_.clear();
++    is_journal_stopped_ = true;
++    may_resubscribe_ = false;
++  }
++
++  // the next instance failed twice (report RC2, 4.8 row 7): the old instance takes the copies of the other producers,
++  // which no instance handled, in the order of their publication, and stops publishing; the journal is erased
++  vector<Copy> take_over(uint64 instance) {
++    std::lock_guard<std::mutex> guard(mutex_);
++    vector<Copy> result;
++    for (auto &entry : journal_) {
++      if (entry.producer != instance) {
++        result.push_back(Copy{entry.update.clone(), entry.auth_key_id});
++      }
++    }
++    stats_.taken += result.size();
++    producers_.erase(instance);
++    closing_producers_.erase(instance);
++    consumer_ = 0;
++    consumer_callback_ = nullptr;
++    journal_.clear();
++    is_journal_stopped_ = true;
++    may_resubscribe_ = false;
++    return result;
++  }
++
 +  // the close of the producer started: its later copies are counted in ProducerStats::published_closing
-+  void mark_closing(const void *producer) {
++  void mark_closing(uint64 producer) {
 +    std::lock_guard<std::mutex> guard(mutex_);
 +    closing_producers_.insert(producer);
 +  }
 +
-+  ProducerStats get_producer_stats(const void *producer) const {
++  ProducerStats get_producer_stats(uint64 producer) const {
 +    std::lock_guard<std::mutex> guard(mutex_);
 +    auto it = producer_stats_.find(producer);
 +    return it == producer_stats_.end() ? ProducerStats() : it->second;
 +  }
 +
 +  // the producer stops publishing, but the journal is kept
-+  void remove_producer(const void *producer) {
++  void remove_producer(uint64 producer) {
 +    std::lock_guard<std::mutex> guard(mutex_);
 +    producers_.erase(producer);
 +  }
@@ -2061,18 +2280,25 @@ index 0000000..807a39d
 +    erase_impl();
 +  }
 +
++  // whether the journal didn't keep a copy, because it was full (report RC2, 4.8 row 8)
++  bool is_journal_full() const {
++    std::lock_guard<std::mutex> guard(mutex_);
++    return stats_.dropped != 0;
++  }
++
 +  Stats get_stats() const {
 +    std::lock_guard<std::mutex> guard(mutex_);
 +    auto stats = stats_;
 +    stats.size = journal_.size();
 +    stats.producers = static_cast<int32>(producers_.size());
-+    stats.has_consumer = consumer_ != nullptr;
++    stats.has_consumer = consumer_ != 0;
++    stats.is_journal_stopped = is_journal_stopped_;
 +    return stats;
 +  }
 +
 + private:
 +  struct Entry {
-+    const void *producer;
++    uint64 producer;
 +    BufferSlice update;
 +    uint64 auth_key_id;
 +  };
@@ -2080,12 +2306,14 @@ index 0000000..807a39d
 +  mutable std::mutex mutex_;
 +  const size_t max_size_;
 +  std::deque<Entry> journal_;
-+  std::set<const void *> producers_;
-+  std::set<const void *> closing_producers_;
-+  std::map<const void *, ProducerStats> producer_stats_;
-+  const void *consumer_ = nullptr;
++  std::set<uint64> producers_;
++  std::set<uint64> closing_producers_;
++  std::map<uint64, ProducerStats> producer_stats_;
++  uint64 consumer_ = 0;
 +  Consumer consumer_callback_;
 +  bool was_consumed_ = false;
++  bool may_resubscribe_ = false;     // the consumer was closed, while another instance published
++  bool is_journal_stopped_ = false;  // the next instance was authorized or the old one took the journal over
 +  Stats stats_;
 +
 +  void erase_impl() {
@@ -2093,12 +2321,15 @@ index 0000000..807a39d
 +    producer_stats_.clear();
 +    stats_ = Stats();
 +    was_consumed_ = false;
++    may_resubscribe_ = false;
++    is_journal_stopped_ = false;
 +  }
 +};
 +
 +// the relays of the process by the relay identifier of a bot (the option xupdate_relay_id, which the server sets to
-+// the same value in every instance of a bot) and the relay, which an instance publishes to, by its Global; the relays
-+// are never destroyed, because Sessions of closed instances can publish late
++// the same value in every instance of a bot) and the relay, which an instance publishes to, by its Global, with the
++// identifier of the instance in the relays; the relays are never destroyed, because Sessions of closed instances can
++// publish late
 +class UpdateRelays {
 + public:
 +  static constexpr size_t MAX_JOURNAL_SIZE = 100000;
@@ -2113,34 +2344,85 @@ index 0000000..807a39d
 +    return relay;
 +  }
 +
-+  // the instance publishes to the relay from now on (relay != nullptr) or not anymore (relay == nullptr)
-+  static void set_producer_relay(const void *producer, UpdateRelay *relay) {
++  // a new identifier of a TDLib instance for the relays: unlike the address of its Global, it is never reused by a
++  // later instance, for example the second attempt of a failed next instance
++  static uint64 new_instance_id() {
++    static std::atomic<uint64> last_id{0};
++    return last_id.fetch_add(1, std::memory_order_relaxed) + 1;
++  }
++
++  struct Instance {
++    UpdateRelay *relay = nullptr;
++    uint64 id = 0;
++  };
++
++  // the instance with the Global publishes to the relay from now on (relay != nullptr) or not anymore (relay ==
++  // nullptr)
++  static void set_producer_relay(const void *global, UpdateRelay *relay, uint64 id = 0) {
 +    auto &self = instance();
 +    std::lock_guard<std::mutex> guard(self.mutex_);
 +    if (relay == nullptr) {
-+      self.producer_relays_.erase(producer);
++      self.producer_relays_.erase(global);
 +    } else {
-+      self.producer_relays_[producer] = relay;
++      self.producer_relays_[global] = Instance{relay, id};
 +    }
 +    self.producer_count_.store(static_cast<int32>(self.producer_relays_.size()), std::memory_order_release);
++    self.generation_.fetch_add(1, std::memory_order_release);
 +  }
 +
-+  // the relay, to which the Sessions of the instance publish; one atomic load, if no instance of the process publishes
-+  static UpdateRelay *get_producer_relay(const void *producer) {
++  // the relay, to which the Sessions of the instance publish, and the identifier of the instance; one atomic load, if
++  // no instance of the process publishes, and otherwise two atomic loads and a search in the copy of the index of the
++  // thread, which is renewed under the mutex only after a change of the index, so that the Sessions of all bots don't
++  // contend for the mutex with every push (report RC2, 4.6 p. 2); a Session sees a change, which it must see, through
++  // the actor message, which follows the change, for example a relay marker
++  static Instance get_producer_relay(const void *global) {
 +    auto &self = instance();
 +    if (self.producer_count_.load(std::memory_order_acquire) == 0) {
-+      return nullptr;
++      return Instance();
 +    }
++    struct Cache {
++      uint64 generation = 0;
++      vector<std::pair<const void *, Instance>> relays;
++    };
++    static thread_local Cache cache;
++    if (cache.generation != self.generation_.load(std::memory_order_acquire)) {
++      std::lock_guard<std::mutex> guard(self.mutex_);
++      cache.relays.assign(self.producer_relays_.begin(), self.producer_relays_.end());
++      cache.generation = self.generation_.load(std::memory_order_relaxed);
++    }
++    for (auto &it : cache.relays) {
++      if (it.first == global) {
++        return it.second;
++      }
++    }
++    return Instance();
++  }
++
++  // the relay, which the instance publishes to or consumes from, so that the instance leaves it at its close
++  static void set_instance_relay(const void *global, UpdateRelay *relay, uint64 id = 0) {
++    auto &self = instance();
 +    std::lock_guard<std::mutex> guard(self.mutex_);
-+    auto it = self.producer_relays_.find(producer);
-+    return it == self.producer_relays_.end() ? nullptr : it->second;
++    if (relay == nullptr) {
++      self.instance_relays_.erase(global);
++    } else {
++      self.instance_relays_[global] = Instance{relay, id};
++    }
++  }
++
++  static Instance get_instance_relay(const void *global) {
++    auto &self = instance();
++    std::lock_guard<std::mutex> guard(self.mutex_);
++    auto it = self.instance_relays_.find(global);
++    return it == self.instance_relays_.end() ? Instance() : it->second;
 +  }
 +
 + private:
 +  std::mutex mutex_;
 +  std::map<int64, UpdateRelay *> relays_;
-+  std::map<const void *, UpdateRelay *> producer_relays_;
++  std::map<const void *, Instance> producer_relays_;
++  std::map<const void *, Instance> instance_relays_;
 +  std::atomic<int32> producer_count_{0};
++  std::atomic<uint64> generation_{1};
 +
 +  static UpdateRelays &instance() {
 +    static auto *relays = new UpdateRelays();  // never destroyed, because Sessions can publish at exit

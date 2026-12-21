@@ -8752,6 +8752,12 @@ void Client::prepare_hot_restart(int64 session_count) {
     // on, wherever the copy comes from; HandoverDedup is reset, if the restart is cancelled
     dedup_->start();
   }
+  if (session_count < 0 && is_session_continuation_enabled()) {
+    // a logged failure: without the number of main sessions the main session #0 can't be handed over, and the next
+    // instance would open a new #0, while the old one keeps its #0, which is orphaned at its close; the restart is
+    // retried later
+    return cancel_restart(RestartFailReason::Other, "session_count wasn't received");
+  }
   if (session_count < 2) {
     // TDLib uses temporary keys only if session_count > 1 (NetQueryDispatcher::get_use_pfs), so both instances of a
     // bot with 0 or 1 use its permanent key, and together they open 2 main sessions during the handover, one more than
@@ -9295,28 +9301,75 @@ void Client::check_retired_close() {
   if (!can_close_for_restart()) {
     return set_timeout_in(RESTART_CHECK_INTERVAL);
   }
-  if (is_session_continuation_enabled() && !is_retired_relay_clean_) {
-    // no request comes to the instance anymore, and it has nothing to handle: TDLib answers, when it holds nothing and
+  if (is_first_session_handover_ && !is_retired_relay_clean_) {
+    // only the handover, whose pause started the relay (report RC2, 4.8 row 14: without it there is no relay): no
+    // request comes to the instance anymore, and it has nothing to handle; TDLib answers, when it holds nothing and
     // runs no getDifference, so that an update from the result of a request, which no push carried, isn't lost
     if (!is_retired_relay_clean_requested_) {
-      is_retired_relay_clean_requested_ = true;
-      do_send_request(make_object<td_api::setOption>("xrelay_updates", make_object<td_api::optionValueBoolean>(true)),
-                      td::make_unique<TdOnRestartStepCallback>(this, 0, &Client::on_retired_relay_clean));
+      request_retired_relay_clean();
+    }
+    return set_timeout_in(RESTART_CHECK_INTERVAL);
+  }
+  if (is_successor_failed_ && !is_retired_offline_) {
+    // the next instance failed twice (report RC2, 4.8 row 7), and the relay is stopped: a push, which the instance
+    // received after its close started, would be dropped, so it disables its network first, and the server keeps such
+    // pushes for the sessions, which the next instance of the bot continues; everything it received before was handled
+    if (!is_retired_offline_requested_) {
+      is_retired_offline_requested_ = true;
+      do_send_request(make_object<td_api::setNetworkType>(make_object<td_api::networkTypeNone>()),
+                      td::make_unique<TdOnRestartStepCallback>(this, 0, &Client::on_retired_offline));
     }
     return set_timeout_in(RESTART_CHECK_INTERVAL);
   }
   close_retired(now, td::Slice());
 }
 
-void Client::on_retired_relay_clean(td::uint64 /*retired_generation*/, object_ptr<td_api::Object> result) {
+void Client::on_retired_offline(td::uint64 /*check_generation*/, object_ptr<td_api::Object> result) {
   if (need_close_ || closing_ || logging_out_) {
     return;
   }
   if (result->get_id() == td_api::error::ID) {
-    // the relay can't be checked, for example after a failure of the next instance: the instance is closed as without
-    // session continuation, with network, when it is idle
+    LOG(WARNING) << "Failed to disable network of the old TDLib instance of bot " << get_bot_label()
+                 << " after the new one failed twice: "
+                 << td::oneline(static_cast<const td_api::error *>(result.get())->message_);
+  }
+  is_retired_offline_ = true;
+  check_retired_close();
+}
+
+void Client::request_retired_relay_clean() {
+  is_retired_relay_clean_requested_ = true;
+  // after the next instance failed twice, TDLib takes over the copies, which it published, and stops the relay
+  do_send_request(
+      make_object<td_api::setOption>("xrelay_updates", make_object<td_api::optionValueBoolean>(!is_successor_failed_)),
+      td::make_unique<TdOnRestartStepCallback>(this, ++retired_relay_check_generation_,
+                                               &Client::on_retired_relay_clean));
+}
+
+void Client::on_retired_relay_clean(td::uint64 check_generation, object_ptr<td_api::Object> result) {
+  if (check_generation != retired_relay_check_generation_ || need_close_ || closing_ || logging_out_) {
+    return;
+  }
+  is_retired_relay_clean_requested_ = false;
+  if (result->get_id() == td_api::error::ID) {
+    // the relay can't be checked: the instance is closed as without session continuation, with network, when it is idle
     LOG(WARNING) << "Failed to check the relay of updates of retired TDLib instance of bot " << get_bot_label() << ": "
                  << td::oneline(static_cast<const td_api::error *>(result.get())->message_);
+    is_retired_relay_clean_ = true;
+    return check_retired_close();
+  }
+  // the handler of the request is in handlers_ until it returns, so whether the instance is still idle is checked after
+  send_closure_later(actor_id(this), &Client::on_retired_relay_clean_answered, check_generation);
+}
+
+void Client::on_retired_relay_clean_answered(td::uint64 check_generation) {
+  if (check_generation != retired_relay_check_generation_ || need_close_ || closing_ || logging_out_) {
+    return;
+  }
+  if (!can_close_for_restart()) {
+    // the instance got something to handle after it asked TDLib, and its result can be held by TDLib: the clean point
+    // is asked again, when the instance is idle again (report RC2, K5)
+    return check_retired_close();
   }
   is_retired_relay_clean_ = true;
   check_retired_close();
@@ -9358,10 +9411,11 @@ void Client::on_successor_failed() {
                << " again, because the new TDLib instance failed to start";
   do_send_request(make_object<td_api::setOption>("xfirst_main_session", make_object<td_api::optionValueEmpty>()),
                   td::make_unique<TdOnOkCallback>());
-  // nothing consumes the copies anymore; the gate closes the instance without waiting for the relay
-  do_send_request(make_object<td_api::setOption>("xrelay_updates", make_object<td_api::optionValueEmpty>()),
-                  td::make_unique<TdOnOkCallback>());
-  is_retired_relay_clean_ = true;
+  // nothing consumes the copies anymore: this instance handles the copies of the pushes, which the failed instances
+  // received and never delivered, and the gate closes it at the next clean point
+  is_successor_failed_ = true;
+  is_retired_relay_clean_ = false;
+  request_retired_relay_clean();
 }
 
 void Client::on_predecessor_closed() {
@@ -10466,6 +10520,11 @@ void Client::on_update_authorization_state() {
       return send_request(make_object<td_api::checkAuthenticationBotToken>(bot_token_),
                           td::make_unique<TdOnAuthorizationCallback>(this));
     case td_api::authorizationStateReady::ID: {
+      if (is_successor_ && !was_authorized_ && is_test_authorization_held()) {
+        // test only: the Client of the next instance isn't authorized, until it gets a callback query
+        LOG(WARNING) << "Hold the authorization of the new TDLib instance because of a test hook";
+        return loop();
+      }
       auto user_info = get_user_info(my_id_);
       if (my_id_ <= 0 || user_info == nullptr) {
         LOG(INFO) << "Send getMe request for " << my_id_;
@@ -10487,6 +10546,13 @@ void Client::on_update_authorization_state() {
         last_update_creation_time_ = td::Time::now();
         log_in_date_ = get_unix_time();
         update_tdlib_statistics();
+        if (is_successor_) {
+          // no second attempt of the next instance can come anymore: TDLib saves its update state and stops copying its
+          // own pushes (td-patch 0008, report RC2, 4.8 rows 5 and 6)
+          send_request(
+              make_object<td_api::setOption>("xsuccessor_authorized", make_object<td_api::optionValueBoolean>(true)),
+              td::make_unique<TdOnOkCallback>());
+        }
         if (is_predecessor_closed_ && is_successor_) {
           finish_successor_start();
         }
@@ -10550,7 +10616,22 @@ void Client::update_shared_unix_time_difference() {
   }
 }
 
+int Client::test_held_authorization_count_ = 0;
+
+// test only: the next instance of a hot handover fails before its authorization, after its TDLib received a callback
+// query, so that its second attempt and the old instance get the copies of what it received (report RC2, 4.8 rows 6
+// and 7); the hook fail_successor_at_query gives the number of such failures in the process
+bool Client::is_test_authorization_held() const {
+  return test_held_authorization_count_ < get_test_hook("fail_successor_at_query", 0);
+}
+
 void Client::on_update(object_ptr<td_api::Object> result) {
+  if (!was_authorized_ && is_successor_ && result->get_id() == td_api::updateNewCallbackQuery::ID &&
+      is_test_authorization_held()) {
+    test_held_authorization_count_++;
+    LOG(WARNING) << "Close the new TDLib instance after a callback query because of a test hook";
+    return close();
+  }
   if (!was_authorized_ && !allow_update_before_authorization(result.get())) {
     pending_updates_.push_back(std::move(result));
     return;
@@ -20852,17 +20933,19 @@ void Client::process_new_message_queue(int64 chat_id, int state) {
     bool is_already_queued = common_box_message_id != 0 && metrics_->is_message_queued(common_box_message_id);
     // the other messages and the edits are queued once too, if another instance of the bot queued the same version,
     // also before a hot handover started (HandoverDedup::skip_queued_version)
-    td::string version_key;
-    if (dedup_ != nullptr && common_box_message_id == 0) {
-      version_key =
-          get_message_dedup_key(chat_id, message_info->id, message_info->edit_date, message_info->content->get_id());
-    }
-    bool is_version_queued = !version_key.empty() && dedup_->skip_queued_version(dedup_instance_id_, version_key);
+    td::string dedup_key;  // built at most once
+    auto get_dedup_key = [&]() -> const td::string & {
+      if (dedup_key.empty()) {
+        dedup_key =
+            get_message_dedup_key(chat_id, message_info->id, message_info->edit_date, message_info->content->get_id());
+      }
+      return dedup_key;
+    };
+    bool has_version = dedup_ != nullptr && common_box_message_id == 0;
+    bool is_version_queued = has_version && dedup_->skip_queued_version(dedup_instance_id_, get_dedup_key());
     if (need_deduplicate_update(update_type) &&
-        dedup_->is_duplicate(
-            dedup_instance_id_,
-            get_message_dedup_key(chat_id, message_info->id, message_info->edit_date, message_info->content->get_id()),
-            td::Time::now(), !is_already_queued && !is_version_queued)) {
+        dedup_->is_duplicate(dedup_instance_id_, get_dedup_key(), td::Time::now(),
+                             !is_already_queued && !is_version_queued)) {
       if (repeat_mark != RepeatMark::None) {
         on_repeated_message_outcome(as_client_message_id_unchecked(message_id), repeat_mark,
                                     MessageGapDetector::RepeatOutcome::Deduplicated, td::Slice(), 0);
@@ -20885,8 +20968,9 @@ void Client::process_new_message_queue(int64 chat_id, int state) {
     if (common_box_message_id != 0 && update_id != 0) {
       metrics_->set_message_queued(common_box_message_id);
     }
-    if (!version_key.empty() && update_id != 0) {
-      dedup_->on_version_queued(dedup_instance_id_, std::move(version_key), td::Time::now());
+    if (has_version && update_id != 0) {
+      get_dedup_key();
+      dedup_->on_version_queued(dedup_instance_id_, std::move(dedup_key), td::Time::now());
     }
     if (repeat_mark != RepeatMark::None) {
       on_repeated_message_outcome(

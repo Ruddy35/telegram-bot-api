@@ -49,8 +49,10 @@ RetiredUpdateAction get_retired_update_action(td::int32 td_api_update_id) {
   // may receive some messages of any message box, the common box of private chats and basic groups included: it handles
   // new and edited messages of all chats, and HandoverDedup skips each of them in the instance, which handles it second.
   // The updates with QTS are acknowledged by the old instance only up to the cut, so the new instance receives them,
-  // and the old one drops them. Updates without a sequence (queries, custom events, stopped drafts) are received only by
-  // one instance, polls are deduplicated, and all other updates change objects, which are needed by active requests.
+  // and the old one drops them. Updates without a sequence (queries, custom events, stopped drafts) are delivered once
+  // by the deduplication of queries and contents, also when the new instance gets them again as copies of the relay or
+  // repeats in a continued session; polls are deduplicated, and all other updates change objects, which are needed by
+  // active requests.
   return get_retired_dropped_update_name(td_api_update_id).empty() ? RetiredUpdateAction::Handle
                                                                    : RetiredUpdateAction::Drop;
 }
@@ -161,6 +163,7 @@ bool HandoverDedup::is_duplicate(td::int32 instance_id, td::string key, double n
 
 void HandoverDedup::on_old_instance_closed(td::int32 old_instance_id, double now) {
   is_overlap_ = false;
+  overlap_end_time_ = now;
   td::table_remove_if(entries_, [&](const auto &it) { return it.second.instance_id != old_instance_id; });
   for (auto &it : entries_) {
     if (it.first[0] != 'm') {
@@ -182,7 +185,7 @@ void HandoverDedup::on_query_queued(QueryKind kind, td::int64 query_id, double n
   if (!queued_queries_.insert(key).second) {
     return;
   }
-  if (query_queue_.size() >= QUERY_RING_SIZE) {
+  if (query_queue_.size() >= QUERY_RING_SIZE && can_forget(query_queue_.front().time, now)) {
     queued_queries_.erase(query_queue_.pop().key);
   }
   query_queue_.push(QueuedQuery{key, now});
@@ -195,7 +198,7 @@ bool HandoverDedup::is_poll_state_queued(td::int64 poll_id, td::Slice state) con
 
 void HandoverDedup::on_poll_state_queued(td::int64 poll_id, td::string state, double now) {
   forget_old_queries(now);
-  if (poll_queue_.size() >= MAX_POLL_STATES) {
+  if (poll_queue_.size() >= MAX_POLL_STATES && can_forget(poll_queue_.front().time, now)) {
     forget_poll_update(poll_queue_.pop());
   }
   auto &poll_state = poll_states_[poll_id];
@@ -221,7 +224,7 @@ void HandoverDedup::on_version_queued(td::int32 instance_id, td::string key, dou
     return;
   }
   queued_instance_id = instance_id;
-  if (version_queue_.size() >= QUERY_RING_SIZE) {
+  if (version_queue_.size() >= QUERY_RING_SIZE && can_forget(version_queue_.front().time, now)) {
     queued_versions_.erase(version_queue_.pop().key);
   }
   version_queue_.push(QueuedVersion{std::move(key), now});
@@ -234,7 +237,15 @@ void HandoverDedup::forget_poll_update(const QueuedPoll &poll) {
   }
 }
 
+bool HandoverDedup::can_forget(double time, double now) const {
+  // during a handover nothing is forgotten; what was remembered before its end is kept QUERY_KEEP_TIME after it
+  return !is_overlap_ && (time >= overlap_end_time_ || overlap_end_time_ < now - QUERY_KEEP_TIME);
+}
+
 void HandoverDedup::forget_old_queries(double now) {
+  if (is_overlap_ || overlap_end_time_ >= now - QUERY_KEEP_TIME) {
+    return;
+  }
   auto min_time = now - QUERY_KEEP_TIME;
   if (!query_queue_.empty() && query_queue_.front().time < min_time) {
     while (!query_queue_.empty() && query_queue_.front().time < min_time) {

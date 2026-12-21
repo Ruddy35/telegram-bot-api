@@ -7,7 +7,7 @@ needs Python 3 and its standard library only.
 
 ```
 python3 test/handover/model/model_check.py            # the bounded configurations, about 2 minutes; in test/run_all.sh
-python3 test/handover/model/model_check.py --full     # also three updates and three sessions of A; about 20 minutes
+python3 test/handover/model/model_check.py --full     # also three updates and three sessions of A; hours, see stage 7
 python3 test/handover/model/model_check.py --examples # with an interleaving of each finding
 python3 test/handover/model/handover_model.py m1,u1 --nonatomic --mutation no_seed --examples   # one configuration
 ```
@@ -23,7 +23,7 @@ DC and the end-to-end tests check the code.
 |---|---|
 | `old` | v10.3.5: the cut and the close of A after a quiet wait, which is time and therefore modeled as "at any moment"; B has a new `#0` of its own; A is closed offline with `#0` orphaned and `#1..` continued without seeded duplicate checkers; the 0005 rules "before the first getDifference" and "PTS up to the start of getDifference", known = loaded or delivered; HandoverDedup from the commit |
 | `old_events` | v10.3.5 with every timer replaced by its ideal fact: the cut and the close wait until the mailbox of A is empty |
-| `rc2` | "relay and continue" (report, section 4) with the corrections of 4.12 and the decisions of step 3: HandoverDedup from Preparing; the relay and the markers from Pausing; the cut after the clean point (markers handled, nothing held, no running getDifference; the variant `clean_ignores_getdifference` is the rule of the code) and the idle `#0`; network-off, retirement with the saved state S, `#0` released by the fact of its published record, the commit; A closed with the network on after the routing to B, when it holds nothing (the gate, K5); every main session continued exactly once with seeded duplicate checkers; B copies its own pushes to the relay until it is normal (K2); the always-on queued bit for messages of channels and versions of edits (K4); the identity rule I5 (the S rule only for a cold start, never for the successor); I6 for relay copies and continued sessions |
+| `rc2` | "relay and continue" (report, section 4) with the corrections of 4.12 and the decisions of step 3: HandoverDedup from Preparing; the relay and the markers from Pausing; the cut after the clean point (markers handled, nothing held, no running getDifference: the strict rule, which the code implements since stage 5; the variant `clean_ignores_getdifference` is the relaxation, which the code used before) and the idle `#0`; network-off, retirement with the saved state S, `#0` released by the fact of its published record, the commit; A closed with the network on after the routing to B, when it holds nothing (the gate, K5); every main session continued exactly once with seeded duplicate checkers; B copies its own pushes to the relay until it is normal (K2; the code stops at the authorization of the Client of B, after which no second attempt comes); in the sets with `bfail` the Client of B keeps every update, until it is authorized, which a failure loses, and B is authorized in a step of its own, before which a failure makes a second attempt, while A is alive (`ClientManager::hangup_shared`), and B' starts from the cut state S (the code doesn't save the state of B before its authorization); I6 for continued sessions up to the seq of a getDifference requested after the last continuation (stage 5); the always-on queued bit for messages of channels and versions of edits (K4); the identity rule I5 (the S rule only for a cold start, never for the successor); I6 for relay copies and continued sessions |
 
 **The server** (assumptions R1-R4 and the facts T1, T2 of the report, 4.4 and 1.2): an update is routed at its creation
 to one main session of the bot (`--duprouting`: an update without an identifier also to two sessions, R4); a session
@@ -58,13 +58,16 @@ checked case.
 | `r<k>` | an update in the result of a request of an instance (for example the poll of `stopPoll`), PTS; no push carries it, so the relay never copies it, and `getDifference` may omit it | the queued bit and HandoverDedup |
 
 **Paths of failure** (report, 4.8): a cancel in Preparing, Pausing and the cut (with `#0` taken back by A), the
-lifetime of A (left out with `nolifetime`), a successor failure and its second attempt (`bfail`, the second failure is
-an emergency final state, counted but not judged), a record that expires (`record_ttl_expires`), a late release
+lifetime of A (left out with `nolifetime`), a successor failure before the authorization of B and its second attempt
+(`bfail`; the second failure, and a failure after the close of A, which removes the bot, are emergency final states,
+counted but not judged: the takeover of the copies by A after the second failure is checked by continuation-test R9b
+and `continuation_test.py successor_takeover`), a record that expires (`record_ttl_expires`), a late release
 (`release_not_awaited`).
 
 **Not modeled**: deleted messages, "too old", unknown users or chats, results of requests with updates, a channel that
-loses access (W20), the counted limit of the relay journal, a failure of B after its resize, two hops of a push
-(Session → Td → UpdatesManager are one FIFO mailbox), a mailbox of B (B handles a push when it is delivered), connections
+loses access (W20), the counted limit of the relay journal, a failure of B after its authorization (the bot is closed
+then), two hops of a push (Session → Td → UpdatesManager are one FIFO mailbox; the hold point H2 of continuation-test
+R10 checks the order of the real queue), a mailbox of B (B handles a push when it is delivered), connections
 of A, which close one by one at the cut (they close at once), an edit merged into its message by `getDifference`.
 
 **A race of vanilla TDLib outside of the switch.** If the server puts updates without a sequence into a container with
@@ -97,6 +100,30 @@ The model shows six refinements of 6.4:
 5. σ0 A_CONN × release of `#0`: possible. The answer to network-off comes before the connections close, and the
    release closes `#0` itself.
 6. σ0 A_DISC × network on: a cancel after the connections closed.
+
+## Results of stage 7 (2026-12-21): the sets of `--full` with the rules of stage 5
+
+**Bounded configuration** (`model_check.py`, 4 jobs, 407 seconds): 569 configurations, 56 280 490 states; passed.
+
+**The sets, which only `--full` has**, RC2 as specified (states / final states; judged by the rules of section 1 of
+`model_check.py`, one job at a time, because a full run with 4 workers was killed for lack of memory twice):
+
+| RC2, set | atomic | non-atomic | Result |
+|---|---|---|---|
+| `m1,m2,c1` | 133 453 / 1 147 | 321 745 / 2 369 | exactly once |
+| `m1,m2,m3` | 362 455 / 2 877 | 855 842 / 5 931 | exactly once |
+| `m1,m2,c1`, three sessions of A | 423 389 / 2 554 | 983 836 / 4 897 | exactly once |
+| `m1,e1,c1` | 183 206 / 1 827 | 407 422 / 3 453 | rollback across the instances in 246 / 409 final states (K1) |
+| `m1,e1,m2` | 534 986 / 4 741 | 1 158 446 / 8 964 | rollback across the instances in 880 / 1 461 (K1) |
+| `m1,q1,q2` | 124 560 / 983 | 314 209 / 2 103 | exactly once |
+| `m1,m2,u1`, dual routing | 843 055 / 7 930 | 2 697 349 / 17 386 | residue: up to 3 deliveries of `u1` (K3) |
+| `m1,m2,c1`, a failure of B | 837 059 / 2 876 | 1 972 735 / 6 056 | exactly once (415 628 emergency final states, not judged) |
+| `m1,r1,m2` | 146 936 / 2 025 | 320 346 / 3 867 | loss of `r1` in 97 / 444, only through the lifetime of A (K5) |
+| `m1,r1,m2`, without the lifetime | 125 005 / 1 831 | 253 181 / 2 979 | exactly once |
+| `m1,e1,m2`, a failure of B | 2 937 045 / 12 110 | 6 407 928 / 22 753 | rollback across the instances in 2 415 / 3 936 (K1); 1 230 799 emergency final states |
+| `m1,m2,c1`, updatesTooLong in the pause, strict and relaxed clean point | — | 4 348 555 / 29 429 each | exactly once, the same states |
+
+The losses and duplicates of K2 and K4 of stage M are gone (step 3).
 
 ## Results of step 3 (2026-12-20)
 
@@ -289,9 +316,25 @@ What `#0` and `#1..#18` of A received before the cut and didn't process is dropp
 a repeat, and B gets it from the relay (since step 3).
 
 Not modeled in the code tests: `relay_not_fifo` (survives in the model: the order of the journal changes no delivery);
-the hold points H1-H3 and H5-H9 of report 6.6, which would enumerate the orders of the relay on real threads, are not
-implemented: the relay is checked under ThreadSanitizer as a component (`relay-test`), and with real TDLib in R3 and
-the end-to-end test.
+the hold points H1, H3 and H5-H9 of report 6.6, which would enumerate the orders of the relay on real threads, are not
+implemented (H2 and H4 are, see stage 5): the relay is checked under ThreadSanitizer as a component (`relay-test`), and
+with real TDLib in R3, R9-R11 and the end-to-end test.
+
+**Stage 5: the fixes of the review of the implementation.** Each rule was added to the model, and the mutation, which
+removes it, is killed by a loss in the bounded run (`model_check.py`, section 4):
+
+| Rule of the model | Code | Mutation of the model | Mutation of the code, which kills it |
+|---|---|---|---|
+| the clean point waits for the relay markers (I4 (a)) | `UpdatesManager::check_update_relay_clean`; the hold point H2 of `handover/0090` | `markers_ignored` (loss of `m1`, `m2`) | `TM22-markers_ignored`: continuation R10 (xrelay_updates answered while M80 is held) |
+| the second attempt B' starts from the cut state S | the successor keeps `retired_qts_` at the cut state and saves nothing until `xsuccessor_authorized` (`UpdatesManager::init_state`, `on_successor_authorized`); the server sends it at the authorization of the Client | `successor_saves_state` (loss of `q1` in `m1,q1 bfail`) | `TM25-successor_saves_state`: continuation R9; `SM30-successor_authorization_not_reported`: handover-test |
+| the journal is kept after the close of A for the second attempt (4.8 row 6) | `UpdateRelay::remove_instance` (`may_resubscribe_`) | `journal_erased_at_close` (loss of `m1`, `c1`) | `RM13-erase_before_second_attempt`: relay-test; `TM26-journal_erased_at_close`: continuation R9 |
+| I6 for a continued session up to the seq of a getDifference requested after the last continuation | `UpdatesManager::can_process_old_seq_updates`, `after_get_difference` | `i6_limit_at_continuation` (loss of `cs1`); the variant `i6_unbounded` (stage 4) delivers the dual-routed `us1` of the normal phase twice, the limit once (atomic) | `TM27-i6_unbounded`: continuation R11 (Q93 above the limit processed) |
+| a failure of B before its authorization only, while A is alive | `ClientManager::hangup_shared` (`is_client_authorized_`), the routing after `connectionStateReady`, which reaches the Client only after its authorization | (the cell `A4 E16` is required, `A6 A7 E16` allowed) | — |
+
+The review finding, which proposed to end I6 at the first container processed in sequence (S7), isn't adopted: a
+forced `getDifference` after the continuation can make a later container of the backlog old, which that rule would drop
+(the model's `getDifference` reads the seq of the server, and the set `cs1,cs2` shows the loss); the limit above keeps
+the backlog. The race of vanilla TDLib with two containers with a seq (below) stays outside the switch.
 
 **Step 4: the end-to-end test of the decisions with the real server** (`test/restart/continuation_test.py`, report
 6.7). The rules above are driven with every kind of update of the model (`m`, `e`, `q`, `c`/`u` as chosen inline results

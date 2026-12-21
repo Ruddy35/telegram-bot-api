@@ -5,8 +5,10 @@
 // Component test of the relay of pushes of a hot handover, td/td/telegram/net/UpdateRelay.h of td-patch 0008 (report
 // RC2, 4.6 p. 1, 6.5 "Relay"): the journal before a subscription and the direct copies after it, the order of the
 // producer, the filter of the own copies, two bots, the erase, the limit, the end of an instance, the counts of each
-// instance for its line at its close (report 7.4), and publications at the same time as a subscription on real threads
-// (P13), which the build under ThreadSanitizer checks for races. No
+// instance for its line at its close (report 7.4), the end of the journal at the authorization of the next instance,
+// the takeover by the old instance after two failures of the next one, the journal kept for a second attempt, which
+// comes after the close of the old instance (4.8 rows 5-8), the index of the producers of each thread, and publications
+// at the same time as a subscription on real threads (P13), which the build under ThreadSanitizer checks for races. No
 // check depends on time: the threads wait only for counts, which the other threads reach.
 //
 // Usage: relay-test
@@ -82,22 +84,24 @@ std::vector<std::string> texts(const td::vector<td::UpdateRelay::Copy> &copies) 
   return result;
 }
 
-const int A = 1;  // the producers and consumers are opaque pointers, the Globals of the instances in TDLib
-const int B = 2;
-const int B2 = 3;
+// the identifiers of the instances in the relays (UpdateRelays::new_instance_id in TDLib)
+const td::uint64 A = 1;
+const td::uint64 B = 2;
+const td::uint64 B2 = 3;
+const td::uint64 B3 = 4;
 
 void test_journal_then_direct() {
   td::UpdateRelay relay(100);
-  relay.add_producer(&A);
-  relay.publish(&A, make("u1"), 11);
-  relay.publish(&A, make("u2"), 12);
+  relay.add_producer(A);
+  relay.publish(A, make("u1"), 11);
+  relay.publish(A, make("u2"), 12);
   Received received;
-  auto taken = relay.subscribe(&B, received.callback());
+  auto taken = relay.subscribe(B, received.callback());
   CHECK_TEST((texts(taken) == std::vector<std::string>{"u1", "u2"}), "the journal is taken in the order of publication");
   CHECK_TEST(taken.size() == 2 && taken[0].auth_key_id == 11 && taken[1].auth_key_id == 12, "the keys are kept");
   CHECK_TEST(received.texts().empty(), "the taken copies aren't sent again");
-  relay.publish(&A, make("u3"), 13);
-  relay.publish(&A, make("u4"), 14);
+  relay.publish(A, make("u3"), 13);
+  relay.publish(A, make("u4"), 14);
   CHECK_TEST((received.texts() == std::vector<std::string>{"u3", "u4"}), "later copies are sent at once, in order");
   auto stats = relay.get_stats();
   CHECK_TEST(stats.published == 4 && stats.sent == 2 && stats.taken == 2 && stats.size == 4 && stats.max_size == 4 &&
@@ -108,26 +112,26 @@ void test_journal_then_direct() {
 void test_own_copies_and_second_attempt() {
   // K2: the next instance copies its own pushes too; it doesn't get them back, but its second attempt gets everything
   td::UpdateRelay relay(100);
-  relay.add_producer(&A);
-  relay.add_producer(&B);
-  relay.publish(&A, make("a1"), 1);
-  relay.publish(&B, make("b0"), 7);  // a push of the next instance before its subscription
+  relay.add_producer(A);
+  relay.add_producer(B);
+  relay.publish(A, make("a1"), 1);
+  relay.publish(B, make("b0"), 7);  // a push of the next instance before its subscription
   Received first;
-  auto taken = relay.subscribe(&B, first.callback());
+  auto taken = relay.subscribe(B, first.callback());
   CHECK_TEST((texts(taken) == std::vector<std::string>{"a1"}),
              "the first attempt takes the copies of the old instance, not its own");
-  relay.publish(&B, make("b1"), 2);
-  relay.publish(&A, make("a2"), 3);
-  relay.publish(&B, make("b2"), 4);
+  relay.publish(B, make("b1"), 2);
+  relay.publish(A, make("a2"), 3);
+  relay.publish(B, make("b2"), 4);
   CHECK_TEST((first.texts() == std::vector<std::string>{"a2"}), "an instance never gets its own copies");
   // the first attempt fails: its instance is removed, the old instance still publishes, so the journal is kept
-  CHECK_TEST(!relay.remove_instance(&B), "the journal is kept for the second attempt");
-  relay.publish(&A, make("a3"), 5);
+  CHECK_TEST(!relay.remove_instance(B), "the journal is kept for the second attempt");
+  relay.publish(A, make("a3"), 5);
   Received second;
-  taken = relay.subscribe(&B2, second.callback());
+  taken = relay.subscribe(B2, second.callback());
   CHECK_TEST((texts(taken) == std::vector<std::string>{"a1", "b0", "b1", "a2", "b2", "a3"}),
              "the second attempt takes the copies of both instances in the order of publication");
-  relay.publish(&A, make("a4"), 6);
+  relay.publish(A, make("a4"), 6);
   CHECK_TEST((second.texts() == std::vector<std::string>{"a4"}), "and then gets the later copies");
   CHECK_TEST(first.texts().size() == 1, "the failed attempt gets nothing more");
 }
@@ -136,84 +140,197 @@ void test_end_of_instances() {
   {
     // the old instance is closed before the next one subscribed: nothing has read the journal, so it is kept
     td::UpdateRelay relay(100);
-    relay.add_producer(&A);
-    relay.publish(&A, make("a1"), 1);
-    CHECK_TEST(!relay.remove_instance(&A), "the journal of an unread relay is kept");
+    relay.add_producer(A);
+    relay.publish(A, make("a1"), 1);
+    CHECK_TEST(!relay.remove_instance(A), "the journal of an unread relay is kept");
     Received received;
-    auto taken = relay.subscribe(&B, received.callback());
+    auto taken = relay.subscribe(B, received.callback());
     CHECK_TEST((texts(taken) == std::vector<std::string>{"a1"}), "the late next instance gets the copies");
   }
   {
     // the old instance is closed, then the consumer: nothing can need the journal anymore
     td::UpdateRelay relay(100);
-    relay.add_producer(&A);
-    relay.publish(&A, make("a1"), 1);
+    relay.add_producer(A);
+    relay.publish(A, make("a1"), 1);
     Received received;
-    relay.subscribe(&B, received.callback());
-    CHECK_TEST(!relay.remove_instance(&A), "the consumer is still there");
-    CHECK_TEST(relay.remove_instance(&B), "the journal is erased, when no producer and no consumer is left");
+    relay.subscribe(B, received.callback());
+    CHECK_TEST(!relay.remove_instance(A), "the consumer is still there");
+    CHECK_TEST(relay.remove_instance(B), "the journal is erased, when no producer and no consumer is left");
     CHECK_TEST(relay.get_stats().size == 0, "erased");
   }
   {
     // the next instance became normal: an explicit erase; a cancel of the old instance is the same
     td::UpdateRelay relay(100);
-    relay.add_producer(&A);
-    relay.publish(&A, make("a1"), 1);
+    relay.add_producer(A);
+    relay.publish(A, make("a1"), 1);
     Received received;
-    relay.subscribe(&B, received.callback());
-    relay.unsubscribe(&B);
-    relay.publish(&A, make("a2"), 2);
+    relay.subscribe(B, received.callback());
+    relay.unsubscribe(B);
+    relay.publish(A, make("a2"), 2);
     CHECK_TEST(received.texts().empty(), "an unsubscribed consumer gets nothing");
-    relay.remove_producer(&A);
+    relay.remove_producer(A);
     relay.erase();
     auto stats = relay.get_stats();
     CHECK_TEST(stats.size == 0 && stats.published == 0 && stats.producers == 0 && !stats.has_consumer, "erased");
     Received later;
-    CHECK_TEST(relay.subscribe(&B2, later.callback()).empty(), "nothing is left after the erase");
+    CHECK_TEST(relay.subscribe(B2, later.callback()).empty(), "nothing is left after the erase");
   }
+}
+
+// report RC2, 4.8 row 6: the next instance failed after its subscription, and the old instance was closed before the
+// second attempt subscribed; the journal is kept for it, because the consumer left by a failure, while the old instance
+// still published
+void test_second_attempt_after_close() {
+  td::UpdateRelay relay(100);
+  relay.add_producer(A);
+  relay.add_producer(B);
+  relay.publish(A, make("a1"), 1);
+  Received first;
+  relay.subscribe(B, first.callback());
+  relay.publish(B, make("b1"), 2);
+  relay.publish(A, make("a2"), 3);
+  CHECK_TEST(!relay.remove_instance(B), "the failed next instance leaves the journal");
+  CHECK_TEST(!relay.remove_instance(A), "the journal is kept after the close of the old instance");
+  CHECK_TEST(relay.get_stats().size == 3, "with all copies");
+  Received second;
+  relay.add_producer(B2);
+  auto taken = relay.subscribe(B2, second.callback());
+  CHECK_TEST((texts(taken) == std::vector<std::string>{"a1", "b1", "a2"}),
+             "the second attempt takes the copies of both instances after the close of the old one");
+  CHECK_TEST(relay.remove_instance(B2), "no producer is left, and the consumer, which left, has no second attempt");
+  CHECK_TEST(relay.get_stats().size == 0, "erased");
+  // the next instance fails after the old one was closed: no second attempt comes, the journal is erased
+  td::UpdateRelay late(100);
+  late.add_producer(A);
+  late.add_producer(B);
+  late.publish(A, make("a1"), 1);
+  Received consumer;
+  late.subscribe(B, consumer.callback());
+  CHECK_TEST(!late.remove_instance(A), "the consumer is there");
+  CHECK_TEST(late.remove_instance(B), "the last instance left");
+}
+
+// report RC2, 4.8 rows 5 and 6 end at the authorization of the next instance: no second attempt can come, so its own
+// copies and the journal aren't needed anymore; the consumer still gets every copy of the old instance at once
+void test_journal_stopped() {
+  td::UpdateRelay relay(100);
+  relay.add_producer(A);
+  relay.add_producer(B);
+  relay.publish(A, make("a1"), 1);
+  Received received;
+  auto taken = relay.subscribe(B, received.callback());
+  relay.publish(B, make("b1"), 2);
+  CHECK_TEST(texts(taken).size() == 1 && relay.get_stats().size == 2, "before the authorization");
+  relay.stop_journal(B);
+  auto stats = relay.get_stats();
+  CHECK_TEST(stats.size == 0 && stats.is_journal_stopped && stats.producers == 1 && stats.has_consumer,
+             "the journal is erased and stopped, the next instance publishes no more and still consumes");
+  relay.publish(A, make("a2"), 3);
+  CHECK_TEST((received.texts() == std::vector<std::string>{"a2"}) && relay.get_stats().size == 0,
+             "a later copy is sent at once and not kept");
+  CHECK_TEST(relay.has_other_instances(B) && relay.has_other_instances(A), "each instance sees the other one");
+  relay.erase();
+  CHECK_TEST(!relay.get_stats().is_journal_stopped, "an erase starts the journal again for the next handover");
+  relay.publish(A, make("a3"), 4);
+  CHECK_TEST(relay.get_stats().size == 1, "kept again");
+}
+
+// report RC2, 4.8 row 7: the next instance failed twice; the old instance takes the copies, which the failed attempts
+// published, and no instance handled, and stops publishing; the journal is erased
+void test_take_over() {
+  td::UpdateRelay relay(100);
+  relay.add_producer(A);
+  relay.add_producer(B);
+  relay.publish(A, make("a1"), 1);
+  Received first;
+  relay.subscribe(B, first.callback());
+  relay.publish(B, make("b1"), 2);
+  CHECK_TEST(!relay.remove_instance(B), "the first failure");
+  relay.add_producer(B2);
+  Received second;
+  relay.subscribe(B2, second.callback());
+  relay.publish(B2, make("c1"), 3);
+  relay.publish(A, make("a2"), 4);
+  CHECK_TEST(!relay.remove_instance(B2), "the second failure");
+  auto taken = relay.take_over(A);
+  CHECK_TEST((texts(taken) == std::vector<std::string>{"b1", "c1"}),
+             "the old instance takes the copies of both failed attempts in their order, not its own");
+  auto stats = relay.get_stats();
+  CHECK_TEST(stats.size == 0 && stats.producers == 0 && !stats.has_consumer && stats.is_journal_stopped,
+             "the journal is erased, and nobody publishes or consumes");
+  relay.publish(A, make("a3"), 5);  // a late push of a Session of the old instance
+  CHECK_TEST(relay.get_stats().size == 0 && second.texts().size() == 1, "nothing is kept or sent after the takeover");
+  CHECK_TEST(relay.remove_instance(A), "the close of the old instance ends the relay");
+}
+
+// report RC2, 4.8 row 8: a full journal is a failure, which the release of #0 reports before the commit
+void test_journal_full() {
+  td::UpdateRelay relay(2);
+  relay.add_producer(A);
+  relay.publish(A, make("u1"), 1);
+  relay.publish(A, make("u2"), 2);
+  CHECK_TEST(!relay.is_journal_full(), "a journal at its limit keeps every copy");
+  relay.publish(A, make("u3"), 3);
+  CHECK_TEST(relay.is_journal_full() && relay.get_stats().dropped == 1, "a copy, which isn't kept, is reported");
+  relay.erase();
+  CHECK_TEST(!relay.is_journal_full(), "an erase ends the failure");
+}
+
+// a new handover erases the journal of an earlier one, but not one, which another instance of the bot still uses
+void test_other_instances() {
+  td::UpdateRelay relay(100);
+  CHECK_TEST(!relay.has_other_instances(A), "an empty relay");
+  relay.add_producer(A);
+  CHECK_TEST(!relay.has_other_instances(A) && relay.has_other_instances(B), "only the instance itself publishes");
+  Received received;
+  relay.subscribe(B3, received.callback());
+  CHECK_TEST(relay.has_other_instances(A), "a consumer");
+  relay.unsubscribe(B3);
+  relay.add_producer(B);
+  CHECK_TEST(relay.has_other_instances(A) && relay.has_other_instances(B), "another producer");
 }
 
 void test_producer_stats() {
   // report 7.4: the counts of each instance for its line at its close; the copies, which its Sessions publish after its
   // close started, are counted separately
   td::UpdateRelay relay(100);
-  relay.add_producer(&A);
-  relay.add_producer(&B);
-  relay.publish(&A, make("a1"), 1);
-  relay.publish(&B, make("b1"), 2);
-  relay.publish(&A, make("a2"), 3);
-  relay.mark_closing(&A);
-  relay.publish(&A, make("a3"), 4);
-  auto a = relay.get_producer_stats(&A);
-  auto b = relay.get_producer_stats(&B);
+  relay.add_producer(A);
+  relay.add_producer(B);
+  relay.publish(A, make("a1"), 1);
+  relay.publish(B, make("b1"), 2);
+  relay.publish(A, make("a2"), 3);
+  relay.mark_closing(A);
+  relay.publish(A, make("a3"), 4);
+  auto a = relay.get_producer_stats(A);
+  auto b = relay.get_producer_stats(B);
   CHECK_TEST(a.published == 3 && a.published_closing == 1, "the copies of A and those after its close started: %d %d",
              static_cast<int>(a.published), static_cast<int>(a.published_closing));
   CHECK_TEST(b.published == 1 && b.published_closing == 0, "the copies of B");
-  CHECK_TEST(relay.get_producer_stats(&B2).published == 0, "an instance, which published nothing");
-  CHECK_TEST(!relay.remove_instance(&A), "B still publishes");
-  relay.publish(&B, make("b2"), 5);
-  CHECK_TEST(relay.get_producer_stats(&B).published == 2, "the counts of the others are kept after a close");
+  CHECK_TEST(relay.get_producer_stats(B2).published == 0, "an instance, which published nothing");
+  CHECK_TEST(!relay.remove_instance(A), "B still publishes");
+  relay.publish(B, make("b2"), 5);
+  CHECK_TEST(relay.get_producer_stats(B).published == 2, "the counts of the others are kept after a close");
   relay.erase();
-  CHECK_TEST(relay.get_producer_stats(&B).published == 0 && relay.get_producer_stats(&A).published == 0,
+  CHECK_TEST(relay.get_producer_stats(B).published == 0 && relay.get_producer_stats(A).published == 0,
              "an erase resets the counts");
   // the closing mark ends with the instance: a later instance at the same address counts from the start
-  relay.add_producer(&A);
-  relay.publish(&A, make("a4"), 6);
-  CHECK_TEST(relay.get_producer_stats(&A).published_closing == 0, "a new instance isn't closing");
+  relay.add_producer(A);
+  relay.publish(A, make("a4"), 6);
+  CHECK_TEST(relay.get_producer_stats(A).published_closing == 0, "a new instance isn't closing");
 }
 
 void test_limit() {
   td::UpdateRelay relay(3);
-  relay.add_producer(&A);
+  relay.add_producer(A);
   Received received;
   for (int i = 1; i <= 5; i++) {
-    relay.publish(&A, make("u" + std::to_string(i)), static_cast<td::uint64>(i));
+    relay.publish(A, make("u" + std::to_string(i)), static_cast<td::uint64>(i));
   }
   auto stats = relay.get_stats();
   CHECK_TEST(stats.size == 3 && stats.dropped == 2 && stats.published == 5, "the journal keeps at most its limit");
-  auto taken = relay.subscribe(&B, received.callback());
+  auto taken = relay.subscribe(B, received.callback());
   CHECK_TEST((texts(taken) == std::vector<std::string>{"u1", "u2", "u3"}), "the first copies are kept");
-  relay.publish(&A, make("u6"), 6);
+  relay.publish(A, make("u6"), 6);
   CHECK_TEST((received.texts() == std::vector<std::string>{"u6"}), "a full journal still sends copies at once");
   CHECK_TEST(relay.get_stats().dropped == 3, "and counts them as not kept");
 }
@@ -222,24 +339,51 @@ void test_two_bots_and_producer_index() {
   auto *relay1 = td::UpdateRelays::get(1001);
   auto *relay2 = td::UpdateRelays::get(1002);
   CHECK_TEST(relay1 != relay2 && relay1 == td::UpdateRelays::get(1001), "one relay per bot");
-  CHECK_TEST(td::UpdateRelays::get_producer_relay(&A) == nullptr, "no instance publishes at first");
-  td::UpdateRelays::set_producer_relay(&A, relay1);
-  td::UpdateRelays::set_producer_relay(&B, relay2);
-  CHECK_TEST(td::UpdateRelays::get_producer_relay(&A) == relay1 && td::UpdateRelays::get_producer_relay(&B) == relay2,
+  CHECK_TEST(td::UpdateRelays::get_producer_relay(&A).relay == nullptr, "no instance publishes at first");
+  td::UpdateRelays::set_producer_relay(&A, relay1, A);
+  td::UpdateRelays::set_producer_relay(&B, relay2, B);
+  CHECK_TEST(td::UpdateRelays::get_producer_relay(&A).relay == relay1 &&
+                 td::UpdateRelays::get_producer_relay(&B).relay == relay2 &&
+                 td::UpdateRelays::get_producer_relay(&A).id == A,
              "each instance publishes to the relay of its bot");
   Received received1;
   Received received2;
-  relay1->subscribe(&B2, received1.callback());
-  relay2->subscribe(&B2, received2.callback());
-  td::UpdateRelays::get_producer_relay(&A)->publish(&A, make("bot1"), 1);
-  td::UpdateRelays::get_producer_relay(&B)->publish(&B, make("bot2"), 2);
+  relay1->subscribe(B2, received1.callback());
+  relay2->subscribe(B2, received2.callback());
+  td::UpdateRelays::get_producer_relay(&A).relay->publish(A, make("bot1"), 1);
+  td::UpdateRelays::get_producer_relay(&B).relay->publish(B, make("bot2"), 2);
   CHECK_TEST((received1.texts() == std::vector<std::string>{"bot1"}) &&
                  (received2.texts() == std::vector<std::string>{"bot2"}),
              "the relays of two bots are isolated");
   td::UpdateRelays::set_producer_relay(&A, nullptr);
   td::UpdateRelays::set_producer_relay(&B, nullptr);
-  CHECK_TEST(td::UpdateRelays::get_producer_relay(&A) == nullptr && td::UpdateRelays::get_producer_relay(&B) == nullptr,
+  CHECK_TEST(td::UpdateRelays::get_producer_relay(&A).relay == nullptr &&
+                 td::UpdateRelays::get_producer_relay(&B).relay == nullptr,
              "the instances publish no more");
+  // the relay, which an instance publishes to or consumes from, for its close
+  CHECK_TEST(td::UpdateRelays::get_instance_relay(&A).relay == nullptr, "no instance relay at first");
+  td::UpdateRelays::set_instance_relay(&A, relay1, A);
+  td::UpdateRelays::set_producer_relay(&B2, relay2, B2);
+  CHECK_TEST(td::UpdateRelays::get_instance_relay(&A).relay == relay1 &&
+                 td::UpdateRelays::get_producer_relay(&A).relay == nullptr &&
+                 td::UpdateRelays::get_producer_relay(&B2).relay == relay2,
+             "an instance relay isn't a producer relay, and a change of the index is seen at once by the same thread");
+  td::UpdateRelays::set_instance_relay(&A, nullptr);
+  td::UpdateRelays::set_producer_relay(&B2, nullptr);
+  CHECK_TEST(td::UpdateRelays::get_instance_relay(&A).relay == nullptr &&
+                 td::UpdateRelays::get_producer_relay(&B2).relay == nullptr,
+             "removed");
+  // the Global of a closed instance can be reused by the next one, for example the second attempt of the next
+  // instance: the relays identify instances by identifiers, which are never reused, so the copies of the failed attempt
+  // aren't taken for the own copies of the second one
+  auto id1 = td::UpdateRelays::new_instance_id();
+  auto id2 = td::UpdateRelays::new_instance_id();
+  td::UpdateRelays::set_producer_relay(&A, relay1, id1);
+  td::UpdateRelays::set_producer_relay(&A, nullptr);
+  td::UpdateRelays::set_producer_relay(&A, relay1, id2);
+  CHECK_TEST(id1 != id2 && id1 != 0 && td::UpdateRelays::get_producer_relay(&A).id == id2,
+             "a later instance at the same address has its own identifier");
+  td::UpdateRelays::set_producer_relay(&A, nullptr);
   relay1->erase();
   relay2->erase();
 }
@@ -260,15 +404,15 @@ void test_producer_index_threads() {
   });
   std::thread reader([&] {
     while (!is_done.load(std::memory_order_acquire)) {
-      if (td::UpdateRelays::get_producer_relay(&producer) == relay) {
+      if (td::UpdateRelays::get_producer_relay(&producer).relay == relay) {
         found.fetch_add(1, std::memory_order_relaxed);
       }
     }
   });
   writer.join();
   reader.join();
-  CHECK_TEST(td::UpdateRelays::get_producer_relay(&producer) == nullptr &&
-                 td::UpdateRelays::get_producer_relay(&other) == relay,
+  CHECK_TEST(td::UpdateRelays::get_producer_relay(&producer).relay == nullptr &&
+                 td::UpdateRelays::get_producer_relay(&other).relay == relay,
              "the last value of each instance is read");
   td::UpdateRelays::set_producer_relay(&other, nullptr);
 }
@@ -279,9 +423,10 @@ void test_threads(int round) {
   const int PRODUCERS = 3;
   const int COPIES = 300;
   td::UpdateRelay relay(PRODUCERS * COPIES);
-  int producers[PRODUCERS];
-  for (auto &producer : producers) {
-    relay.add_producer(&producer);
+  td::uint64 producers[PRODUCERS];
+  for (int p = 0; p < PRODUCERS; p++) {
+    producers[p] = 100 + p;
+    relay.add_producer(producers[p]);
   }
   std::atomic<int> published{0};
   // the consumer subscribes after this many publications, which the producers reach: a different point every round
@@ -292,7 +437,7 @@ void test_threads(int round) {
   for (int p = 0; p < PRODUCERS; p++) {
     threads.emplace_back([&, p] {
       for (int i = 0; i < COPIES; i++) {
-        relay.publish(&producers[p], make(std::to_string(p) + ":" + std::to_string(i)), static_cast<td::uint64>(p));
+        relay.publish(producers[p], make(std::to_string(p) + ":" + std::to_string(i)), static_cast<td::uint64>(p));
         published.fetch_add(1, std::memory_order_release);
       }
     });
@@ -301,7 +446,7 @@ void test_threads(int round) {
     while (published.load(std::memory_order_acquire) < subscribe_after) {
       std::this_thread::yield();
     }
-    taken = relay.subscribe(&B, received.callback());
+    taken = relay.subscribe(B, received.callback());
   });
   for (auto &thread : threads) {
     thread.join();
@@ -333,6 +478,11 @@ int main() {
   test_end_of_instances();
   test_limit();
   test_producer_stats();
+  test_second_attempt_after_close();
+  test_journal_stopped();
+  test_take_over();
+  test_journal_full();
+  test_other_instances();
   test_two_bots_and_producer_index();
   test_producer_index_threads();
   for (int round = 0; round < 100; round++) {

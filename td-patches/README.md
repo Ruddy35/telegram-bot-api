@@ -229,7 +229,11 @@ return them. With the patch:
   <n>`. The updates without a sequence of a container with an old `seq`, which the server sends again in a continued
   session, are processed without changing the `seq` (`UpdatesManager::process_old_seq_updates`, the warning `Process
   <n> updates without a sequence of a container with seq <a>-<b>, but current seq <c>, from a continued session from
-  <source>`); TDLib drops them for other sessions, where such a container is a repeat. The Session tells Td the auth
+  <source>`); TDLib drops them for other sessions, where such a container is a repeat, and also for a continued session
+  above the seq of the state, which a `getDifference` started after the last continuation returned: every container,
+  which the server kept for a continued session, was created before, and a later one with an old `seq` is a repeat sent
+  to another session too (P8; `Drop the containers with an old seq above <seq> from the continued sessions as usual`);
+  until such a `getDifference`, every one is processed. The Session tells Td the auth
   key of the continued session before its updates (`Td::on_continued_session`), through the same queue. A session lives
   in the table by events, not by time: until a Session continues it, and then until that Session is closed, or until
   another Session hands over a session with its name; one, which nothing continues, for example, of a bot closed for
@@ -262,14 +266,28 @@ instance gets it from the relay of pushes:
   (as `Td::on_continued_session` with the auth key 0, so that `Td.h` isn't changed); its Sessions run on its scheduler,
   so the marker follows every push they parsed before. The request is answered at the clean point: every marker came
   through the path of the pushes, and `UpdatesManager` holds nothing (no update in a gap of PTS, QTS or seq, none
-  postponed during a `getDifference`, no postponed update of a channel); a running `getDifference` isn't waited for
-  (report RC2, 4.12 p. 2: the exhaustive model reaches the same states). Another value stops the relay and erases the
-  journal. Warnings: `Relay updates of the bot; wait for <n> relay markers` and `Reach the clean point of the relay of
+  postponed during a `getDifference`, no postponed update of a channel) and no `getDifference` runs (the strict form of
+  report RC2, 4.12 p. 2; only the first synchronization of an instance, which never ended, for example without network,
+  isn't waited for: every push is postponed until it ends, so such an instance holds nothing, if it holds no postponed
+  update). Another value than a boolean stops the relay and erases the journal. A full journal fails the
+  request `xrelease_first_main_session`, so the server cancels the handover before the commit (4.8 row 8). Warnings: `Relay updates of the bot; wait for <n> relay markers` and `Reach the clean point of the relay of
   updates of the bot after <n> relay markers; it waited for <what>`, where `<what>` lists what held the clean point
   since the request: `relay markers`, `a PTS gap`, `postponed PTS updates`, `postponed updates`, `a seq gap`, `a QTS
-  gap`, `held updates of channels`, or `nothing` (report RC2, 7.4).
+  gap`, `held updates of channels`, `a running getDifference`, or `nothing` (report RC2, 7.4).
+- `xrelay_updates=false` of the old instance, after the next instance failed twice (4.8 row 7): the old instance takes
+  the copies of the other producers from the journal (those of the failed attempts, whose Clients never delivered
+  them), handles them like copies of the relay, stops publishing, erases the journal, and the request is answered at
+  the next clean point: `Take <n> copies of the pushes of the failed next instance from the relay of updates of the bot
+  and stop the relay`; without a relay it is only the check of the clean point.
 - The next instance with the same identifier (`xsingle_main_session` at its start) copies the pushes of its own sessions
-  too, until it is normal, so that its second attempt after a failure gets what it received (K2 of the model); it
+  too, until its Client is authorized, so that its second attempt after a failure gets what it received (K2 of the
+  model). Until then it keeps the loaded update state as the cut state (`retired_qts_` of `0003`): it neither saves its
+  PTS and QTS nor confirms QTS beyond it, so a second attempt starts from the cut state and gets again by its
+  `getDifference` what the failed attempt received, but never delivered (`Keep the saved update state with PTS <PTS> and
+  QTS <QTS> until the instance is authorized`). The request `xsuccessor_authorized` of the server at the authorization
+  saves the state, stops copying the own pushes and erases the journal, which then only sends the copies of the old
+  instance to the consumer (`Save the update state ...: the instance is authorized`, `Stop copying the own pushes and
+  erase the journal of the relay of updates of the bot: the instance is authorized`). It
   subscribes, when its update state is loaded: it takes the copies of the other instances from the journal and becomes
   the consumer under one mutex, so that no copy is lost or reordered (P13), and gets every later copy at once. A copy is
   handled as a push of a continued session, but doesn't change the statistics of the sessions (P11). The server stops
@@ -277,8 +295,17 @@ instance gets it from the relay of pushes:
   relay of updates of the bot: <n> copies published, <n> sent to the next instance at once, <n> taken from the journal,
   <n> not kept in the full journal, at most <n> in the journal`.
 - A closed instance publishes and consumes nothing more (`Td::on_closed`); the journal is kept while another instance
-  publishes and erased, when no producer and no consumer is left after a consumer read it; it keeps at most 100000
-  copies, later ones reach only a consumer, which subscribed already. An instance, which published, logs its counters
+  publishes, and also after the close of the last producer, when the consumer was closed while another instance still
+  published: a failed next instance, whose second attempt comes (4.8 row 6); otherwise it is erased, when no producer
+  and no consumer is left after a consumer read it. A new handover erases a journal only, if no other instance of the
+  bot publishes or consumes. It keeps at most 100000 copies, later ones reach only a consumer, which subscribed already;
+  the first copy, which isn't kept, is logged at once: `The journal of the relay of updates of the bot is full: <n>
+  copies; later copies aren't kept for a second attempt of the next instance`. A Session finds the relay of its instance
+  in a copy of the index of its thread, which is renewed only after a change of the index (one atomic load without
+  producers, two with them; no mutex per push). The relays identify an instance by an identifier, which no later
+  instance gets (`UpdateRelays::new_instance_id`), not by the address of its `Global`: the second attempt of a failed
+  next instance can get the address of the first one, and would take its copies for its own and skip them (found by
+  `continuation_test.py successor_takeover` in stage 5). An instance, which published, logs its counters
   at its close: `Close the relay of updates of the instance: <n> copies of its pushes published, <n> of them after its
   close started; the relay has <n> copies published, <n> sent to the next instance at once, <n> taken from the journal,
   <n> not kept in the full journal, <n> in the journal, at most <n>, <a|no> consumer` (the copies after the close
@@ -296,7 +323,8 @@ instance gets it from the relay of pushes:
   can't access` (P4).
 
 Limits: an update without an identifier, which the server routes to two sessions, can be delivered twice through a
-continued session; nothing is continued across a restart of the process. The copies are sent to the next instance by
+continued session, until a `getDifference` after the continuation limits the old seq; nothing is continued across a
+restart of the process. The copies are sent to the next instance by
 an actor send from the thread of the old instance, so both must run in one `ConcurrentScheduler`, as all instances of
 the Bot API server do (`td::ClientManager` runs its instances in different groups of schedulers; the scenario R3 runs
 its instances as `td::ClientActor` in one). `relay-test` checks the journal under ThreadSanitizer, and the scenario R3

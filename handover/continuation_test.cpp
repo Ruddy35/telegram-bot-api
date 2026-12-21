@@ -66,9 +66,15 @@
 // R3 (report RC2, step 3), the relay of pushes: its clean point waits for a push held in a gap (W1); the copies of
 //   pushes, which A received after the start, are kept in the journal and taken by B at its start and sent to it later
 //   (W14); B copies its own pushes too (K2) and erases the relay after the close of A.
+// R9 (4.8 rows 5 and 6), B fails before its authorization and A closes before B': B kept its update state at the cut
+//   state, and the journal is kept for B', which takes B's own copies.
+// R9b (4.8 row 7), B and B' fail: A takes over their copies and delivers them.
+// R10 (hold point H2, I4 (a)), the clean point waits for a push held between Td and UpdatesManager.
+// R11 (I6, P8), a container with an old seq from a continued session is processed up to the seq of a getDifference
+//   after the continuation and dropped above it.
 //
 // Usage: continuation_test <work dir> <telegram_api.tl> <mtproto_api.tl>
-//                          [--only=C0,C1,C7,C5,C9b,C13,W23,C10,C11,C12,R0,R8,R3]
+//                          [--only=C0,C1,C7,C5,C9b,C13,W23,C10,C11,C12,R0,R8,R3,R9,R9b,R10,R11]
 // Every check must pass: "baseline" checks hold with and without the option, "today" checks hold without it, and
 // "continuation" checks with it.
 
@@ -890,6 +896,8 @@ td_api::object_ptr<td_api::setOption> set_option(const Opt &opt) {
   td_api::object_ptr<td_api::OptionValue> value;
   if (opt.kind == 'b') {
     value = td_api::make_object<td_api::optionValueBoolean>(true);
+  } else if (opt.kind == 'f') {
+    value = td_api::make_object<td_api::optionValueBoolean>(false);
   } else if (opt.kind == 'i') {
     value = td_api::make_object<td_api::optionValueInteger>(opt.value);
   } else {
@@ -2177,6 +2185,312 @@ void run_release_cancel(Driver &driver, const TestRsaKey &rsa, int64 fingerprint
 
 }  // namespace
 
+// the old instance with the relay of pushes and its cut, then the next instance from the copy of its database: the
+// steps of the server in the scenarios of stage 5 (report RC2, 4.8)
+struct Handover {
+  td::unique_ptr<Instance> a;
+  uint64 s[3] = {0, 0, 0};
+  bool ok = false;
+};
+
+Handover start_relay_and_cut(Driver &driver, Server &server, const string &dir_a, const string &dir_b, int64 relay_id,
+                             int bot) {
+  Handover result;
+  auto options_a = start_options(false, true);
+  options_a.push_back({"xupdate_relay_id", 'i', relay_id});
+  auto a_run = start_three(driver, server, dir_a, true, options_a, bot);
+  result.a = std::move(a_run.instance);
+  for (int i = 0; i < 3; i++) {
+    result.s[i] = a_run.s[i];
+  }
+  auto &a = *result.a;
+  std::set<uint64> a_sessions{result.s[0], result.s[1], result.s[2]};
+  bool clean = is_ok(driver.call(a.client, set_option({"xrelay_updates", 'b'})));
+  bool idle = exclude_first_session(driver, a) != 0;
+  bool off = set_network(driver, a, false) && driver.wait([&] { return !server.any_live(a_sessions); }, 5);
+  driver.call(a.client, set_option({"xkeep_temp_auth_keys", 'b'}));
+  driver.call(a.client, set_option({"xinvoke_without_updates", 'b'}));
+  bool released = is_ok(driver.call(a.client, set_option({"xrelease_first_main_session", 'b'})));
+  copy_database(driver, a, dir_b);
+  set_network(driver, a, true);
+  result.ok = a_run.ok && clean && idle && off && released;
+  return result;
+}
+
+td::unique_ptr<Instance> open_next_instance(Driver &driver, Server &server, const string &dir, int64 relay_id,
+                                            int bot) {
+  auto options = start_options(true, true);
+  options.push_back({"xupdate_relay_id", 'i', relay_id});
+  return open_instance(driver, server, dir, false, options, bot);
+}
+
+// R9 (report RC2, 4.8 rows 5 and 6, review findings E1 and E2): the next instance B fails before it is authorized,
+// after it received M71 and Q72 on the continued S_0, and the old instance A is closed before the second attempt B'
+// starts. B kept its saved update state at the cut state, so B' starts from it too; the journal of the relay is kept
+// for B', which takes B's own copies of M71 and Q72 and delivers them, although its S_0 drops their repeats by
+// msg_id.
+void run_successor_failures(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const string &work_dir) {
+  const int bot = 14;
+  const int64 RELAY_ID = 7000014;
+  const uint64 K0 = tmp_key(0, bot).id;
+  auto server = create_server(rsa, fingerprint, bot);
+  auto &dc = *server->dc;
+  string dir_a = work_dir + "/r9-a";
+  string dir_b = work_dir + "/r9-b";
+  std::printf("R9 the next instance fails before its authorization, the old one closes, the second attempt starts\n");
+  auto h = start_relay_and_cut(driver, *server, dir_a, dir_b, RELAY_ID, bot);
+  baseline(h.ok, "A started the relay, excluded and released #0, and its database was copied");
+  auto &a = *h.a;
+  auto S0 = h.s[0];
+  auto t_b = now();
+  auto b = open_next_instance(driver, *server, dir_b, RELAY_ID, bot);
+  bool continued0 = driver.wait([&] { return continued_sessions(K0, t_b).count(S0) == 1; }, 10);
+  auto m71 = dc.push_to_session(K0, S0, server->new_message(71, false));
+  auto q72 = dc.push_to_session(K0, S0, server->callback_query(1072));
+  bool got = driver.wait(
+      [&] { return driver.new_message_count(b->client, 71) == 1 && driver.callback_query_count(b->client, 1072) == 1; },
+      10);
+  driver.pump(0.3);
+  baseline(b->ready && continued0 && m71 != 0 && q72 != 0 && got,
+           "B continued S_0 and received M71 and Q72 there, but isn't authorized: its Client never delivered them");
+  auto keep_b = instance_lines(b->client, "", "Keep the saved update state with PTS ", t_b);
+  fix(keep_b.size() == 1, "E1: B keeps its saved update state at the cut state until it is authorized: " +
+                              (keep_b.empty() ? string("no line") : keep_b[0].substr(keep_b[0].find("Keep"))));
+  bool b_closed = close_instance(driver, *b);
+  auto t_a = now();
+  bool a_closed = close_instance(driver, a);
+  auto close_lines_a = instance_lines(a.client, "", "Erase the relay of updates of the bot at the close", t_a);
+  fix(b_closed && a_closed && close_lines_a.empty(),
+      "E2: the journal is kept at the close of A, because the failed B can have a second attempt");
+  auto t_b2 = now();
+  auto b2 = open_next_instance(driver, *server, dir_b, RELAY_ID, bot);
+  bool got2 = driver.wait(
+      [&] {
+        return driver.new_message_count(b2->client, 71) == 1 && driver.callback_query_count(b2->client, 1072) == 1;
+      },
+      10);
+  driver.pump(0.3);
+  auto subscribed = instance_lines(b2->client, "", "Subscribe to the relay of updates of the bot: take ", t_b2);
+  auto taken =
+      subscribed.empty() ? 0 : parse_after(subscribed[0], "Subscribe to the relay of updates of the bot: take ");
+  fix(b2->ready && taken >= 2,
+      "E2: the second attempt took the copies of B after the close of A: " +
+          (subscribed.empty() ? string("no line") : subscribed[0].substr(subscribed[0].find("take"))));
+  fix(got2 && driver.new_message_count(b2->client, 71) == 1 && driver.callback_query_count(b2->client, 1072) == 1,
+      "4.8 row 6: the second attempt delivered M71 and Q72, which the failed B received, once");
+  auto keep_b2 = instance_lines(b2->client, "", "Keep the saved update state with PTS ", t_b2);
+  auto pts = [](const vector<string> &lines) {
+    return lines.empty() ? 0 : parse_after(lines[0], "Keep the saved update state with PTS ");
+  };
+  fix(!keep_b.empty() && pts(keep_b2) == pts(keep_b) && pts(keep_b) != 0,
+      "E1: the second attempt starts from the cut state, PTS " + td::to_string(pts(keep_b)) + " and " +
+          td::to_string(pts(keep_b2)) + ", not from the state of B after M71");
+  // the authorization of the Client ends the cap and the journal of the instance
+  auto t_auth = now();
+  bool authorized = is_ok(driver.call(b2->client, set_option({"xsuccessor_authorized", 'b'})));
+  auto saved = instance_lines(b2->client, "", "Save the update state with PTS ", t_auth);
+  auto stopped = instance_lines(b2->client, "", "Stop copying the own pushes and erase the journal", t_auth);
+  fix(authorized && saved.size() == 1 && stopped.size() == 1,
+      "E1, S5: at its authorization B' saves its update state and stops its journal");
+  // after the authorization B' publishes no copy of its own pushes anymore: Q75 on S_0 isn't counted at its close
+  auto q75 = dc.push_to_session(K0, S0, server->callback_query(1075));
+  bool got75 = driver.wait([&] { return driver.callback_query_count(b2->client, 1075) == 1; }, 10);
+  driver.pump(0.3);
+  close_instance(driver, *b2);
+  auto relay_close = instance_lines(b2->client, "", "Close the relay of updates of the instance: ", t_auth);
+  fix(q75 != 0 && got75 && relay_close.size() == 1 &&
+          relay_close[0].find("instance: 0 copies of its pushes published") != string::npos,
+      "S5: after its authorization B' copies no own push (Q75): " +
+          (relay_close.empty() ? string("no line") : relay_close[0].substr(relay_close[0].find("Close the relay"))));
+  check_no_duplicate(*server, "R9");
+  print_events(*server);
+  dc.stop();
+}
+
+// R9b (report RC2, 4.8 row 7, review finding T1): the next instance fails twice, after each attempt received a callback
+// query on the continued S_0 (Q73, Q74); the old instance A takes over the copies, which they published, delivers both
+// queries once and stops the relay; the answer comes at its clean point
+void run_takeover(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const string &work_dir) {
+  const int bot = 15;
+  const int64 RELAY_ID = 7000015;
+  const uint64 K0 = tmp_key(0, bot).id;
+  auto server = create_server(rsa, fingerprint, bot);
+  auto &dc = *server->dc;
+  string dir_a = work_dir + "/r9b-a";
+  string dir_b = work_dir + "/r9b-b";
+  std::printf("R9b the next instance fails twice: the old one takes over the copies of the relay\n");
+  auto h = start_relay_and_cut(driver, *server, dir_a, dir_b, RELAY_ID, bot);
+  baseline(h.ok, "A started the relay, excluded and released #0, and its database was copied");
+  auto &a = *h.a;
+  auto S0 = h.s[0];
+  bool got = true;
+  for (int attempt = 0; attempt < 2; attempt++) {
+    auto t_b = now();
+    auto b = open_next_instance(driver, *server, dir_b, RELAY_ID, bot);
+    bool continued0 = driver.wait([&] { return continued_sessions(K0, t_b).count(S0) == 1; }, 10);
+    auto query_id = 1073 + attempt;
+    auto q = dc.push_to_session(K0, S0, server->callback_query(query_id));
+    got &= b->ready && continued0 && q != 0 &&
+           driver.wait([&] { return driver.callback_query_count(b->client, query_id) == 1; }, 10);
+    driver.pump(0.3);
+    close_instance(driver, *b);
+  }
+  baseline(got, "B and B' continued S_0, received Q73 and Q74 there, and failed before their authorization");
+  bool before = driver.callback_query_count(a.client, 1073) == 0 && driver.callback_query_count(a.client, 1074) == 0;
+  auto t_take = now();
+  auto answer = driver.call(a.client, td_api::make_object<td_api::setOption>(
+                                          "xrelay_updates", td_api::make_object<td_api::optionValueBoolean>(false)));
+  bool delivered = driver.wait(
+      [&] {
+        return driver.callback_query_count(a.client, 1073) == 1 && driver.callback_query_count(a.client, 1074) == 1;
+      },
+      10);
+  auto take = instance_lines(a.client, "", "Take ", t_take);
+  fix(before && is_ok(answer) && delivered && take.size() == 1 && take[0].find("Take 2 copies") != string::npos,
+      "T1: A took over the 2 copies of the failed attempts and delivered Q73 and Q74 once (" + describe(answer) +
+          "): " + (take.empty() ? string("no line") : take[0].substr(take[0].find("Take"))));
+  auto again = driver.call(a.client, td_api::make_object<td_api::setOption>(
+                                         "xrelay_updates", td_api::make_object<td_api::optionValueBoolean>(false)));
+  driver.pump(0.3);
+  fix(is_ok(again) && instance_lines(a.client, "", "Take ", t_take).size() == 1 &&
+          driver.callback_query_count(a.client, 1073) == 1,
+      "T1: a second request is only a check of the clean point: nothing is taken again");
+  close_instance(driver, a);
+  check_no_duplicate(*server, "R9b");
+  print_events(*server);
+  dc.stop();
+}
+
+// R10 (report RC2, 6.6 hold point H2, I4 (a), review finding E3): the push M80, which A parsed before the relay was
+// turned on, is held between Td and UpdatesManager by the test-only hold point; the relay markers come behind it, so
+// the clean point isn't reached, until it is passed on and handled; the mutation TM22 (markers ignored) answers at once
+void run_markers(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const string &work_dir) {
+  const int bot = 16;
+  const int64 RELAY_ID = 7000016;
+  const uint64 K1 = tmp_key(1, bot).id;
+  auto server = create_server(rsa, fingerprint, bot);
+  auto &dc = *server->dc;
+  std::printf("R10 the clean point waits for a push held between Td and UpdatesManager (H2)\n");
+  auto options_a = start_options(false, true);
+  options_a.push_back({"xupdate_relay_id", 'i', RELAY_ID});
+  auto a_run = start_three(driver, *server, work_dir + "/r10-a", true, options_a, bot);
+  auto &a = *a_run.instance;
+  auto S1 = a_run.s[1];
+  baseline(a_run.ok, "A runs main sessions S_0-S_2");
+  auto t_hold = now();
+  driver.call(a.client, set_option({"xtest_hold_updates", 'b'}));
+  auto m80 = dc.push_to_session(K1, S1, server->new_message(80, false));
+  bool held =
+      driver.wait([&] { return !instance_lines(a.client, "", "Hold an update because of", t_hold).empty(); }, 10);
+  baseline(m80 != 0 && held && driver.new_message_count(a.client, 80) == 0,
+           "H2: Td holds M80, which A's Session parsed before the relay");
+  auto relay = driver.send(a.client, set_option({"xrelay_updates", 'b'}));
+  bool markers = driver.wait(
+      [&] { return !instance_lines(a.client, "", "Relay updates of the bot; wait for ", t_hold).empty(); }, 10);
+  // TDLib answers requests in order: an early answer to xrelay_updates would come before the answer to getOption
+  driver.call(a.client, td_api::make_object<td_api::getOption>("version"));
+  fix(markers && !driver.has_response(relay) && instance_lines(a.client, "", "Reach the clean point", t_hold).empty(),
+      "I4 (a), TM22: xrelay_updates isn't answered, while M80 and the relay markers behind it are held");
+  driver.call(a.client, set_option({"xtest_hold_updates", 'e'}));
+  auto clean = driver.wait_response(relay, 15);
+  fix(is_ok(clean) && driver.new_message_count(a.client, 80) == 1 &&
+          !instance_lines(a.client, "", "Reach the clean point", t_hold).empty(),
+      "I4 (a): the answer (" + describe(clean) + ") comes after M80 was passed on and handled");
+
+  // 4.12 p. 2, the strict clean point: A holds nothing, but its getDifference after updatesTooLong runs, held by the
+  // fake DC; the check of the clean point is answered only after the getDifference ended
+  {
+    std::lock_guard<std::mutex> guard(server->mutex);
+    server->hold_name = "updates.getDifference";
+    server->held.clear();
+  }
+  auto t_gd = now();
+  auto too_long = dc.push_to_session(K1, S1, tl_updates_too_long());
+  bool gd_held = driver.wait(
+      [&] {
+        std::lock_guard<std::mutex> guard(server->mutex);
+        return server->held.size() == 1;
+      },
+      15);
+  baseline(too_long != 0 && gd_held,
+           "A runs getDifference after updatesTooLong, held by the fake DC, and holds nothing");
+  auto check = driver.send(a.client, set_option({"xrelay_updates", 'b'}));
+  driver.call(a.client, td_api::make_object<td_api::getOption>("version"));
+  fix(!driver.has_response(check) && instance_lines(a.client, "", "Reach the clean point", t_gd).empty(),
+      "4.12 p. 2: the clean point isn't reached, while A's getDifference runs");
+  vector<WireMessage> held_gd;
+  {
+    std::lock_guard<std::mutex> guard(server->mutex);
+    server->hold_name.clear();
+    held_gd = std::move(server->held);
+    server->held.clear();
+  }
+  for (auto &m : held_gd) {
+    server->handle(dc, m);
+  }
+  auto clean_gd = driver.wait_response(check, 15);
+  auto reached = instance_lines(a.client, "", "Reach the clean point", t_gd);
+  fix(is_ok(clean_gd) && !reached.empty() && reached[0].find("a running getDifference") != string::npos,
+      "4.12 p. 2: the answer (" + describe(clean_gd) + ") comes after the getDifference: " +
+          (reached.empty() ? string("no line") : reached[0].substr(reached[0].find("Reach"))));
+  driver.call(a.client, set_option({"xrelay_updates", 'e'}));
+  close_instance(driver, a);
+  check_no_duplicate(*server, "R10");
+  dc.stop();
+}
+
+// R11 (I6, P8, review findings E5 and S7): the updates without a sequence of a container with an old seq from a
+// continued session are processed, if its seq is up to the seq of a getDifference, which started after the
+// continuation (the containers, which the server kept for the session), and dropped above it as by vanilla TDLib (the
+// same updates sent to another session too); here the getDifference after the continuation is caused by a PTS gap
+void run_old_seq_limit(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const string &work_dir) {
+  const int bot = 17;
+  const int64 RELAY_ID = 7000017;
+  const uint64 K0 = tmp_key(0, bot).id;
+  auto server = create_server(rsa, fingerprint, bot);
+  auto &dc = *server->dc;
+  string dir_a = work_dir + "/r11-a";
+  string dir_b = work_dir + "/r11-b";
+  std::printf("R11 the limit of I6 for continued sessions\n");
+  auto h = start_relay_and_cut(driver, *server, dir_a, dir_b, RELAY_ID, bot);
+  baseline(h.ok, "A started the relay, excluded and released #0, and its database was copied");
+  auto S0 = h.s[0];
+  auto t_b = now();
+  auto b = open_next_instance(driver, *server, dir_b, RELAY_ID, bot);
+  bool continued0 = driver.wait([&] { return continued_sessions(K0, t_b).count(S0) == 1; }, 10);
+  // B's first getDifference starts before S_0 is continued, so it doesn't set the limit; M90 is created only after its
+  // result, which otherwise can return M90 and M91 at once, so that no gap and no later getDifference follow (a fact,
+  // not a delay: found under ThreadSanitizer, where the first getDifference was answered after M91 was created)
+  bool synchronized = driver.wait(
+      [&] { return !instance_lines(b->client, "", "Receive the result of getDifference #1:", t_b).empty(); }, 10);
+  // a PTS gap after the continuation: B's getDifference returns M90 and the seq of the server, 1
+  server->new_message(90, false);  // logged for getDifference, never pushed
+  auto m91 = dc.push_to_session(K0, S0, server->new_message(91, false));
+  bool limited = driver.wait(
+      [&] {
+        return driver.new_message_count(b->client, 91) == 1 &&
+               !instance_lines(b->client, "", "Drop the containers with an old seq above 1", t_b).empty();
+      },
+      10);
+  baseline(b->ready && continued0 && synchronized && m91 != 0 && limited,
+           "B continued S_0, filled a PTS gap by getDifference after it and logged the limit of I6: seq 1");
+  auto q92 = dc.push_to_session(K0, S0, server->callback_query(1092, 2));  // in sequence
+  auto q93 = dc.push_to_session(K0, S0, server->callback_query(1093, 2));  // the old seq 2, above the limit
+  auto q94 = dc.push_to_session(K0, S0, server->callback_query(1094, 1));  // the old seq 1, up to the limit
+  bool got = driver.wait(
+      [&] {
+        return driver.callback_query_count(b->client, 1092) == 1 && driver.callback_query_count(b->client, 1094) == 1;
+      },
+      10);
+  driver.pump(0.5);
+  fix(q92 != 0 && q93 != 0 && q94 != 0 && got && driver.callback_query_count(b->client, 1093) == 0,
+      "I6: Q92 in sequence and Q94 with an old seq up to the limit were processed, Q93 with an old seq above it was "
+      "dropped (P8)");
+  close_instance(driver, *b);
+  close_instance(driver, *h.a);
+  dc.stop();
+}
+
 // R3 (report RC2, step 3), the relay of pushes and its clean point. A starts the relay with xrelay_updates, as the
 // server does in the pause, while it holds M62 in a gap and its getDifference is held by the fake DC: the request is
 // answered only after the gap is filled and A delivered M61 and M62, the clean point (W1, I4); the relay markers come
@@ -2331,7 +2645,8 @@ void run_relay(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const s
 int main(int argc, char **argv) {
   if (argc < 4) {
     std::printf(
-        "Usage: %s <work dir> <telegram_api.tl> <mtproto_api.tl> [--only=C0,C1,C7,C5,C9b,C13,W23,C10,C11,C12,R0,R8,R3]\n",
+        "Usage: %s <work dir> <telegram_api.tl> <mtproto_api.tl> "
+        "[--only=C0,C1,C7,C5,C9b,C13,W23,C10,C11,C12,R0,R8,R3,R9,R9b,R10,R11]\n",
         argv[0]);
     return 2;
   }
@@ -2514,6 +2829,22 @@ int main(int argc, char **argv) {
     // the instances run in one ConcurrentScheduler, as in the server (see Driver)
     Driver actor_driver(true);
     run_relay(actor_driver, rsa, fingerprint, work_dir);
+  }
+  // ================================================================== the review fixes of stage 5
+  if (want(only, "R9")) {
+    Driver actor_driver(true);
+    run_successor_failures(actor_driver, rsa, fingerprint, work_dir);
+  }
+  if (want(only, "R9b")) {
+    Driver actor_driver(true);
+    run_takeover(actor_driver, rsa, fingerprint, work_dir);
+  }
+  if (want(only, "R10")) {
+    run_markers(driver, rsa, fingerprint, work_dir);
+  }
+  if (want(only, "R11")) {
+    Driver actor_driver(true);
+    run_old_seq_limit(actor_driver, rsa, fingerprint, work_dir);
   }
 
   std::printf("baseline: %d passed, %d failed; today: %d passed, %d failed; continuation: %d passed, %d failed\n",

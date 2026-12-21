@@ -45,6 +45,7 @@ BOUNDED_SETS = [
     ('m1,us1', {'duprouting': True}),
     ('ch1,ch2,m1', {}),
     ('m1,c1', {'bfail': True}),
+    ('m1,q1', {'bfail': True}),
     ('m1,r1', {}),
     ('m1,r1', {'nolifetime': True}),
     ('r1,m1', {}),
@@ -98,6 +99,10 @@ MUST_KILL_BY_DELIVERY = {
     'queued_bit_common_only': 'duplicate',  # K4
     'bfail_seeded_no_relay': 'loss',  # K2
     'gate_ignores_held': 'loss',  # K5
+    'markers_ignored': 'loss',  # I4 (a), TM22
+    'successor_saves_state': 'loss',  # 4.8 rows 5 and 6: the second attempt starts from the cut state
+    'journal_erased_at_close': 'loss',  # 4.8 row 6: the journal is kept for the second attempt
+    'i6_limit_at_continuation': 'loss',  # I6: the limit is the seq of a getDifference after the continuation
 }
 
 EXPECTED_VARIANTS = {
@@ -106,14 +111,18 @@ EXPECTED_VARIANTS = {
     'newest_version_guard': 'removes the rollbacks of K1, but loses the message, whose edit was delivered first',
     'bfail_unseeded': 'loses an update, which a failed B received, acknowledged and did not handle: the server does not '
                       'send it again, and getDifference may omit it (why K2 is fixed by the copies of B instead)',
-    'clean_ignores_getdifference': 'the rule of the code (the clean point and the gate do not wait for a running '
-                                   'getDifference): the same reachable states as the strict clean point with '
-                                   'updatesTooLong in the pause, and on every set no loss except K5, no duplicate',
+    'clean_ignores_getdifference': 'the relaxation of 4.12 p. 2, which the code used before stage 5 (the clean point '
+                                   'and the gate do not wait for a running getDifference): the same reachable states '
+                                   'as the strict clean point, the rule of the code, with updatesTooLong in the '
+                                   'pause, and on every set no loss except K5, no duplicate',
     'a_relay_only': 'keeps the rollbacks of K1 and loses an update from the result of a request of A after the commit '
                     '(why P18 is not adopted)',
+    'i6_unbounded': 'the I6 of stage 4 without its limit: no loss either, but a dual-routed update in a container with '
+                    'a seq is delivered twice in the normal phase, where the limit of RC2 delivers it once at least on '
+                    'one set',
 }
 VARIANT_RUNS = ('i6_vanilla_in_normal', 'content_keys_kept', 'newest_version_guard', 'bfail_unseeded', 'a_relay_only',
-                'clean_ignores_getdifference')
+                'clean_ignores_getdifference', 'i6_unbounded')
 
 
 def T(opts):
@@ -370,6 +379,21 @@ def main():
                     fail('clean_ignores_getdifference %s: %s' % (label(r['job']), outcome(r)))
         if var == 'bfail_unseeded' and not any(r['lost'] for r in rows if dict(r['job'][5]).get('bfail')):
             fail('bfail_unseeded loses nothing: K2 could be fixed by unseeded records alone')
+        if var == 'i6_unbounded':
+            for r in rows:
+                opts = dict(r['job'][5])
+                k5 = not opts.get('nolifetime') and all(i.rstrip('0123456789') == 'r' for key in r['lost']
+                                                        for i in key.split('+'))
+                if (r['lost'] and not k5) or r['dup']:
+                    fail('i6_unbounded %s: %s' % (label(r['job']), outcome(r)))
+            # the limit of RC2 removes the P8 duplicate of the normal phase, where a getDifference followed the
+            # continuations (atomic getDifference: always)
+            rc2_normal = [by_job[('rc2', items, (), (), True, T(opts))]['residue'].get('us1 normal-BB', 0)
+                          for items, opts in sets if opts.get('duprouting') and 'us1' in items.split(',')]
+            unbounded_normal = [r['residue'].get('us1 normal-BB', 0) for r in rows]
+            print('    us1 normal-BB: RC2 (atomic) %s, i6_unbounded (non-atomic) %s' % (rc2_normal, unbounded_normal))
+            if not rc2_normal or max(rc2_normal) > 1 or max(unbounded_normal or [0]) < 2:
+                fail('i6_unbounded: the limit of I6 does not remove the duplicate of the normal phase')
         if var == 'a_relay_only':
             if not any(r['rollback_cross'] for r in rows):
                 fail('a_relay_only removes K1: reconsider P18')

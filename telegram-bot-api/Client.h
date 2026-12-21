@@ -686,7 +686,12 @@ class Client final : public WebhookActor::Callback {
   // TDLib holds no update, which wasn't copied to the next instance
   void check_retired_close();
 
-  void on_retired_relay_clean(td::uint64 retired_generation, object_ptr<td_api::Object> result);
+  void request_retired_relay_clean();
+  void on_retired_relay_clean_answered(td::uint64 check_generation);
+  bool is_test_authorization_held() const;
+  static int test_held_authorization_count_;  // all Clients run on the same scheduler
+  void on_retired_offline(td::uint64 check_generation, object_ptr<td_api::Object> result);
+  void on_retired_relay_clean(td::uint64 check_generation, object_ptr<td_api::Object> result);
 
   // the next instance of a hot handover uses all main sessions and stops its relay of updates; only after it was
   // authorized, so that it took the copies of the old instance first
@@ -1864,6 +1869,14 @@ class Client final : public WebhookActor::Callback {
   // no update from a result of its requests, which no push carried, so the relay has no copy of it (report RC2, K5)
   bool is_retired_relay_clean_requested_ = false;
   bool is_retired_relay_clean_ = false;
+  // the number of the last request of the gate, whose answer counts; after the next instance failed twice the gate asks
+  // TDLib to take over the copies, which the next instance published (report RC2, 4.8 row 7)
+  td::uint64 retired_relay_check_generation_ = 0;
+  bool is_successor_failed_ = false;
+  // after the next instance failed twice, the instance disables its network before its close, because nothing copies
+  // the pushes, which it would receive after its close started
+  bool is_retired_offline_requested_ = false;
+  bool is_retired_offline_ = false;
   // received messages and callback queries dropped, because the instance was closing; see get_closing_drop_line
   td::int64 closing_dropped_message_count_ = 0;
   std::array<int32, 5> closing_dropped_message_ids_{};  // the first ones

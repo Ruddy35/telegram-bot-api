@@ -43,6 +43,10 @@ Scenarios (the default is all of them):
   everything once; after A's close the bot is created again from the database copied at the cut and gets the messages
   and posts, which A delivered after the cut, again: the documented residue of this emergency path (report 4.8, row 7,
   "as today"), checked exactly; nothing is lost.
+- successor_takeover: the next instance continues the released #0, receives a callback query there and fails before
+  its authorization, and so does its second attempt (the test hook fail_successor_at_query=2; report RC2, 4.8 rows 6
+  and 7): the second attempt takes the copy of the first one from the relay, and A takes over the copy of the failed
+  attempts, delivers the query once and is closed offline.
 - cold_start: the server is stopped and started again: a repeated old update with a PTS up to the start PTS isn't
   delivered (the rule S of td-patch 0005, W27), a new one is.
 
@@ -71,7 +75,8 @@ from testlib import BOT_ID, TOKEN, metric_by_label, metric_sum, wait_for  # noqa
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SCHEME = os.path.join(ROOT, 'td', 'td', 'generate', 'scheme')
-SCENARIOS = ['kinds', 'lifetime', 'cancel_pause', 'cancel_cut', 'relay_refused', 'successor_failure', 'cold_start']
+SCENARIOS = ['kinds', 'lifetime', 'cancel_pause', 'cancel_cut', 'relay_refused', 'successor_failure',
+             'successor_takeover', 'cold_start']
 USER_CHAT = 5000001
 CHANNEL_CHAT = -1001000000001
 SUPERGROUP_CHAT = -1001000000002
@@ -772,6 +777,54 @@ def scenario_successor_failure(run):
     run.stop()
 
 
+def scenario_successor_takeover(run):
+    run.start_server()
+    run.wait_ready()
+    p = run.pushes
+    p.push_all(['k1', 'k2'], 'mqipcg')
+    run.deliver('normal phase')
+    run.server.stats('?restart=%d' % BOT_ID)
+    # Q is pushed to the released #0 of A, which B continues; B gets Q before it is authorized, and the test hook closes
+    # it; B' takes the copy of Q, which B published, and is closed too
+    released = wait_for(lambda: [line for line in run.lines('released by the running instance')
+                                 if get_tag(line) == TAG_A], 60, 'the release of #0')
+    query_id = p.next_id['q']
+    p.push('q', 'k0')
+    failures = wait_for(lambda: run.lines('Close the new TDLib instance after a callback query because of a test hook'),
+                        60, 'the failures of B')
+    wait_for(lambda: len(run.lines('Close the new TDLib instance after a callback query')) >= 2, 60, 'B\' fails')
+    back = wait_for(lambda: run.lines('Send queries to the first main session of the old TDLib instance'), 60,
+                    'the second failure of B')
+    take = wait_for(lambda: [line for line in run.lines('copies of the pushes of the failed next instance')
+                             if get_tag(line) == TAG_A], 60, 'the takeover by A')
+    subscribed = run.lines('Subscribe to the relay of updates of the bot: take ')
+    check(released and failures and back and len(subscribed) == 2 and 'take 1 copies' in subscribed[1],
+          'successor_takeover: B and B\' failed after the callback query %d, B\' took the copy of B: %s' % (
+              query_id, text_of(subscribed)))
+    check(len(take) == 1 and 'Take 1 copies' in take[0],
+          'successor_takeover: T1: A took over the copy of the query, which the failed attempts received: %s' %
+          text_of(take))
+    run.deliver('after the failures of B')
+    closed = wait_for(lambda: run.lines('Close retired TDLib instance of bot'), 60, 'the close of A')
+    offline_failed = run.lines('Failed to disable network of the old TDLib instance of bot')
+    check(len(closed) == 1 and 'lifetime' not in closed[0] and not offline_failed,
+          'successor_takeover: A was closed offline after the takeover: %s' % text_of(closed))
+    # the bot is created again at its next request from the database copied at the cut: the cut state, which the
+    # failed attempts didn't change; it continues the sessions of A
+    line_count = run.lines('').index(closed[0])
+    wait_for(lambda: run.server.api('getMe')[0]['ok'], 60, 'the bot created again')
+    wait_for(lambda: [line for line in run.lines('')[line_count:] if
+                      'Receive the update state with PTS ' in line or 'Receive the result of getDifference #' in line],
+             30, 'the first synchronization of the new instance')
+    wait_for(lambda: {'k0', 'k1', 'k2'} <= run.dc.live_slots(), 30, 'the sessions of the new instance')
+    p.push_all(['k0', 'k1', 'k2'], 'mq')
+    run.deliver('after the bot was created again')
+    run.barrier(['k0', 'k1', 'k2'])
+    run.check_exactly_once()
+    run.check_common()
+    run.stop()
+
+
 def scenario_cold_start(run):
     run.start_server()
     run.wait_ready()
@@ -820,6 +873,7 @@ def main():
         'cancel_cut': ('ignore_database_saved=1,cut_timeout_seconds=2', []),
         'relay_refused': ('fail_relay_updates=1', []),
         'successor_failure': ('fail_successor_init=2', []),
+        'successor_takeover': ('fail_successor_at_query=2', []),
         'cold_start': ('', []),
     }
     failed_scenarios = []

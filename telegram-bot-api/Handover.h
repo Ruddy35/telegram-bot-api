@@ -112,7 +112,10 @@ class HandoverDedup {
   }
 
   // returns true if an update of the query was added to the update queue by an instance of the bot in the last
-  // QUERY_KEEP_TIME seconds, unless QUERY_RING_SIZE other queries were queued since then
+  // QUERY_KEEP_TIME seconds, unless QUERY_RING_SIZE other queries were queued since then; from start() until the old
+  // instance is closed or the handover is cancelled, nothing is forgotten, and what was remembered then is forgotten
+  // QUERY_KEEP_TIME seconds after that at the earliest, so that a relay copy of a query, which the next instance
+  // handles after a long pause or after many other queries, is never queued again (report RC2, I7)
   bool is_query_queued(QueryKind kind, td::int64 query_id) const;
 
   // an update of the query was added to the update queue
@@ -137,8 +140,9 @@ class HandoverDedup {
   // a version of a message was added to the update queue by the instance
   void on_version_queued(td::int32 instance_id, td::string key, double now);
 
-  // forgets the queries and the updates of polls, which were queued more than QUERY_KEEP_TIME seconds ago, and frees
-  // their memory; called with every queued query or poll update and once a second for every bot
+  // forgets the queries, the updates of polls and the versions, which were queued more than QUERY_KEEP_TIME seconds ago
+  // and more than QUERY_KEEP_TIME seconds after the end of the last handover, and frees their memory; nothing during a
+  // handover; called with every queued query, poll update or version and once a second for every bot
   void forget_old_queries(double now);
 
   // the number of remembered queries and polls
@@ -155,14 +159,14 @@ class HandoverDedup {
   // entries are kept for a day, which is the maximum lifetime of message updates in the update queue
   static constexpr double ENTRY_TTL = 86400.0;
   static constexpr double GC_PERIOD = 60.0;
-  // the entries of updates without an identifier of the closed old instance are kept so long after its close: the next
-  // instance receives the copies, which the old one didn't acknowledge, within HANDED_OVER_SESSION_TTL = 10 seconds of
-  // td-patch 0008, when it continues its sessions
+  // the entries of updates without an identifier of the closed old instance are kept so long after its close, a limit
+  // of memory: the next instance continues the sessions of the old one at its close (td-patch 0008), and receives the
+  // repeats, which the old one didn't acknowledge, at once, and the relay copies of the old one were sent to it before
   static constexpr double CLOSED_CONTENT_KEY_TTL = 60.0;
-  // queries and updates of polls are remembered so long after they were queued: TDLib acknowledges a received message
-  // within 30 seconds, usually with its next ping within about 2 seconds, the next instance continues the sessions of
-  // the old one within 10 seconds after its close and gives a session up after 3 connection errors within 60 seconds
-  // (td-patch 0008)
+  // queries, updates of polls and versions are remembered so long after they were queued, or after the end of the
+  // handover, during which they were queued, a limit of memory: TDLib acknowledges a received message within 30
+  // seconds, usually with its next ping within about 2 seconds, and gives a session up after 3 connection errors within
+  // 60 seconds (td-patch 0008); the next instance handles the relay copies of the old one, as they come
   static constexpr double QUERY_KEEP_TIME = 120.0;
   // at most so many last queued queries and updates of polls are remembered
   static constexpr std::size_t QUERY_RING_SIZE = 4096;
@@ -221,6 +225,10 @@ class HandoverDedup {
   td::uint64 poll_update_count_ = 0;
   td::int32 last_instance_id_ = 0;
   bool is_overlap_ = false;
+  double overlap_end_time_ = 0.0;  // when the last handover ended, which nothing was forgotten during
+
+  // whether the queries, the updates of polls and the versions, which were queued at the time, can be forgotten now
+  bool can_forget(double time, double now) const;
   td::int64 skipped_count_ = 0;
   double next_gc_time_ = 0.0;
 };

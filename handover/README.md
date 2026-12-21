@@ -14,9 +14,10 @@ session). td-patch 0003 contains the former drafts 0003 and 0004 of this directo
 key, and draft 0005 of `docs/hot-handover/evidence/elastic` (fresh temporary keys while kept) was not adopted. Only
 the harness image gets three test-only patches of this directory: `0006-test-only-fake-session-count.patch`
 (`xtest_session_count`, see "Reserve-1 tests"), `0007-test-only-trust-test-rsa-key.patch` (the offline tests run
-the key exchange against a fake DC, see "Offline checks") and `0090-test-only-hold-hooks.patch` (a hold point of the
+the key exchange against a fake DC, see "Offline checks") and `0090-test-only-hold-hooks.patch` (hold points of the
 release of the main session `#0`, which `continuation-test` sets with the option
-`xtest_hold_first_main_session_release`). A second bot posts numbered posts through
+`xtest_hold_first_main_session_release`, and of the path of the pushes and the relay markers from the Sessions through
+Td to UpdatesManager, set with `xtest_hold_updates`; report RC2, 6.6, H4 and H2). A second bot posts numbered posts through
 `api.telegram.org`, and every received update, request, cut step and TDLib warning is written to an events file,
 which is analysed at the end.
 
@@ -218,6 +219,19 @@ without it, `[continue]` checks with it.
   its start (`take 2 copies`) and delivers each once; M66, pushed to A after the subscription, reaches B at once. K2: Q67,
   pushed to B's continued S_0, reaches B once, and the journal counts B's own copy too. B stops the relay after the close
   of A and grows.
+* R9 (report RC2, 4.8 rows 5 and 6): B continues S_0, receives M71 and Q72 there and is closed before it is
+  authorized; A is closed before the second attempt B' starts: B kept its update state at the cut state (B' logs the
+  same PTS), the journal is kept after the close of A, and B' takes B's own copies and delivers M71 and Q72 once; at
+  `xsuccessor_authorized` B' saves its state and stops its journal.
+* R9b (4.8 row 7): B and B' fail after each received a callback query on S_0; A takes over their 2 copies
+  (`xrelay_updates=false`) and delivers both queries once; a second request takes nothing.
+* R10 (hold point H2, I4 (a), 4.12 p. 2): M80, which A parsed before the relay, is held between Td and UpdatesManager,
+  and the relay markers behind it, so `xrelay_updates` isn't answered until it is passed on and handled; a check of the
+  clean point isn't answered, while a `getDifference` after `updatesTooLong` runs (the strict clean point).
+* R11 (I6, P8): B continues S_0; after the result of B's first `getDifference` (it starts before S_0 is continued, so
+  it doesn't give the limit) a PTS gap makes a `getDifference` after the continuation, which gives the limit seq 1; a
+  container in sequence (Q92) and one with the old seq 1 (Q94) are processed, one with the old seq 2 above the limit
+  (Q93) is dropped.
 * C10, B grows while A is alive and offline: A hands over nothing, and A reconnects its sessions; C10b, A closes with
   its network on, and B grows as soon as A handed over S_1. In every scenario no session has two live connections at
   once.

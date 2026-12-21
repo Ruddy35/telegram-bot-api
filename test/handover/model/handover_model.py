@@ -74,11 +74,19 @@ MUTATIONS = {
                          'of a request of A, which A holds in a gap, is lost (K5)',
     'bfail_seeded_no_relay': 'B does not copy its own pushes to the relay: a failed B returns seeded records, and what it '
                              'received and did not handle is lost for its second attempt (steps 1-2; K2)',
+    'markers_ignored': 'the clean point does not wait for the relay markers: a push parsed before the relay, which is '
+                       'still on its way to UpdatesManager, is neither handled before the cut nor copied (TM22)',
+    'successor_saves_state': 'B saves and confirms its update state before it is authorized, so that its second '
+                             'attempt starts from the state of the failed B, not from the cut state S (stage 4)',
+    'journal_erased_at_close': 'the journal is erased, when A is closed and no consumer is subscribed, also while the '
+                               'second attempt of a failed B is coming (stage 4)',
+    'i6_limit_at_continuation': 'the limit of I6 is the seq of the instance at the continuation, not the seq of a '
+                                'getDifference after it',
 }
 
 VARIANTS = {
     'clean_ignores_getdifference': 'the clean point and the gate of A do not wait for the end of a running '
-                                   'getDifference (4.12 p. 2; the rule of the code)',
+                                   'getDifference (the relaxation of 4.12 p. 2, the rule of the code before stage 5)',
     'i6_vanilla_in_normal': 'B drops unsequenced updates of an old container in B5 as vanilla TDLib (the cell of 6.4)',
     'content_keys_kept': 'HandoverDedup keeps a content key after its first skip until the overlap ends (5.3)',
     'newest_version_guard': 'the server skips a message or an edit older than the newest version queued (a candidate)',
@@ -88,6 +96,8 @@ VARIANTS = {
                       'attempt handles the repeats of the server (the first K2 candidate)',
     'a_relay_only': 'A delivers nothing to the bot after the commit and only copies its pushes to B (P18, the K1 '
                     'candidate)',
+    'i6_unbounded': 'I6 has no limit: every container with an old seq from a continued session is processed for the '
+                    'whole life of its key, as in stage 4 (P8 residue in the normal phase)',
 }
 
 # fields of a state tuple
@@ -95,7 +105,11 @@ VARIANTS = {
 # fields of an instance tuple
 (I_ALIVE, I_ONLINE, I_CLOSED, I_PTS, I_HELD, I_QTS, I_QHELD, I_SEQ, I_SHELD, I_CHPTS, I_CHHELD, I_GD, I_GDDONE,
  I_GDSTART, I_GDFIRST, I_FORCED, I_POST, I_SENT, I_LOADED, I_VER, I_MBOX, I_RETIRED, I_QBUF, I_ID, I_SUCC,
- I_S) = range(26)
+ I_S, I_AUTH, I_CBUF, I_OSL, I_OSLNEED, I_OSLARM) = range(31)
+# I_AUTH: the Client of the instance is authorized; before that it keeps every update of TDLib (I_CBUF: the deliveries
+# in their order, ('m'|'e'|'u'|'q', item, version)), which a failure of the instance loses; I_OSL: the limit of I6, the
+# seq of a getDifference requested after the last continuation (-1 until it is known), I_OSLNEED: a continuation needs
+# it, I_OSLARM: the running getDifference was requested after the last continuation
 # fields of a session tuple: owner ('A', 'B', 'T' a record in the table, 'X' orphaned, None not created), connected,
 # the server queue, the messages sent since the connection (a tuple only if continuations can be unseeded, else a
 # flag), whether the Session object of the owner continues a record, whether the record (or the Session object) has
@@ -108,7 +122,7 @@ CLOSE = -2  # td_api::close in the mailbox of A
 
 def new_instance(iid):
     return (False, False, False, 0, frozenset(), 0, frozenset(), 0, frozenset(), 0, frozenset(), 0, True, -1, False,
-            False, (), frozenset(), frozenset(), 0, (), False, (), iid, False, 0)
+            False, (), frozenset(), frozenset(), 0, (), False, (), iid, False, 0, True, (), -1, False, False)
 
 
 # equal parts of states are kept once: most steps change one part of a state, so the parts are shared between states
@@ -282,9 +296,36 @@ class Model:
                 w.bot[1] = version
                 w.bot[3] = who
 
-    def deliver_message(self, w, who, x):
+    def client_buffers(self, w, who, kind, x, version=0):
+        """The Client keeps the update of TDLib until it is authorized (Client::on_update, pending_updates_)."""
         i = w.inst(who)
-        version = i[I_VER] if x == self.m1 else 0
+        if i[I_AUTH]:
+            return False
+        i[I_CBUF] = i[I_CBUF] + ((kind, x, version),)
+        return True
+
+    def authorize(self, w, who):
+        """The Client is authorized and handles the updates of TDLib, which it kept."""
+        i = w.inst(who)
+        i[I_AUTH] = True
+        buffered = i[I_CBUF]
+        i[I_CBUF] = ()
+        for kind, x, version in buffered:
+            if kind == 'm':
+                self.deliver_message(w, who, x, version)
+            elif kind == 'e':
+                self.deliver_edit(w, who, x)
+            elif kind == 'u':
+                self.deliver_unsequenced(w, who, x, False)
+            else:
+                self.deliver_qts(w, who, x)
+
+    def deliver_message(self, w, who, x, version=None):
+        i = w.inst(who)
+        if version is None:
+            version = i[I_VER] if x == self.m1 else 0
+            if self.client_buffers(w, who, 'm', x, version):
+                return 'buffered'
         if x == self.m1 and 'newest_version_guard' in self.var and version < w.bot[1]:
             return 'older_version'
         if self.not_delivering(w, who):
@@ -302,6 +343,8 @@ class Model:
 
     def deliver_edit(self, w, who, x):
         i = w.inst(who)
+        if self.client_buffers(w, who, 'e', x):
+            return 'buffered'
         if self.not_delivering(w, who):
             return 'relay_only'
         already = self.qball and x in w.guard[2]
@@ -314,10 +357,13 @@ class Model:
             w.guard[2] = w.guard[2] | {x}
         return 'queued'
 
-    def deliver_unsequenced(self, w, who, x):
+    def deliver_unsequenced(self, w, who, x, in_td=True):
         i = w.inst(who)
-        if self.target[x] is not None:
-            i[I_LOADED] = i[I_LOADED] | {self.target[x]}
+        if in_td:
+            if self.target[x] is not None:
+                i[I_LOADED] = i[I_LOADED] | {self.target[x]}
+            if self.client_buffers(w, who, 'u', x):
+                return 'buffered'
         if self.not_delivering(w, who):
             return 'relay_only'
         if self.kind[x] in ('c', 'cs'):
@@ -336,6 +382,8 @@ class Model:
         return self.relay_only and who == 'A' and w.has('committed')
 
     def deliver_qts(self, w, who, x):
+        if self.client_buffers(w, who, 'q', x):
+            return 'buffered'
         if who == 'A' and w.A[I_RETIRED]:
             if w.has('committed'):
                 return 'dropped_retired'
@@ -412,13 +460,29 @@ class Model:
         that in the normal phase of B, as the cell of 6.4 says)."""
         if self.rc2 and 'oldseq_dropped' not in self.mut:
             vanilla_b5 = who == 'B' and w.pb == 'B5' and 'i6_vanilla_in_normal' in self.var
-            if 'oldseq_unrestricted' in self.mut or (src in ('relay', 'cont') and not vanilla_b5):
+            i = w.inst(who)
+            limited = ('i6_unbounded' not in self.var and i[I_OSL] >= 0 and self.num[x] > i[I_OSL])
+            if 'oldseq_unrestricted' in self.mut or ((src == 'relay' or (isinstance(src, int) and not limited)) and
+                                                     not vanilla_b5):
                 if who == 'B':
                     self.cell(w, 'B', w.pb, 'old_seq', 'process')
                 self.deliver_unsequenced(w, who, x)
                 return
         if who == 'B':
             self.cell(w, 'B', w.pb, 'old_seq', 'drop')
+
+    def continued(self, w, who):
+        """A Session of the instance continues a session (UpdatesManager::on_continued_session): the limit of I6 is
+        unknown until the next getDifference requested after it is answered, if any."""
+        if not self.rc2:
+            return
+        i = w.inst(who)
+        if 'i6_limit_at_continuation' in self.mut:
+            i[I_OSL] = i[I_SEQ]
+            return
+        i[I_OSL] = -1
+        i[I_OSLNEED] = True
+        i[I_OSLARM] = False
 
     def process_held(self, w, who):
         i = w.inst(who)
@@ -468,7 +532,8 @@ class Model:
             self.apply_new(w, who, nxt)
 
     def receive(self, w, who, x, src):
-        """An update parsed by a Session (src 'own' or 'cont') or a relay copy (src 'relay') reaches UpdatesManager."""
+        """An update parsed by a Session (src 'own', or the index of a continued session) or a relay copy (src 'relay')
+        reaches UpdatesManager."""
         i = w.inst(who)
         t = self.seqt[x]
         n = self.num[x]
@@ -546,6 +611,10 @@ class Model:
                 self.apply_new(w, who, x)
         i[I_QTS] = max(i[I_QTS], self.server_top(w, 'q'))
         i[I_SEQ] = max(i[I_SEQ], self.server_top(w, 's'))
+        if i[I_OSLNEED] and (self.atomic or i[I_OSLARM]):
+            i[I_OSL] = i[I_SEQ]
+            i[I_OSLNEED] = False
+            i[I_OSLARM] = False
         was_first = not i[I_GDDONE]
         i[I_GD] = 0
         i[I_GDDONE] = True
@@ -727,6 +796,7 @@ class Model:
                     j[I_GD] = 1
                     j[I_GDFIRST] = not j[I_GDDONE]
                     j[I_GDSTART] = j[I_PTS]
+                    j[I_OSLARM] = j[I_OSLNEED]
                     out.append(('%s getDifference request from %d' % (who, j[I_PTS]), w.freeze()))
             if not self.atomic and i[I_ALIVE] and i[I_GD]:
                 if i[I_CLOSED]:
@@ -765,7 +835,7 @@ class Model:
         if (a[I_ALIVE] and a[I_ONLINE] and not a[I_CLOSED] and st[F_PA] in ('A0', 'A1', 'A2', 'A4', 'A5', 'C') and
                 CLOSE not in [e[0] for e in a[I_MBOX]]):
             out.append('A')
-        if b[I_ALIVE] and b[I_ONLINE] and st[F_PB] in ('B2', 'B3', 'B4', 'B5'):
+        if b[I_ALIVE] and b[I_ONLINE] and b[I_AUTH] and st[F_PB] in ('B2', 'B3', 'B4', 'B5'):
             out.append('B')
         return out
 
@@ -789,7 +859,7 @@ class Model:
         else:
             s[S_UNA] = True
         owner = s[S_OWNER]
-        src = 'cont' if s[S_CONT] else 'own'
+        src = k if s[S_CONT] else 'own'
         if owner == 'A':
             copy = w.relay[0] and 'relay_after_enqueue' not in self.mut
             queued = not w.A[I_CLOSED] and CLOSE not in [e[0] for e in w.A[I_MBOX]]
@@ -858,6 +928,12 @@ class Model:
         b[I_ALIVE] = True
         b[I_ONLINE] = True
         b[I_PTS], b[I_QTS], b[I_SEQ], b[I_CHPTS] = w.S
+        if 'successor_saves_state' in self.mut and w.B[I_ALIVE]:
+            # the second attempt opens the database, in which the failed B saved its state
+            b[I_PTS], b[I_QTS], b[I_SEQ], b[I_CHPTS] = w.B[I_PTS], w.B[I_QTS], w.B[I_SEQ], w.B[I_CHPTS]
+        # the Client of B is authorized in a later step (RC2), which matters only for a failure of B before it (bfail):
+        # without bfail it is authorized at its start, which keeps the number of states; the old designs deliver at once
+        b[I_AUTH] = not (self.rc2 and self.bfail)
         b[I_GDDONE] = False
         b[I_SUCC] = True
         b[I_S] = w.S[0]
@@ -902,7 +978,7 @@ class Model:
             out += self.step(st, 'Pausing with a query in flight on #0', self.rc2_pause, True)
         elif pa == 'A2':
             markers = any(e[0] == MARKER for e in a[I_MBOX])
-            if 'clean' not in fl and not markers and self.holds_nothing(a) and (
+            if 'clean' not in fl and (not markers or 'markers_ignored' in self.mut) and self.holds_nothing(a) and (
                     not a[I_GD] or 'clean_ignores_getdifference' in self.var):
                 out += self.step(st, 'the clean point (answer to xrelay_updates)', self.rc2_clean)
             if self.toolong and not a[I_FORCED] and not a[I_GD] and 'clean' not in fl:
@@ -923,7 +999,8 @@ class Model:
             if 'retired' in fl and ('released' in fl or 'orphan0' in self.mut or 'release_not_awaited' in self.mut):
                 out += self.step(st, 'the copy is ready: commit', self.rc2_commit)
         elif pa == 'A4':
-            if pb not in ('B0', 'B1'):
+            if pb not in ('B0', 'B1') and st[F_B][I_AUTH]:
+                # connectionStateReady reaches the Client of B only after its authorization
                 out += self.step(st, 'requests go to B (wait_connected)', self.rc2_route)
             if self.lifetime:
                 out += self.step(st, 'lifetime of A expired', self.rc2_lifetime)
@@ -953,13 +1030,17 @@ class Model:
             out += self.step(st, 'B becomes the consumer of the relay', self.b_assign)
         if pb in ('B2', 'B3') and pa == 'A7' and 'resized' not in fl:
             out += self.rc2_b_resize(st)
-        if pb == 'B4' and not st[F_B][I_FORCED] and not st[F_B][I_GD] and st[F_B][I_GDDONE]:
+        if pb == 'B4' and not st[F_B][I_FORCED] and not st[F_B][I_GD] and st[F_B][I_GDDONE] and st[F_B][I_AUTH]:
             relay = st[F_RELAY]
             read_all = relay[5] < 0 and ((len(relay[2]) == len(relay[1])) if isinstance(relay[2], frozenset) else (
                 relay[2] == len(relay[1])))
             if read_all:
                 out += self.step(st, 'B is normal: the relay is read and erased', self.rc2_b_normal)
-        if self.bfail and pb in ('B1', 'B2', 'B3') and pa in ('A4', 'A5', 'A6', 'A7'):
+        if pb in ('B2', 'B3', 'B4') and not st[F_B][I_AUTH]:
+            out += self.step(st, 'the Client of B is authorized (xsuccessor_authorized)', self.rc2_b_authorized)
+        # ClientManager::hangup_shared: a second attempt only for a B, whose Client wasn't authorized, while A is alive;
+        # after the close of A the bot is removed (an emergency, as after a second failure)
+        if self.bfail and pb in ('B1', 'B2', 'B3') and pa in ('A4', 'A5', 'A6', 'A7') and not st[F_B][I_AUTH]:
             out += self.step(st, 'B fails', self.rc2_b_fail)
         if 'record_ttl_expires' in self.mut:
             for k in range(self.nsess):
@@ -1045,6 +1126,10 @@ class Model:
         w.pa = 'A7'
         w.A[I_ALIVE] = False
         w.A[I_ONLINE] = False
+        if 'journal_erased_at_close' in self.mut and not w.relay[3]:
+            # UpdateRelay::remove_instance of stage 4: no producer and no consumer left
+            w.relay[1] = ()
+            w.relay[2] = frozenset() if 'relay_not_fifo' in self.mut else 0
         # HandoverDedup::on_old_instance_closed: the overlap ends, the entries of other instances are erased
         w.guard[0] = False
         w.guard[1] = frozenset(e for e in w.guard[1] if e[1] == 'A')
@@ -1066,6 +1151,7 @@ class Model:
         if w.has('released') and 'cancel_without_reset' not in self.mut:
             self.scell(w, 0, 'return0', 'to_A_CONN')
             self.connect(w, 0, 'A', True, None)
+            self.continued(w, 'A')
             w.clear('released')
         for k in range(self.nsess):
             if w.sess[k][S_OWNER] == 'A' and not w.sess[k][S_CONN]:
@@ -1083,6 +1169,7 @@ class Model:
                 w.pb = 'B2'
                 self.scell(w, 0, 'continue_B', 'to_B_CONN')
                 self.connect(w, 0, 'B', True, split)
+                self.continued(w, 'B')
                 out.append(('B ready: subscribes to the relay, continues #0 (prefix %s acknowledged)' % split,
                             w.freeze()))
         else:
@@ -1116,6 +1203,8 @@ class Model:
             for k, split in zip(ks, splits):
                 self.scell(w, k, 'continue_B', 'to_B_CONN')
                 self.connect(w, k, 'B', True, split)
+            if ks:
+                self.continued(w, 'B')
             if 'orphan0' in self.mut and w.sess[0][S_OWNER] == 'T':
                 self.scell(w, 0, 'orphaned', 'to_ORPHAN')
                 w.sess[0][S_OWNER] = 'X'
@@ -1127,9 +1216,13 @@ class Model:
     def rc2_b_normal(self, w):
         w.pb = 'B5'
 
+    def rc2_b_authorized(self, w):
+        self.cell(w, 'B', w.pb, 'authorized', 'deliver_kept')
+        self.authorize(w, 'B')
+
     def rc2_b_fail(self, w):
         self.cell(w, 'B', w.pb, 'b_fail', 'emergency')
-        if w.has('bfail1'):
+        if w.has('bfail1') or w.pa == 'A7':
             self.cell(w, 'A', w.pa, 'E16', 'emergency')
             w.set('emergency')
             return
@@ -1390,8 +1483,9 @@ def _cells():
     put('A', 'A5', 'E13', ['to_A6'])
     put('A', 'A6', 'E14', ['to_A7'])
     put('A', 'A1 A2 A3', 'E15', ['to_C'])
-    put('A', 'A4 A5 A6', 'E16', ['emergency'])
-    put('A', 'A7', 'E16', [], ['emergency'])
+    put('A', 'A4', 'E16', ['emergency'])
+    # a B, whose Client isn't authorized, gets no requests (A5 needs them); A6 after the lifetime, A7 after the close
+    put('A', 'A6 A7', 'E16', [], ['emergency'])
     put('A', 'A4 A5', 'E17', ['emergency_to_A6'])
 
     put('B', 'B0 B1', 'relay_publish', ['buffer'])
@@ -1403,8 +1497,9 @@ def _cells():
     put('B', 'B4', 'repeatk', ['seen_drop'])
     put('B', 'B2 B3 B4', 'skip_le_S', ['I5'])
     put('B', 'B5', 'skip_le_S', [], ['I5'])
-    put('B', 'B2 B3 B4', 'old_seq', ['process'])
-    put('B', 'B5', 'old_seq', [], ['process'])  # REFINED: I6 stays for continued sessions (variant i6_vanilla_in_normal)
+    put('B', 'B2 B3 B4', 'old_seq', ['process'], ['drop'])  # drop: I6 ended by a container in sequence
+    put('B', 'B5', 'old_seq', [], ['process', 'drop'])  # REFINED: I6 stays for continued sessions until their backlog
+    put('B', 'B2 B3 B4', 'authorized', ['deliver_kept'])
     put('B', 'B3', 'predecessor_closed', ['to_B4'])
     put('B', 'B2', 'predecessor_closed', [], ['to_B4'])  # REFINED: A's gate waits for routing, not for B's getDifference
     put('B', 'B1 B2 B3', 'b_fail', ['emergency'])

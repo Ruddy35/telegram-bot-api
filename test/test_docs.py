@@ -47,6 +47,7 @@ class DocsTest(unittest.TestCase):
         options |= {'server-arg'}  # option of test/restart/restart_test.py
         # options of restart-test-fake-dc (test/restart/fake_dc.cpp) and of test/restart/continuation_test.py
         options |= {'handover', 'without-continuation'}
+        options |= {'only'}  # option of continuation-test (handover/continuation_test.cpp)
         options |= {'recursive', 'build', 'target', 'git', 'dry-run'}  # 'diff --git' is a header of patches
         options |= {'name', 'stop-timeout', 'build-arg', 'env-file'}  # options of docker
         for doc in DOCS:
@@ -71,11 +72,33 @@ TIME_FREE_TESTS = ['test/restart/hot_handover_test.py', 'test/restart/continuati
                    'test/handover/model/model_check.py', 'test/handover/handover_test.cpp',
                    'test/handover/relay_test.cpp', 'test/log_tag/log_tag_test.cpp', 'handover/wire_test.cpp',
                    'handover/continuation_test.cpp', 'handover/successor_key_test.cpp']
-# a quantity of time in the code of a check: the clock, a latency, a duration, an age or a time of a line
-TIME_QUANTITY = re.compile(r'time\.time\(\)|\bnow\(\)|\b\w*(latenc|elapsed|duration|uptime|_age\b|age_seconds|_time\b|'
-                           r'route_seconds|seconds_before)\w*')
-# a comparison with a number
-NUMBER_COMPARISON = re.compile(r'(<=?|>=?)\s*-?\d+(\.\d+)?(e-?\d+)?\b|\b\d+(\.\d+)?\s*(<=?|>=?)(?!=)')
+# a quantity of time in the code of a check: the clock, a latency, a duration, an age, a wait or a time of a line
+TIME_QUANTITY = re.compile(r'time\.time\(\)|\bnow\(\)|\bline_time\(|\b\w*(latenc|elapsed|duration|uptime|_age\b|age_seconds|'
+                           r'_times?\b|waited|route_seconds|seconds_before)\w*')
+# an order comparison: of a time with a number, with an expression with a number, or with another time (an order of
+# events by the times of their log lines instead of the order of the lines)
+ORDER_COMPARISON = re.compile(r'(?<![<>=!-])(<=?|>=?)(?![=>])')
+
+
+# checks of values of time, which the server or TDLib reports, not of elapsed time: a relation of two durations, which
+# the server exports at one request, and the validity of a temporary key; each with the reason
+TIME_DATA_CHECKS = {
+    ('test/restart/hot_handover_test.py', 'retired_age'):
+        'the uptime of the new instance, created after the switch, is at most the age of the old one at one request',
+    ('handover/successor_key_test.cpp', 'expires_at()'): 'a temporary key is bound for a day',
+}
+
+
+def time_names(source):
+    """Returns the names, to which a Python source assigns the clock, so that a check of a value derived from the clock
+    is found too."""
+    return set(re.findall(r'\b(\w+)(?:\[[^\]\n]*\])?\s*=[^=\n][^\n]*\btime\.time\(\)', source))
+
+
+def asserts_time(code, names=()):
+    """Whether the code of a check compares a quantity of time by its order."""
+    has_time = TIME_QUANTITY.search(code) or any(re.search(r'\b%s\b' % re.escape(name), code) for name in names)
+    return bool(has_time and ORDER_COMPARISON.search(code))
 
 
 def python_checks(source):
@@ -137,24 +160,32 @@ class TestSourcesTest(unittest.TestCase):
         for path in TIME_FREE_TESTS:
             source = read(path)
             checks = python_checks(source) if path.endswith('.py') else cpp_checks(source)
+            names = time_names(source) if path.endswith('.py') else set()
             self.assertTrue(checks or 'model' in path, path)
             for line, code in checks:
-                if TIME_QUANTITY.search(code) and NUMBER_COMPARISON.search(code):
+                if asserts_time(code, names) and not any(path == p and part in code for p, part in TIME_DATA_CHECKS):
                     found.append('%s:%d: %s' % (path, line, ' '.join(code.split())[:150]))
         self.assertEqual(found, [], 'checks, which assert something about elapsed time')
 
     def test_time_check_finds_time_assertions(self):
         # the check itself: a time assertion is found, an ordering of facts and a count aren't
-        self.assertTrue(any(TIME_QUANTITY.search(c) and NUMBER_COMPARISON.search(c) for _, c in python_checks(
-            'assert result["ok"] and 2.5 < latency < 4.5, latency\n')))
-        self.assertTrue(any(TIME_QUANTITY.search(c) and NUMBER_COMPARISON.search(c) for _, c in python_checks(
-            'assert time.time() - start_time < 15\n')))
-        self.assertTrue(any(TIME_QUANTITY.search(c) and NUMBER_COMPARISON.search(c) for _, c in cpp_checks(
-            'check(\'P\', now() - t0 < 1.5, "fast");')))
-        self.assertFalse(any(TIME_QUANTITY.search(c) and NUMBER_COMPARISON.search(c) for _, c in python_checks(
-            'assert line_time(a) <= line_time(b) and count == 2, "a < 1 second"\n')))
-        self.assertFalse(any(TIME_QUANTITY.search(c) and NUMBER_COMPARISON.search(c) for _, c in cpp_checks(
-            'check(\'P\', count(a, 5) == 1, "within 2 seconds < 3");')))
+        def found(source, cpp=False):
+            checks = cpp_checks(source) if cpp else python_checks(source)
+            return any(asserts_time(c, time_names(source)) for _, c in checks)
+
+        self.assertTrue(found('assert result["ok"] and 2.5 < latency < 4.5, latency\n'))
+        self.assertTrue(found('assert time.time() - start_time < 15\n'))
+        self.assertTrue(found('check(\'P\', now() - t0 < 1.5, "fast");', True))
+        # the forms of stage 4, which its check missed: a time compared with an expression with a number, a wait, a
+        # list of times, a value assigned from the clock, and an order of events by the times of their lines
+        self.assertTrue(found('assert max(sent) < line_time(route) - 0.2, "late"\n'))
+        self.assertTrue(found('assert 4.9 < waited < 6, waited\n'))
+        self.assertTrue(found('assert max(server.cut_times()) < 1.0\n'))
+        self.assertTrue(found('sent[i] = time.time()\nassert max(sent) < limit\n'))
+        self.assertTrue(found('assert line_time(a) <= line_time(b) and count == 2, "a < 1 second"\n'))
+        self.assertFalse(found('assert lines.index(a) < lines.index(b) and count == 2, "a < 1 second"\n'))
+        self.assertFalse(found('assert result == [1, 2] and len(x) >= 3, "within 2 seconds < 3"\n'))
+        self.assertFalse(found('check(\'P\', count(a, 5) == 1, "within 2 seconds < 3");', True))
 
 
 if __name__ == '__main__':

@@ -1,5 +1,6 @@
-Test-only patch of TDLib sources: a hold point of the release of the main session #0 at the cut of a hot handover
-(td-patch 0008, xrelease_first_main_session). It is applied after the td-patches and the hunks of
+Test-only patch of TDLib sources: hold points of report RC2, 6.6: H4, the release of the main session #0 at the cut of
+a hot handover (td-patch 0008, xrelease_first_main_session), and H2, the path of the pushes and the relay markers from
+the Sessions through Td to UpdatesManager. It is applied after the td-patches and the hunks of
 handover/0006-test-only-fake-session-count.patch, only in the tree of the offline tests of handover/
 (handover/continuation_test.cpp), never in a production server.
 
@@ -12,13 +13,20 @@ held release of the first main session". So a test decides deterministically, wi
 happens before the session is published: the answer to the release mustn't come (P5, scenario W22 of the report), and
 a cancel during the release mustn't open a new #0 before the old one is published (W8).
 
+While the option xtest_hold_updates is set, Td keeps the pushes and the relay markers, which the Sessions pass to it, in
+their order ("Hold an update because of a test hook"), as if they were still on their way to UpdatesManager, and passes
+them on in the same order, when the test clears the option ("Continue <n> held updates because of a test hook"). So a
+test holds a push, which A parsed before the relay was turned on, and checks that the clean point waits for it: the
+relay markers come behind it (I4 (a), the mutation TM22).
+
 The patch changes lines of td-patches 0003 and 0008, so after it is applied CMake no longer detects them as applied:
 configure a tree with this patch only once (the Docker image does), as with handover/0006.
 
 diff --git a/td/telegram/OptionManager.cpp b/td/telegram/OptionManager.cpp
+index 4c82114..e97afbc 100644
 --- a/td/telegram/OptionManager.cpp
 +++ b/td/telegram/OptionManager.cpp
-@@ -765,6 +765,10 @@
+@@ -765,6 +765,15 @@ void OptionManager::on_option_updated(Slice name) {
          set_option_boolean("xfirst_main_session_idle", false);
          G()->net_query_dispatcher().update_first_main_session();
        }
@@ -26,13 +34,100 @@ diff --git a/td/telegram/OptionManager.cpp b/td/telegram/OptionManager.cpp
 +        // test only (handover/0090-test-only-hold-hooks.patch): the proxies of the main sessions read the hold point
 +        G()->net_query_dispatcher().update_first_main_session();
 +      }
++      if (name == "xtest_hold_updates" && !get_option_boolean(name)) {
++        // test only (handover/0090-test-only-hold-hooks.patch): the test cleared the hold point H2
++        void release_test_held_updates(Td * td);
++        release_test_held_updates(td_);
++      }
        if (name == "xinvoke_without_updates") {
          td_->updates_manager_->set_retired(get_option_boolean(name));
        }
+diff --git a/td/telegram/Td.cpp b/td/telegram/Td.cpp
+index c2bf3c0..7a75711 100644
+--- a/td/telegram/Td.cpp
++++ b/td/telegram/Td.cpp
+@@ -125,6 +125,9 @@
+ #include "td/utils/Time.h"
+ #include "td/utils/Timer.h"
+ 
++#include <map>
++#include <mutex>
++
+ namespace td {
+ 
+ int VERBOSITY_NAME(td_init) = VERBOSITY_NAME(DEBUG) + 3;
+@@ -561,7 +564,55 @@ static void log_unlogged_dropped_pushes() {
+   }
+ }
+ 
++// test only (handover/0090-test-only-hold-hooks.patch): the hold point H2 of report RC2, 6.6, between Td and
++// UpdatesManager; while the option xtest_hold_updates is set, the pushes and the relay markers, which the Sessions pass
++// to Td, are kept in their order, as if they were still in flight, and are passed on in the same order, when the test
++// clears the option
++struct TestHeldUpdate {
++  telegram_api::object_ptr<telegram_api::Updates> updates;
++  uint64 auth_key_id = 0;
++  bool is_continued_session = false;
++};
++static std::mutex test_held_updates_mutex;
++static std::map<const Td *, vector<TestHeldUpdate>> test_held_updates;
++
++static bool hold_test_update(const Td *td, telegram_api::object_ptr<telegram_api::Updates> &updates, uint64 auth_key_id,
++                             bool is_continued_session) {
++  if (!G()->get_option_boolean("xtest_hold_updates")) {
++    return false;
++  }
++  std::lock_guard<std::mutex> guard(test_held_updates_mutex);
++  test_held_updates[td].push_back(TestHeldUpdate{std::move(updates), auth_key_id, is_continued_session});
++  LOG(WARNING) << "Hold " << (is_continued_session ? "a continued session or a relay marker" : "an update")
++               << " because of a test hook";
++  return true;
++}
++
++void release_test_held_updates(Td *td) {
++  vector<TestHeldUpdate> held;
++  {
++    std::lock_guard<std::mutex> guard(test_held_updates_mutex);
++    auto it = test_held_updates.find(td);
++    if (it == test_held_updates.end()) {
++      return;
++    }
++    held = std::move(it->second);
++    test_held_updates.erase(it);
++  }
++  LOG(WARNING) << "Continue " << held.size() << " held updates because of a test hook";
++  for (auto &update : held) {
++    if (update.is_continued_session) {
++      td->on_continued_session(update.auth_key_id);
++    } else {
++      td->on_update(std::move(update.updates), update.auth_key_id);
++    }
++  }
++}
++
+ void Td::on_update(telegram_api::object_ptr<telegram_api::Updates> updates, uint64 auth_key_id) {
++  if (close_flag_ <= 1 && updates != nullptr && hold_test_update(this, updates, auth_key_id, false)) {
++    return;
++  }
+   if (close_flag_ > 1) {
+     if (updates != nullptr) {
+       // td-patch 0005: a push, which a closing instance receives, is lost; it is logged without the content
+@@ -590,6 +641,10 @@ void Td::on_continued_session(uint64 auth_key_id) {
+   if (close_flag_ > 1) {
+     return;
+   }
++  telegram_api::object_ptr<telegram_api::Updates> no_updates;
++  if (hold_test_update(this, no_updates, auth_key_id, true)) {
++    return;
++  }
+   updates_manager_->on_continued_session(auth_key_id);
+ }
+ 
 diff --git a/td/telegram/net/SessionMultiProxy.cpp b/td/telegram/net/SessionMultiProxy.cpp
+index ec369cd..0954663 100644
 --- a/td/telegram/net/SessionMultiProxy.cpp
 +++ b/td/telegram/net/SessionMultiProxy.cpp
-@@ -53,8 +53,15 @@
+@@ -53,8 +53,15 @@ void SessionMultiProxy::release_first_session(Promise<Unit> promise) {
          send_closure(actor_id, &SessionMultiProxy::on_first_session_released);
          promise.set_result(std::move(result));
        });
@@ -50,7 +145,7 @@ diff --git a/td/telegram/net/SessionMultiProxy.cpp b/td/telegram/net/SessionMult
    sessions_[0].generation = ++sessions_generation_;
  }
  
-@@ -224,6 +231,12 @@
+@@ -235,6 +242,12 @@ void SessionMultiProxy::update_first_session(bool is_excluded, uint64 generation
      resize_sessions();
    }
    check_first_session_idle();
@@ -64,9 +159,10 @@ diff --git a/td/telegram/net/SessionMultiProxy.cpp b/td/telegram/net/SessionMult
  
  // the fact "#0 has no queries in flight and gets no new ones" for the current value of the option; the queries, which
 diff --git a/td/telegram/net/SessionMultiProxy.h b/td/telegram/net/SessionMultiProxy.h
+index be769a8..c9726a4 100644
 --- a/td/telegram/net/SessionMultiProxy.h
 +++ b/td/telegram/net/SessionMultiProxy.h
-@@ -85,6 +85,10 @@
+@@ -87,6 +87,10 @@ class SessionMultiProxy final : public Actor {
  
    void on_query_finished(uint32 generation, int session_id);
    void on_first_session_released();  // td-patch 0008
