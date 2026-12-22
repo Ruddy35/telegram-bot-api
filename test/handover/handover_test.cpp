@@ -1768,8 +1768,8 @@ double measure(const char *name, td::int64 call_count, F &&f) {
             static_cast<double>(call_count);
   std::printf("  MessageGapDetector::on_message, %s: %.1f ns per call (%lld calls)\n", name, ns,
               static_cast<long long>(call_count));
-  // the bound only catches an accidental quadratic algorithm; the numbers are for the reader
-  CHECK_TEST(ns < 1000.0, "%s: %.1f ns per call", name, ns);
+  // the numbers are for the reader: no test asserts elapsed time (round 3 review, F1); an accidental quadratic
+  // algorithm wouldn't finish the 10-50 million calls
   return ns;
 }
 

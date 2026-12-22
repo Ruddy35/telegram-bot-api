@@ -10,7 +10,8 @@ no time. Exits with a non-zero code if a criterion fails:
      one instance on every set, with the getDifference of TDLib atomic and non-atomic; the documented exceptions K1, K3 and K5
      are listed in KNOWN and reported with their numbers; in the sets with a PTS gap and an update in a container with
      a seq (GAP_SEQ_SETS) a loss is allowed only as the race of vanilla TDLib: dropped as old after getDifference
-     calls of TDLib's own (<item>@gap), never after one, which RC2 forced or repeated (<item>@rc2);
+     calls of TDLib's own (<item>@gap), never after one, which RC2 forced or repeated (<item>@rc2), and only in the
+     final states of GAP_SEQ_LOSSES;
   2. the state x event matrix (report, 6.4, refined): no impossible cell is visited and every required effect is;
   3. v10.3.5 and v10.3.5 with ideal events instead of its timers lose updates (regression documentation);
   4. every mutation of RC2 is killed: a loss or a duplicate, which RC2 doesn't show in the same set, a deadlock, a
@@ -73,6 +74,14 @@ GAP_SEQ_SETS = [
     ('m1,m2,cs1', {'attribute': True}),
     ('m1,m2,us1', {'duprouting': True, 'attribute': True}),
 ]
+# the losses of GAP_SEQ_SETS by the atomicity of getDifference: exactly these final states (README.md, round 3), so that
+# a change, which makes the race lose an update in more final states, fails too (review of round 3, F3)
+GAP_SEQ_LOSSES = {
+    ('m1,m2,cs1', True): {'cs1@gap': 100},
+    ('m1,m2,cs1', False): {'cs1@gap': 101},
+    ('m1,m2,us1', True): {'us1@gap': 168},
+    ('m1,m2,us1', False): {'us1@gap': 169},
+}
 # the mutations run on GAP_SEQ_SETS too (non-atomic getDifference)
 GAP_MUTATIONS = ('old_instance_repeats_getdifference',)
 # the comparison of the strict clean point with its relaxation of 4.12 p. 2: A may get updatesTooLong in Pausing
@@ -284,6 +293,9 @@ def main():
                 # only the race of vanilla TDLib: an item dropped as old after getDifference calls of TDLib's own
                 if any(not i.endswith('@gap') for key in res['lost'] for i in key.split('+')):
                     fail('RC2 %s loses by RC2: %s' % (label(res['job']), outcome(res)))
+                elif res['lost'] != GAP_SEQ_LOSSES[(items, atomic)]:
+                    fail('RC2 %s: the race of vanilla TDLib loses in other final states than %s: %s' % (
+                        label(res['job']), GAP_SEQ_LOSSES[(items, atomic)], outcome(res)))
             elif res['lost'] and not k5:
                 fail('RC2 %s loses: %s' % (label(res['job']), outcome(res)))
             if res['rollback_cross'] and 'e' not in [i.rstrip('0123456789') for i in items.split(',')]:

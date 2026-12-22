@@ -125,6 +125,12 @@ server sets to the same value in every instance of a bot:
   the cut, the next instance until its authorization), skips the updates with QTS of the answer, which it applied
   before, as an applied push is skipped: "Skip <n> updates with QTS up to <QTS>, which the instance applied before,
   from getDifference #<n> with QTS <QTS>; the QTS of the instance is <QTS>" (W26b of handover/).
+- The next instance keeps its saved update state at the cut state until the option xsuccessor_authorized: the common
+  PTS and QTS ("Keep the saved update state with PTS <PTS> and QTS <QTS> until the instance is authorized"), PTS of
+  channels and the date, so that a second attempt of it, which opens the same database, gets again by its getDifference
+  and getChannelDifference, what the failed one received, but never delivered (report RC2, 4.8 rows 5 and 6; W30 of
+  handover/); it saves them at its authorization ("Save the update state with PTS <PTS> and QTS <QTS>: the instance
+  is authorized").
 
 Limits: an update without an identifier, which the server routes to two sessions, can be delivered twice; nothing is
 continued across a restart of the process.
@@ -245,15 +251,42 @@ index eb50e2b..e29ced5 100644
      return raw_connection_ == nullptr ? Slice() : raw_connection_->extra().debug_str;
    }
 diff --git a/td/telegram/MessagesManager.cpp b/td/telegram/MessagesManager.cpp
-index a972594..d3d2031 100644
+index a972594..698460b 100644
 --- a/td/telegram/MessagesManager.cpp
 +++ b/td/telegram/MessagesManager.cpp
-@@ -35630,8 +35630,14 @@ void MessagesManager::on_get_channel_difference(DialogId dialog_id, int32 reques
+@@ -34867,7 +34867,14 @@ void MessagesManager::set_channel_pts(Dialog *d, int32 new_pts, const char *sour
+       }
+     }
+     if (need_persistent_channel_pts(d->dialog_id)) {
+-      G()->td_db()->get_binlog_pmc()->set(get_channel_pts_key(d->dialog_id), to_string(new_pts));
++      if (td_->updates_manager_ != nullptr && td_->updates_manager_->keeps_cut_update_state()) {
++        // td-patch 0008: as the common PTS and QTS, so that a second attempt of the next instance of a hot handover
++        // starts from PTS of the channel of the cut state too and gets again by its getChannelDifference, what the
++        // failed one received, but never delivered (review of round 3, L1); saved at the authorization
++        kept_channel_pts_dialog_ids_.insert(d->dialog_id);
++      } else {
++        G()->td_db()->get_binlog_pmc()->set(get_channel_pts_key(d->dialog_id), to_string(new_pts));
++      }
+     }
+   } else if (new_pts < d->pts) {
+     LOG(ERROR) << "Receive wrong PTS " << new_pts << " in " << d->dialog_id << " from " << source << ". Current PTS is "
+@@ -35630,8 +35637,25 @@ void MessagesManager::on_get_channel_difference(DialogId dialog_id, int32 reques
    after_get_channel_difference(dialog_id, true);
  }
  
 +bool MessagesManager::has_held_channel_updates() const {
 +  return !postponed_channel_updates_.empty();
++}
++
++void MessagesManager::save_kept_channel_pts() {
++  for (auto dialog_id : kept_channel_pts_dialog_ids_) {
++    const Dialog *d = get_dialog(dialog_id);
++    if (d != nullptr && d->pts > 0 && d->pts != std::numeric_limits<int32>::max() &&
++        need_persistent_channel_pts(dialog_id)) {
++      G()->td_db()->get_binlog_pmc()->set(get_channel_pts_key(dialog_id), to_string(d->pts));
++    }
++  }
++  kept_channel_pts_dialog_ids_.clear();
 +}
 +
  void MessagesManager::after_get_channel_difference(DialogId dialog_id, bool success) {
@@ -263,7 +296,7 @@ index a972594..d3d2031 100644
    LOG_CHECK(!running_get_channel_difference(dialog_id)) << '"' << active_get_channel_differences_[dialog_id] << '"';
  
    auto log_event_it = get_channel_difference_to_log_event_id_.find(dialog_id);
-@@ -35664,6 +35670,20 @@ void MessagesManager::after_get_channel_difference(DialogId dialog_id, bool succ
+@@ -35664,6 +35688,20 @@ void MessagesManager::after_get_channel_difference(DialogId dialog_id, bool succ
          add_pending_channel_update(dialog_id, std::move(update), update_pts, update_pts_count, std::move(promise),
                                     "apply postponed channel updates", true);
        } else {
@@ -285,19 +318,32 @@ index a972594..d3d2031 100644
        }
        if (updates.size() != old_size || running_get_channel_difference(dialog_id)) {
 diff --git a/td/telegram/MessagesManager.h b/td/telegram/MessagesManager.h
-index 6350d28..b70272e 100644
+index 6350d28..4ede962 100644
 --- a/td/telegram/MessagesManager.h
 +++ b/td/telegram/MessagesManager.h
-@@ -962,6 +962,9 @@ class MessagesManager final : public Actor {
+@@ -962,6 +962,13 @@ class MessagesManager final : public Actor {
                                   tl_object_ptr<telegram_api::updates_ChannelDifference> &&difference_ptr,
                                   Status &&status);
  
 +  // td-patch 0008 (relay): whether updates of a channel are postponed, also during its getChannelDifference
 +  bool has_held_channel_updates() const;
 +
++  // td-patch 0008: saves PTS of the channels, which changed, while the next instance of a hot handover kept its saved
++  // update state at the cut state (UpdatesManager::keeps_cut_update_state), when its Client is authorized
++  void save_kept_channel_pts();
++
    void try_update_dialog_pos(DialogId dialog_id);
  
    void force_create_dialog(DialogId dialog_id, const char *source, bool expect_no_access = false,
+@@ -3379,6 +3386,8 @@ class MessagesManager final : public Actor {
+ 
+   FlatHashSet<DialogId, DialogIdHash> loaded_dialogs_;  // dialogs loaded from database, but not added to dialogs_
+   FlatHashSet<DialogId, DialogIdHash> failed_to_load_dialogs_;
++  // td-patch 0008: the channels, whose PTS isn't saved yet, because the instance keeps the cut state
++  FlatHashSet<DialogId, DialogIdHash> kept_channel_pts_dialog_ids_;
+ 
+   FlatHashSet<DialogId, DialogIdHash> postponed_chat_read_inbox_updates_;
+ 
 diff --git a/td/telegram/OptionManager.cpp b/td/telegram/OptionManager.cpp
 index 9d1125b..4879569 100644
 --- a/td/telegram/OptionManager.cpp
@@ -439,7 +485,7 @@ index 5272a52..35dccdf 100644
  
    bool can_ignore_background_updates() const {
 diff --git a/td/telegram/UpdatesManager.cpp b/td/telegram/UpdatesManager.cpp
-index 469dd6c..3de3cdc 100644
+index 469dd6c..6c569df 100644
 --- a/td/telegram/UpdatesManager.cpp
 +++ b/td/telegram/UpdatesManager.cpp
 @@ -50,6 +50,8 @@
@@ -495,6 +541,15 @@ index 469dd6c..3de3cdc 100644
  
    before_get_difference(false);
  
+@@ -852,7 +863,7 @@ void UpdatesManager::set_date(int32 date, bool from_update, string date_source)
+ 
+     date_ = date;
+     date_source_ = std::move(date_source);
+-    if (!td_->ignore_background_updates()) {
++    if (!td_->ignore_background_updates() && !keeps_cut_update_state()) {  // td-patch 0008: saved at authorization
+       G()->td_db()->get_binlog_pmc()->set("updates.date", to_string(date));
+     }
+   } else if (date < date_) {
 @@ -1330,11 +1341,18 @@ bool UpdatesManager::is_acceptable_update(const telegram_api::Update *update) co
  }
  
@@ -603,7 +658,7 @@ index 469dd6c..3de3cdc 100644
    get_difference("init_state");
  }
  
-@@ -2067,7 +2112,330 @@ uint64 UpdatesManager::get_most_unused_auth_key_id() {
+@@ -2067,7 +2112,337 @@ uint64 UpdatesManager::get_most_unused_auth_key_id() {
    return min_auth_key_id;
  }
  
@@ -753,6 +808,13 @@ index 469dd6c..3de3cdc 100644
 +    }
 +    LOG(WARNING) << "Save the update state with PTS " << get_pts() << " and QTS " << get_qts()
 +                 << ": the instance is authorized";
++  }
++  if (is_hot_handover_successor_) {
++    // the date and PTS of channels, which weren't saved before (keeps_cut_update_state)
++    if (date_ > 0 && !td_->ignore_background_updates()) {
++      G()->td_db()->get_binlog_pmc()->set("updates.date", to_string(date_));
++    }
++    td_->messages_manager_->save_kept_channel_pts();
 +  }
 +  if (successor_relay_ != nullptr) {
 +    // the copies of the old instance, which were published before, were taken by the subscription
@@ -934,7 +996,7 @@ index 469dd6c..3de3cdc 100644
    if (auth_key_id == 0) {
      return;
    }
-@@ -2197,16 +2565,84 @@ void UpdatesManager::process_get_difference_updates(
+@@ -2197,16 +2572,84 @@ void UpdatesManager::process_get_difference_updates(
                   Promise<Unit>());
    }
  
@@ -1019,7 +1081,7 @@ index 469dd6c..3de3cdc 100644
  
    LOG(DEBUG) << "Result of get difference: " << to_string(difference_ptr);
  
-@@ -2353,15 +2789,23 @@ void UpdatesManager::on_get_difference(tl_object_ptr<telegram_api::updates_Diffe
+@@ -2353,15 +2796,23 @@ void UpdatesManager::on_get_difference(tl_object_ptr<telegram_api::updates_Diffe
    }
  }
  
@@ -1047,7 +1109,7 @@ index 469dd6c..3de3cdc 100644
      return;
    }
  
-@@ -2478,6 +2922,15 @@ void UpdatesManager::confirm_pts_qts(int32 qts) {
+@@ -2478,6 +2929,15 @@ void UpdatesManager::confirm_pts_qts(int32 qts) {
  void UpdatesManager::after_get_difference() {
    CHECK(!running_get_difference_);
  
@@ -1063,7 +1125,7 @@ index 469dd6c..3de3cdc 100644
    retry_timeout_.cancel_timeout();
    retry_time_ = 1;
  
-@@ -2508,11 +2961,12 @@ void UpdatesManager::after_get_difference() {
+@@ -2508,11 +2968,12 @@ void UpdatesManager::after_get_difference() {
        auto updates_seq_end = it->seq_end;
        auto receive_time = it->receive_time;
        auto promise = std::move(it->promise);
@@ -1077,7 +1139,7 @@ index 469dd6c..3de3cdc 100644
        if (running_get_difference_) {
          VLOG(get_difference) << "Finish to apply postponed updates with " << postponed_updates_.size()
                               << " updates left after applied " << total_update_count
-@@ -2564,6 +3018,16 @@ void UpdatesManager::after_get_difference() {
+@@ -2564,6 +3025,16 @@ void UpdatesManager::after_get_difference() {
  
    try_reload_data();
    try_reload_often_data();
@@ -1094,7 +1156,7 @@ index 469dd6c..3de3cdc 100644
  }
  
  void UpdatesManager::schedule_data_reload() {
-@@ -2729,7 +3193,7 @@ void UpdatesManager::on_often_data_reloaded() {
+@@ -2729,7 +3200,7 @@ void UpdatesManager::on_often_data_reloaded() {
  
  void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Update>> &&updates, int32 seq_begin,
                                          int32 seq_end, int32 date, double receive_time, Promise<Unit> &&promise,
@@ -1103,7 +1165,7 @@ index 469dd6c..3de3cdc 100644
    if (get_pts() == -1) {
      init_state();
    }
-@@ -2986,7 +3450,8 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
+@@ -2986,7 +3457,8 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
        LOG(ERROR) << "Run get difference while applying updates from " << source;
      }
      if (can_postpone) {
@@ -1113,7 +1175,7 @@ index 469dd6c..3de3cdc 100644
      } else {
        lock.set_value(Unit());
      }
-@@ -3012,6 +3477,9 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
+@@ -3012,6 +3484,9 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
        LOG(INFO) << "Receive old updates with seq_begin = " << seq_begin << ", seq_end = " << seq_end
                  << ", but seq = " << seq_ << " from " << source;
      }
@@ -1123,7 +1185,7 @@ index 469dd6c..3de3cdc 100644
      return lock.set_value(Unit());
    }
  
-@@ -3019,7 +3487,8 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
+@@ -3019,7 +3494,8 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
              << "] from " << source << ", but seq = " << seq_;
  
    if (can_postpone_updates()) {
@@ -1133,7 +1195,7 @@ index 469dd6c..3de3cdc 100644
    } else {
      lock.set_value(Unit());
    }
-@@ -3027,6 +3496,27 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
+@@ -3027,6 +3503,27 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
    set_seq_gap_timeout(receive_time + MAX_UNFILLED_GAP_TIME - Time::now());
  }
  
@@ -1161,7 +1223,7 @@ index 469dd6c..3de3cdc 100644
  void UpdatesManager::on_pending_updates_processed(Result<Unit> result, Promise<Unit> promise) {
    being_processed_updates_--;
    promise.set_result(std::move(result));
-@@ -3704,6 +4194,8 @@ void UpdatesManager::process_all_pending_pts_updates() {
+@@ -3704,6 +4201,8 @@ void UpdatesManager::process_all_pending_pts_updates() {
    set_pts(accumulated_pts_, "process_all_pending_pts_updates")
        .set_value(Unit());  // TODO can't set until updates are stored on persistent storage
    drop_all_pending_pts_updates();
@@ -1170,7 +1232,7 @@ index 469dd6c..3de3cdc 100644
  }
  
  void UpdatesManager::drop_all_pending_pts_updates() {
-@@ -3804,6 +4296,9 @@ void UpdatesManager::process_postponed_pts_updates() {
+@@ -3804,6 +4303,9 @@ void UpdatesManager::process_postponed_pts_updates() {
  }
  
  void UpdatesManager::process_pending_pts_updates() {
@@ -1180,7 +1242,7 @@ index 469dd6c..3de3cdc 100644
    if (pending_pts_updates_.empty()) {
      return;
    }
-@@ -3862,6 +4357,9 @@ void UpdatesManager::process_pending_pts_updates() {
+@@ -3862,6 +4364,9 @@ void UpdatesManager::process_pending_pts_updates() {
  }
  
  void UpdatesManager::process_pending_seq_updates() {
@@ -1190,7 +1252,7 @@ index 469dd6c..3de3cdc 100644
    if (!pending_seq_updates_.empty()) {
      LOG(DEBUG) << "Trying to process " << pending_seq_updates_.size() << " pending seq updates";
      // must not return, because in case of seq overflow there are no pending seq updates
-@@ -3890,7 +4388,12 @@ void UpdatesManager::process_pending_seq_updates() {
+@@ -3890,7 +4395,12 @@ void UpdatesManager::process_pending_seq_updates() {
          LOG(ERROR) << "Receive updates with seq_begin = " << seq_begin << ", seq_end = " << seq_end
                     << ", but seq = " << seq_;
        }
@@ -1204,7 +1266,7 @@ index 469dd6c..3de3cdc 100644
      }
      pending_seq_updates_.erase(update_it);
    }
-@@ -3919,6 +4422,9 @@ void UpdatesManager::process_pending_seq_updates() {
+@@ -3919,6 +4429,9 @@ void UpdatesManager::process_pending_seq_updates() {
  }
  
  void UpdatesManager::process_pending_qts_updates() {
@@ -1215,7 +1277,7 @@ index 469dd6c..3de3cdc 100644
      return;
    }
 diff --git a/td/telegram/UpdatesManager.h b/td/telegram/UpdatesManager.h
-index dad80cb..3763845 100644
+index dad80cb..95c7ee7 100644
 --- a/td/telegram/UpdatesManager.h
 +++ b/td/telegram/UpdatesManager.h
 @@ -20,6 +20,7 @@
@@ -1234,7 +1296,7 @@ index dad80cb..3763845 100644
  
  class dummyUpdate final : public telegram_api::Update {
   public:
-@@ -100,6 +102,33 @@ class UpdatesManager final : public Actor {
+@@ -100,6 +102,38 @@ class UpdatesManager final : public Actor {
  
    void on_get_updates(tl_object_ptr<telegram_api::Updates> &&updates_ptr, Promise<Unit> &&promise);
  
@@ -1254,6 +1316,11 @@ index dad80cb..3763845 100644
 +  // the Client of the next instance was authorized, so no second attempt of it can come: it saves and confirms its
 +  // update state, which it kept at the cut state until now, and stops copying its own pushes
 +  void on_successor_authorized();
++  // whether the instance keeps its saved update state, also PTS of channels and the date, at the cut state: the next
++  // instance of a hot handover, until its Client is authorized
++  bool keeps_cut_update_state() const {
++    return is_hot_handover_successor_ && !is_successor_authorized_;
++  }
 +  // the server creates no other next instance, if this one fails (the option xsuccessor_last_attempt): the journal of
 +  // the relay is erased, when this instance leaves it after every producer (report RC2, 4.8 row 6)
 +  void on_successor_last_attempt();
@@ -1268,7 +1335,7 @@ index dad80cb..3763845 100644
    void add_pending_pts_update(tl_object_ptr<telegram_api::Update> &&update, int32 new_pts, int32 pts_count,
                                double receive_time, Promise<Unit> &&promise, const char *source);
  
-@@ -242,15 +271,18 @@ class UpdatesManager final : public Actor {
+@@ -242,15 +276,18 @@ class UpdatesManager final : public Actor {
      double receive_time;
      mutable vector<tl_object_ptr<telegram_api::Update>> updates;
      mutable Promise<Unit> promise;
@@ -1289,7 +1356,7 @@ index dad80cb..3763845 100644
      }
  
      bool operator<(const PendingSeqUpdates &other) const {
-@@ -348,6 +380,64 @@ class UpdatesManager final : public Actor {
+@@ -348,6 +385,64 @@ class UpdatesManager final : public Actor {
    };
    FlatHashMap<uint64, SessionInfo> session_infos_;
  
@@ -1354,7 +1421,7 @@ index dad80cb..3763845 100644
    double next_notify_speed_limited_[2] = {0.0, 0.0};
  
    void start_up() final;
-@@ -395,12 +485,15 @@ class UpdatesManager final : public Actor {
+@@ -395,12 +490,15 @@ class UpdatesManager final : public Actor {
  
    void on_get_updates_state(tl_object_ptr<telegram_api::updates_state> &&state, const char *source);
  
@@ -1371,7 +1438,7 @@ index dad80cb..3763845 100644
    void process_get_difference_updates(vector<tl_object_ptr<telegram_api::Message>> &&new_messages,
                                        vector<tl_object_ptr<telegram_api::EncryptedMessage>> &&new_encrypted_messages,
                                        vector<tl_object_ptr<telegram_api::Update>> &&other_updates);
-@@ -411,10 +504,14 @@ class UpdatesManager final : public Actor {
+@@ -411,10 +509,14 @@ class UpdatesManager final : public Actor {
    void add_pending_qts_update(tl_object_ptr<telegram_api::Update> &&update, int32 qts, Promise<Unit> &&promise);
  
    void on_pending_updates(vector<tl_object_ptr<telegram_api::Update>> &&updates, int32 seq_begin, int32 seq_end,
@@ -1387,7 +1454,7 @@ index dad80cb..3763845 100644
    void process_updates(vector<tl_object_ptr<telegram_api::Update>> &&updates, bool force_apply,
                         Promise<Unit> &&promise);
  
-@@ -454,7 +551,8 @@ class UpdatesManager final : public Actor {
+@@ -454,7 +556,8 @@ class UpdatesManager final : public Actor {
  
    void repair_pts_gap();
  

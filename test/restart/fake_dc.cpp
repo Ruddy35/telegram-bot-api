@@ -108,6 +108,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -405,10 +406,23 @@ class HandoverDc {
   std::set<std::string> held_names_;  // see hold
   std::vector<Held> held_;
 
+  // new_messages of a difference in the ascending order of their identifiers, as the Telegram server sends them and
+  // TDLib checks (MessageId::is_message_id_order_ascending logs an error otherwise); the order of the log is the order
+  // of PTS, which differs, when pushes queued with -offline went out in another order than their identifiers
+  static std::vector<std::string> by_message_id(std::vector<std::pair<td::int32, std::string>> messages) {
+    std::stable_sort(messages.begin(), messages.end(),
+                     [](const auto &lhs, const auto &rhs) { return lhs.first < rhs.first; });
+    std::vector<std::string> result;
+    for (auto &message : messages) {
+      result.push_back(std::move(message.second));
+    }
+    return result;
+  }
+
   // the answer to updates.getDifference from the PTS: the messages and edits after it, which aren't omitted; the repair
   // of one PTS (pts_limit, UpdatesManager::repair_pts_gap) gets only the update with the next PTS, as from a server
   std::string difference(td::int32 pts, td::int32 date, bool is_repair) {
-    std::vector<std::string> messages;
+    std::vector<std::pair<td::int32, std::string>> messages;
     std::vector<std::string> other_updates;
     std::string returned;
     for (auto &logged : pts_log_) {
@@ -425,7 +439,7 @@ class HandoverDc {
                                             : fake_dc::tl_update_delete_messages(1, logged.pts));
           returned += " d";
         } else if (logged.edit_date == 0) {
-          messages.push_back(message(logged.message_id));
+          messages.emplace_back(logged.message_id, message(logged.message_id));
           returned += " " + td::to_string(logged.message_id);
         } else {
           other_updates.push_back(update_edit_message(logged.message_id, logged.edit_date, logged.pts));
@@ -436,7 +450,7 @@ class HandoverDc {
     // updates.difference#f49ca0 new_messages new_encrypted_messages other_updates chats users state
     auto answer = state_pts_ > pts ? fake_dc::Tl()
                                     .i32(0x00f49ca0)
-                                    .vec(messages)
+                                    .vec(by_message_id(std::move(messages)))
                                     .vec({})
                                     .vec(other_updates)
                                     .vec({})
@@ -451,11 +465,11 @@ class HandoverDc {
   // the answer to updates.getChannelDifference from the PTS of the channel
   std::string channel_difference(td::int64 channel_id, td::int32 pts) {
     auto &channel = channels_[channel_id];
-    std::vector<std::string> messages;
+    std::vector<std::pair<td::int32, std::string>> messages;
     std::string returned;
     for (auto &logged : channel.log) {
       if (logged.pts > pts && !logged.omit) {
-        messages.push_back(channel_message(channel_id, logged.message_id));
+        messages.emplace_back(logged.message_id, channel_message(channel_id, logged.message_id));
         returned += " " + td::to_string(logged.message_id);
       }
     }
@@ -466,7 +480,7 @@ class HandoverDc {
                                           .i32(3)
                                           .i32(static_cast<td::uint32>(channel.pts))
                                           .i32(30)
-                                          .vec(messages)
+                                          .vec(by_message_id(std::move(messages)))
                                           .vec({})
                                           .vec({tl_channel(channel_id)})
                                           .vec({fake_dc::tl_user(USER_ID)})

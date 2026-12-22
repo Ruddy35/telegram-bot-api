@@ -78,14 +78,24 @@ TIME_QUANTITY = re.compile(r'time\.time\(\)|\bnow\(\)|\bline_time\(|\b\w*(latenc
 # an order comparison: of a time with a number, with an expression with a number, or with another time (an order of
 # events by the times of their log lines instead of the order of the lines)
 ORDER_COMPARISON = re.compile(r'(?<![<>=!-])(<=?|>=?)(?![=>])')
+# C++: arithmetic on times (a difference or an offset of a time of the test t_<name>, of the time of a line or a message
+# <x>.time, or of now()), and the time of a line or a message itself in a check (round 3 review, F1)
+CPP_TIME_ARITHMETIC = re.compile(r'(\bt_\w+|\.time\b|\bnow\(\))\s*[-+]\s*[\w(.]|[\w)\]]\s*-\s*(\bt_\w+|[\w\[\]().]+\.time\b|\bnow\(\))')
+CPP_LINE_TIME = re.compile(r'\.time\b')
+# C++: the angle brackets of a template argument list (std::set<uint64>, static_cast<int>), which aren't comparisons
+CPP_TEMPLATE = re.compile(r'<\s*[\w:]+(?:\s*,\s*[\w:]+)*\s*>')
 
 
 # checks of values of time, which the server or TDLib reports, not of elapsed time: a relation of two durations, which
-# the server exports at one request, and the validity of a temporary key; each with the reason
+# the server exports at one request, the validity of a temporary key, and the rate limit of a log line of td-patch 0005;
+# each with the reason
 TIME_DATA_CHECKS = {
     ('test/restart/hot_handover_test.py', 'retired_age'):
         'the uptime of the new instance, created after the switch, is at most the age of the old one at one request',
     ('handover/successor_key_test.cpp', 'expires_at()'): 'a temporary key is bound for a day',
+    ('handover/wire_test.cpp', 'spaced'):
+        'td-patch 0005 logs its summary of skipped updates at most every 10 seconds, a rate limit of a log line by '
+        'design, not a transition of a hot handover: the check measures the spacing of its lines',
 }
 
 
@@ -95,9 +105,33 @@ def time_names(source):
     return set(re.findall(r'\b(\w+)(?:\[[^\]\n]*\])?\s*=[^=\n][^\n]*\btime\.time\(\)', source))
 
 
-def asserts_time(code, names=()):
+def cpp_time_names(source):
+    """Returns the names, to which a C++ source assigns arithmetic on times (a duration, or a value derived from one), so
+    that a check of a value derived from times is found too: name -> whether the value compares it by its order already
+    (a condition on time, which a check can use without a comparison of its own)."""
+    code = re.sub(r'//[^\n]*', '', re.sub(r'"(\\.|[^"\\\n])*"', '""', source))
+    names = {}
+    while True:
+        found = {}
+        for name, value in re.findall(r'\b(\w+)\s*(?:[-+&|]?=)(?!=)([^;{}]*);', code):
+            derived = [n for n in names if re.search(r'\b%s\b' % re.escape(n), value)]
+            if CPP_TIME_ARITHMETIC.search(value) or derived:
+                found[name] = found.get(name, False) or bool(ORDER_COMPARISON.search(CPP_TEMPLATE.sub('', value))) or \
+                    any(names[n] for n in derived)
+        if all(names.get(name) == is_condition for name, is_condition in found.items()):
+            return names
+        for name, is_condition in found.items():
+            names[name] = names.get(name, False) or is_condition
+
+
+def asserts_time(code, names=(), cpp=False):
     """Whether the code of a check compares a quantity of time by its order."""
     has_time = TIME_QUANTITY.search(code) or any(re.search(r'\b%s\b' % re.escape(name), code) for name in names)
+    if cpp:
+        if any(names[name] and re.search(r'\b%s\b' % re.escape(name), code) for name in names):
+            return True
+        has_time = has_time or CPP_TIME_ARITHMETIC.search(code) or CPP_LINE_TIME.search(code)
+        code = CPP_TEMPLATE.sub('', code)
     return bool(has_time and ORDER_COMPARISON.search(code))
 
 
@@ -160,10 +194,12 @@ class TestSourcesTest(unittest.TestCase):
         for path in TIME_FREE_TESTS:
             source = read(path)
             checks = python_checks(source) if path.endswith('.py') else cpp_checks(source)
-            names = time_names(source) if path.endswith('.py') else set()
+            cpp = not path.endswith('.py')
+            names = cpp_time_names(source) if cpp else time_names(source)
             self.assertTrue(checks or 'model' in path, path)
             for line, code in checks:
-                if asserts_time(code, names) and not any(path == p and part in code for p, part in TIME_DATA_CHECKS):
+                if asserts_time(code, names, cpp) and not any(path == p and part in code
+                                                              for p, part in TIME_DATA_CHECKS):
                     found.append('%s:%d: %s' % (path, line, ' '.join(code.split())[:150]))
         self.assertEqual(found, [], 'checks, which assert something about elapsed time')
 
@@ -171,7 +207,8 @@ class TestSourcesTest(unittest.TestCase):
         # the check itself: a time assertion is found, an ordering of facts and a count aren't
         def found(source, cpp=False):
             checks = cpp_checks(source) if cpp else python_checks(source)
-            return any(asserts_time(c, time_names(source)) for _, c in checks)
+            names = cpp_time_names(source) if cpp else time_names(source)
+            return any(asserts_time(c, names, cpp) for _, c in checks)
 
         self.assertTrue(found('assert result["ok"] and 2.5 < latency < 4.5, latency\n'))
         self.assertTrue(found('assert time.time() - start_time < 15\n'))
@@ -186,6 +223,17 @@ class TestSourcesTest(unittest.TestCase):
         self.assertFalse(found('assert lines.index(a) < lines.index(b) and count == 2, "a < 1 second"\n'))
         self.assertFalse(found('assert result == [1, 2] and len(x) >= 3, "within 2 seconds < 3"\n'))
         self.assertFalse(found('check(\'P\', count(a, 5) == 1, "within 2 seconds < 3");', True))
+        # the C++ forms of round 3 (review F1): a difference of times of the test, of times of lines, a window around a
+        # time, a value derived from times, and the time of a line in an order; a time of the test as the start of a
+        # selection, a template and a duration in a message aren't assertions
+        self.assertTrue(found('fix(renewed && t_renewed - t_close < 10, "C9b");', True))
+        self.assertTrue(found('spaced &= i == 0 || x[i].time - x[i - 1].time >= 9.95;\ncheck(\'P\', spaced, "s");', True))
+        self.assertTrue(found('check(\'B\', count_log(log, {"Start"}, t_ready - 15, t_ready + 3) >= 1, "3 s");', True))
+        self.assertTrue(found('double after = m.time - t_clear;\ncheck(\'P\', drops >= 1 && after < 6.0, "6 s");', True))
+        self.assertTrue(found('check(\'P\', summaries.size() == 2 && summaries[1].time >= t_close, "after");', True))
+        self.assertFalse(found('fix(sessions(K2, t_close) == std::set<uint64>{S2} && events(S2, t_b).size() >= 1, "");',
+                               True))
+        self.assertFalse(found('fix(ok, "renewed " + td::to_string(static_cast<int>(t_renewed - t_close)) + " s");', True))
 
 
 if __name__ == '__main__':

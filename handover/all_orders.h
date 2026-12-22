@@ -1,4 +1,4 @@
-// The wire level of report RC2, 6.6: the scenarios W1-W29 (and the variants W1b, W1c, W3b, W11b, W18b, W23b, W26b),
+// The wire level of report RC2, 6.6: the scenarios W1-W30 (and the variants W1b, W1c, W3b, W11b, W18b, W23b, W26b),
 // each played in every order of its held events, with the real TDLib against the fake DC (included by
 // continuation_test.cpp, --only=orders or --only=W1,...); each one fails under a mutation of the mechanism, which it
 // covers (VERIFICATION.md, "The wire level of hot handovers: a killing mutation per scenario").
@@ -2367,6 +2367,96 @@ void w26b(Run &run, Context &context) {
   }
 }
 
+// ---------------------------------------------------------------- W30: PTS of a channel of a failed next instance
+// A knows the channel with C3000. After the cut the post C3001 is never pushed; C3002 comes to B's S_0 in a channel
+// gap, so that B gets both by its getChannelDifference, and B fails, unauthorized (its Client never delivers them).
+// The second attempt B' opens the same database, as the server creates it (ClientManager::on_closed), and takes B's copy
+// of C3002 from the journal: B' must start from PTS of the channel of the cut state and get C3001 by its own
+// getChannelDifference, because B saves PTS of a channel beyond the cut state only when it is authorized, as the common
+// PTS and QTS (review of round 3, L1; TM54 saves it, as before: C3001 reaches no instance). So does the date: B's first
+// getDifference receives a later one, and B' requests its first getDifference with the date of the cut state (TM54b
+// saves it). The server authorizes B' before or after B' handled the copy
+void w30(Run &run, Context &context) {
+  Bot bot(run.driver, context, "w30");
+  auto extra = add_extra(*bot.server);
+  if (!run.check(bot.start_a(), "A didn't start")) {
+    return;
+  }
+  auto &driver = run.driver;
+  bot.dc->push_to_session(bot.K[1], bot.S[1], new_post(*bot.server, *extra, 3000));
+  if (!run.check(driver.wait([&] { return driver.new_message_count(bot.a->client, 3000) == 1; }, 15),
+                 "A missed C3000") ||
+      !run.check(bot.relay_on() && bot.cut(), "the cut failed")) {
+    return;
+  }
+  int32 cut_date = 0;
+  {
+    std::lock_guard<std::mutex> guard(bot.server->mutex);
+    extra->channel_log.push_back({3001, ++extra->channel_pts});  // C3001 is never pushed
+    cut_date = bot.server->date;
+    bot.server->date += 100;
+  }
+  // the dates of the getDifferences of B and B' in their order: only they use the key of #0 after the cut
+  auto dates = std::make_shared<vector<int32>>();
+  size_t b2_first = 0;
+  auto previous = bot.server->extra;
+  bot.server->extra = [previous, dates, k0 = bot.K[0]](FakeDc &dc, const WireMessage &m) {
+    if (m.name == "updates.getDifference" && m.key_id == k0 && m.int_args.size() >= 2) {
+      dates->push_back(m.int_args[1]);
+    }
+    return previous(dc, m);
+  };
+  vector<Step> steps;
+  steps.push_back(action_step(
+      "B starts", {}, [&] { bot.start_b_async(bot.b, bot.dir + "-b"); },
+      [&] { return bot.is_ready(bot.b) && bot.subscribed(bot.b); }));
+  // B's own push: B copies it to the journal for a second attempt (K2) and fills the gap by getChannelDifference
+  steps.push_back(action_step(
+      "push C3002 to B's S_0", {"B starts"},
+      [&] { bot.dc->push_to_session(bot.K[0], bot.S[0], new_post(*bot.server, *extra, 3002)); },
+      [&] {
+        return driver.new_message_count(bot.b->client, 3001) == 1 && driver.new_message_count(bot.b->client, 3002) == 1;
+      }));
+  steps.push_back(action_step(
+      "B fails", {"push C3002 to B's S_0"}, [&] { bot.close_async(*bot.b); }, [&] { return bot.is_closed(bot.b); }));
+  steps.push_back(action_step(
+      "B' starts", {"B fails"},
+      [&] {
+        {
+          std::lock_guard<std::mutex> guard(bot.server->mutex);
+          b2_first = dates->size();
+        }
+        bot.start_b_async(bot.b2, bot.dir + "-b");
+      },
+      [&] { return bot.is_ready(bot.b2) && bot.subscribed(bot.b2); }));
+  steps.push_back(action_step("B' handled the copy", {"B' starts"}, [] {}, [&] {
+    return driver.new_message_count(bot.b2->client, 3002) == 1;
+  }));
+  steps.push_back(bot.authorize_step("B' authorized", {"B' starts"}, bot.b2));
+  if (!run.play(steps)) {
+    return;
+  }
+  driver.wait([&] { return driver.new_message_count(bot.b2->client, 3001) == 1; }, 15);
+  run.check(driver.new_message_count(bot.b2->client, 3001) == 1,
+            "B' didn't deliver C3001, which the failed B got only by its getChannelDifference (TM54)");
+  run.check(driver.new_message_count(bot.b2->client, 3002) == 1, "B' didn't deliver B's copy of C3002");
+  int32 b_date = 0;
+  int32 b2_date = 0;
+  {
+    std::lock_guard<std::mutex> guard(bot.server->mutex);
+    b_date = dates->empty() ? 0 : dates->back();
+    b2_date = dates->size() > b2_first ? (*dates)[b2_first] : 0;
+  }
+  run.check(b2_first > 0 && b2_date == cut_date,
+            "B' requested its first getDifference with the date " + td::to_string(b2_date) +
+                " instead of the date of the cut state " + td::to_string(cut_date) + " (TM54b); B's last one: " +
+                td::to_string(b_date));
+  run.check(bot.close_all(), "an instance didn't close");
+  for (int32 id : {3001, 3002}) {
+    bot.once(run, 'm', id);
+  }
+}
+
 // ---------------------------------------------------------------- W29: a broken journal of the relay after the commit
 // The journal of the relay of A keeps at most 1 byte (the test option xtest_relay_journal_bytes of handover/0090), so
 // it is empty at the release of #0, and after the cut it doesn't keep the copy of M290, which A receives on S_1 before
@@ -2621,6 +2711,10 @@ void run_all_orders(const TestRsaKey &rsa, int64 fingerprint, const string &work
       {"W29", "a broken journal of the relay after the commit",
        [&](Run &run) {
          w29(run, context);
+       }},
+      {"W30", "PTS of a channel of a failed next instance",
+       [&](Run &run) {
+         w30(run, context);
        }},
       {"W27", "a cold restart and an old message again",
        [&](Run &run) {

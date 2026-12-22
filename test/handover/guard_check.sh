@@ -11,7 +11,7 @@
 # the version of 0008 of the first, the second, the third or the fourth step of RC2 (the commits 392f2b7, 11e6d5b,
 # 20f7627 and bc7d42d) or of its review fixes (the commit 6ca5df5, without a getDifference after every continuation)
 # and of the rounds of its final verification (73f9f8a, 1ad0393, 7d63c99: without the skip of applied updates with QTS
-# and the bounds of the journal of the relay), or the version of 0005 of the third step, which must be in the history of the repository. Only CMake runs, nothing is
+# and the bounds of the journal of the relay; 11b199f: without PTS of channels kept at the cut state), or the version of 0005 of the third step, which must be in the history of the repository. Only CMake runs, nothing is
 # built.
 #
 # Usage: test/handover/guard_check.sh <unpatched TDLib directory> <empty work directory>
@@ -90,6 +90,7 @@ check review-0008-applied-manually "0001 0002 0003 0004 0005 0008" "" 0008-conti
 check round2-0008-applied-manually "0001 0002 0003 0004 0005 0008" "" 0008-continue-main-sessions 73f9f8a 0008
 check round3-0008-applied-manually "0001 0002 0003 0004 0005 0008" "" 0008-continue-main-sessions 1ad0393 0008
 check round3b-0008-applied-manually "0001 0002 0003 0004 0005 0008" "" 0008-continue-main-sessions 7d63c99 0008
+check round3c-0008-applied-manually "0001 0002 0003 0004 0005 0008" "" 0008-continue-main-sessions 11b199f 0008
 check deleted-0003-file "" 0003 0003-hot-handover-sessions
 check deleted-0004-file "" 0004 0004-successor-temp-key
 check deleted-0005-file "" 0005 0005-deliver-skipped-messages

@@ -299,9 +299,10 @@ instance gets it from the relay of pushes:
 - The next instance with the same identifier (`xsingle_main_session` at its start) copies the pushes of its own sessions
   too, until its Client is authorized, so that its second attempt after a failure gets what it received (K2 of the
   model). Until then it keeps the loaded update state as the cut state (`retired_qts_` of `0003`): it neither saves its
-  PTS and QTS nor confirms QTS beyond it, so a second attempt starts from the cut state and gets again by its
-  `getDifference` what the failed attempt received, but never delivered (`Keep the saved update state with PTS <PTS> and
-  QTS <QTS> until the instance is authorized`). Every `getDifference` before the authorization is therefore requested
+  PTS and QTS nor confirms QTS beyond it, nor saves PTS of channels and the date (`keeps_cut_update_state`; review of
+  round 3, L1: the second attempt opens the same database), so a second attempt starts from the cut state and gets
+  again by its `getDifference` and `getChannelDifference` what the failed attempt received, but never delivered (`Keep
+  the saved update state with PTS <PTS> and QTS <QTS> until the instance is authorized`; W30 of `handover/`). Every `getDifference` before the authorization is therefore requested
   from the QTS of the cut state (as every one of the old instance after the cut), and its answer brings again the
   updates with QTS, which the instance applied after it; vanilla TDLib applies the updates of a `getDifference` without
   a check of their QTS, so the instance skips those up to its own QTS, as it skips an applied push, also if it was

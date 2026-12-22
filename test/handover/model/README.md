@@ -69,7 +69,12 @@ and `continuation_test.py successor_takeover`), a record that expires (`record_t
 loses access (W20), the counted limit of the relay journal, a failure of B after its authorization (the bot is closed
 then), two hops of a push (Session → Td → UpdatesManager are one FIFO mailbox; the hold point H2 of continuation-test
 R10 checks the order of the real queue), a mailbox of B (B handles a push when it is delivered), connections
-of A, which close one by one at the cut (they close at once), an edit merged into its message by `getDifference`.
+of A, which close one by one at the cut (they close at once), an edit merged into its message by `getDifference`; an
+update of a channel, which only `getChannelDifference` returns (every channel item has a push), so that the PTS of a
+channel of the cut state, from which B' starts, is checked by continuation-test W30, not by the model (review of round
+3, L1); a main session of B, which continues nothing (every session of B continues one of A), so that the extra
+getDifference of B (B1) can't make a container old on such a session, and `@rc2` of B isn't reachable (review of round
+3, F4: documented in RESTARTS.md, Limits).
 
 **A race of vanilla TDLib outside of the switch.** If the server puts updates without a sequence into a container with
 a seq and `getDifference` doesn't return them, a `getDifference`, which overtakes such a container in the queue of Td,
@@ -89,7 +94,7 @@ effect must be expected, every required effect must be visited.
 
 ## The matrix: refinements of 6.4
 
-`EXPECTED_CELLS` in `handover_model.py` holds 99 cells of A, B and the sessions σ0 (`#0`) and σk (`#1..`). The `·`
+`EXPECTED_CELLS` in `handover_model.py` holds 104 cells of A, B and the sessions σ0 (`#0`) and σk (`#1..`). The `·`
 cells of 6.4 for events, which the model doesn't generate in that state, are left out: a visit would be a violation.
 The model shows six refinements of 6.4:
 
@@ -103,6 +108,16 @@ The model shows six refinements of 6.4:
 5. σ0 A_CONN × release of `#0`: possible. The answer to network-off comes before the connections close, and the
    release closes `#0` itself.
 6. σ0 A_DISC × network on: a cancel after the connections closed.
+
+## Review of round 3 (2026-12-22)
+
+L1: the code kept only the common PTS and QTS of B at the cut state until its authorization, not PTS of channels and
+the date, which the model gives B' from S (`start_b`); the model couldn't show it, because no channel item is reachable
+only by `getChannelDifference`. The code now keeps them too (td-patch 0008, `UpdatesManager::keeps_cut_update_state`),
+checked by continuation-test W30 with `TM54` and `TM54b` (row "the second attempt B' starts from the cut state S" below).
+F3: `model_check.py` pins the losses of `GAP_SEQ_SETS` to the final states of the table of round 3 below
+(`GAP_SEQ_LOSSES`): a change, which makes the race lose in more final states, fails section 1. F4: a main session of B,
+which continues nothing, isn't modeled (Not modeled).
 
 ## Round 3 of the final verification (2026-12-21): N1, no extra getDifference in the old instance
 
@@ -470,7 +485,7 @@ removes it, is killed by a loss in the bounded run (`model_check.py`, section 4)
 | Rule of the model | Code | Mutation of the model | Mutation of the code, which kills it |
 |---|---|---|---|
 | the clean point waits for the relay markers (I4 (a)) | `UpdatesManager::check_update_relay_clean`; the hold point H2 of `handover/0090` | `markers_ignored` (loss of `m1`, `m2`) | `TM22-markers_ignored`: continuation R10 (xrelay_updates answered while M80 is held) |
-| the second attempt B' starts from the cut state S | the successor keeps `retired_qts_` at the cut state and saves nothing until `xsuccessor_authorized` (`UpdatesManager::init_state`, `on_successor_authorized`); the server sends it at the authorization of the Client | `successor_saves_state` (loss of `q1` in `m1,q1 bfail`) | `TM25-successor_saves_state`: continuation R9; `SM30-successor_authorization_not_reported`: handover-test |
+| the second attempt B' starts from the cut state S | the successor keeps `retired_qts_` at the cut state and saves nothing until `xsuccessor_authorized` (`UpdatesManager::init_state`, `on_successor_authorized`), also PTS of channels (`MessagesManager::set_channel_pts`, `save_kept_channel_pts`) and the date (`UpdatesManager::set_date`, `keeps_cut_update_state`; review of round 3, L1); the server sends it at the authorization of the Client | `successor_saves_state` (loss of `q1` in `m1,q1 bfail`; the channel part isn't killed in the model: Not modeled) | `TM25-successor_saves_state`: continuation R9; `TM54-successor_saves_channel_pts`, `TM54b-successor_saves_date`: continuation-test W30; `SM30-successor_authorization_not_reported`: handover-test |
 | the journal is kept after the close of A for the second attempt (4.8 row 6) | `UpdateRelay::remove_instance` (`may_resubscribe_`) | `journal_erased_at_close` (loss of `m1`, `c1`) | `RM13-erase_before_second_attempt`: relay-test; `TM26-journal_erased_at_close`: continuation R9 |
 | I6 for a continued session up to the seq of a getDifference requested after the last continuation (B repeats a getDifference, during which a session was continued; A, which released `#0`, waits for its next one, round 3) | `UpdatesManager::can_process_old_seq_updates`, `after_get_difference` | `i6_limit_at_continuation` (loss of `cs1`); the variant `i6_unbounded` (stage 4) delivers the dual-routed `us1` of the normal phase twice, the limit once (atomic; also non-atomic since B1, see below) | `TM27-i6_unbounded`: continuation R11 (Q93 above the limit processed) |
 | a failure of B before its authorization only, while A is alive | `ClientManager::hangup_shared` (`is_client_authorized_`), the routing after `connectionStateReady`, which reaches the Client only after its authorization | (the cell `A4 E16` is required, `A6 A7 E16` allowed) | — |

@@ -45,8 +45,9 @@
 //   replacement opens a new session_id (the table gives a session to one Session only).
 // C13, the server sends again a 300 KiB answer to a query of the closed Session in the continued session: B
 //   acknowledges it and keeps the session, without "Too many dropped packets" and "Give up".
-// W23, the next instance is held 11 seconds after the release and the close of the old one, while another bot runs
-//   the code, which dropped sessions of the table after 10 seconds before: the sessions are kept by events, so the
+// W23, the clock of the table of handed over sessions moves 11 seconds after the release and the close of the old
+//   one (the test hook of handover/0090), and another bot runs the code, which dropped sessions of the table after 10
+//   seconds before: the sessions are kept by events, so the
 //   next instance and its second attempt continue them without a new key (W23b); and the counter of updates, which
 //   can't be parsed (level 2), in the line about the session.
 // C10, a successor, which grows while the old instance is alive and offline, doesn't continue its sessions, and the old
@@ -80,7 +81,7 @@
 //   having released its #0, runs no extra getDifference after the answer, so a callback query in a container with the
 //   next seq on A's own S_1 reaches the bot once.
 //
-// The scenarios W1-W28 of report RC2, 6.6, each in every order of its held events (all_orders.h; "orders" runs all).
+// The scenarios W1-W30 of report RC2, 6.6, each in every order of its held events (all_orders.h; "orders" runs all).
 //
 // Usage: continuation_test <work dir> <telegram_api.tl> <mtproto_api.tl>
 //     [--only=C0,C1,C7,C5,C9b,C13,W23,C10,C11,C12,R0,R8,R3,R9,R9b,R9c,R9d,R10,R11,R12,R12b,R12c,R13,orders,W1,...]
@@ -1563,8 +1564,9 @@ void run_forgotten_and_refused(Driver &driver, const TestRsaKey &rsa, int64 fing
 }
 
 // C9b: a strict server refuses the continued S_2 at once with bad_msg_notification 17, so that its Session fails, and
-// its replacement with the same name is created within the 10 seconds, in which the hand-over is valid: the table gives
-// the session to one Session only, so the replacement opens a new session_id
+// its replacement with the same name is created, while the record of the hand-over is still in the table (it lives by
+// events, until the temporary key expires): the table gives the session to one Session only, so the replacement opens a
+// new session_id
 void run_refused_at_once(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const string &work_dir) {
   const int bot = 9;
   const uint64 K2 = tmp_key(2, bot).id;
@@ -1591,18 +1593,15 @@ void run_refused_at_once(Driver &driver, const TestRsaKey &rsa, int64 fingerprin
   auto new2 = first_of(generated_sessions(K2, t_resize));
   renewed &= driver.wait([&] { return !server->events("new_session", new2, t_resize).empty(); }, 10);
   driver.pump(1.0);
-  auto t_renewed = now();
   fix(failed && continued_sessions(K2, t_resize) == std::set<uint64>{S2} &&
           log_with("Continue session_id " + str(S2), t_resize).size() == 1 &&
           server->events("bad_msg", S2, t_resize).size() >= 1,
       "C9b: B continued S_2 once, and the server refused it with bad_msg_notification 17 " +
           td::to_string(server->events("bad_msg", S2, t_resize).size()) + " times");
-  fix(renewed && new2 != 0 && new2 != S2 && generated_sessions(K2, t_resize).size() == 1 && t_renewed - t_close < 10 &&
+  fix(renewed && new2 != 0 && new2 != S2 && generated_sessions(K2, t_resize).size() == 1 &&
           log_with("Don't continue session_id " + str(S2), t_resize).empty(),
-      "C9b: the replacement of the failed session opened a new session_id " + hex(new2) + " " +
-          td::to_string(static_cast<int>(t_renewed - t_close)) +
-          " s after the hand-over, within its validity, without considering S_2 again: the table gives a session to "
-          "one Session only");
+      "C9b: the replacement of the failed session opened a new session_id " + hex(new2) +
+          " without considering S_2 again: the table gives a session to one Session only");
   fix(handed_over_sessions(K2, t_resize).empty(), "C11: the failed continued S_2 wasn't handed over");
   auto m9 = dc.push_to_session(K2, new2, server->new_message(19, false));
   bool got9 = driver.wait([&] { return driver.new_message_count(b->client, 19) == 1; }, 10);
@@ -1756,12 +1755,19 @@ void copy_database(Driver &driver, Instance &from, const string &to_dir) {
   td::write_file(to_dir + "/td.binlog", td::read_file_str(from.dir + "/td.binlog").move_as_ok()).ensure();
 }
 
-// W23 (report RC2, P6 and 4.12 p. 3): the table keeps handed over sessions by events, not by time. The test holds the
-// next instance for 11 seconds, longer than the former limit of 10 seconds, and meanwhile makes another bot run the
-// code, which dropped old sessions of the table: its watchdog syncs its keys, and it closes and hands over sessions.
+// W23 (report RC2, P6 and 4.12 p. 3): the table keeps handed over sessions by events, not by time. The test moves the
+// clock of the table by 11 seconds, past the former limit of 10 seconds (test_shift_handed_over_clock of handover/0090:
+// an event of the test, not a wait), and makes another bot run the code, which dropped old sessions of the table: its
+// watchdog syncs its keys, and it closes and hands over sessions.
 // Then B continues the released S_0 of A without a new key, and its watchdog keeps K_1 and K_2 of the sessions, which
 // it continues later; B closes before it grows, as a failed successor, and B', the second attempt, continues S_0 from
 // B and S_1 and S_2 from A (W23b). Level 2: an update, which can't be parsed, in the line about the session.
+}  // namespace
+namespace td {
+void test_shift_handed_over_clock(double seconds);  // handover/0090-test-only-hold-hooks.patch (Session.cpp)
+}  // namespace td
+namespace {
+
 void run_w23(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const string &work_dir) {
   const int bot = 3;
   const uint64 K0 = tmp_key(0, bot).id;
@@ -1769,7 +1775,8 @@ void run_w23(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const str
   const uint64 K2 = tmp_key(2, bot).id;
   auto server = create_server(rsa, fingerprint, bot);
   auto &dc = *server->dc;
-  std::printf("W23 the next instance is held 11 seconds; level 2: an update, which can't be parsed\n");
+  std::printf("W23 the clock of the table of handed over sessions moves 11 seconds; level 2: an update, which can't "
+              "be parsed\n");
   auto a_run = start_three(driver, *server, work_dir + "/w23-a", true, start_options(false, true), bot);
   auto &a = *a_run.instance;
   // level 2: an update, which can't be parsed, makes the instance of a bot recreate its sessions (Td::on_update)
@@ -1802,8 +1809,14 @@ void run_w23(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const str
                handed_over_sessions(K2, t_close) == std::set<uint64>{S2},
            "A released S_0 at the cut and handed over S_1 and S_2 at its close");
 
-  // the hold of the successor, during which another bot runs the code, which dropped sessions after 10 s
-  driver.pump(11.0);
+  // the clock of the table moves past the former limit of 10 seconds, and another bot runs the code, which dropped
+  // sessions after 10 s
+  struct ClockShift {
+    ~ClockShift() {
+      td::test_shift_handed_over_clock(0);
+    }
+  } clock_shift;
+  td::test_shift_handed_over_clock(11);
   const int bot_x = 13;
   auto server_x = create_server(rsa, fingerprint, bot_x);
   auto t_x = now();
@@ -1822,8 +1835,7 @@ void run_w23(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const str
   driver.pump(1.0);
   fix(b->ready && continued0 && generated_sessions(K0, t_b).empty() && log_with("Don't continue", t_b).empty() &&
           server->answered_since("auth.bindTempAuthKey", t_b) == 0,
-      "W23: B continued S_0 released " + td::to_string(static_cast<int>(t_b - t_rel)) +
-          " s before: no 'Don't continue', no new key");
+      "W23: B continued S_0, released before the clock of the table moved 11 s: no 'Don't continue', no new key");
   // the watchdog of B keeps the keys of the sessions, which it continues later
   auto t_keep = now();
   driver.call(b->client, set_option({"xkeep_temp_auth_keys", 'e'}));
@@ -1833,8 +1845,8 @@ void run_w23(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const str
     return std::find(except.begin(), except.end(), static_cast<int64>(key)) != except.end();
   };
   fix(dropped && excepts(K0) && excepts(K1) && excepts(K2),
-      "W23: B's auth.dropTempAuthKeys keeps K_0, and K_1 and K_2 of the sessions handed over " +
-          td::to_string(static_cast<int>(t_keep - t_close)) + " s before");
+      "W23: B's auth.dropTempAuthKeys keeps K_0, and K_1 and K_2 of the sessions handed over before the clock of the "
+      "table moved");
 
   // W23b: the second attempt: B closes before it grows, B' continues S_0 from B and S_1 and S_2 from A
   auto t_b_close = now();
@@ -1856,8 +1868,8 @@ void run_w23(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const str
           generated_sessions(K0, t_b2).empty() && generated_sessions(K1, t_resize).empty() &&
           generated_sessions(K2, t_resize).empty() && log_with("Don't continue", t_b).empty() &&
           server->answered_since("auth.bindTempAuthKey", t_b) == 0,
-      "W23b: B' continued S_0 and, after it grew, S_1 and S_2 handed over " +
-          td::to_string(static_cast<int>(t_resize - t_close)) + " s before: no new session, no new key");
+      "W23b: B' continued S_0 and, after it grew, S_1 and S_2 handed over before the clock of the table moved: no "
+      "new session, no new key");
   baseline(server->events("new_session", S0, t_b).empty() && server->events("new_session", S1, t_b).empty() &&
                server->events("new_session", S2, t_b).empty() && session_errors(t_b) == 0,
            "no new_session_created for S_0-S_2; no session error");
@@ -3312,7 +3324,7 @@ int main(int argc, char **argv) {
     run_take_back_get_difference(actor_driver, rsa, fingerprint, work_dir);
   }
 
-  // report RC2, 6.6: the scenarios W1-W28 in every order of their held events (all_orders.h)
+  // report RC2, 6.6: the scenarios W1-W30 in every order of their held events (all_orders.h)
   run_all_orders(rsa, fingerprint, work_dir, only);
 
   std::printf("baseline: %d passed, %d failed; today: %d passed, %d failed; continuation: %d passed, %d failed\n",
