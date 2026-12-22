@@ -309,12 +309,16 @@ the send result.
    (resume the webhook, network back on, P error) -> `ClientManager::cancel_restart`: back to `None`, retry backoff
    300 s x min(failures, 12), held queries sent to the old `Client`.
 7. Hot handover (`--tdlib-restart-hot-handover`, every restart of every bot): `start_restart` first calls
-   `Client::prepare_restart` (state `Preparing`, nothing held; TDLib prepares the temporary key of the next instance,
-   if `session_count >= 2`; the restart is cancelled if an option of the TDLib patches wasn't set at the start),
-   Pausing doesn't wait for active requests, and Draining becomes a cut of at most 2 s: network off, a 0.1-s quiet
-   period, the retirement options of td-patch 0003, a binlog barrier, the copy of `td.binlog` to the other slot and the
-   pointer `<dir>/<token>/db` as the commit. Then `ClientManager` keeps the old `Client` as `old_client_` and creates the
-   new one at once; the old one finishes its requests behind an update gate and closes. Sections 2, 4 and 6.
+   `Client::prepare_restart` (state `Preparing`, nothing held; `HandoverDedup` starts; with session continuation and
+   `session_count >= 2` the key step is skipped, because the next instance continues the main session `#0`; without
+   it TDLib prepares the temporary key of the next instance; the restart is cancelled if an option of the TDLib patches
+   wasn't set at the start or, with session continuation, `session_count` wasn't received). Pausing doesn't wait for
+   active requests; with session continuation it excludes `#0` and starts the relay of pushes and ends on the facts
+   `#0` idle and the clean point of the relay. Draining becomes a cut of at most 2 s without a quiet wait: network
+   off, the retirement options of td-patch 0003, the release of `#0`, a binlog barrier, the copy of `td.binlog` to the
+   other slot and the pointer `<dir>/<token>/db` as the commit. Then `ClientManager` keeps the old `Client` as
+   `old_client_` and creates the new one at once; the old one finishes its requests and is closed with its network on
+   by its gate, by facts (`Client::check_retired_close`, RESTARTS.md "Phases"). Sections 2, 4 and 6.
 
 ## Data on disk
 

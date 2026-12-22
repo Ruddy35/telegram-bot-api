@@ -122,7 +122,7 @@ Values of `reason`:
 | `tgbotapi_bot_tdlib_failed_restarts_total` | `reason` | Failed restarts by reason, see below: cancelled restarts and new instances of hot handovers, which failed to start; a reason has a series from its first failure |
 | `tgbotapi_bot_tdlib_restart_in_progress` | | 1 during a restart, including the preparation of a hot handover, otherwise 0 |
 | `tgbotapi_bot_tdlib_restart_delayed_requests` | | Requests delayed by the current restart |
-| `tgbotapi_bot_handover_key_steps_total` | `result` | Steps of hot handovers, in which the old instance prepares the temporary key of the new one ([RESTARTS.md](RESTARTS.md#phases), step 1): `prepared`, `timeout` after 10 seconds, `error` of TDLib, `disabled` by a test hook, `skipped` because `session_count` is 0, 1 or unknown; a result has a series from its first step |
+| `tgbotapi_bot_handover_key_steps_total` | `result` | Steps of hot handovers, in which the old instance prepares the temporary key of the new one ([RESTARTS.md](RESTARTS.md#phases), step 1): `prepared`, `timeout` after 10 seconds, `error` of TDLib, `disabled` by a test hook, `skipped` because `session_count` is 0, 1 or unknown, or because with session continuation the new instance continues the main session `#0` of the old one; a result has a series from its first step |
 | `tgbotapi_bot_retired_instance_age_seconds` | | Time since the switch of a hot handover; exported only while the old instance is alive, which is up to 3600 seconds |
 | `tgbotapi_bot_tdlib_objects` | `type` | Objects in memory of the TDLib instance, which are never deleted or deleted only after some time; updated once a minute, see below |
 | `tgbotapi_bot_storage_bytes` | `type` | Size of `files` and `database` of the bot on the disk; `database` is the current slot of a hot handover; updated once a minute |
@@ -301,6 +301,7 @@ Values of `cause`:
 | `cause` | Meaning |
 |---|---|
 | `unseen` | no TDLib instance gave the message to the server |
+| `outgoing_unconfirmed` | no TDLib instance gave the message to the server, but it can be one of the bot's own messages: between the arrivals of the messages around the range the bot sent at least as many messages of private chats and basic groups, which TDLib hadn't confirmed (`updateMessageSendSucceeded`) or which failed (`updateMessageSendFailed`) or which the instance didn't finish before it was closed. The Telegram server can take a number for a send and confirm it late or never, for example for a part of a group of media, which failed: a message, which is confirmed later, is counted as recovered with this cause. Report RC2 (2026-12-20), 5.1 and 5.2: a production server counted such numbers as `unseen`, whose confirmations came 197-225 seconds later; a range larger than the number of such sends stays `unseen`, so a real loss isn't hidden by a send |
 | `retired_drop` | only the old instance of a hot handover gave the message, and it dropped it. Expected to be 0: the old instance drops messages of private chats and basic groups no more, it handles them through the deduplication ([RESTARTS.md](RESTARTS.md#hot-handover)). Until v10.3.2 it dropped them after the commit, because the new instance was assumed to receive them, but Telegram delivers each update through one randomly chosen session, also one of the old instance, so they were lost: 587 of the 886 messages, which a production server of v10.3.2 missed in 11 hours (the owner's logs, not in the repository), had this cause. With `phase` `restart` these were messages, which the old instance received after the cut and dropped at the commit; with `overlap` messages, which it received after the switch, for example in `getDifference` |
 
 The log line, with the verbosity level 2 (WARNING), names the range of `message_id` values and not the chat: the numbers
@@ -350,8 +351,11 @@ queries, custom events and queries, stopped drafts); the updates of the QTS sequ
 answers, join requests, chat boosts, message reactions, business connections and messages, purchased paid media,
 managed bots, guest queries, user subscriptions), whose sequence isn't visible without changes of TDLib; messages of
 supergroups and channels, which have their own message boxes, where bots in the privacy mode legitimately skip
-numbers; edits, deletions and reads of messages in private chats and basic groups, which don't use numbers, but are
-sent in the same sequence of updates, so missing messages are their proxy; losses after the update was received from
+numbers (TDLib with td-patch 0005 logs the outcome of every skipped update of a channel or a supergroup by its message,
+except the known ones, which the instance had delivered, which its summary line counts separately as `<c> of them in
+channels`; [td-patches/README.md](td-patches/README.md), report RC2 5.4); edits, deletions and reads of messages in
+private chats and basic groups, which don't use numbers, but are sent in the same sequence of updates, so missing
+messages are their proxy; losses after the update was received from
 TDLib, which other metrics count: `tgbotapi_bot_updates_total` with `result="failed"` or `filtered` and
 `tgbotapi_bot_webhook_dropped_updates_total`. Ranges, which are still open, when the bot is removed or the server
 stops, aren't counted.
@@ -365,7 +369,8 @@ Possible false positives, which are mostly recovered or rare:
   (td/td/telegram/MessagesManager.cpp:31122-31135, 31184-31192, 31195-31222), nor auto-deleted messages, whose time
   expired before they were received (31383-31393; the shortest auto-delete time is a day);
 * a sent message, which TDLib couldn't add after the server accepted it, for which TDLib reports the deletion
-  (MessagesManager.cpp:11990-11995, 12025-12035);
+  (MessagesManager.cpp:11990-11995, 12025-12035); it is counted with the cause `outgoing_unconfirmed`, like a send,
+  which TDLib confirms late or never (see the causes above);
 * basic groups with the privacy mode of the bot: it isn't known whether Telegram gives numbers of the bot's box to
   messages, which the bot doesn't receive; if so, they show as a steady `phase="normal",cause="unseen"` rate in bots
   with basic groups;
@@ -434,8 +439,11 @@ counted it as received. The `Client` logs such drops once, when its instance is 
 Dropped <n> received messages (<message_id>, ..., ...) and <m> callback queries of bot <id> while closing
 ```
 
-The old instance of a hot handover disables its network before its close, so that it receives nothing it drops then
-([RESTARTS.md](RESTARTS.md#phases)), so this line means a message lost by the close.
+With session continuation the old instance of a hot handover is closed with its network on, and the relay copies
+every push, which it receives after its close started, to the new instance, which delivers it
+([RESTARTS.md](RESTARTS.md#phases)); only after the new instance failed twice the old one is closed with its network
+off. So this line means a message lost by the close only, if no other instance delivered it, which the detector of
+missing messages counts.
 
 ### Repeated queries
 
@@ -450,13 +458,26 @@ let TDLib skip them, so the server skips them by what it queued, for all instanc
 | callback queries (also of inline and business messages), inline queries, shipping and pre-checkout queries, custom queries | the kind and the identifier of the query | 120 seconds after it was queued, at most the last 4096 queued queries of the bot |
 | polls | the state of the last queued update of the poll: TDLib sends `updatePoll` only when the poll changes, so the same state again is a repeat; a state, which comes back after another one, is delivered | 120 seconds after the last queued update of the poll, at most the last 4096 queued poll updates of the bot |
 | chosen inline results, stopped drafts, custom events, which have no identifier | the user, query, result and inline message; the chat, topic and draft; the data | only a copy, which the other instance delivered during the overlap or within 60 seconds after the old instance closed; a later identical update is a new one |
+| messages of supergroups and channels, edits of all messages (K4 of report RC2) | the chat, the message, the edit date and the type of the content | always, not only during hot handovers: 120 seconds after it was queued, at most the last 4096 queued versions of the bot; an instance never skips its own version |
+
+From the start of a hot handover until the old instance is closed, nothing of the queries, the poll states and the
+versions is forgotten, also beyond 4096, and what was remembered then is kept until 120 seconds after the close, so
+that a relay copy, which the new instance handles after a long pause of the handover or after many other updates, is
+skipped (`HandoverDedup::forget_old_queries`). A safety net bounds the memory of a long overlap (the old instance lives
+up to 3600 seconds): at most 65536 queries, poll updates and versions each (`HANDOVER_RING_LIMIT`; at most about 25 MB
+for a bot, est. from about 60 bytes for a query and 150 bytes for a poll update or a version with its key) are remembered during a handover; forgetting the oldest one beyond it is a failure, which is logged at
+once (`Failure of the duplicate guard of the hot handover: 65536 <what> are remembered, ...`) and with its count at
+the end of the handover (`The duplicate guard of the hot handover forgot <n> remembered updates at the limit ...`),
+because a late copy of a forgotten update can be delivered again. A version key is stored once, in the map of
+versions, which its queue refers to.
 
 The Telegram server sends an update again only within seconds after the close of the old instance: TDLib acknowledges a
 received message within 30 seconds (`ACK_DELAY` of `td/td/mtproto/SessionConnection.h`), usually with its next ping
-within about 2 seconds (`ping_must_delay` of an online connection is `rtt()`, at least 2 seconds), the old instance
-receives nothing after it disabled its network before its close, and the new instance continues the sessions within 10
-seconds after the close and gives a session up after 3 connection errors within 60 seconds. So 120 seconds keep every
-update, which can come again, and the memory of a bot is that of its queries of the last 2 minutes, about 50 bytes each
+within about 2 seconds (`ping_must_delay` of an online connection is `rtt()`, at least 2 seconds), the new instance
+continues the sessions of the old one at its close (the table of td-patch 0008 keeps them by events, not for a fixed
+time) and gives a session up after 3 connection errors within 60 seconds, and the relay sends the copies of the old
+instance to the new one, as they are published. So 120 seconds after the close keep every update, which can come again
+(a limit of memory, not of correctness: report RC2, 4.10), and the memory of a bot is that of its queries of the last 2 minutes, about 50 bytes each
 (est.), and nothing for a quiet bot: old entries are forgotten with the next queued query and once a second. A query, which wasn't queued, for example, because `allowed_updates` excluded it, isn't
 remembered. A skipped update
 is counted in `tgbotapi_bot_repeated_queries_total` and `tgbotapi_repeated_queries_total` by its type and logged with

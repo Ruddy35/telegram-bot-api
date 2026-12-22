@@ -17,7 +17,9 @@
 // temporary keys of its main sessions #0-#3 in the database, and the key exchange runs with a test RSA key, whose
 // public key is written to the file in PEM; TDLib trusts it only with the test-only patch
 // handover/0007-test-only-trust-test-rsa-key.patch and the environment variable XTEST_RSA_PUBLIC_KEY, so that the old
-// instance prepares the key of the new one. updates.getDifference returns the messages pushed with mpush after its PTS.
+// instance prepares the key of the new one. updates.getDifference returns the messages pushed with mpush and the edits
+// pushed with epush after its PTS, and updates.getChannelDifference the posts and messages of cpush and gpush after the
+// PTS of the channel.
 //
 // Writes "port <port>", when the database is written and the fake DC listens, and then a line for each event:
 //   query <name>               a query of TDLib with the main key; updates.getState is answered with the PTS 100,
@@ -44,15 +46,39 @@
 //   qpush <session> <query> [lose_acks]   updateBotCallbackQuery with the query identifier; with lose_acks its
 //                                          acknowledgements are lost, so the session sends it again on every new
 //                                          connection: "qpushed <query> <session_id>"
-//   mpush-offline, qpush-offline           the same, when the session has no live connection anymore:
-//                                          "mpushed ..." or "qpushed ..." with "offline" at the end
+//   epush <session> <message> <edit_date> [omit]
+//                                          updateEditMessage of the message of mpush, edited at the date, with the next
+//                                          PTS, which updates.getDifference returns as an other update, unless omit:
+//                                          "epushed <message> <edit_date> <pts> <session_id>"
+//   ipush <session> <result>               updateBotInlineSend, a chosen inline result r<result> of the user without a
+//                                          sequence: "ipushed <result> <session_id>"
+//   ppush <session> <poll>                 updateMessagePoll with the poll <poll> and its results, a poll state
+//                                          without a sequence: "ppushed <poll> <session_id>"
+//   cpush <session> <post> [omit]          updateNewChannelMessage of a post of the broadcast channel 1000000001 with
+//                                          its next PTS, which updates.getChannelDifference returns, unless omit:
+//                                          "cpushed <post> <channel pts> <session_id>"
+//   gpush <session> <message> [omit]       the same for a message of the user in the supergroup 1000000002:
+//                                          "gpushed <message> <channel pts> <session_id>"
+//   mpush-offline, qpush-offline, ...      the same, when the session has no live connection anymore:
+//                                          "mpushed ..." or "qpushed ..." and so on with "offline" at the end
 //   sessions                               "session <k<n>|s|-> <session_id> <live 0|1> <outbox size>" for each session,
 //                                          then "sessions end"
 //   events                                 "event <kind> <k<n>|s|-> <session_id> <value>" for each session event since
 //                                          the last command, then "events end"
 //   hold <query name>                      the queries with the name aren't answered until release, so that the
-//                                          instance, which sent them, has an active request
-//   release                                answers the held queries with the error 400 FAKE_DC_RELEASED: "released <n>"
+//                                          instance, which sent them, has an active request; several names can be held
+//   release [<session> [<query name>]]     answers the held queries (with a session, only those sent in it, with a
+//                                          name, only those with it, and the next queries are still held) with the
+//                                          error 400 FAKE_DC_RELEASED, and a held updates.getDifference with its
+//                                          difference: "released <n>"
+//   release-query <query name>             the same for the held queries with the name, which isn't held anymore
+//   release-held <query name>              the same, but the next queries with the name are still held
+//   rpush <session> <message>              updateNewMessage of the message of mpush again with its PTS, as Telegram
+//                                          repeats an update: "rpushed <message> <pts> <session_id>"
+//   mpush-gap <session> <message> [omit]   mpush with the PTS after the next one, whose update (a deletion of an
+//                                          unknown message) isn't pushed, so that the instance holds the message and
+//                                          fills the gap with updates.getDifference: "mpushed <message> <pts>
+//                                          <session_id>"
 //   quit
 
 #include "handover/fake_dc.h"
@@ -82,6 +108,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -168,6 +195,12 @@ class HandoverDc {
     std::lock_guard<std::mutex> guard(mutex_);
     auto date = static_cast<td::int32>(fake_dc::now());
     std::string answer;
+    if (held_names_.count(m.name) != 0) {
+      // any query, also updates.getDifference, can be held
+      auto pts = m.int_args.empty() ? 0 : m.int_args[0];
+      held_.push_back(Held{m.session_id, m.msg_id, m.name, pts, m.tag == "pts_limit"});
+      return;
+    }
     if (m.name == "auth.bindTempAuthKey" || m.name == "auth.dropTempAuthKeys" || m.name == "bots.setBotCommands") {
       answer = fake_dc::tl_bool_true();
     } else if (m.name == "help.getConfig") {
@@ -175,24 +208,11 @@ class HandoverDc {
     } else if (m.name == "updates.getState") {
       answer = fake_dc::tl_updates_state(state_pts_, 50, date);
     } else if (m.name == "updates.getDifference") {
-      auto pts = m.int_args.empty() ? 0 : m.int_args[0];
-      std::vector<std::string> messages;
-      std::string returned;
-      for (auto &logged : pts_log_) {
-        if (logged.pts > pts && !logged.omit) {
-          messages.push_back(message(logged.message_id));
-          returned += " " + td::to_string(logged.message_id);
-        }
-      }
-      answer = state_pts_ > pts ? fake_dc::tl_difference(messages, {fake_dc::tl_user(USER_ID)},
-                                                         fake_dc::tl_updates_state(state_pts_, 50, date))
-                                : fake_dc::tl_difference_empty(date, 1);
-      say("difference " + td::to_string(pts) + " " + td::to_string(state_pts_) + returned);
+      answer = difference(m.int_args.empty() ? 0 : m.int_args[0], date, m.tag == "pts_limit");
+    } else if (m.name == "updates.getChannelDifference" && !m.long_args.empty() && channels_.count(m.long_args[0])) {
+      answer = channel_difference(m.long_args[0], m.int_args.empty() ? 0 : m.int_args[0]);
     } else if (m.name == "help.getNearestDc") {
       answer = fake_dc::tl_nearest_dc();
-    } else if (m.name == held_name_) {
-      held_.emplace_back(m.session_id, m.msg_id);
-      return;
     } else if (m.name == "users.getUsers") {
       std::vector<std::string> users;
       for (auto user_id : m.long_args) {
@@ -228,33 +248,79 @@ class HandoverDc {
     }
     if (command == "hold") {
       std::lock_guard<std::mutex> guard(mutex_);
-      in >> held_name_;
+      std::string name;
+      in >> name;
+      held_names_.insert(name);
       return true;
     }
-    if (command == "release") {
-      std::vector<std::pair<td::uint64, td::uint64>> held;
+    if (command == "release" || command == "release-query" || command == "release-held") {
+      std::string argument;
+      std::string name;
+      in >> argument >> name;
+      auto session_id = command == "release" && !argument.empty() ? find_session(argument).second : 0;
+      std::vector<std::pair<Held, std::string>> released;
       {
         std::lock_guard<std::mutex> guard(mutex_);
-        held = std::move(held_);
-        held_.clear();
-        held_name_.clear();
+        std::vector<Held> kept;
+        for (auto &query : held_) {
+          bool is_released =
+              command != "release"
+                  ? query.name == argument
+                  : argument.empty() || (query.session_id == session_id && (name.empty() || query.name == name));
+          if (is_released) {
+            auto date = static_cast<td::int32>(fake_dc::now());
+            released.emplace_back(query, query.name == "updates.getDifference"
+                                             ? difference(query.pts, date, query.is_repair)
+                                             : fake_dc::tl_rpc_error(400, "FAKE_DC_RELEASED"));
+          } else {
+            kept.push_back(query);
+          }
+        }
+        held_ = std::move(kept);
+        if (command == "release-query") {
+          held_names_.erase(argument);
+        } else if (argument.empty()) {
+          held_names_.clear();
+        }
       }
-      for (auto &query : held) {
-        dc_.send_result_to_session(query.first, query.second, fake_dc::tl_rpc_error(400, "FAKE_DC_RELEASED"));
+      for (auto &query : released) {
+        dc_.send_result_to_session(query.first.session_id, query.first.msg_id, query.second);
       }
-      say("released " + td::to_string(held.size()));
+      say("released " + td::to_string(released.size()));
       return true;
     }
-    bool is_message = command == "mpush" || command == "mpush-offline";
-    bool is_query = command == "qpush" || command == "qpush-offline";
-    if (!is_message && !is_query) {
+    if (command == "rpush") {
+      // the message of mpush again with its PTS
+      Push push;
+      in >> push.slot >> push.id;
+      push.kind = 'r';
+      auto session = find_session(push.slot);
+      push.key_id = session.first;
+      push.session_id = session.second;
+      if (session.second == 0) {
+        say("push failed: no session " + push.slot);
+        return true;
+      }
+      do_push(push, false);
+      return true;
+    }
+    bool is_gap = command == "mpush-gap";
+    auto offline_pos = is_gap ? std::string::npos : command.find("-offline");
+    auto kind = is_gap ? std::string("mpush") : command.substr(0, offline_pos);
+    if (kind.size() != 5 || kind.substr(1) != "push" || std::string("mqeipcg").find(kind[0]) == std::string::npos ||
+        (offline_pos != std::string::npos && command.substr(offline_pos) != "-offline")) {
       return false;
     }
     Push push;
     std::string option;
-    in >> push.slot >> push.id >> option;
-    push.is_message = is_message;
-    push.flag = option == (is_message ? "omit" : "lose_acks");
+    push.kind = kind[0];
+    in >> push.slot >> push.id;
+    if (push.kind == 'e') {
+      in >> push.edit_date;
+    }
+    in >> option;
+    push.flag = option == (push.kind == 'q' ? "lose_acks" : "omit");
+    push.is_gap = is_gap;
     auto session = find_session(push.slot);
     if (session.second == 0) {
       say("push failed: no session " + push.slot);
@@ -262,7 +328,7 @@ class HandoverDc {
     }
     push.key_id = session.first;
     push.session_id = session.second;
-    if (command.size() > 6) {
+    if (offline_pos != std::string::npos) {
       // when the session, which is live now, has no live connection anymore
       std::lock_guard<std::mutex> guard(mutex_);
       pending_.push_back(push);
@@ -297,11 +363,15 @@ class HandoverDc {
 
  private:
   static constexpr td::int64 USER_ID = 5000001;
+  static constexpr td::int64 CHANNEL_ID = 1000000001;
+  static constexpr td::int64 SUPERGROUP_ID = 1000000002;
   struct Push {
     std::string slot;
+    char kind = 'm';  // the first letter of the command
     td::int64 id = 0;
-    bool is_message = false;
-    bool flag = false;  // omit or lose_acks
+    td::int32 edit_date = 0;
+    bool flag = false;    // omit or lose_acks
+    bool is_gap = false;  // mpush-gap
     td::uint64 key_id = 0;
     td::uint64 session_id = 0;
   };
@@ -309,6 +379,12 @@ class HandoverDc {
     td::int32 message_id;
     td::int32 pts;
     bool omit;  // updates.getDifference covers its PTS, but doesn't return it
+    td::int32 edit_date = 0;    // an edit of the message
+    bool is_deletion = false;  // the update of the PTS, which mpush-gap skips: a deletion of a message, which is unknown
+  };
+  struct Channel {
+    td::int32 pts = 10;
+    std::vector<LoggedMessage> log;
   };
 
   fake_dc::FakeDc &dc_;
@@ -317,13 +393,202 @@ class HandoverDc {
   td::int32 date_ = static_cast<td::int32>(fake_dc::now());
   td::int32 state_pts_ = 100;
   std::vector<LoggedMessage> pts_log_;
+  std::map<td::int64, Channel> channels_{{CHANNEL_ID, Channel()}, {SUPERGROUP_ID, Channel()}};
   std::vector<Push> pending_;
   size_t reported_event_count_ = 0;
-  std::string held_name_;                                // see hold
-  std::vector<std::pair<td::uint64, td::uint64>> held_;  // (session_id, msg_id) of the held queries
+  struct Held {
+    td::uint64 session_id;
+    td::uint64 msg_id;
+    std::string name;
+    td::int32 pts;  // of updates.getDifference
+    bool is_repair;  // updates.getDifference with pts_limit, see difference
+  };
+  std::set<std::string> held_names_;  // see hold
+  std::vector<Held> held_;
+
+  // new_messages of a difference in the ascending order of their identifiers, as the Telegram server sends them and
+  // TDLib checks (MessageId::is_message_id_order_ascending logs an error otherwise); the order of the log is the order
+  // of PTS, which differs, when pushes queued with -offline went out in another order than their identifiers
+  static std::vector<std::string> by_message_id(std::vector<std::pair<td::int32, std::string>> messages) {
+    std::stable_sort(messages.begin(), messages.end(),
+                     [](const auto &lhs, const auto &rhs) { return lhs.first < rhs.first; });
+    std::vector<std::string> result;
+    for (auto &message : messages) {
+      result.push_back(std::move(message.second));
+    }
+    return result;
+  }
+
+  // the answer to updates.getDifference from the PTS: the messages and edits after it, which aren't omitted; the repair
+  // of one PTS (pts_limit, UpdatesManager::repair_pts_gap) gets only the update with the next PTS, as from a server
+  std::string difference(td::int32 pts, td::int32 date, bool is_repair) {
+    std::vector<std::pair<td::int32, std::string>> messages;
+    std::vector<std::string> other_updates;
+    std::string returned;
+    for (auto &logged : pts_log_) {
+      if (logged.pts > pts && !logged.omit && (!is_repair || logged.pts == pts + 1)) {
+        if (logged.is_deletion) {
+          // in the answer to a repair of one PTS the deletion comes with pts_count 0, as TDLib expects it from the
+          // Telegram server and logs an error otherwise (UpdatesManager::on_get_pts_update)
+          other_updates.push_back(is_repair ? fake_dc::Tl()
+                                                  .i32(0xa20db0e5)
+                                                  .vec({fake_dc::Tl().i32(1).s})
+                                                  .i32(static_cast<td::uint32>(logged.pts))
+                                                  .i32(0)
+                                                  .s
+                                            : fake_dc::tl_update_delete_messages(1, logged.pts));
+          returned += " d";
+        } else if (logged.edit_date == 0) {
+          messages.emplace_back(logged.message_id, message(logged.message_id));
+          returned += " " + td::to_string(logged.message_id);
+        } else {
+          other_updates.push_back(update_edit_message(logged.message_id, logged.edit_date, logged.pts));
+          returned += " e" + td::to_string(logged.message_id);
+        }
+      }
+    }
+    // updates.difference#f49ca0 new_messages new_encrypted_messages other_updates chats users state
+    auto answer = state_pts_ > pts ? fake_dc::Tl()
+                                    .i32(0x00f49ca0)
+                                    .vec(by_message_id(std::move(messages)))
+                                    .vec({})
+                                    .vec(other_updates)
+                                    .vec({})
+                                    .vec({fake_dc::tl_user(USER_ID)})
+                                    .raw(fake_dc::tl_updates_state(state_pts_, 50, date))
+                                    .s
+                              : fake_dc::tl_difference_empty(date, 1);
+    say("difference " + td::to_string(pts) + " " + td::to_string(state_pts_) + returned);
+    return answer;
+  }
+
+  // the answer to updates.getChannelDifference from the PTS of the channel
+  std::string channel_difference(td::int64 channel_id, td::int32 pts) {
+    auto &channel = channels_[channel_id];
+    std::vector<std::pair<td::int32, std::string>> messages;
+    std::string returned;
+    for (auto &logged : channel.log) {
+      if (logged.pts > pts && !logged.omit) {
+        messages.emplace_back(logged.message_id, channel_message(channel_id, logged.message_id));
+        returned += " " + td::to_string(logged.message_id);
+      }
+    }
+    // updates.channelDifference#2064674e flags final pts timeout new_messages other_updates chats users, or
+    // updates.channelDifferenceEmpty#3e11affb flags final pts timeout; a final difference has a timeout
+    auto answer = channel.pts > pts ? fake_dc::Tl()
+                                          .i32(0x2064674e)
+                                          .i32(3)
+                                          .i32(static_cast<td::uint32>(channel.pts))
+                                          .i32(30)
+                                          .vec(by_message_id(std::move(messages)))
+                                          .vec({})
+                                          .vec({tl_channel(channel_id)})
+                                          .vec({fake_dc::tl_user(USER_ID)})
+                                          .s
+                                    : fake_dc::Tl()
+                                          .i32(0x3e11affb)
+                                          .i32(3)
+                                          .i32(static_cast<td::uint32>(channel.pts))
+                                          .i32(30)
+                                          .s;
+    say("channel difference " + td::to_string(channel_id) + " " + td::to_string(pts) + " " +
+        td::to_string(channel.pts) + returned);
+    return answer;
+  }
 
   std::string message(td::int32 message_id) const {
     return fake_dc::tl_message(message_id, USER_ID, date_, "message " + td::to_string(message_id));
+  }
+
+  // message#7600b9d3 of the user in the private chat, edited at edit_date: flags edit_date, flags2, id, peer_id, date,
+  // message, edit_date
+  std::string edited_message(td::int32 message_id, td::int32 edit_date) const {
+    return fake_dc::Tl()
+        .i32(0x7600b9d3)
+        .i32(1u << 15)
+        .i32(0)
+        .i32(static_cast<td::uint32>(message_id))
+        .i32(0x59511722)
+        .i64(static_cast<td::uint64>(USER_ID))
+        .i32(static_cast<td::uint32>(date_))
+        .raw(fake_dc::tl_string("edit " + td::to_string(edit_date)))
+        .i32(static_cast<td::uint32>(edit_date))
+        .s;
+  }
+
+  std::string update_edit_message(td::int32 message_id, td::int32 edit_date, td::int32 pts) const {
+    return fake_dc::Tl()
+        .i32(0xe40370a3)
+        .raw(edited_message(message_id, edit_date))
+        .i32(static_cast<td::uint32>(pts))
+        .i32(1)
+        .s;
+  }
+
+  // channel#d49f34c6 with access_hash, title, chatPhotoEmpty and date, broadcast or a supergroup; the bot is a member
+  std::string tl_channel(td::int64 channel_id) const {
+    return fake_dc::Tl()
+        .i32(0xd49f34c6)
+        .i32((channel_id == CHANNEL_ID ? 1u << 5 : 1u << 8) | (1u << 13))
+        .i32(0)
+        .i64(static_cast<td::uint64>(channel_id))
+        .i64(0x4321)
+        .raw(fake_dc::tl_string(channel_id == CHANNEL_ID ? "Channel" : "Supergroup"))
+        .i32(0x37c1011c)
+        .i32(static_cast<td::uint32>(date_))
+        .s;
+  }
+
+  // message#7600b9d3: a post of the channel (flag post) or a message of the user in the supergroup (from_id)
+  std::string channel_message(td::int64 channel_id, td::int32 message_id) const {
+    fake_dc::Tl tl;
+    tl.i32(0x7600b9d3)
+        .i32(channel_id == CHANNEL_ID ? 1u << 14 : 1u << 8)
+        .i32(0)
+        .i32(static_cast<td::uint32>(message_id));
+    if (channel_id != CHANNEL_ID) {
+      tl.i32(0x59511722).i64(static_cast<td::uint64>(USER_ID));
+    }
+    return tl.i32(0xa2a5371e)
+        .i64(static_cast<td::uint64>(channel_id))
+        .i32(static_cast<td::uint32>(date_))
+        .raw(fake_dc::tl_string("post " + td::to_string(message_id)))
+        .s;
+  }
+
+  // updates#74ae4240 with the users and the chats
+  std::string updates(const std::string &update, const std::vector<std::string> &chats) const {
+    return fake_dc::Tl()
+        .i32(0x74ae4240)
+        .vec({update})
+        .vec({fake_dc::tl_user(USER_ID)})
+        .vec(chats)
+        .i32(static_cast<td::uint32>(date_))
+        .i32(0)
+        .s;
+  }
+
+  // textWithEntities#751f3146 without entities
+  static std::string text_with_entities(const std::string &text) {
+    return fake_dc::Tl().i32(0x751f3146).raw(fake_dc::tl_string(text)).vec({}).s;
+  }
+
+  // updateMessagePoll#d64c522b with the poll#966e2dbf of two answers (pollAnswer#4b7d786a) and
+  // pollResults#ba7bb15e with total_voters
+  static std::string update_message_poll(td::int64 poll_id) {
+    auto answer = [](const std::string &text, const std::string &option) {
+      return fake_dc::Tl().i32(0x4b7d786a).i32(0).raw(text_with_entities(text)).raw(fake_dc::tl_bytes(option)).s;
+    };
+    auto poll = fake_dc::Tl()
+                    .i32(0x966e2dbf)
+                    .i64(static_cast<td::uint64>(poll_id))
+                    .i32(0)
+                    .raw(text_with_entities("Poll " + td::to_string(poll_id)))
+                    .vec({answer("yes", "0"), answer("no", "1")})
+                    .i64(0)
+                    .s;
+    auto results = fake_dc::Tl().i32(0xba7bb15e).i32(1u << 2).i32(1).s;
+    return fake_dc::Tl().i32(0xd64c522b).i32(1).i64(static_cast<td::uint64>(poll_id)).raw(poll).raw(results).s;
   }
 
   static std::string get_slot(td::uint64 key_id) {
@@ -348,26 +613,83 @@ class HandoverDc {
 
   void do_push(const Push &push, bool is_offline) {
     std::string body;
-    std::string event;
-    if (push.is_message) {
+    std::string event = std::string(1, push.kind) + "pushed " + td::to_string(push.id);
+    auto message_id = static_cast<td::int32>(push.id);
+    {
       std::lock_guard<std::mutex> guard(mutex_);
-      auto message_id = static_cast<td::int32>(push.id);
-      pts_log_.push_back({message_id, ++state_pts_, push.flag});
-      body = fake_dc::tl_updates({fake_dc::tl_update_new_message(message(message_id), state_pts_)}, date_,
-                                 {fake_dc::tl_user(USER_ID)});
-      event = "mpushed " + td::to_string(push.id) + " " + td::to_string(state_pts_);
-    } else {
-      body = fake_dc::tl_updates(
-          {fake_dc::tl_update_bot_callback_query(push.id, USER_ID, 5, "q" + td::to_string(push.id))}, date_,
-          {fake_dc::tl_user(USER_ID)});
-      event = "qpushed " + td::to_string(push.id);
+      switch (push.kind) {
+        case 'm':
+          if (push.is_gap) {
+            // the push of this PTS is never made: getDifference returns it as a deletion of an unknown message
+            pts_log_.push_back({0, ++state_pts_, false, 0, true});
+          }
+          pts_log_.push_back({message_id, ++state_pts_, push.flag});
+          body = fake_dc::tl_updates({fake_dc::tl_update_new_message(message(message_id), state_pts_)}, date_,
+                                     {fake_dc::tl_user(USER_ID)});
+          event += " " + td::to_string(state_pts_);
+          break;
+        case 'e':
+          pts_log_.push_back({message_id, ++state_pts_, push.flag, push.edit_date});
+          body = updates(update_edit_message(message_id, push.edit_date, state_pts_), {});
+          event += " " + td::to_string(push.edit_date) + " " + td::to_string(state_pts_);
+          break;
+        case 'r': {
+          td::int32 pts = 0;
+          for (auto &logged : pts_log_) {
+            if (logged.message_id == message_id && logged.edit_date == 0) {
+              pts = logged.pts;
+            }
+          }
+          body = fake_dc::tl_updates({fake_dc::tl_update_new_message(message(message_id), pts)}, date_,
+                                     {fake_dc::tl_user(USER_ID)});
+          event += " " + td::to_string(pts);
+          break;
+        }
+        case 'q':
+          body = fake_dc::tl_updates(
+              {fake_dc::tl_update_bot_callback_query(push.id, USER_ID, 5, "q" + td::to_string(push.id))}, date_,
+              {fake_dc::tl_user(USER_ID)});
+          break;
+        case 'i':
+          // updateBotInlineSend#12f12a07 flags user_id query id
+          body = updates(fake_dc::Tl()
+                             .i32(0x12f12a07)
+                             .i32(0)
+                             .i64(static_cast<td::uint64>(USER_ID))
+                             .raw(fake_dc::tl_string("query"))
+                             .raw(fake_dc::tl_string("r" + td::to_string(push.id)))
+                             .s,
+                         {});
+          break;
+        case 'p':
+          body = updates(update_message_poll(push.id), {});
+          break;
+        case 'c':
+        case 'g': {
+          auto channel_id = push.kind == 'c' ? CHANNEL_ID : SUPERGROUP_ID;
+          auto &channel = channels_[channel_id];
+          channel.log.push_back({message_id, ++channel.pts, push.flag});
+          // updateNewChannelMessage#62ba04d9 message pts pts_count
+          body = updates(fake_dc::Tl()
+                             .i32(0x62ba04d9)
+                             .raw(channel_message(channel_id, message_id))
+                             .i32(static_cast<td::uint32>(channel.pts))
+                             .i32(1)
+                             .s,
+                         {tl_channel(channel_id)});
+          event += " " + td::to_string(channel.pts);
+          break;
+        }
+        default:
+          UNREACHABLE();
+      }
     }
     auto msg_id = dc_.push_to_session(push.key_id, push.session_id, body);
     if (msg_id == 0) {
       say("push failed: unknown session " + push.slot);
       return;
     }
-    if (!push.is_message && push.flag) {
+    if (push.kind == 'q' && push.flag) {
       dc_.lose_acks(msg_id);
     }
     say(event + " " + td::to_string(push.session_id) + (is_offline ? " offline" : ""));

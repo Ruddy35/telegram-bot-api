@@ -1,8 +1,11 @@
 Patch of TDLib sources: the next TDLib instance of a bot in the same process continues the main sessions of a closed
 instance with their session_id, so that it receives what the Telegram server kept for them, instead of opening new
-sessions; and a sensor of the updates of every main session. It is applied after 0003-hot-handover-sessions.patch,
-0004-successor-temp-key.patch and 0005-deliver-skipped-messages.patch, outside their changed lines and their context,
-and after the test-only patches 0006 and 0007 of handover/, which change other files.
+sessions, and the request xrelease_first_main_session, which hands over the main session #0 of a running instance at
+the cut of a hot handover, and the relay of pushes between the instances of a bot in the process (step 3 of the
+report RC2 of 2026-12-20); and a sensor of the updates of every main session. It is applied after
+0003-hot-handover-sessions.patch, 0004-successor-temp-key.patch and 0005-deliver-skipped-messages.patch, outside their
+changed lines and their context, so it also applies without them, and after the test-only patches 0006 and 0007 of
+handover/, which change other lines.
 
 The Telegram server keeps the messages of a session (a pair of the temporary key and the session_id), whose receipt the
 client didn't acknowledge, and the messages it couldn't send yet, and sends them only in the same session ("Under no
@@ -22,21 +25,29 @@ handed over in the process (without it the patch only adds the sensor below):
   both connections of the session are closed; the warning "Hand over session_id <id> of temp auth key <id> for main
   DC<n> with seq_no <n>" is logged. A failed session (Session::on_session_failed), a session, which never sent a
   message, a session of a bot, which logs out, a session closed by a change of the number of main sessions (0003) and a
-  session, whose name another live Session of the bot has in the process, aren't handed over. The last rule leaves out
-  the main session #0 of the old instance of a hot handover: the new instance runs its own #0 already, so nothing would
-  continue it, and its key isn't kept (below).
+  session, whose name another live Session of the bot has in the process, aren't handed over.
+- The request xrelease_first_main_session (setOption, answered when it is done) closes the main session #0 of the
+  main DC of a running instance, which xfirst_main_session of 0003 keeps without queries, and hands it over in the same
+  way ("..., released by the running instance"); the answer comes only after the session is in the table, so the next
+  instance of a hot handover, which the server creates after it, continues it with its #0. The proxy doesn't open #0
+  again before the answer, also if xfirst_main_session is reset meanwhile (a cancel), and then the new #0 of the
+  instance continues its own session. A session, which the server doesn't know (no bound key, no message sent), or a
+  #0, which isn't open, is answered with OK without a hand-over; a session, which can't be handed over, with an error.
 - The constructor of a main Session takes the session with its name, or the main session #0 of the new instance the
   session of 0004, which bound the key it loaded; it takes the key, if it differs from the loaded one, for example
   because the old instance renewed it after the copy of the database (the key is saved under the name of the session,
   and initConnection is sent again with it), and continues the session: the warning "Continue session_id <id> of temp
   auth key <id> for main DC<n> handed over <t> seconds ago with seq_no <n>" (with " instead of temp auth key <id>"
-  after a change of the key). The duplicate checkers of msg_ids are new, so the new instance processes every message
-  the server sends again. A session handed over 10 seconds ago or earlier, or whose key expires within a minute, isn't
-  continued ("Don't continue session_id <id> of temp auth key <id> handed over <t> seconds ago"); the next instance of
-  a hot handover continues the sessions 0.1-0.3 seconds after they were handed over. Otherwise a new session_id is
-  generated as before.
-- The first session continued from a closed instance starts getDifference with updatesTooLong, as a new session does
-  after new_session_created, because a continued session gets no new_session_created.
+  after a change of the key). The duplicate checkers of msg_ids are taken over, so the continued session drops a
+  message, which the closed Session received, and processes the others. A session lives in the table by events, not by
+  time: until a Session continues it and that Session is closed, or another Session hands over a session with its name;
+  one, which nothing continues, is dropped, when its temporary key expires ("Drop handed over session_id ..., which
+  expired before the session was continued"), and a session, whose key expires within a minute, isn't continued
+  ("Don't continue session_id <id> of temp auth key <id> handed over <t> seconds ago, because the key expires").
+  Otherwise a new session_id is generated as before.
+- Every session continued from a closed instance starts getDifference with updatesTooLong, as a new session does
+  after new_session_created, because a continued session gets no new_session_created (Td ignores it, while a
+  getDifference runs); the session released by a running instance doesn't count.
 - An answer to a query of the closed Session, which the server sends again, is acknowledged at once and dropped without
   being counted as a dropped packet: Session::on_message_result_ok closed the connection after 256 KiB of answers to
   unknown queries, before their acknowledgement was sent, so the server would send them again on every connection,
@@ -47,20 +58,85 @@ handed over in the process (without it the patch only adds the sensor below):
 - After 3 connection errors within 60 seconds after the continuation, for example, if the server refuses the seq_no of
   the session, the session fails with the warning "Give up continued session_id <id> after 3 connection errors:
   <error>", and a new session_id is used.
-- TempAuthKeyWatchdog keeps the keys of the sessions, which an instance of the bot handed over in the last 10 seconds,
-  in auth.dropTempAuthKeys, also before the next instance registers them: the server clears xkeep_temp_auth_keys of the
-  new instance right after it grows, while its new Sessions register their keys asynchronously.
+- TempAuthKeyWatchdog keeps the keys of the sessions of the bot in the table (not continued yet, or continued by a
+  running Session) in auth.dropTempAuthKeys, also before the next instance registers them: the server clears
+  xkeep_temp_auth_keys of the new instance right after it grows, while its new Sessions register their keys
+  asynchronously.
 
 A session never has two connections at once, because the closed Session hands it over after it closed its connections
 and is destroyed right after it (close() ends with stop()), and the table gives the session to one Session only.
 
-Limits: the main session #0 of the old instance isn't continued; an unsequenced update, which the server sends again
-in a container of updates with a seq, which the new instance already has, is dropped as old
-(UpdatesManager::on_pending_updates); a bot drops the updates, which it receives during its first getDifference after
-its start (UpdatesManager::skipped_postponed_updates_after_start_), so the session of 0004, which the new instance
-continues at its start, loses what the server queued for it before, but gets the later updates routed to it; the
-continued sessions deliver again the unsequenced updates, which the old instance received, but didn't acknowledge, so
-a client must remove such repeats by their identifiers; nothing is continued across a restart of the process.
+The seq of an instance passes a container, which it never received, only by a getDifference, which returns the seq, but
+not the unsequenced updates of the container, for example callback queries. UpdatesManager keeps the passed ranges of the
+seq, and in a hot handover the unsequenced updates of a container with an old seq from them are processed once, whatever
+session or relay copy it comes from ("Process <n> updates without a sequence of a container with seq <a>-<b>, which a
+getDifference passed, but current seq <c>, from <source>"; I6): what the server kept for a continued session, and what
+was on its way in a session, which continues nothing, when a getDifference passed it. A repeat of a received container is
+dropped as before (P8). The scope is from the start of the relay, a continuation of a session or a new main session in
+place of one, which isn't continued (Td::on_new_main_session), until a getDifference, which started after the last of
+these events, ends without the relay ("Drop the containers with an old seq above <seq> as usual"); in normal work TDLib
+isn't changed. No getDifference is run for it.
+
+The table of the handed over sessions is one for the process; every operation uses only the records of its bot and the
+expired ones (td/telegram/net/HandedOverSessions.h).
+
+The relay of pushes (td/telegram/net/UpdateRelay.h, report RC2, 4.6), keyed by the option xupdate_relay_id, which the
+server sets to the same value in every instance of a bot:
+- The request xrelay_updates=true (setOption) of the old instance of a hot handover turns the relay on: from then on
+  Session::on_update of every session of the instance publishes a copy of every push it parses, in the same step of the
+  Session, before its receipt can be acknowledged and whatever the close flag of the instance is, to a journal in the
+  process. A relay marker is sent through every SessionMultiProxy of every DC with sessions (Td::on_continued_session
+  with the auth key 0, so that Td.h isn't changed); its Sessions run on its scheduler, so it follows every push they
+  parsed before. The request is answered at the clean point: after every marker came through the path of the pushes,
+  UpdatesManager holds nothing (no update in a gap of PTS, QTS or seq, none postponed during a getDifference, no
+  postponed update of a channel, no running getDifference, 4.12 p. 2, except in a first synchronization, which never
+  ended). It is checked again after the event, at which it holds, also after the held PTS updates are applied after a
+  repair of 0005, which is no getDifference. Another value stops the relay and erases the journal
+  (a cancel or a failure of the next instance). The warnings "Relay updates of the bot; wait for <n> relay markers"
+  and "Reach the clean point of the relay of updates of the bot after <n> relay markers; it waited for <what held it
+  since the request>".
+- The next instance of a hot handover (xsingle_main_session at its start) with the same identifier publishes the
+  pushes of its own sessions too, until it is normal, so that a second attempt after its failure gets what it received
+  (K2); it subscribes, when its update state is loaded: it takes the copies of the other instances from the journal and
+  becomes the consumer under one mutex, so that no copy is lost or reordered (P13), and gets every later copy at once.
+  A copy is parsed and handled as a push of a session of the instance, but doesn't change the statistics of the
+  sessions. The request xrelay_updates with another value
+  stops the relay at its end and erases the journal ("Subscribe to the relay of updates of the bot: take <n> copies",
+  "Stop the relay of updates of the bot: <n> copies published, <n> sent to the next instance at once, <n> taken from the
+  journal, <n> not kept in the full journal, at most <n> in the journal").
+- An instance, which is closed, publishes and consumes nothing more (Td::on_closed); the journal is kept while another
+  instance publishes, and erased, when no producer and no consumer is left after a consumer read it; a consumer, which
+  is closed before its authorization, is a failed next instance, so the journal is kept for its second attempt, also
+  after the old instance was closed, until the server says by the option xsuccessor_last_attempt of the next instance,
+  that it creates no other one (the second attempt, or a next instance without the old one). It keeps at most
+  100000 copies and 64 MiB of their bytes, as exact copies, which don't keep the network buffers of the pushes alive;
+  later copies reach only a consumer, which subscribed already ("The journal of the relay of updates of the bot is
+  full: ..."). Before the commit the release of #0 fails then; after it the journal is broken, until the next
+  instance is authorized or the old one takes it over, and the request xrelay_updates=true of the old instance before
+  its close fails with the error 409, so that the server doesn't close it meanwhile (report RC2, 4.8 row 8). A
+  producer logs its counters at its
+  close: "Close the relay of updates of the instance: <n> copies of its pushes published, <n> of them after its close
+  started; the relay has ..." (report RC2, 7.4).
+- Each getDifference is numbered with its source and the kind of its result ("Run getDifference #<n> from <source> with
+  PTS <PTS>, QTS <QTS>", "Receive the result of getDifference #<n>: <kind with counts and state>"), and so is a repair
+  of one PTS ("Receive the result of the repair #<n> of PTS <PTS>: <kind>[; ignore it, ...]", at most 10 lines a
+  second), and the received update state ("Receive the update state with PTS <PTS>, QTS <QTS> from <source>"), without
+  content (report RC2, 7.4, the owner's point 2).
+- A postponed update of a channel, which the bot can't access anymore, is dropped with the warning "Drop postponed
+  update <id> with PTS <n> of <message> in <chat>, which the bot can't access" (P4).
+- An instance, which requests getDifference from the QTS of the cut state below its own QTS (the old instance after
+  the cut, the next instance until its authorization), skips the updates with QTS of the answer, which it applied
+  before, as an applied push is skipped: "Skip <n> updates with QTS up to <QTS>, which the instance applied before,
+  from getDifference #<n> with QTS <QTS>; the QTS of the instance is <QTS>" (W26b of handover/).
+- The next instance keeps its saved update state at the cut state until the option xsuccessor_authorized: the common
+  PTS and QTS ("Keep the saved update state with PTS <PTS> and QTS <QTS> until the instance is authorized"), PTS of
+  channels and the date, so that a second attempt of it, which opens the same database, gets again by its getDifference
+  and getChannelDifference, what the failed one received, but never delivered (report RC2, 4.8 rows 5 and 6; W30 of
+  handover/); it saves them at its authorization ("Save the update state with PTS <PTS> and QTS <QTS>: the instance
+  is authorized").
+
+Limits: an update without an identifier, which the server routes to two sessions, can be delivered twice; nothing is
+continued across a restart of the process.
 
 The sensor of the updates of main sessions, without cost in the steady state: plain counters of the session on its
 thread, written by SessionConnection (no allocation, lock, system call or line per update): updates passed to the
@@ -77,10 +153,10 @@ the server time from whole seconds of msg_ids.
 The patch is applied automatically by CMake. See td-patches/README.md.
 
 diff --git a/td/mtproto/AuthData.h b/td/mtproto/AuthData.h
-index 4f24e7b..dd3614c 100644
+index 4f24e7b..4c16162 100644
 --- a/td/mtproto/AuthData.h
 +++ b/td/mtproto/AuthData.h
-@@ -277,6 +277,31 @@ class AuthData {
+@@ -277,6 +277,46 @@ class AuthData {
      seq_no_ = 0;
    }
  
@@ -96,6 +172,21 @@ index 4f24e7b..dd3614c 100644
 +  }
 +  void set_last_message_id(MessageId message_id) {
 +    last_message_id_ = message_id;
++  }
++  // the msg_id of the packets and updates, which the session received, so that a Session, which continues it, drops
++  // the messages, which the server sends again, but the closed Session received
++  struct DuplicateCheckers {
++    MessageIdDuplicateChecker<1000> packets;
++    MessageIdDuplicateChecker<1000> updates;
++    MessageIdDuplicateChecker<100> updates_recheck;
++  };
++  DuplicateCheckers get_duplicate_checkers() const {
++    return DuplicateCheckers{duplicate_checker_, updates_duplicate_checker_, updates_duplicate_rechecker_};
++  }
++  void set_duplicate_checkers(const DuplicateCheckers &checkers) {
++    duplicate_checker_ = checkers.packets;
++    updates_duplicate_checker_ = checkers.updates;
++    updates_duplicate_rechecker_ = checkers.updates_recheck;
 +  }
 +
 +  // td-patch 0008: plain counters of the updates pushed to the session, written by SessionConnection on the thread of
@@ -162,11 +253,1359 @@ index eb50e2b..e29ced5 100644
    Slice get_debug_str() const {
      return raw_connection_ == nullptr ? Slice() : raw_connection_->extra().debug_str;
    }
+diff --git a/td/telegram/MessagesManager.cpp b/td/telegram/MessagesManager.cpp
+index a972594..698460b 100644
+--- a/td/telegram/MessagesManager.cpp
++++ b/td/telegram/MessagesManager.cpp
+@@ -34867,7 +34867,14 @@ void MessagesManager::set_channel_pts(Dialog *d, int32 new_pts, const char *sour
+       }
+     }
+     if (need_persistent_channel_pts(d->dialog_id)) {
+-      G()->td_db()->get_binlog_pmc()->set(get_channel_pts_key(d->dialog_id), to_string(new_pts));
++      if (td_->updates_manager_ != nullptr && td_->updates_manager_->keeps_cut_update_state()) {
++        // td-patch 0008: as the common PTS and QTS, so that a second attempt of the next instance of a hot handover
++        // starts from PTS of the channel of the cut state too and gets again by its getChannelDifference, what the
++        // failed one received, but never delivered (review of round 3, L1); saved at the authorization
++        kept_channel_pts_dialog_ids_.insert(d->dialog_id);
++      } else {
++        G()->td_db()->get_binlog_pmc()->set(get_channel_pts_key(d->dialog_id), to_string(new_pts));
++      }
+     }
+   } else if (new_pts < d->pts) {
+     LOG(ERROR) << "Receive wrong PTS " << new_pts << " in " << d->dialog_id << " from " << source << ". Current PTS is "
+@@ -35630,8 +35637,25 @@ void MessagesManager::on_get_channel_difference(DialogId dialog_id, int32 reques
+   after_get_channel_difference(dialog_id, true);
+ }
+ 
++bool MessagesManager::has_held_channel_updates() const {
++  return !postponed_channel_updates_.empty();
++}
++
++void MessagesManager::save_kept_channel_pts() {
++  for (auto dialog_id : kept_channel_pts_dialog_ids_) {
++    const Dialog *d = get_dialog(dialog_id);
++    if (d != nullptr && d->pts > 0 && d->pts != std::numeric_limits<int32>::max() &&
++        need_persistent_channel_pts(dialog_id)) {
++      G()->td_db()->get_binlog_pmc()->set(get_channel_pts_key(dialog_id), to_string(d->pts));
++    }
++  }
++  kept_channel_pts_dialog_ids_.clear();
++}
++
+ void MessagesManager::after_get_channel_difference(DialogId dialog_id, bool success) {
+   LOG(INFO) << "After " << (success ? "" : "un") << "successful get channel difference in " << dialog_id;
++  // td-patch 0008 (relay): the clean point of a hot handover is checked again after the updates are applied or dropped
++  send_closure_later(G()->updates_manager(), &UpdatesManager::check_update_relay_clean);
+   LOG_CHECK(!running_get_channel_difference(dialog_id)) << '"' << active_get_channel_differences_[dialog_id] << '"';
+ 
+   auto log_event_it = get_channel_difference_to_log_event_id_.find(dialog_id);
+@@ -35664,6 +35688,20 @@ void MessagesManager::after_get_channel_difference(DialogId dialog_id, bool succ
+         add_pending_channel_update(dialog_id, std::move(update), update_pts, update_pts_count, std::move(promise),
+                                    "apply postponed channel updates", true);
+       } else {
++        // td-patch 0008 (relay): the update of a channel, which the bot can't access anymore, is dropped with a line,
++        // which names its message, so that nothing is held without a trace (report RC2, 4.8 row 2, P4)
++        if (td_->auth_manager_->is_bot()) {
++          MessageId message_id;
++          if (update_id == telegram_api::updateNewChannelMessage::ID) {
++            message_id = MessageId::get_message_id(
++                static_cast<const telegram_api::updateNewChannelMessage *>(update.get())->message_, false);
++          } else if (update_id == telegram_api::updateEditChannelMessage::ID) {
++            message_id = MessageId::get_message_id(
++                static_cast<const telegram_api::updateEditChannelMessage *>(update.get())->message_, false);
++          }
++          LOG(WARNING) << "Drop postponed update " << update_id << " with PTS " << update_pts << " of " << message_id
++                       << " in " << dialog_id << ", which the bot can't access";
++        }
+         promise.set_value(Unit());
+       }
+       if (updates.size() != old_size || running_get_channel_difference(dialog_id)) {
+diff --git a/td/telegram/MessagesManager.h b/td/telegram/MessagesManager.h
+index 6350d28..4ede962 100644
+--- a/td/telegram/MessagesManager.h
++++ b/td/telegram/MessagesManager.h
+@@ -962,6 +962,13 @@ class MessagesManager final : public Actor {
+                                  tl_object_ptr<telegram_api::updates_ChannelDifference> &&difference_ptr,
+                                  Status &&status);
+ 
++  // td-patch 0008 (relay): whether updates of a channel are postponed, also during its getChannelDifference
++  bool has_held_channel_updates() const;
++
++  // td-patch 0008: saves PTS of the channels, which changed, while the next instance of a hot handover kept its saved
++  // update state at the cut state (UpdatesManager::keeps_cut_update_state), when its Client is authorized
++  void save_kept_channel_pts();
++
+   void try_update_dialog_pos(DialogId dialog_id);
+ 
+   void force_create_dialog(DialogId dialog_id, const char *source, bool expect_no_access = false,
+@@ -3379,6 +3386,8 @@ class MessagesManager final : public Actor {
+ 
+   FlatHashSet<DialogId, DialogIdHash> loaded_dialogs_;  // dialogs loaded from database, but not added to dialogs_
+   FlatHashSet<DialogId, DialogIdHash> failed_to_load_dialogs_;
++  // td-patch 0008: the channels, whose PTS isn't saved yet, because the instance keeps the cut state
++  FlatHashSet<DialogId, DialogIdHash> kept_channel_pts_dialog_ids_;
+ 
+   FlatHashSet<DialogId, DialogIdHash> postponed_chat_read_inbox_updates_;
+ 
+diff --git a/td/telegram/OptionManager.cpp b/td/telegram/OptionManager.cpp
+index 9d1125b..005a5e9 100644
+--- a/td/telegram/OptionManager.cpp
++++ b/td/telegram/OptionManager.cpp
+@@ -1104,6 +1104,56 @@ void OptionManager::set_option(const string &name, td_api::object_ptr<td_api::Op
+       if (name.size() > 255) {
+         return promise.set_error(400, "Option name is too long");
+       }
++      if (name == "xrelease_first_main_session") {
++        // td-patch 0008: a request, answered after the first main session was handed over to the next instance; before
++        // the commit a full journal of the relay cancels the handover (report RC2, 4.8 row 8)
++        if (td_->updates_manager_ != nullptr) {
++          if (td_->updates_manager_->is_update_relay_journal_full()) {
++            return promise.set_error(400, "The journal of the relay of updates is full");
++          }
++        }
++        return G()->net_query_dispatcher().release_first_main_session(std::move(promise));
++      }
++      if (name == "xrelay_updates") {
++        // td-patch 0008 (relay): true starts the relay of pushes of a hot handover, if needed, and is answered at its
++        // clean point; false takes over the copies of a next instance, which failed twice, stops the relay and is
++        // answered at the clean point; another value stops it and erases its copies
++        if (td_->updates_manager_ == nullptr) {
++          return promise.set_error(400, "The instance isn't initialized");
++        }
++        if (value_constructor_id == td_api::optionValueBoolean::ID) {
++          if (static_cast<const td_api::optionValueBoolean *>(value.get())->value_) {
++            return td_->updates_manager_->start_update_relay(std::move(promise));
++          }
++          return td_->updates_manager_->take_over_update_relay(std::move(promise));
++        }
++        td_->updates_manager_->stop_update_relay();
++        return promise.set_value(Unit());
++      }
++      if (name == "xsuccessor_authorized") {
++        // td-patch 0008: the Client of the next instance of a hot handover was authorized, so no second attempt of it
++        // can come anymore
++        if (td_->updates_manager_ == nullptr) {
++          return promise.set_error(400, "The instance isn't initialized");
++        }
++        td_->updates_manager_->on_successor_authorized();
++        return promise.set_value(Unit());
++      }
++      if (name == "xsuccessor_last_attempt") {
++        // td-patch 0008: true, when the server creates no other next instance of the hot handover, if this one fails; the
++        // journal of the relay is kept for a second attempt until then (report RC2, 4.8 row 6); the value is persistent,
++        // so that the relay, which starts after the option is set, gets it too
++        if (value_constructor_id == td_api::optionValueBoolean::ID &&
++            static_cast<const td_api::optionValueBoolean *>(value.get())->value_) {
++          set_option_boolean(name, true);
++          if (td_->updates_manager_ != nullptr) {
++            td_->updates_manager_->on_successor_last_attempt();
++          }
++        } else {
++          set_option_empty(name);
++        }
++        return promise.set_value(Unit());
++      }
+       switch (value_constructor_id) {
+         case td_api::optionValueBoolean::ID:
+           set_option_boolean(name, static_cast<const td_api::optionValueBoolean *>(value.get())->value_);
+diff --git a/td/telegram/PassedSeqRanges.h b/td/telegram/PassedSeqRanges.h
+new file mode 100644
+index 0000000..8d94e63
+--- /dev/null
++++ b/td/telegram/PassedSeqRanges.h
+@@ -0,0 +1,77 @@
++//
++// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
++//
++// Distributed under the Boost Software License, Version 1.0. (See accompanying
++// file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
++//
++#pragma once
++
++// td-patch 0008 (I6): the seqs, which updates.getDifference passed, although the instance didn't receive the containers
++// with them. The seq of an instance grows only by a received container or by a getDifference, which returns the seq, but
++// not the updates without a sequence, for example callback queries. So a container with an old seq from the ranges was
++// never received, whatever session it comes from; any other one is a repeat of a received container, for example routed
++// to two sessions
++#include "td/utils/common.h"
++
++#include <iterator>
++#include <map>
++
++namespace td {
++
++class PassedSeqRanges {
++ public:
++  // a getDifference changes the seq of the instance
++  void on_get_difference(int32 old_seq, int32 new_seq) {
++    if (new_seq <= old_seq) {
++      extract(new_seq + 1, old_seq);  // the seq went back, so the seqs after it aren't passed anymore
++      return;
++    }
++    if (!ranges_.empty() && ranges_.rbegin()->second == old_seq) {
++      ranges_.rbegin()->second = new_seq;
++    } else {
++      ranges_.emplace(old_seq + 1, new_seq);
++    }
++    if (ranges_.size() > MAX_RANGES) {
++      // the oldest containers are forgotten first: the two oldest ranges are joined, as if the containers between them
++      // were never received, so that no update can be lost
++      auto oldest = ranges_.begin();
++      oldest->second = std::next(oldest)->second;
++      ranges_.erase(std::next(oldest));
++    }
++  }
++
++  // a container with the seqs is received: returns whether a getDifference passed one of them, before it was received;
++  // they aren't passed anymore
++  bool extract(int32 seq_begin, int32 seq_end) {
++    bool is_passed = false;
++    auto it = ranges_.upper_bound(seq_end);
++    while (it != ranges_.begin()) {
++      --it;
++      auto range = *it;
++      if (range.second < seq_begin) {
++        break;
++      }
++      is_passed = true;
++      it = ranges_.erase(it);
++      if (range.second > seq_end) {
++        it = ranges_.emplace(seq_end + 1, range.second).first;
++      }
++      if (range.first < seq_begin) {
++        ranges_.emplace(range.first, seq_begin - 1);
++        break;
++      }
++    }
++    return is_passed;
++  }
++
++  size_t size() const {
++    return ranges_.size();
++  }
++
++  static constexpr size_t MAX_RANGES = 1000;
++
++ private:
++  std::map<int32, int32> ranges_;  // the first seq -> the last seq
++};
++
++}  // namespace td
+diff --git a/td/telegram/Td.cpp b/td/telegram/Td.cpp
+index b139c14..9ce5235 100644
+--- a/td/telegram/Td.cpp
++++ b/td/telegram/Td.cpp
+@@ -64,6 +64,7 @@
+ #include "td/telegram/net/Proxy.h"
+ #include "td/telegram/net/ProxyChecker.h"
+ #include "td/telegram/net/TempAuthKeyWatchdog.h"
++#include "td/telegram/net/UpdateRelay.h"
+ #include "td/telegram/NotificationManager.h"
+ #include "td/telegram/NotificationSettingsManager.h"
+ #include "td/telegram/OnlineManager.h"
+@@ -585,6 +586,20 @@ void Td::on_update(telegram_api::object_ptr<telegram_api::Updates> updates, uint
+   }
+ }
+ 
++void Td::on_continued_session(uint64 auth_key_id) {
++  if (close_flag_ > 1) {
++    return;
++  }
++  updates_manager_->on_continued_session(auth_key_id);
++}
++
++void Td::on_new_main_session() {
++  if (close_flag_ > 1) {
++    return;
++  }
++  updates_manager_->on_new_main_session();
++}
++
+ void Td::on_result(NetQueryPtr query) {
+   query->debug("Td: received from DcManager");
+   VLOG(net_query) << "Receive result of " << query;
+@@ -779,6 +794,25 @@ void Td::dec_actor_refcnt() {
+ 
+ void Td::on_closed() {
+   close_flag_ = 5;
++  // td-patch 0008 (relay): the instance receives no pushes anymore, so it publishes and consumes no copies; the journal
++  // is kept for a second attempt of the next instance, which failed, until the server says that none can come
++  auto relay_instance = UpdateRelays::get_instance_relay(G());
++  auto *update_relay = relay_instance.relay;
++  if (update_relay != nullptr) {
++    UpdateRelays::set_producer_relay(G(), nullptr);
++    UpdateRelays::set_instance_relay(G(), nullptr);
++    auto producer_stats = update_relay->get_producer_stats(relay_instance.id);
++    auto stats = update_relay->get_stats();
++    LOG(WARNING) << "Close the relay of updates of the instance: " << producer_stats.published
++                 << " copies of its pushes published, " << producer_stats.published_closing
++                 << " of them after its close started; the relay has " << stats.published << " copies published, "
++                 << stats.sent << " sent to the next instance at once, " << stats.taken << " taken from the journal, "
++                 << stats.dropped << " not kept in the full journal, " << stats.size << " in the journal, at most "
++                 << stats.max_size << ", " << (stats.has_consumer ? "a" : "no") << " consumer";
++    if (update_relay->remove_instance(relay_instance.id)) {
++      LOG(WARNING) << "Erase the relay of updates of the bot at the close";
++    }
++  }
+   send_update(
+       td_api::make_object<td_api::updateAuthorizationState>(td_api::make_object<td_api::authorizationStateClosed>()));
+   dec_stop_cnt();
+@@ -977,6 +1011,11 @@ void Td::close_impl(bool destroy_flag) {
+   state_ = State::Close;
+   close_flag_ = 1;
+   G()->set_close_flag();
++  // td-patch 0008 (relay): the copies, which the Sessions publish from now on, are counted at the close
++  auto closing_relay = UpdateRelays::get_producer_relay(G());
++  if (closing_relay.relay != nullptr) {
++    closing_relay.relay->mark_closing(closing_relay.id);
++  }
+   send_closure(auth_manager_actor_, &AuthManager::on_closing, destroy_flag);
+   updates_manager_->timeout_expired();  // save PTS and QTS
+ 
+diff --git a/td/telegram/Td.h b/td/telegram/Td.h
+index 5272a52..7313104 100644
+--- a/td/telegram/Td.h
++++ b/td/telegram/Td.h
+@@ -151,6 +151,10 @@ class Td final : public Actor {
+ 
+   void on_update(telegram_api::object_ptr<telegram_api::Updates> updates, uint64 auth_key_id);
+ 
++  // td-patch 0008: a main session with the auth key continues a session of a closed instance of the bot
++  void on_continued_session(uint64 auth_key_id);
++  void on_new_main_session();
++
+   void on_result(NetQueryPtr query);
+ 
+   bool can_ignore_background_updates() const {
+diff --git a/td/telegram/UpdatesManager.cpp b/td/telegram/UpdatesManager.cpp
+index 469dd6c..b161106 100644
+--- a/td/telegram/UpdatesManager.cpp
++++ b/td/telegram/UpdatesManager.cpp
+@@ -50,6 +50,8 @@
+ #include "td/telegram/MessageTtl.h"
+ #include "td/telegram/misc.h"
+ #include "td/telegram/net/DcOptions.h"
++#include "td/telegram/net/NetQueryDispatcher.h"
++#include "td/telegram/net/UpdateRelay.h"
+ #include "td/telegram/NotificationManager.h"
+ #include "td/telegram/NotificationSettingsManager.h"
+ #include "td/telegram/NotificationSettingsScope.h"
+@@ -116,6 +118,7 @@
+ #include "td/utils/SliceBuilder.h"
+ #include "td/utils/Status.h"
+ #include "td/utils/StringBuilder.h"
++#include "td/utils/tl_parsers.h"
+ #include "td/utils/Time.h"
+ #include "td/utils/utf8.h"
+ 
+@@ -291,6 +294,8 @@ void UpdatesManager::tear_down() {
+ }
+ 
+ void UpdatesManager::start_up() {
++  start_successor_update_relay();  // td-patch 0008 (relay)
++
+   if (td_->auth_manager_->is_bot()) {
+     return;
+   }
+@@ -503,10 +508,12 @@ void UpdatesManager::repair_pts_gap() {
+ 
+   VLOG(get_difference) << "Fetch update with PTS = " << pts;
+   pts_short_gap_++;
+-  auto promise =
+-      PromiseCreator::lambda([pts](Result<telegram_api::object_ptr<telegram_api::updates_Difference>> result) {
++  auto repair_generation = ++pts_repair_generation_;  // td-patch 0008
++  auto promise = PromiseCreator::lambda(
++      [pts, repair_generation](Result<telegram_api::object_ptr<telegram_api::updates_Difference>> result) {
+         if (result.is_ok()) {
+-          send_closure(G()->updates_manager(), &UpdatesManager::on_get_pts_update, pts, result.move_as_ok());
++          send_closure(G()->updates_manager(), &UpdatesManager::on_get_pts_update, pts, repair_generation,
++                       result.move_as_ok());
+         }
+       });
+   td_->create_handler<GetPtsUpdateQuery>(std::move(promise))->send(pts - 1);
+@@ -658,6 +665,10 @@ void UpdatesManager::run_get_difference(bool is_recursive, const char *source) {
+ 
+   VLOG(get_difference) << "-----BEGIN GET DIFFERENCE----- from " << source << " with PTS = " << pts << ", QTS = " << qts
+                        << ", date = " << date;
++  // td-patch 0008: each getDifference is numbered, so that its result can be matched with its start and source
++  LOG(WARNING) << "Run getDifference #" << ++get_difference_generation_ << " from " << source << " with PTS " << pts
++               << ", QTS " << qts << (is_recursive ? ", the next part" : "");
++  get_difference_request_qts_ = qts;
+ 
+   before_get_difference(false);
+ 
+@@ -852,7 +863,7 @@ void UpdatesManager::set_date(int32 date, bool from_update, string date_source)
+ 
+     date_ = date;
+     date_source_ = std::move(date_source);
+-    if (!td_->ignore_background_updates()) {
++    if (!td_->ignore_background_updates() && !keeps_cut_update_state()) {  // td-patch 0008: saved at authorization
+       G()->td_db()->get_binlog_pmc()->set("updates.date", to_string(date));
+     }
+   } else if (date < date_) {
+@@ -1335,6 +1346,9 @@ void UpdatesManager::on_get_updates(tl_object_ptr<telegram_api::Updates> &&updat
+ 
+ void UpdatesManager::on_get_updates_impl(telegram_api::object_ptr<telegram_api::Updates> updates_ptr,
+                                          Promise<Unit> promise) {
++  SCOPE_EXIT {
++    check_update_relay_clean();  // td-patch 0008 (relay)
++  };
+   CHECK(updates_ptr != nullptr);
+   promise = PromiseCreator::lambda(
+       [promise = std::move(promise), update_ids = get_update_ids(updates_ptr.get())](Result<Unit> result) mutable {
+@@ -1461,6 +1475,9 @@ void UpdatesManager::on_get_updates_impl(telegram_api::object_ptr<telegram_api::
+ }
+ 
+ void UpdatesManager::on_failed_get_updates_state(Status &&error) {
++  SCOPE_EXIT {
++    check_update_relay_clean();  // td-patch 0008 (relay)
++  };
+   if (G()->close_flag() || !td_->auth_manager_->is_authorized()) {
+     return;
+   }
+@@ -1473,6 +1490,9 @@ void UpdatesManager::on_failed_get_updates_state(Status &&error) {
+ }
+ 
+ void UpdatesManager::on_failed_get_difference(Status &&error) {
++  SCOPE_EXIT {
++    check_update_relay_clean();  // td-patch 0008 (relay)
++  };
+   if (G()->close_flag() || !td_->auth_manager_->is_authorized()) {
+     return;
+   }
+@@ -1508,9 +1528,15 @@ void UpdatesManager::schedule_get_difference(const char *source) {
+ }
+ 
+ void UpdatesManager::on_get_updates_state(tl_object_ptr<telegram_api::updates_state> &&state, const char *source) {
++  SCOPE_EXIT {
++    check_update_relay_clean();  // td-patch 0008 (relay)
++  };
+   CHECK(state != nullptr);
+ 
+   VLOG(get_difference) << "Receive " << oneline(to_string(state)) << " from " << source;
++  // td-patch 0008: the first synchronization of an instance without a saved state ends here, as getDifference ends with
++  // its result
++  LOG(WARNING) << "Receive the update state with PTS " << state->pts_ << ", QTS " << state->qts_ << " from " << source;
+   // TODO use state->unread_count;
+ 
+   if (get_pts() == std::numeric_limits<int32>::max()) {
+@@ -1530,6 +1556,7 @@ void UpdatesManager::on_get_updates_state(tl_object_ptr<telegram_api::updates_st
+     set_pts(state->pts_, full_source.c_str()).set_value(Unit());
+     set_date(state->date_, false, std::move(full_source));
+     add_qts(state->qts_).set_value(Unit());
++    passed_seqs_.on_get_difference(seq_, state->seq_);  // td-patch 0008
+ 
+     seq_ = state->seq_;
+   }
+@@ -2028,6 +2055,8 @@ void UpdatesManager::init_state() {
+       running_get_difference_ = true;
+ 
+       before_get_difference(true);
++      // td-patch 0008 (relay): without a saved state the copies are postponed until the state is received
++      subscribe_to_update_relay();
+ 
+       auto promise = PromiseCreator::lambda([](Result<tl_object_ptr<telegram_api::updates_state>> result) {
+         if (result.is_ok()) {
+@@ -2048,10 +2077,23 @@ void UpdatesManager::init_state() {
+   last_confirmed_pts_ = get_pts();
+   qts_manager_.init(to_integer<int32>(pmc->get("updates.qts")));
+   last_confirmed_qts_ = get_qts();
++  if (is_hot_handover_successor_ && !is_successor_authorized_) {
++    // td-patch 0008: the next instance of a hot handover starts from the cut state, which it neither saves nor confirms
++    // beyond until its Client is authorized, as the old instance after its retirement: a second attempt of it starts
++    // from the same database and gets again by its getDifference what the failed one received, but never delivered
++    // (report RC2, 4.8 rows 5 and 6)
++    retired_qts_ = max(get_qts(), 0);
++    LOG(WARNING) << "Keep the saved update state with PTS " << get_pts() << " and QTS " << retired_qts_
++                 << " until the instance is authorized";
++  }
+   date_ = to_integer<int32>(pmc->get("updates.date"));
+   date_source_ = "database";
+   LOG(DEBUG) << "Init: " << get_pts() << " " << get_qts() << " " << date_;
+ 
++  // td-patch 0008 (relay): the next instance of a hot handover takes the copies of the old instance after its state is
++  // loaded; they are handled after it, and during its first getDifference they are postponed
++  subscribe_to_update_relay();
++
+   get_difference("init_state");
+ }
+ 
+@@ -2067,6 +2109,334 @@ uint64 UpdatesManager::get_most_unused_auth_key_id() {
+   return min_auth_key_id;
+ }
+ 
++void UpdatesManager::on_continued_session(uint64 auth_key_id) {
++  if (auth_key_id == 0) {
++    // td-patch 0008 (relay): a relay marker, which a SessionMultiProxy sent after the pushes of its Sessions; it is
++    // counted after them, because they are queued in the same order
++    return send_closure_later(actor_id(this), &UpdatesManager::on_update_relay_marker);
++  }
++  // the server kept containers for the session, whose seq a getDifference may have passed
++  start_processing_old_seq_updates();
++}
++
++void UpdatesManager::on_new_main_session() {
++  // a getDifference, for example the one forced by the new session, can pass the seq of a container, which is on its
++  // way in the session; an instance, which never took part in a hot handover, drops it as vanilla TDLib
++  if (old_seq_limit_generation_ > 0) {
++    start_processing_old_seq_updates();
++  }
++}
++
++// td-patch 0008 (I6): the limit is the seq of a getDifference, which starts after this event: every container, which
++// the server created before it, has a seq up to this one
++void UpdatesManager::start_processing_old_seq_updates() {
++  need_old_seq_limit_ = true;
++  old_seq_limit_generation_ = get_difference_generation_ + 1;
++}
++
++// td-patch 0008 (I6): whether the updates without a sequence of a container with an old seq are processed
++bool UpdatesManager::need_process_old_seq_updates(int32 seq_begin, int32 seq_end) {
++  return (need_old_seq_limit_ || seq_end <= old_seq_limit_) && passed_seqs_.extract(seq_begin, seq_end);
++}
++
++void UpdatesManager::start_update_relay(Promise<Unit> &&promise) {
++  auto relay_id = G()->get_option_integer("xupdate_relay_id");
++  if (relay_id == 0 || !td_->auth_manager_->is_bot() || successor_relay_ != nullptr) {
++    return promise.set_error(400, "The relay of updates can't be started");
++  }
++  if (producer_relay_ != nullptr && producer_relay_->is_journal_broken()) {
++    // the check of the old instance before its close after the commit (report RC2, 4.8 row 8): the journal didn't keep
++    // some copies, so the instance must stay, until the next instance is authorized or it takes the journal over
++    return promise.set_error(409, "The journal of the relay of updates is full, and the next instance isn't authorized");
++  }
++  if (producer_relay_ == nullptr) {
++    producer_relay_ = UpdateRelays::get(relay_id);
++    if (!producer_relay_->has_other_instances(get_relay_instance_id())) {
++      // the copies of an earlier handover of the bot are obsolete: it ended before this one could start
++      producer_relay_->erase();
++    }
++    producer_relay_->add_producer(get_relay_instance_id());
++    start_processing_old_seq_updates();
++    UpdateRelays::set_instance_relay(G(), producer_relay_, get_relay_instance_id());
++    // from now on every push, which a Session parses, is copied
++    UpdateRelays::set_producer_relay(G(), producer_relay_, get_relay_instance_id());
++  }
++  // every push parsed before the relay was turned on is queued before a marker
++  auto marker_count = G()->net_query_dispatcher().send_update_relay_markers();
++  pending_update_relay_markers_ += marker_count;
++  sent_update_relay_markers_ += marker_count;
++  update_relay_clean_promises_.push_back(std::move(promise));
++  LOG(WARNING) << "Relay updates of the bot; wait for " << pending_update_relay_markers_ << " relay markers";
++  check_update_relay_clean();
++}
++
++void UpdatesManager::stop_update_relay() {
++  auto *relay = producer_relay_ != nullptr ? producer_relay_ : successor_relay_;
++  if (relay == nullptr) {
++    return;
++  }
++  if (relay == successor_relay_ && !is_update_relay_subscribed_) {
++    // the copies of the old instance are taken first
++    need_stop_update_relay_ = true;
++    return;
++  }
++  auto stats = relay->get_stats();
++  UpdateRelays::set_producer_relay(G(), nullptr);
++  UpdateRelays::set_instance_relay(G(), nullptr);
++  relay->remove_producer(get_relay_instance_id());
++  relay->unsubscribe(get_relay_instance_id());
++  relay->erase();
++  LOG(WARNING) << "Stop the relay of updates of the bot: " << stats.published << " copies published, " << stats.sent
++               << " sent to the next instance at once, " << stats.taken << " taken from the journal, " << stats.dropped
++               << " not kept in the full journal, at most " << stats.max_size << " in the journal";
++  producer_relay_ = nullptr;
++  successor_relay_ = nullptr;
++  is_update_relay_subscribed_ = false;
++  need_stop_update_relay_ = false;
++  pending_update_relay_markers_ = 0;
++  sent_update_relay_markers_ = 0;
++  update_relay_wait_reasons_ = 0;
++  fail_promises(update_relay_clean_promises_, Status::Error(400, "The relay of updates was stopped"));
++}
++
++// the next instance of a hot handover copies its own pushes too, until it is normal, so that its second attempt gets
++// what it received, if it fails (K2); called at the start of the actor and before the subscription, which Td::init can
++// make before the actor started
++void UpdatesManager::start_successor_update_relay() {
++  if (successor_relay_ != nullptr || is_successor_update_relay_started_ || !is_hot_handover_successor_) {
++    return;
++  }
++  auto relay_id = G()->get_option_integer("xupdate_relay_id");
++  if (relay_id == 0) {
++    return;
++  }
++  is_successor_update_relay_started_ = true;
++  successor_relay_ = UpdateRelays::get(relay_id);
++  successor_relay_->add_producer(get_relay_instance_id());
++  start_processing_old_seq_updates();
++  if (G()->get_option_boolean("xsuccessor_last_attempt")) {
++    on_successor_last_attempt();
++  }
++  UpdateRelays::set_instance_relay(G(), successor_relay_, get_relay_instance_id());
++  UpdateRelays::set_producer_relay(G(), successor_relay_, get_relay_instance_id());
++}
++
++// td-patch 0008 (relay): the identifier of the instance in the relays, which no later instance has, unlike its Global
++uint64 UpdatesManager::get_relay_instance_id() {
++  if (relay_instance_id_ == 0) {
++    relay_instance_id_ = UpdateRelays::new_instance_id();
++  }
++  return relay_instance_id_;
++}
++
++void UpdatesManager::take_over_update_relay(Promise<Unit> &&promise) {
++  if (producer_relay_ != nullptr) {
++    // the copies of the old instance itself were handled by it; the copies of the next instance and of its second
++    // attempt are of pushes, which no instance handled, and whose repeats the continued sessions drop by msg_id
++    auto copies = producer_relay_->take_over(get_relay_instance_id());
++    UpdateRelays::set_producer_relay(G(), nullptr);
++    UpdateRelays::set_instance_relay(G(), nullptr);
++    LOG(WARNING) << "Take " << copies.size()
++                 << " copies of the pushes of the failed next instance from the relay of updates of the bot and stop "
++                    "the relay";
++    for (auto &copy : copies) {
++      send_closure_later(actor_id(this), &UpdatesManager::on_relayed_update, std::move(copy.update),
++                         copy.auth_key_id);
++    }
++    producer_relay_ = nullptr;
++  }
++  // the clean point is checked after the copies were handled
++  send_closure_later(actor_id(this), &UpdatesManager::finish_take_over_update_relay, std::move(promise));
++}
++
++void UpdatesManager::finish_take_over_update_relay(Promise<Unit> &&promise) {
++  update_relay_clean_promises_.push_back(std::move(promise));
++  check_update_relay_clean();
++}
++
++void UpdatesManager::on_successor_authorized() {
++  if (is_successor_authorized_) {
++    return;
++  }
++  is_successor_authorized_ = true;
++  if (is_hot_handover_successor_ && retired_qts_ >= 0) {
++    retired_qts_ = -1;
++    if (get_pts() != -1) {
++      last_pts_save_time_ = last_qts_save_time_ = Time::now() - 2 * MAX_PTS_SAVE_DELAY;
++      save_pts(pts_manager_.db_pts());
++      save_qts(qts_manager_.db_pts());
++    }
++    LOG(WARNING) << "Save the update state with PTS " << get_pts() << " and QTS " << get_qts()
++                 << ": the instance is authorized";
++  }
++  if (is_hot_handover_successor_) {
++    // the date and PTS of channels, which weren't saved before (keeps_cut_update_state)
++    if (date_ > 0 && !td_->ignore_background_updates()) {
++      G()->td_db()->get_binlog_pmc()->set("updates.date", to_string(date_));
++    }
++    td_->messages_manager_->save_kept_channel_pts();
++  }
++  if (successor_relay_ != nullptr) {
++    // the copies of the old instance, which were published before, were taken by the subscription
++    subscribe_to_update_relay();
++    if (successor_relay_ != nullptr) {
++      successor_relay_->stop_journal(get_relay_instance_id());
++      UpdateRelays::set_producer_relay(G(), nullptr);
++      LOG(WARNING) << "Stop copying the own pushes and erase the journal of the relay of updates of the bot: the "
++                      "instance is authorized";
++    }
++  }
++}
++
++void UpdatesManager::on_successor_last_attempt() {
++  // the relay, which starts later, reads the option at its start
++  if (successor_relay_ != nullptr && successor_relay_->mark_last_attempt(get_relay_instance_id())) {
++    LOG(WARNING) << "No other next instance of the bot is created, if this one fails: the journal of the relay of "
++                    "updates isn't kept for a second attempt at its close";
++  }
++}
++
++bool UpdatesManager::is_update_relay_journal_full() const {
++  return producer_relay_ != nullptr && producer_relay_->is_journal_full();
++}
++
++void UpdatesManager::subscribe_to_update_relay() {
++  start_successor_update_relay();
++  if (successor_relay_ == nullptr || is_update_relay_subscribed_) {
++    return;
++  }
++  is_update_relay_subscribed_ = true;
++  // the journal is taken and this instance becomes the consumer under one mutex, so that no copy is lost or reordered
++  auto copies = successor_relay_->subscribe(
++      get_relay_instance_id(), [actor_id = actor_id(this)](BufferSlice &&update, uint64 auth_key_id) {
++        send_closure_later(actor_id, &UpdatesManager::on_relayed_update, std::move(update), auth_key_id);
++      });
++  LOG(WARNING) << "Subscribe to the relay of updates of the bot: take " << copies.size() << " copies";
++  for (auto &copy : copies) {
++    send_closure_later(actor_id(this), &UpdatesManager::on_relayed_update, std::move(copy.update), copy.auth_key_id);
++  }
++  if (need_stop_update_relay_) {
++    stop_update_relay();
++  }
++}
++
++void UpdatesManager::on_relayed_update(BufferSlice update, uint64 auth_key_id) {
++  if (G()->close_flag()) {
++    // the journal keeps the copy for a second attempt of the next instance
++    return;
++  }
++  TlBufferParser parser(&update);
++  auto updates = telegram_api::Updates::fetch(parser);
++  parser.fetch_end();
++  if (parser.get_error()) {
++    LOG(ERROR) << "Failed to fetch a relayed update of size " << update.size() << " from the session with auth key "
++               << auth_key_id << ": " << parser.get_error();
++    return;
++  }
++  // a copy doesn't change the statistics of the sessions (session_infos_), whose keys belong to the old instance
++  on_get_updates_impl(std::move(updates), Promise<Unit>());
++}
++
++void UpdatesManager::on_update_relay_marker() {
++  if (pending_update_relay_markers_ > 0) {
++    pending_update_relay_markers_--;
++  }
++  check_update_relay_clean();
++}
++
++// the strict form of I4 (b) (report RC2, 4.12 p. 2): also no getDifference runs; on_get_difference and
++// on_failed_get_difference check the clean point again at its end; only the first synchronization of the instance,
++// which never ended, for example without network, isn't waited for: every push is postponed until it ends, so the
++// instance holds nothing, if it holds no postponed update
++bool UpdatesManager::is_update_state_clean() const {
++  return !(running_get_difference_ && was_synchronized_) && pending_pts_updates_.empty() &&
++         postponed_pts_updates_.empty() && postponed_updates_.empty() && pending_seq_updates_.empty() &&
++         pending_qts_updates_.empty() && !td_->messages_manager_->has_held_channel_updates();
++}
++
++// td-patch 0008: what the clean point of the relay waits for now, for its log line
++enum UpdateRelayWait : uint32 {
++  RelayWaitMarkers = 1,
++  RelayWaitPtsGap = 2,
++  RelayWaitPostponedPts = 4,
++  RelayWaitPostponedUpdates = 8,
++  RelayWaitSeqGap = 16,
++  RelayWaitQtsGap = 32,
++  RelayWaitChannels = 64,
++  RelayWaitGetDifference = 128
++};
++
++uint32 UpdatesManager::get_update_relay_wait_reasons() const {
++  uint32 reasons = 0;
++  if (pending_update_relay_markers_ > 0) {
++    reasons |= RelayWaitMarkers;
++  }
++  if (!pending_pts_updates_.empty()) {
++    reasons |= RelayWaitPtsGap;
++  }
++  if (!postponed_pts_updates_.empty()) {
++    reasons |= RelayWaitPostponedPts;
++  }
++  if (!postponed_updates_.empty()) {
++    reasons |= RelayWaitPostponedUpdates;
++  }
++  if (!pending_seq_updates_.empty()) {
++    reasons |= RelayWaitSeqGap;
++  }
++  if (!pending_qts_updates_.empty()) {
++    reasons |= RelayWaitQtsGap;
++  }
++  if (td_->messages_manager_->has_held_channel_updates()) {
++    reasons |= RelayWaitChannels;
++  }
++  if (running_get_difference_ && was_synchronized_) {
++    reasons |= RelayWaitGetDifference;
++  }
++  return reasons;
++}
++
++string UpdatesManager::get_update_relay_wait_description(uint32 reasons) {
++  static const std::pair<uint32, const char *> names[] = {
++      {RelayWaitMarkers, "relay markers"},           {RelayWaitPtsGap, "a PTS gap"},
++      {RelayWaitPostponedPts, "postponed PTS updates"}, {RelayWaitPostponedUpdates, "postponed updates"},
++      {RelayWaitSeqGap, "a seq gap"},                {RelayWaitQtsGap, "a QTS gap"},
++      {RelayWaitChannels, "held updates of channels"}, {RelayWaitGetDifference, "a running getDifference"}};
++  string result;
++  for (auto &name : names) {
++    if ((reasons & name.first) != 0) {
++      result += PSTRING() << (result.empty() ? "" : ", ") << name.second;
++    }
++  }
++  return result.empty() ? string("nothing") : result;
++}
++
++// the clean point of the relay (report RC2, I4): every push, which wasn't copied, came to UpdatesManager before a relay
++// marker, and now nothing is held, so the instance has handled each of them; it is checked again after the current
++// event, so that a check in the middle of the handling of an event doesn't count
++void UpdatesManager::check_update_relay_clean() {
++  if (!update_relay_clean_promises_.empty()) {
++    update_relay_wait_reasons_ |= get_update_relay_wait_reasons();
++  }
++  if (update_relay_clean_promises_.empty() || pending_update_relay_markers_ > 0 || is_update_relay_check_scheduled_ ||
++      !is_update_state_clean()) {
++    return;
++  }
++  is_update_relay_check_scheduled_ = true;
++  send_closure_later(actor_id(this), &UpdatesManager::on_update_relay_check);
++}
++
++void UpdatesManager::on_update_relay_check() {
++  is_update_relay_check_scheduled_ = false;
++  if (update_relay_clean_promises_.empty() || pending_update_relay_markers_ > 0 || !is_update_state_clean()) {
++    return;
++  }
++  LOG(WARNING) << "Reach the clean point of the relay of updates of the bot after " << sent_update_relay_markers_
++               << " relay markers; it waited for " << get_update_relay_wait_description(update_relay_wait_reasons_);
++  sent_update_relay_markers_ = 0;
++  update_relay_wait_reasons_ = 0;
++  set_promises(update_relay_clean_promises_);
++}
++
+ void UpdatesManager::on_update_from_auth_key_id(uint64 auth_key_id) {
+   if (auth_key_id == 0) {
+     return;
+@@ -2197,16 +2567,84 @@ void UpdatesManager::process_get_difference_updates(
+                  Promise<Unit>());
+   }
+ 
++  skip_applied_difference_qts_updates(other_updates);  // td-patch 0008
+   process_updates(std::move(other_updates), true, Promise<Unit>());
+ }
+ 
++// td-patch 0008: an instance, which requests getDifference from the QTS of the cut state below its own QTS (the old
++// instance after the cut, the next instance until its authorization), so that it acknowledges to the server nothing,
++// which a second attempt of the next instance must receive again, gets again the updates with QTS, which it applied
++// after that state; they are applied without a check of their QTS (process_updates with force_apply), so they are
++// skipped here, as add_pending_qts_update skips an applied push; otherwise the bot would receive them again
++void UpdatesManager::skip_applied_difference_qts_updates(vector<tl_object_ptr<telegram_api::Update>> &updates) {
++  int32 skipped_count = 0;
++  int32 max_skipped_qts = 0;
++  for (auto &update : updates) {
++    if (update == nullptr || !is_qts_update(update.get())) {
++      continue;
++    }
++    auto qts = get_update_qts(update.get());
++    if (get_difference_request_qts_ < qts && qts <= get_qts()) {
++      skipped_count++;
++      max_skipped_qts = max(max_skipped_qts, qts);
++      update = nullptr;
++    }
++  }
++  if (skipped_count > 0) {
++    LOG(WARNING) << "Skip " << skipped_count << " updates with QTS up to " << max_skipped_qts
++                 << ", which the instance applied before, from getDifference #" << get_difference_generation_
++                 << " with QTS " << get_difference_request_qts_ << "; the QTS of the instance is " << get_qts();
++  }
++}
++
++// td-patch 0008: the kind of a result of getDifference or of a repair of one PTS with the number of its updates and
++// its state, without their content
++struct LoggedDifference {
++  const telegram_api::updates_Difference *difference;
++};
++
++static StringBuilder &operator<<(StringBuilder &string_builder, const LoggedDifference &logged) {
++  auto *difference_ptr = logged.difference;
++  if (difference_ptr == nullptr) {
++    return string_builder << "nothing";
++  }
++  switch (difference_ptr->get_id()) {
++    case telegram_api::updates_differenceEmpty::ID:
++      return string_builder << "differenceEmpty";
++    case telegram_api::updates_difference::ID: {
++      auto *difference = static_cast<const telegram_api::updates_difference *>(difference_ptr);
++      const auto *state = static_cast<const telegram_api::updates_state *>(difference->state_.get());
++      return string_builder << "difference with " << difference->new_messages_.size() << " new messages and "
++                            << difference->other_updates_.size() << " other updates, state PTS "
++                            << (state == nullptr ? -1 : state->pts_) << ", QTS " << (state == nullptr ? -1 : state->qts_);
++    }
++    case telegram_api::updates_differenceSlice::ID: {
++      auto *difference = static_cast<const telegram_api::updates_differenceSlice *>(difference_ptr);
++      const auto *state = static_cast<const telegram_api::updates_state *>(difference->intermediate_state_.get());
++      return string_builder << "differenceSlice with " << difference->new_messages_.size() << " new messages and "
++                            << difference->other_updates_.size() << " other updates, intermediate state PTS "
++                            << (state == nullptr ? -1 : state->pts_) << ", QTS " << (state == nullptr ? -1 : state->qts_);
++    }
++    case telegram_api::updates_differenceTooLong::ID:
++      return string_builder << "differenceTooLong with PTS "
++                            << static_cast<const telegram_api::updates_differenceTooLong *>(difference_ptr)->pts_;
++    default:
++      return string_builder << "unknown result";
++  }
++}
++
+ void UpdatesManager::on_get_difference(tl_object_ptr<telegram_api::updates_Difference> &&difference_ptr) {
++  SCOPE_EXIT {
++    check_update_relay_clean();  // td-patch 0008 (relay)
++  };
+   if (G()->close_flag() || !td_->auth_manager_->is_authorized()) {
+     return;
+   }
+ 
+   VLOG(get_difference) << "----- END  GET DIFFERENCE-----";
+   running_get_difference_ = false;
++  LOG(WARNING) << "Receive the result of getDifference #" << get_difference_generation_ << ": "
++               << LoggedDifference{difference_ptr.get()};  // td-patch 0008
+ 
+   LOG(DEBUG) << "Result of get difference: " << to_string(difference_ptr);
+ 
+@@ -2215,6 +2653,7 @@ void UpdatesManager::on_get_difference(tl_object_ptr<telegram_api::updates_Diffe
+     case telegram_api::updates_differenceEmpty::ID: {
+       auto difference = move_tl_object_as<telegram_api::updates_differenceEmpty>(difference_ptr);
+       set_date(difference->date_, false, "on_get_difference_empty");
++      passed_seqs_.on_get_difference(seq_, difference->seq_);  // td-patch 0008
+       seq_ = difference->seq_;
+ 
+       process_pending_qts_updates();
+@@ -2353,15 +2792,23 @@ void UpdatesManager::on_get_difference(tl_object_ptr<telegram_api::updates_Diffe
+   }
+ }
+ 
+-void UpdatesManager::on_get_pts_update(int32 pts,
++void UpdatesManager::on_get_pts_update(int32 pts, uint64 repair_generation,
+                                        telegram_api::object_ptr<telegram_api::updates_Difference> difference_ptr) {
+   if (G()->close_flag() || !td_->auth_manager_->is_authorized()) {
+     return;
+   }
+   LOG(DEBUG) << "Receive update with PTS " << pts << ": " << to_string(difference_ptr);
+-  if (get_pts() != pts - 1 || running_get_difference_ || !postponed_pts_updates_.empty() ||
+-      pending_pts_updates_.empty() || pending_pts_updates_.begin()->pts > pts + 1 ||
+-      pending_pts_updates_.begin()->pts != pts + pending_pts_updates_.begin()->pts_count) {
++  bool is_obsolete = get_pts() != pts - 1 || running_get_difference_ || !postponed_pts_updates_.empty() ||
++                     pending_pts_updates_.empty() || pending_pts_updates_.begin()->pts > pts + 1 ||
++                     pending_pts_updates_.begin()->pts != pts + pending_pts_updates_.begin()->pts_count;
++  if (is_rare_warning_allowed()) {  // td-patch 0008
++    LOG(WARNING) << "Receive the result of the repair #" << repair_generation << " of PTS " << pts << ": "
++                 << LoggedDifference{difference_ptr.get()}
++                 << (is_obsolete ? PSTRING() << "; ignore it, because the PTS is " << get_pts()
++                                             << (running_get_difference_ ? " and getDifference runs" : "")
++                                 : string());
++  }
++  if (is_obsolete) {
+     return;
+   }
+ 
+@@ -2478,6 +2925,15 @@ void UpdatesManager::confirm_pts_qts(int32 qts) {
+ void UpdatesManager::after_get_difference() {
+   CHECK(!running_get_difference_);
+ 
++  was_synchronized_ = true;  // td-patch 0008 (relay)
++
++  if (need_old_seq_limit_ && get_difference_generation_ >= old_seq_limit_generation_ && producer_relay_ == nullptr &&
++      successor_relay_ == nullptr) {  // td-patch 0008
++    need_old_seq_limit_ = false;
++    old_seq_limit_ = seq_;
++    LOG(WARNING) << "Drop the containers with an old seq above " << old_seq_limit_ << " as usual";
++  }
++
+   retry_timeout_.cancel_timeout();
+   retry_time_ = 1;
+ 
+@@ -3012,6 +3468,9 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
+       LOG(INFO) << "Receive old updates with seq_begin = " << seq_begin << ", seq_end = " << seq_end
+                 << ", but seq = " << seq_ << " from " << source;
+     }
++    if (need_process_old_seq_updates(seq_begin, seq_end)) {  // td-patch 0008
++      return process_old_seq_updates(std::move(updates), seq_begin, seq_end, std::move(lock), source);
++    }
+     return lock.set_value(Unit());
+   }
+ 
+@@ -3027,6 +3486,24 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
+   set_seq_gap_timeout(receive_time + MAX_UNFILLED_GAP_TIME - Time::now());
+ }
+ 
++// td-patch 0008 (I6): the updates without a sequence of a container with an old seq, which the instance never received,
++// are processed without changing the seq
++void UpdatesManager::process_old_seq_updates(vector<tl_object_ptr<telegram_api::Update>> &&updates, int32 seq_begin,
++                                             int32 seq_end, Promise<Unit> &&promise, const char *source) {
++  size_t update_count = 0;
++  for (auto &update : updates) {
++    if (update != nullptr) {
++      update_count++;
++    }
++  }
++  if (update_count == 0) {
++    return promise.set_value(Unit());
++  }
++  LOG(WARNING) << "Process " << update_count << " updates without a sequence of a container with seq " << seq_begin
++               << '-' << seq_end << ", which a getDifference passed, but current seq " << seq_ << ", from " << source;
++  process_updates(std::move(updates), false, std::move(promise));
++}
++
+ void UpdatesManager::on_pending_updates_processed(Result<Unit> result, Promise<Unit> promise) {
+   being_processed_updates_--;
+   promise.set_result(std::move(result));
+@@ -3704,6 +4181,8 @@ void UpdatesManager::process_all_pending_pts_updates() {
+   set_pts(accumulated_pts_, "process_all_pending_pts_updates")
+       .set_value(Unit());  // TODO can't set until updates are stored on persistent storage
+   drop_all_pending_pts_updates();
++  // td-patch 0008 (relay): the gap may have been filled by a repair of td-patch 0005, which is no getDifference
++  check_update_relay_clean();
+ }
+ 
+ void UpdatesManager::drop_all_pending_pts_updates() {
+@@ -3804,6 +4283,9 @@ void UpdatesManager::process_postponed_pts_updates() {
+ }
+ 
+ void UpdatesManager::process_pending_pts_updates() {
++  SCOPE_EXIT {
++    check_update_relay_clean();  // td-patch 0008 (relay)
++  };
+   if (pending_pts_updates_.empty()) {
+     return;
+   }
+@@ -3862,6 +4344,9 @@ void UpdatesManager::process_pending_pts_updates() {
+ }
+ 
+ void UpdatesManager::process_pending_seq_updates() {
++  SCOPE_EXIT {
++    check_update_relay_clean();  // td-patch 0008 (relay)
++  };
+   if (!pending_seq_updates_.empty()) {
+     LOG(DEBUG) << "Trying to process " << pending_seq_updates_.size() << " pending seq updates";
+     // must not return, because in case of seq overflow there are no pending seq updates
+@@ -3890,7 +4375,12 @@ void UpdatesManager::process_pending_seq_updates() {
+         LOG(ERROR) << "Receive updates with seq_begin = " << seq_begin << ", seq_end = " << seq_end
+                    << ", but seq = " << seq_;
+       }
+-      update.promise.set_value(Unit());
++      if (need_process_old_seq_updates(seq_begin, seq_end)) {  // td-patch 0008
++        process_old_seq_updates(std::move(update.updates), seq_begin, seq_end, std::move(update.promise),
++                                "pending seq updates");
++      } else {
++        update.promise.set_value(Unit());
++      }
+     }
+     pending_seq_updates_.erase(update_it);
+   }
+@@ -3919,6 +4409,9 @@ void UpdatesManager::process_pending_seq_updates() {
+ }
+ 
+ void UpdatesManager::process_pending_qts_updates() {
++  SCOPE_EXIT {
++    check_update_relay_clean();  // td-patch 0008 (relay)
++  };
+   if (pending_qts_updates_.empty()) {
+     return;
+   }
+diff --git a/td/telegram/UpdatesManager.h b/td/telegram/UpdatesManager.h
+index dad80cb..e0897c0 100644
+--- a/td/telegram/UpdatesManager.h
++++ b/td/telegram/UpdatesManager.h
+@@ -13,6 +13,7 @@
+ #include "td/telegram/InputGroupCallId.h"
+ #include "td/telegram/MessageFullId.h"
+ #include "td/telegram/MessageId.h"
++#include "td/telegram/PassedSeqRanges.h"
+ #include "td/telegram/PtsManager.h"
+ #include "td/telegram/telegram_api.h"
+ #include "td/telegram/UserId.h"
+@@ -20,6 +21,7 @@
+ #include "td/actor/actor.h"
+ #include "td/actor/Timeout.h"
+ 
++#include "td/utils/buffer.h"
+ #include "td/utils/common.h"
+ #include "td/utils/FlatHashMap.h"
+ #include "td/utils/FlatHashSet.h"
+@@ -38,6 +40,7 @@ namespace td {
+ extern int VERBOSITY_NAME(get_difference);
+ 
+ class Td;
++class UpdateRelay;
+ 
+ class dummyUpdate final : public telegram_api::Update {
+  public:
+@@ -100,6 +103,39 @@ class UpdatesManager final : public Actor {
+ 
+   void on_get_updates(tl_object_ptr<telegram_api::Updates> &&updates_ptr, Promise<Unit> &&promise);
+ 
++  // td-patch 0008: a main session with the auth key continues a session of a closed instance of the bot; the server
++  // sends its updates again, also in containers with an old seq, whose updates without a sequence are processed then,
++  // if the instance never received them (I6); 0 is a relay marker
++  void on_continued_session(uint64 auth_key_id);
++  // the server created a new session for a new main session of the instance or instead of a continued one, which it
++  // refused: after a hot handover it replaces a session of the closed instance
++  void on_new_main_session();
++
++  // td-patch 0008 (relay): the relay of pushes of a hot handover (td/telegram/net/UpdateRelay.h); the old instance
++  // copies its pushes from the pause (xrelay_updates), and the promise is fulfilled at the clean point: after the
++  // relay markers came through the path of the pushes, nothing is held
++  void start_update_relay(Promise<Unit> &&promise);
++  // a cancel of the handover, a failure of the next instance or the next instance became normal: the copies are erased
++  void stop_update_relay();
++  // the next instance failed twice (report RC2, 4.8 row 7): the old instance handles the copies, which the next one
++  // published and no instance handled, stops the relay, and the promise is fulfilled at the clean point
++  void take_over_update_relay(Promise<Unit> &&promise);
++  // the Client of the next instance was authorized, so no second attempt of it can come: it saves and confirms its
++  // update state, which it kept at the cut state until now, and stops copying its own pushes
++  void on_successor_authorized();
++  // whether the instance keeps its saved update state, also PTS of channels and the date, at the cut state: the next
++  // instance of a hot handover, until its Client is authorized
++  bool keeps_cut_update_state() const {
++    return is_hot_handover_successor_ && !is_successor_authorized_;
++  }
++  // the server creates no other next instance, if this one fails (the option xsuccessor_last_attempt): the journal of
++  // the relay is erased, when this instance leaves it after every producer (report RC2, 4.8 row 6)
++  void on_successor_last_attempt();
++  // whether the journal of the relay, to which the instance publishes, didn't keep a copy (report RC2, 4.8 row 8)
++  bool is_update_relay_journal_full() const;
++  // a change of what UpdatesManager or MessagesManager hold: the clean point is checked again
++  void check_update_relay_clean();
++
+   void add_pending_pts_update(tl_object_ptr<telegram_api::Update> &&update, int32 new_pts, int32 pts_count,
+                               double receive_time, Promise<Unit> &&promise, const char *source);
+ 
+@@ -348,6 +384,55 @@ class UpdatesManager final : public Actor {
+   };
+   FlatHashMap<uint64, SessionInfo> session_infos_;
+ 
++  // td-patch 0008 (I6): the containers with a seq, which a getDifference passed and the instance never received; during
++  // a hot handover their updates without a sequence are processed: from the start of the relay, a continuation of a
++  // session or a replacement of a main session, until a getDifference, which started after the last of them and ended
++  // without the relay, returned the seq, the limit; a container above the limit is dropped as by vanilla TDLib
++  PassedSeqRanges passed_seqs_;
++  bool need_old_seq_limit_ = false;
++  uint64 old_seq_limit_generation_ = 0;  // the first getDifference, whose result can set old_seq_limit_
++  int32 old_seq_limit_ = 0;
++
++  // td-patch 0008: the next instance of a hot handover keeps retired_qts_ at the QTS of the cut state, so that it
++  // neither saves its update state nor confirms QTS beyond the cut state, until its Client is authorized
++  bool is_successor_authorized_ = false;
++  // the QTS, from which the running getDifference was requested: below the QTS of the instance, if it requests from the
++  // QTS of the cut state (retired_qts_)
++  int32 get_difference_request_qts_ = 0;
++
++  // td-patch 0008 (relay): the relay, to which this instance publishes from the pause, the relay of the next instance,
++  // which it consumes and publishes to until it is normal, the markers, which haven't come yet, and the requests of
++  // the clean point
++  UpdateRelay *producer_relay_ = nullptr;
++  UpdateRelay *successor_relay_ = nullptr;
++  uint64 relay_instance_id_ = 0;  // the identifier of the instance in the relays, see get_relay_instance_id
++  bool is_update_relay_subscribed_ = false;
++  bool is_successor_update_relay_started_ = false;
++  bool need_stop_update_relay_ = false;
++  bool is_update_relay_check_scheduled_ = false;
++  bool was_synchronized_ = false;  // the first synchronization of the instance ended
++  int32 pending_update_relay_markers_ = 0;
++  int32 sent_update_relay_markers_ = 0;  // since the last clean point
++  uint32 update_relay_wait_reasons_ = 0;  // what the clean point waited for since the last one: UpdateRelayWait bits
++  vector<Promise<Unit>> update_relay_clean_promises_;
++
++  // td-patch 0008: the number of the last getDifference and of the last repair of one PTS, for their log lines
++  uint64 get_difference_generation_ = 0;
++  uint64 pts_repair_generation_ = 0;
++
++  void start_successor_update_relay();
++  void subscribe_to_update_relay();
++  void finish_take_over_update_relay(Promise<Unit> &&promise);
++  uint64 get_relay_instance_id();
++  void start_processing_old_seq_updates();
++  bool need_process_old_seq_updates(int32 seq_begin, int32 seq_end);
++  void on_relayed_update(BufferSlice update, uint64 auth_key_id);
++  void on_update_relay_marker();
++  void on_update_relay_check();
++  bool is_update_state_clean() const;
++  uint32 get_update_relay_wait_reasons() const;
++  static string get_update_relay_wait_description(uint32 reasons);
++
+   double next_notify_speed_limited_[2] = {0.0, 0.0};
+ 
+   void start_up() final;
+@@ -401,6 +486,8 @@ class UpdatesManager final : public Actor {
+ 
+   void on_get_difference(tl_object_ptr<telegram_api::updates_Difference> &&difference_ptr);
+ 
++  void skip_applied_difference_qts_updates(vector<tl_object_ptr<telegram_api::Update>> &updates);
++
+   void process_get_difference_updates(vector<tl_object_ptr<telegram_api::Message>> &&new_messages,
+                                       vector<tl_object_ptr<telegram_api::EncryptedMessage>> &&new_encrypted_messages,
+                                       vector<tl_object_ptr<telegram_api::Update>> &&other_updates);
+@@ -415,6 +502,9 @@ class UpdatesManager final : public Actor {
+ 
+   void on_pending_updates_processed(Result<Unit> result, Promise<Unit> promise);
+ 
++  void process_old_seq_updates(vector<tl_object_ptr<telegram_api::Update>> &&updates, int32 seq_begin, int32 seq_end,
++                               Promise<Unit> &&promise, const char *source);
++
+   void process_updates(vector<tl_object_ptr<telegram_api::Update>> &&updates, bool force_apply,
+                        Promise<Unit> &&promise);
+ 
+@@ -454,7 +544,8 @@ class UpdatesManager final : public Actor {
+ 
+   void repair_pts_gap();
+ 
+-  void on_get_pts_update(int32 pts, telegram_api::object_ptr<telegram_api::updates_Difference> difference_ptr);
++  void on_get_pts_update(int32 pts, uint64 repair_generation,
++                         telegram_api::object_ptr<telegram_api::updates_Difference> difference_ptr);
+ 
+   void set_pts_gap_timeout(double timeout);
+ 
+diff --git a/td/telegram/net/HandedOverSessions.h b/td/telegram/net/HandedOverSessions.h
+new file mode 100644
+index 0000000..b8f1e84
+--- /dev/null
++++ b/td/telegram/net/HandedOverSessions.h
+@@ -0,0 +1,76 @@
++//
++// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
++//
++// Distributed under the Boost Software License, Version 1.0. (See accompanying
++// file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
++//
++#pragma once
++
++// td-patch 0008: the records of the main sessions, which closed Sessions handed over, of all bots in the process, by the
++// permanent key of the bot and the name of the session. Every operation touches only the records of one bot or the
++// expired ones, because the table is locked for all bots, and a process can have hundreds of thousands of records
++#include "td/utils/common.h"
++
++#include <map>
++#include <set>
++#include <utility>
++
++namespace td {
++
++// SessionT has the field tmp_auth_key_expires_at, which is never changed in the table; the component test counts the
++// uses of the types
++template <class SessionT, class AuthKeyIdT = uint64>
++class HandedOverSessionTable {
++ public:
++  using Key = std::pair<AuthKeyIdT, string>;
++
++  // the record can be changed until it is set again or erased; returns nullptr, if there is none
++  SessionT *get(const Key &key) {
++    auto it = sessions_.find(key);
++    return it == sessions_.end() ? nullptr : &it->second;
++  }
++
++  void set(const Key &key, SessionT &&session) {
++    erase(key);
++    auto it = sessions_.emplace(key, std::move(session)).first;
++    expirations_.emplace(static_cast<double>(it->second.tmp_auth_key_expires_at), &it->first);
++  }
++
++  void erase(const Key &key) {
++    auto it = sessions_.find(key);
++    if (it != sessions_.end()) {
++      expirations_.erase({static_cast<double>(it->second.tmp_auth_key_expires_at), &it->first});
++      sessions_.erase(it);
++    }
++  }
++
++  // calls func(name, session) for every record of the bot in the order of the names
++  template <class F>
++  void for_each(AuthKeyIdT main_auth_key_id, F &&func) {
++    for (auto it = sessions_.lower_bound({main_auth_key_id, string()});
++         it != sessions_.end() && it->first.first == main_auth_key_id; ++it) {
++      func(it->first.second, it->second);
++    }
++  }
++
++  // calls func(session) for every record, whose temporary key expired, in the order of the expirations and erases it
++  template <class F>
++  void erase_expired(double now, F &&func) {
++    while (!expirations_.empty() && expirations_.begin()->first <= now) {
++      auto it = sessions_.find(*expirations_.begin()->second);
++      expirations_.erase(expirations_.begin());
++      func(it->second);
++      sessions_.erase(it);
++    }
++  }
++
++  size_t size() const {
++    return sessions_.size();
++  }
++
++ private:
++  std::map<Key, SessionT> sessions_;
++  std::set<std::pair<double, const Key *>> expirations_;  // the keys of sessions_, which don't move
++};
++
++}  // namespace td
+diff --git a/td/telegram/net/NetQueryDispatcher.cpp b/td/telegram/net/NetQueryDispatcher.cpp
+index edfc891..0099fd2 100644
+--- a/td/telegram/net/NetQueryDispatcher.cpp
++++ b/td/telegram/net/NetQueryDispatcher.cpp
+@@ -361,6 +361,43 @@ void NetQueryDispatcher::destroy_auth_keys(Promise<> promise) {
+   send_closure_later(dc_auth_manager_, &DcAuthManager::destroy, std::move(promise));
+ }
+ 
++// td-patch 0008: the promise is fulfilled after the session #0 of the main DC is handed over to the next instance
++void NetQueryDispatcher::release_first_main_session(Promise<Unit> promise) {
++  std::lock_guard<std::mutex> guard(mutex_);
++  auto main_dc_id = main_dc_id_.load(std::memory_order_relaxed);
++  if (stop_flag_.load(std::memory_order_relaxed)) {
++    return promise.set_error(Status::Error(400, "The instance is closing"));
++  }
++  if (!is_dc_inited(main_dc_id)) {
++    // the main DC has no sessions, and with xfirst_main_session its sessions will be created without #0, so the next
++    // instance has nothing to continue
++    LOG(WARNING) << "Release no first main session: the main DC has no sessions";
++    return promise.set_value(Unit());
++  }
++  send_closure_later(dcs_[main_dc_id - 1].main_session_, &SessionMultiProxy::release_first_session,
++                     std::move(promise));
++}
++
++// td-patch 0008 (relay): a relay marker is sent through every SessionMultiProxy, whose Sessions run on its scheduler,
++// so it follows every push, which they parsed before the relay was turned on; returns the number of the markers
++int32 NetQueryDispatcher::send_update_relay_markers() {
++  std::lock_guard<std::mutex> guard(mutex_);
++  int32 count = 0;
++  if (stop_flag_.load(std::memory_order_relaxed)) {
++    return count;
++  }
++  for (int32 i = 1; i < DcId::MAX_RAW_DC_ID; i++) {
++    if (is_dc_inited(i)) {
++      send_closure_later(dcs_[i - 1].main_session_, &SessionMultiProxy::send_update_relay_marker);
++      send_closure_later(dcs_[i - 1].upload_session_, &SessionMultiProxy::send_update_relay_marker);
++      send_closure_later(dcs_[i - 1].download_session_, &SessionMultiProxy::send_update_relay_marker);
++      send_closure_later(dcs_[i - 1].download_small_session_, &SessionMultiProxy::send_update_relay_marker);
++      count += 4;
++    }
++  }
++  return count;
++}
++
+ void NetQueryDispatcher::update_use_pfs() {
+   std::lock_guard<std::mutex> guard(mutex_);
+   bool use_pfs = get_use_pfs();
+diff --git a/td/telegram/net/NetQueryDispatcher.h b/td/telegram/net/NetQueryDispatcher.h
+index fee9548..c8aa89c 100644
+--- a/td/telegram/net/NetQueryDispatcher.h
++++ b/td/telegram/net/NetQueryDispatcher.h
+@@ -44,6 +44,10 @@ class NetQueryDispatcher {
+   void dispatch(NetQueryPtr net_query);
+   void dispatch_with_callback(NetQueryPtr net_query, ActorShared<NetQueryCallback> callback);
+   void stop();
++  // td-patch 0008: the request xrelease_first_main_session of a hot handover
++  void release_first_main_session(Promise<Unit> promise);
++  // td-patch 0008 (relay): the markers of the relay of updates; returns their number
++  int32 send_update_relay_markers();
+ 
+   void update_session_count();
+   void destroy_auth_keys(Promise<> promise);
 diff --git a/td/telegram/net/Session.cpp b/td/telegram/net/Session.cpp
-index 0be77db..3c7fc37 100644
+index 49a7bed..8ffe54d 100644
 --- a/td/telegram/net/Session.cpp
 +++ b/td/telegram/net/Session.cpp
-@@ -46,12 +46,99 @@
+@@ -10,10 +10,12 @@
+ #include "td/telegram/Global.h"
+ #include "td/telegram/net/DcAuthManager.h"
+ #include "td/telegram/net/DcId.h"
++#include "td/telegram/net/HandedOverSessions.h"
+ #include "td/telegram/net/MtprotoHeader.h"
+ #include "td/telegram/net/NetQuery.h"
+ #include "td/telegram/net/NetQueryDispatcher.h"
+ #include "td/telegram/net/NetType.h"
++#include "td/telegram/net/UpdateRelay.h"
+ #include "td/telegram/StateManager.h"
+ #include "td/telegram/telegram_api.h"
+ #include "td/telegram/UniqueId.h"
+@@ -46,12 +48,106 @@
  #include "td/utils/VectorQueue.h"
  
  #include <atomic>
@@ -186,36 +1625,43 @@ index 0be77db..3c7fc37 100644
 +struct HandedOverSession {
 +  mtproto::AuthKey tmp_auth_key;  // cleared when the session is continued
 +  uint64 tmp_auth_key_id = 0;
++  double tmp_auth_key_expires_at = 0.0;
 +  uint64 session_id = 0;
 +  int32 seq_no = 0;
 +  mtproto::MessageId last_message_id;
 +  double server_time_difference = 0.0;
 +  vector<mtproto::ServerSalt> server_salts;
++  // the msg_id, which the closed Session received; the Session, which continues the session, drops them again, so that
++  // a message, which the server sends again, because its receipt wasn't acknowledged, isn't processed twice
++  std::shared_ptr<mtproto::AuthData::DuplicateCheckers> duplicate_checkers;
 +  double handed_over_at = 0.0;
 +  bool is_continued = false;
++  // released at the cut of a hot handover by its running instance (xrelease_first_main_session), not handed over at
++  // the close of the instance
++  bool is_released = false;
++  uint64 continued_by = 0;  // the claim of the Session, which continued the session
 +};
 +
-+// the next instance of a hot handover continues the sessions 0.1-0.3 seconds after they were handed over; later a
-+// session isn't continued, and its key isn't kept by TempAuthKeyWatchdog of the next instance anymore
-+constexpr double HANDED_OVER_SESSION_TTL = 10.0;
-+
++// A session lives in the table by events, not by time: until a Session continues it, and then until that Session is
++// closed, so that TempAuthKeyWatchdog keeps its key also while the Session registers it, or until another Session hands
++// over a session with the same name. A session, which nothing continues, for example of a bot, which was closed for
++// good, is dropped with a line in the log, when its temporary key expires and can't be used anymore.
 +struct HandedOverSessions {
 +  std::mutex mutex;
-+  // by the permanent key of the bot and the name of the session, e.g. "Session:2:main#3"; a continued session stays
-+  // until its time is over, so that its key is kept also while the Session, which continues it, registers the key
-+  std::map<std::pair<uint64, string>, HandedOverSession> sessions;
++  // by the permanent key of the bot and the name of the session, e.g. "Session:2:main#3"
++  HandedOverSessionTable<HandedOverSession> sessions;
 +  // the main Sessions with the option by the same keys: a closed session isn't handed over while another Session with
 +  // its name runs, e.g. the main session #0 of the next instance of a hot handover, because nothing would continue it
 +  std::map<std::pair<uint64, string>, int32> live_session_counts;
++  uint64 last_claim_id = 0;
 +
 +  void erase_expired(double now) {
-+    for (auto it = sessions.begin(); it != sessions.end();) {
-+      if (it->second.handed_over_at + HANDED_OVER_SESSION_TTL <= now) {
-+        it = sessions.erase(it);
-+      } else {
-+        ++it;
++    sessions.erase_expired(now, [](const HandedOverSession &session) {
++      if (!session.is_continued) {
++        LOG(WARNING) << "Drop handed over session_id " << session.session_id << " of temp auth key "
++                     << session.tmp_auth_key_id << ", which expired before the session was continued";
 +      }
-+    }
++    });
 +  }
 +};
 +
@@ -255,18 +1701,18 @@ index 0be77db..3c7fc37 100644
 +  auto &handed_over = get_handed_over_sessions();
 +  std::lock_guard<std::mutex> guard(handed_over.mutex);
 +  handed_over.erase_expired(Time::now());
-+  for (auto &it : handed_over.sessions) {
-+    auto auth_key_id = static_cast<int64>(it.second.tmp_auth_key_id);
-+    if (it.first.first == main_auth_key_id && !td::contains(auth_key_ids, auth_key_id)) {
++  handed_over.sessions.for_each(main_auth_key_id, [&](const string &name, const HandedOverSession &session) {
++    auto auth_key_id = static_cast<int64>(session.tmp_auth_key_id);
++    if (!td::contains(auth_key_ids, auth_key_id)) {
 +      auth_key_ids.push_back(auth_key_id);
 +    }
-+  }
++  });
 +}
 +
  namespace detail {
  
  class SemaphoreActor final : public Actor {
-@@ -231,7 +318,7 @@ bool Session::PendingQueries::empty() const {
+@@ -231,7 +327,7 @@ bool Session::PendingQueries::empty() const {
  Session::Session(unique_ptr<Callback> callback, std::shared_ptr<AuthDataShared> shared_auth_data, int32 raw_dc_id,
                   int32 dc_id, bool is_primary, bool is_main, bool use_pfs, bool persist_tmp_auth_key, bool is_cdn,
                   bool need_destroy_auth_key, const mtproto::AuthKey &tmp_auth_key,
@@ -275,7 +1721,7 @@ index 0be77db..3c7fc37 100644
      : raw_dc_id_(raw_dc_id)
      , dc_id_(dc_id)
      , is_primary_(is_primary)
-@@ -259,17 +346,18 @@ Session::Session(unique_ptr<Callback> callback, std::shared_ptr<AuthDataShared>
+@@ -259,17 +355,18 @@ Session::Session(unique_ptr<Callback> callback, std::shared_ptr<AuthDataShared>
      }
      auth_data_.set_future_salts(server_salts, now);
    }
@@ -303,7 +1749,7 @@ index 0be77db..3c7fc37 100644
  
    main_connection_.connection_id_ = 0;
    long_poll_connection_.connection_id_ = 1;
-@@ -284,6 +372,160 @@ Session::Session(unique_ptr<Callback> callback, std::shared_ptr<AuthDataShared>
+@@ -284,6 +381,197 @@ Session::Session(unique_ptr<Callback> callback, std::shared_ptr<AuthDataShared>
    last_bind_success_timestamp_ = now - 366 * 86400;
  }
  
@@ -331,45 +1777,47 @@ index 0be77db..3c7fc37 100644
 +    claimed_name_ = name.str();
 +    handed_over.live_session_counts[{main_auth_key_id, claimed_name_}]++;
 +    has_claim_ = true;
++    claim_id_ = ++handed_over.last_claim_id;
 +    if (is_successor_key_session(name)) {
 +      return false;  // it prepares a new key, and its session is only handed over
 +    }
 +
-+    auto it = handed_over.sessions.find({main_auth_key_id, claimed_name_});
-+    if (it == handed_over.sessions.end() && loaded_auth_key_id != 0) {
++    auto session_name = claimed_name_;
++    auto *handed_over_session = handed_over.sessions.get({main_auth_key_id, session_name});
++    if (handed_over_session == nullptr && loaded_auth_key_id != 0) {
 +      // the main session of the next instance has the key, which the session of td-patch 0004 prepared for it
-+      for (auto jt = handed_over.sessions.begin(); jt != handed_over.sessions.end(); ++jt) {
-+        if (jt->first.first == main_auth_key_id && jt->second.tmp_auth_key_id == loaded_auth_key_id &&
-+            is_successor_key_session(jt->first.second)) {
-+          it = jt;
++      handed_over.sessions.for_each(main_auth_key_id, [&](const string &other_name, HandedOverSession &other_session) {
++        if (other_session.tmp_auth_key_id == loaded_auth_key_id && is_successor_key_session(other_name)) {
++          session_name = other_name;
++          handed_over_session = &other_session;
 +        }
-+      }
++      });
 +    }
-+    if (it == handed_over.sessions.end() || it->second.is_continued) {
++    if (handed_over_session == nullptr || handed_over_session->is_continued) {
 +      return false;
 +    }
-+    session = it->second;
-+    if (session.handed_over_at + HANDED_OVER_SESSION_TTL > now) {
-+      // a forced getDifference after the first continued session of a closed instance, as after new_session_created of
-+      // the sessions, which the next instance opened before
-+      need_get_difference = !is_successor_key_session(it->first.second);
-+      for (auto &jt : handed_over.sessions) {
-+        if (jt.first.first == main_auth_key_id && jt.second.is_continued &&
-+            !is_successor_key_session(jt.first.second)) {
-+          need_get_difference = false;
-+        }
-+      }
-+      it->second.is_continued = true;
-+      it->second.tmp_auth_key = mtproto::AuthKey();
-+      it->second.server_salts.clear();
++    session = *handed_over_session;
++    if (session.tmp_auth_key.expires_at() >= now + 60) {
++      // a forced getDifference after every continued session of a closed instance, as after new_session_created of
++      // the sessions, which the next instance opened before, so that a getDifference starts after the continuation and
++      // tells the limit of the seq of the containers kept for the session (UpdatesManager::on_continued_session); Td
++      // ignores it, while a getDifference runs; the session released at the cut by the running instance doesn't count,
++      // because the next instance starts with getDifference anyway
++      need_get_difference = !session.is_released && !is_successor_key_session(session_name);
++      handed_over_session->is_continued = true;
++      handed_over_session->continued_by = claim_id_;
++      handed_over_session->tmp_auth_key = mtproto::AuthKey();
++      handed_over_session->server_salts.clear();
++      handed_over_session->duplicate_checkers = nullptr;
++      continued_name_ = session_name;
 +    } else {
-+      handed_over.sessions.erase(it);
++      handed_over.sessions.erase({main_auth_key_id, session_name});
 +    }
 +  }
 +  auto age = now - session.handed_over_at;
-+  if (age >= HANDED_OVER_SESSION_TTL || session.tmp_auth_key.expires_at() < now + 60) {
++  if (session.tmp_auth_key.expires_at() < now + 60) {
 +    LOG(WARNING) << "Don't continue session_id " << session.session_id << " of temp auth key "
-+                 << session.tmp_auth_key_id << " handed over " << age << " seconds ago";
++                 << session.tmp_auth_key_id << " handed over " << age << " seconds ago, because the key expires";
 +    return false;
 +  }
 +  if (loaded_auth_key_id != session.tmp_auth_key_id) {
@@ -386,6 +1834,11 @@ index 0be77db..3c7fc37 100644
 +  auth_data_.reset_server_time_difference(max(session.server_time_difference, auth_data_.get_server_time_difference()));
 +  auth_data_.set_future_salts(session.server_salts, now);
 +  on_server_salt_updated();
++  if (session.duplicate_checkers != nullptr) {
++    auth_data_.set_duplicate_checkers(*session.duplicate_checkers);
++  }
++  // the updates of the session, which the server sends again, may have an old seq
++  callback_->on_continued(session.tmp_auth_key_id);
 +  is_continued_ = true;
 +  continued_at_ = now;
 +  continued_message_id_ = session.last_message_id;
@@ -402,8 +1855,8 @@ index 0be77db..3c7fc37 100644
 +  return true;
 +}
 +
-+// td-patch 0008: called after the connections were closed
-+void Session::hand_over_session(double now, bool is_failed) {
++// td-patch 0008: called after the connections were closed; returns an error, if the session isn't handed over
++Status Session::hand_over_session(double now, bool is_failed) {
 +  HandedOverSession session;
 +  {
 +    auto &handed_over = get_handed_over_sessions();
@@ -415,27 +1868,56 @@ index 0be77db..3c7fc37 100644
 +      handed_over.live_session_counts.erase(it);
 +    }
 +    has_claim_ = false;
-+    // only a session closed with its instance or the session, which prepared the key of the next instance, after its
-+    // queries; never a failed session or a session, which the server doesn't know
-+    if (is_failed || has_live_session || logging_out_flag_ || !auth_data_.has_tmp_auth_key(now) ||
-+        !auth_data_.get_bind_flag() || auth_data_.get_last_message_id() == mtproto::MessageId() ||
-+        auth_data_.get_main_auth_key().id() != claimed_main_auth_key_id_ ||
-+        (!G()->close_flag() && !is_successor_key_session(name))) {
-+      return;
++    // the session, which this Session continued, isn't needed anymore: the Session registered its key
++    std::pair<uint64, string> continued_key{claimed_main_auth_key_id_, continued_name_};
++    auto *continued_session = handed_over.sessions.get(continued_key);
++    if (continued_session != nullptr && continued_session->is_continued &&
++        continued_session->continued_by == claim_id_) {
++      handed_over.sessions.erase(continued_key);
++    }
++    // only a session closed with its instance, the session released by its running instance or the session, which
++    // prepared the key of the next instance, after its queries; never a failed session or one the server doesn't know;
++    // the error 404: the server doesn't know the session, so it keeps nothing for it
++    Slice error;
++    int error_code = 400;
++    if (is_failed) {
++      error = Slice("the session failed");
++    } else if (!auth_data_.has_tmp_auth_key(now) || !auth_data_.get_bind_flag() ||
++               auth_data_.get_main_auth_key().id() != claimed_main_auth_key_id_) {
++      error = Slice("the session has no bound temporary key");
++      error_code = 404;
++    } else if (auth_data_.get_last_message_id() == mtproto::MessageId()) {
++      error = Slice("the session sent no message");
++      error_code = 404;
++    } else if (has_live_session) {
++      error = Slice("another session with its name runs");
++    } else if (logging_out_flag_) {
++      error = Slice("the instance logs out");
++    } else if (!G()->close_flag() && !is_successor_key_session(name) && !is_released_) {
++      error = Slice("the instance isn't closed");
++    }
++    if (!error.empty()) {
++      return Status::Error(error_code, PSLICE() << "The session isn't handed over: " << error);
 +    }
 +    session.tmp_auth_key = auth_data_.get_tmp_auth_key();
 +    session.tmp_auth_key_id = session.tmp_auth_key.id();
++    session.tmp_auth_key_expires_at = session.tmp_auth_key.expires_at();
 +    session.session_id = auth_data_.get_session_id();
 +    session.seq_no = auth_data_.get_seq_no();
 +    session.last_message_id = auth_data_.get_last_message_id();
 +    session.server_time_difference = auth_data_.get_server_time_difference();
 +    session.server_salts = auth_data_.get_future_salts();
++    session.duplicate_checkers =
++        std::make_shared<mtproto::AuthData::DuplicateCheckers>(auth_data_.get_duplicate_checkers());
 +    session.handed_over_at = now;
++    session.is_released = is_released_ && !G()->close_flag();
 +    handed_over.erase_expired(now);
-+    handed_over.sessions[{claimed_main_auth_key_id_, name}] = session;
++    handed_over.sessions.set({claimed_main_auth_key_id_, name}, HandedOverSession(session));
 +  }
 +  LOG(WARNING) << "Hand over session_id " << session.session_id << " of temp auth key " << session.tmp_auth_key_id
-+               << " for main DC" << dc_id_ << " with seq_no " << session.seq_no;
++               << " for main DC" << dc_id_ << " with seq_no " << session.seq_no
++               << (session.is_released ? ", released by the running instance" : "");
++  return Status::OK();
 +}
 +
 +// td-patch 0008: the line about a main session, which is closed with its instance, failed, or is closed, because it
@@ -451,6 +1933,7 @@ index 0be77db..3c7fc37 100644
 +               << auth_data_.get_auth_key().id() << " for DC" << dc_id_
 +               << (is_failed           ? " after failure"
 +                   : G()->close_flag() ? " with the instance"
++                   : is_released_      ? " released by the running instance"
 +                                       : " after an unparsed update")
 +               << ": received " << counters.received << " updates, at most " << counters.max_delay
 +               << " seconds after their creation, " << counters.repeated << " repeated, " << counters.very_old
@@ -464,25 +1947,57 @@ index 0be77db..3c7fc37 100644
  bool Session::is_high_loaded() {
    return detail::GenAuthKeyActor::is_high_loaded();
  }
-@@ -503,9 +745,17 @@ void Session::flush_pending_invoke_after_queries() {
+@@ -511,11 +799,41 @@ void Session::flush_pending_invoke_after_queries() {
+   }
+ }
  
++void Session::release(Promise<Unit> promise) {
++  is_released_ = true;
++  release_promise_ = std::move(promise);
++  close();
++}
++
  void Session::close() {
    LOG(INFO) << "Close session (external)";
 +  bool is_failed = close_flag_;  // td-patch 0008: set by on_session_failed
    close_flag_ = true;
    connection_close(&main_connection_);
    connection_close(&long_poll_connection_);
-+  if (is_main_ && (is_failed || G()->close_flag() || callback_->get_unparsed_update_count() > 0)) {
++  if (is_main_ && (is_failed || G()->close_flag() || is_released_ || callback_->get_unparsed_update_count() > 0)) {
 +    log_close(is_failed);
 +  }
++  auto hand_over_status = Status::Error(400, "The session can't be continued");
 +  if (has_claim_) {
 +    // td-patch 0008: after the connections are closed, so that the session is never used through two connections
-+    hand_over_session(Time::now(), is_failed);
++    hand_over_status = hand_over_session(Time::now(), is_failed);
++  }
++  if (release_promise_) {
++    // td-patch 0008: the answer to xrelease_first_main_session after the session was published, or at once, if the
++    // server doesn't know the session, so that the next instance has nothing to continue
++    if (hand_over_status.is_ok()) {
++      release_promise_.set_value(Unit());
++    } else if (hand_over_status.code() == 404) {
++      LOG(WARNING) << "Release main session_id " << auth_data_.get_session_id() << ", which the server doesn't know: "
++                   << hand_over_status.message();
++      release_promise_.set_value(Unit());
++    } else {
++      LOG(WARNING) << "Failed to release main session_id " << auth_data_.get_session_id() << ": "
++                   << hand_over_status.message();
++      release_promise_.set_error(std::move(hand_over_status));
++    }
 +  }
  
    for (auto &it : sent_queries_) {
      auto &query = it.second.net_query_;
-@@ -623,6 +873,7 @@ void Session::on_closed(Status status) {
+@@ -575,6 +893,7 @@ void Session::on_connected() {
+ }
+ 
+ Status Session::on_pong(double ping_time, double pong_time, double current_time) {
++  has_pong_ = true;  // td-patch 0008
+   constexpr int MIN_CONNECTION_ACTIVE = 60;
+   if (current_info_ == &main_connection_ &&
+       Timestamp::at(current_info_->created_at_ + MIN_CONNECTION_ACTIVE).is_in_past()) {
+@@ -633,6 +952,7 @@ void Session::on_closed(Status status) {
    if (!close_flag_ && is_main_) {
      connection_token_.reset();
    }
@@ -490,7 +2005,7 @@ index 0be77db..3c7fc37 100644
    auto raw_connection = current_info_->connection_->move_as_raw_connection();
    Scheduler::unsubscribe_before_close(raw_connection->get_poll_info().get_pollable_fd_ref());
    raw_connection->close();
-@@ -664,6 +915,13 @@ void Session::on_closed(Status status) {
+@@ -674,6 +994,13 @@ void Session::on_closed(Status status) {
        yield();
      }
    } else {
@@ -504,7 +2019,7 @@ index 0be77db..3c7fc37 100644
      if (status.is_error()) {
        LOG(WARNING) << "Session connection with " << sent_queries_.size() << " pending requests was closed: " << status
                     << ' ' << current_info_->connection_->get_name();
-@@ -703,6 +961,20 @@ void Session::on_closed(Status status) {
+@@ -713,9 +1040,26 @@ void Session::on_closed(Status status) {
  
  void Session::on_new_session_created(uint64 unique_id, mtproto::MessageId first_message_id) {
    LOG(INFO) << "New session " << unique_id << " created with first " << first_message_id;
@@ -525,7 +2040,26 @@ index 0be77db..3c7fc37 100644
    if (!use_pfs_ && !auth_data_.use_pfs()) {
      last_success_timestamp_ = Time::now();
    }
-@@ -881,6 +1153,12 @@ Status Session::on_message_result_ok(mtproto::MessageId message_id, BufferSlice
++  if (is_main_ && !has_pong_ && can_continue()) {
++    callback_->on_new_main_session();  // td-patch 0008: before the getDifference, which updatesTooLong forces
++  }
+   if (is_main_) {
+     LOG(DEBUG) << "Sending updatesTooLong to force getDifference";
+     BufferSlice packet(4);
+@@ -876,6 +1220,12 @@ Status Session::on_update(BufferSlice packet) {
+     last_success_timestamp_ = Time::now();
+   }
+   last_activity_timestamp_ = Time::now();
++  // td-patch 0008 (relay): during a hot handover the push is copied to the next instance in this step of the Session,
++  // before its receipt can be acknowledged and whatever the close flag of the instance is
++  auto relay = UpdateRelays::get_producer_relay(G());
++  if (relay.relay != nullptr) {
++    relay.relay->publish(relay.id, packet, auth_data_.get_auth_key().id());
++  }
+   callback_->on_update(std::move(packet), auth_data_.get_auth_key().id());
+   return Status::OK();
+ }
+@@ -891,6 +1241,12 @@ Status Session::on_message_result_ok(mtproto::MessageId message_id, BufferSlice
      LOG(DEBUG) << "Drop result to " << message_id << tag("original_size", original_size)
                 << tag("response_tl", format::as_hex(response_tl_id));
  
@@ -539,16 +2073,22 @@ index 0be77db..3c7fc37 100644
        dropped_size_ += original_size;
        if (dropped_size_ > (256 * 1024)) {
 diff --git a/td/telegram/net/Session.h b/td/telegram/net/Session.h
-index 2c3eb9f..80bb78d 100644
+index 9b49fa9..2d186cd 100644
 --- a/td/telegram/net/Session.h
 +++ b/td/telegram/net/Session.h
-@@ -64,12 +64,16 @@ class Session final
+@@ -64,12 +64,26 @@ class Session final
      virtual void on_server_salt_updated(vector<mtproto::ServerSalt> server_salts) = 0;
      virtual void on_update(BufferSlice &&update, uint64 auth_key_id) = 0;
      virtual void on_result(NetQueryPtr net_query) = 0;
 +    // td-patch 0008: the number of pushed updates, which the callback failed to parse
 +    virtual uint32 get_unparsed_update_count() const {
 +      return 0;
++    }
++    // td-patch 0008: the Session continues a session of a closed instance; its updates come with the auth key
++    virtual void on_continued(uint64 auth_key_id) {
++    }
++    // td-patch 0008: the server created a new session, before it answered anything in the Session
++    virtual void on_new_main_session() {
 +    }
    };
  
@@ -557,10 +2097,14 @@ index 2c3eb9f..80bb78d 100644
            bool need_destroy_auth_key, const mtproto::AuthKey &tmp_auth_key,
 -          const vector<mtproto::ServerSalt> &server_salts);
 +          const vector<mtproto::ServerSalt> &server_salts, Slice name = Slice());
++
++  // td-patch 0008: closes the session and hands it over, also while its instance runs; the promise is fulfilled after
++  // the session is published for the next instance, or fails, if the session can't be handed over
++  void release(Promise<Unit> promise);
  
    void send(NetQueryPtr &&query);
  
-@@ -177,6 +181,18 @@ class Session final
+@@ -179,6 +193,23 @@ class Session final
    std::shared_ptr<AuthDataShared> shared_auth_data_;
    bool close_flag_ = false;
  
@@ -568,8 +2112,13 @@ index 2c3eb9f..80bb78d 100644
 +  uint64 claimed_main_auth_key_id_ = 0;  // the main session is counted among the live sessions with its name
 +  string claimed_name_;
 +  bool has_claim_ = false;
++  uint64 claim_id_ = 0;        // the identifier of the claim, unique in the process
++  string continued_name_;      // the name of the record of the session, which the claim continued
++  bool is_released_ = false;   // released by xrelease_first_main_session while the instance runs
++  Promise<Unit> release_promise_;
 +  bool is_continued_ = false;  // the session continues a session of a closed Session
 +  bool was_created_anew_ = false;
++  bool has_pong_ = false;  // the server answered in the Session
 +  double continued_at_ = 0;
 +  mtproto::MessageId continued_message_id_;  // the last message of the closed Session
 +  int32 continued_error_count_ = 0;
@@ -579,20 +2128,102 @@ index 2c3eb9f..80bb78d 100644
    static constexpr double ACTIVITY_TIMEOUT = 60 * 5;
    static constexpr size_t MAX_INFLIGHT_QUERIES = 1024;
  
-@@ -223,6 +239,11 @@ class Session final
+@@ -225,6 +256,11 @@ class Session final
    void on_new_session_created(uint64 unique_id, mtproto::MessageId first_message_id) final;
    void on_session_failed(Status status) final;
  
 +  bool can_continue() const;
 +  bool continue_handed_over_session(Slice name, double now);
-+  void hand_over_session(double now, bool is_failed);
++  Status hand_over_session(double now, bool is_failed);
 +  void log_close(bool is_failed) const;
 +
    void on_container_sent(mtproto::MessageId container_message_id, vector<mtproto::MessageId> message_ids) final;
  
    Status on_update(BufferSlice packet) final;
+diff --git a/td/telegram/net/SessionMultiProxy.cpp b/td/telegram/net/SessionMultiProxy.cpp
+index 7238bb5..5c5051f 100644
+--- a/td/telegram/net/SessionMultiProxy.cpp
++++ b/td/telegram/net/SessionMultiProxy.cpp
+@@ -24,6 +24,52 @@ namespace td {
+ 
+ SessionMultiProxy::~SessionMultiProxy() = default;
+ 
++// td-patch 0008: the session #0 of the main DC, which gets no new queries (td-patch 0003), is closed and handed over to
++// the next instance of a hot handover; it is held, so that it isn't opened again before it is published, and a new #0
++// of this instance after a cancel continues it
++void SessionMultiProxy::release_first_session(Promise<Unit> promise) {
++  if (!is_first_session_excluded_ || !is_main_ || !is_primary_) {
++    return promise.set_error(Status::Error(400, "The first main session isn't excluded"));
++  }
++  if (is_first_session_held_) {
++    return promise.set_error(Status::Error(400, "The first main session is being released"));
++  }
++  if (is_first_session_closed_) {
++    // the server parks what it sends to the closed session, and nothing continues it: the handover must be cancelled
++    return promise.set_error(Status::Error(400, "The first main session was closed by a change of the sessions"));
++  }
++  if (sessions_.empty() || sessions_[0].proxy.empty()) {
++    // the session wasn't opened after the option was set, or was released before
++    LOG(WARNING) << "Release no first main session: it isn't open";
++    return promise.set_value(Unit());
++  }
++  if (sessions_[0].query_count > 0) {
++    return promise.set_error(Status::Error(400, "The first main session has queries"));
++  }
++  LOG(WARNING) << "Release the first main session";
++  is_first_session_held_ = true;
++  auto release_promise = PromiseCreator::lambda(
++      [actor_id = actor_id(this), promise = std::move(promise)](Result<Unit> result) mutable {
++        send_closure(actor_id, &SessionMultiProxy::on_first_session_released);
++        promise.set_result(std::move(result));
++      });
++  send_closure(sessions_[0].proxy, &SessionProxy::release_session, std::move(release_promise));
++  sessions_[0].proxy.reset();
++  sessions_[0].generation = ++sessions_generation_;
++}
++
++void SessionMultiProxy::on_first_session_released() {
++  is_first_session_held_ = false;
++  resize_sessions();
++}
++
++// td-patch 0008 (relay): the Sessions of this proxy run on its scheduler and send their pushes to Td in the same queue,
++// so every push, which they parsed before this, is queued in Td before the marker; a marker is the notice of a
++// continued session with the auth key 0, which no session has, so that Td.h isn't changed
++void SessionMultiProxy::send_update_relay_marker() {
++  send_closure_later(G()->td(), &Td::on_continued_session, 0);
++}
++
+ SessionMultiProxy::SessionMultiProxy(int32 session_count, std::shared_ptr<AuthDataShared> shared_auth_data,
+                                      bool is_primary, bool is_main, bool use_pfs, bool allow_media_only, bool is_media,
+                                      bool is_cdn)
+diff --git a/td/telegram/net/SessionMultiProxy.h b/td/telegram/net/SessionMultiProxy.h
+index 36a9519..be769a8 100644
+--- a/td/telegram/net/SessionMultiProxy.h
++++ b/td/telegram/net/SessionMultiProxy.h
+@@ -28,6 +28,12 @@ class SessionMultiProxy final : public Actor {
+   SessionMultiProxy &operator=(const SessionMultiProxy &) = delete;
+   ~SessionMultiProxy() final;
+ 
++  // td-patch 0008: xrelease_first_main_session of a hot handover: the session #0 of the main DC is closed and handed
++  // over to the next instance; the promise is fulfilled after the session is published
++  void release_first_session(Promise<Unit> promise);
++  // td-patch 0008 (relay): sends a relay marker to Td through the path of the pushes of the Sessions
++  void send_update_relay_marker();
++
+   void send(NetQueryPtr query);
+   void update_main_flag(bool is_main);
+ 
+@@ -80,6 +86,7 @@ class SessionMultiProxy final : public Actor {
+   bool get_pfs_flag() const;
+ 
+   void on_query_finished(uint32 generation, int session_id);
++  void on_first_session_released();  // td-patch 0008
+ };
+ 
+ }  // namespace td
 diff --git a/td/telegram/net/SessionProxy.cpp b/td/telegram/net/SessionProxy.cpp
-index ab09e54..a31c15b 100644
+index 7b83a7a..24f791f 100644
 --- a/td/telegram/net/SessionProxy.cpp
 +++ b/td/telegram/net/SessionProxy.cpp
 @@ -84,6 +84,9 @@ class SessionCallback final : public Session::Callback {
@@ -605,12 +2236,21 @@ index ab09e54..a31c15b 100644
    }
  
    void on_result(NetQueryPtr query) final {
-@@ -93,12 +96,17 @@ class SessionCallback final : public Session::Callback {
+@@ -93,12 +96,26 @@ class SessionCallback final : public Session::Callback {
      G()->net_query_dispatcher().dispatch(std::move(query));
    }
  
 +  uint32 get_unparsed_update_count() const final {
 +    return unparsed_update_count_;
++  }
++
++  void on_continued(uint64 auth_key_id) final {
++    // before the updates of the session, which are sent to Td in the same order
++    send_closure_later(G()->td(), &Td::on_continued_session, auth_key_id);
++  }
++
++  void on_new_main_session() final {
++    send_closure_later(G()->td(), &Td::on_new_main_session);
 +  }
 +
   private:
@@ -623,7 +2263,24 @@ index ab09e54..a31c15b 100644
  };
  
  SessionProxy::SessionProxy(unique_ptr<Callback> callback, std::shared_ptr<AuthDataShared> shared_auth_data,
-@@ -302,7 +310,7 @@ void SessionProxy::open_session(bool force) {
+@@ -260,6 +277,16 @@ void SessionProxy::update_mtproto_header() {
+ void SessionProxy::on_closed() {
+ }
+ 
++void SessionProxy::release_session(Promise<Unit> promise) {
++  if (session_.empty()) {
++    // nothing runs the session, so nothing can be parked for it
++    LOG(WARNING) << "Release no session: it isn't open";
++    return promise.set_value(Unit());
++  }
++  send_closure(std::move(session_), &Session::release, std::move(promise));
++  session_generation_++;
++}
++
+ void SessionProxy::close_session(const char *source) {
+   LOG(INFO) << "Close session from " << source;
+   send_closure(std::move(session_), &Session::close);
+@@ -314,7 +341,7 @@ void SessionProxy::open_session(bool force) {
        name,
        make_unique<SessionCallback>(actor_shared(this, session_generation_), dc_id, allow_media_only_, is_media_, hash),
        auth_data_, raw_dc_id, int_dc_id, is_primary_, is_main_, use_pfs_, persist_tmp_auth_key_, is_cdn_,
@@ -632,8 +2289,30 @@ index ab09e54..a31c15b 100644
  }
  
  void SessionProxy::update_auth_key_state() {
+diff --git a/td/telegram/net/SessionProxy.h b/td/telegram/net/SessionProxy.h
+index c375b03..90b584c 100644
+--- a/td/telegram/net/SessionProxy.h
++++ b/td/telegram/net/SessionProxy.h
+@@ -17,6 +17,7 @@
+ #include "td/actor/actor.h"
+ 
+ #include "td/utils/common.h"
++#include "td/utils/Promise.h"
+ 
+ #include <memory>
+ 
+@@ -48,6 +49,9 @@ class SessionProxy final : public Actor {
+ 
+   void update_mtproto_header();
+ 
++  // td-patch 0008: the session is closed and handed over (Session::release), and the proxy is closed after it
++  void release_session(Promise<Unit> promise);
++
+  private:
+   unique_ptr<Callback> callback_;
+   std::shared_ptr<AuthDataShared> auth_data_;
 diff --git a/td/telegram/net/TempAuthKeyWatchdog.h b/td/telegram/net/TempAuthKeyWatchdog.h
-index f622818..fe077b5 100644
+index f622818..5828f75 100644
 --- a/td/telegram/net/TempAuthKeyWatchdog.h
 +++ b/td/telegram/net/TempAuthKeyWatchdog.h
 @@ -7,6 +7,7 @@
@@ -648,8 +2327,8 @@ index f622818..fe077b5 100644
  
  namespace td {
  
-+// td-patch 0008: adds the temporary keys of the main sessions of the bot with the permanent key, which a closed
-+// instance handed over to the next one in the last 10 seconds (Session.cpp)
++// td-patch 0008: adds the temporary keys of the main sessions of the bot with the permanent key, which an instance
++// handed over to the next one and which aren't continued yet or are continued by a running Session (Session.cpp)
 +void add_handed_over_tmp_auth_key_ids(uint64 main_auth_key_id, vector<int64> &auth_key_ids);
 +
  class TempAuthKeyWatchdog final : public NetQueryCallback {
@@ -665,3 +2344,411 @@ index f622818..fe077b5 100644
        LOG(WARNING) << "Start auth_dropTempAuthKeys except keys " << auth_key_ids;
        auto query = G()->net_query_creator().create_unauth(telegram_api::auth_dropTempAuthKeys(std::move(auth_key_ids)));
        G()->net_query_dispatcher().dispatch_with_callback(std::move(query), actor_shared(this));
+diff --git a/td/telegram/net/UpdateRelay.h b/td/telegram/net/UpdateRelay.h
+new file mode 100644
+index 0000000..a3ab32d
+--- /dev/null
++++ b/td/telegram/net/UpdateRelay.h
+@@ -0,0 +1,402 @@
++//
++// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
++//
++// Distributed under the Boost Software License, Version 1.0. (See accompanying
++// file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
++//
++#pragma once
++
++// td-patch 0008: the relay of pushes between the TDLib instances of one bot in a process during a hot handover.
++//
++// Every push, which a Session of a producer (an instance with the relay on) parses, is copied here in the same step of
++// the Session actor, before its receipt can be acknowledged to the server and whatever the close flag of the instance
++// is. The copies are kept in a journal in the order of their publication, which is replayable until the next instance
++// is authorized, so that a second attempt of the next instance gets everything too; a subscription takes the journal
++// and becomes the consumer under one mutex, so that no copy is lost or reordered between them (report RC2, 4.6 p. 1,
++// P13). Only the copies of the other producers are sent to the consumer: the next instance copies its own pushes too,
++// until it is authorized, for its own second attempt (K2). The journal is erased only explicitly (a cancel, the next
++// instance authorized or normal, the old instance taking it over after the next one failed twice, or a new handover),
++// or when its last instance left and no second attempt of the next instance can subscribe anymore: the server says so
++// (the option xsuccessor_last_attempt of the next instance), because only it decides whether it creates one.
++//
++// The consumer gets the copies through an actor send from the thread of the producer, so the producer and the consumer
++// must run in one ConcurrentScheduler, as all TDLib instances of the Bot API server do (td::ClientManager runs its
++// instances in different groups of schedulers, which can't send to each other).
++//
++// The header depends only on tdutils, so that the component test can check it under TSAN.
++
++#include "td/utils/buffer.h"
++#include "td/utils/common.h"
++#include "td/utils/logging.h"
++
++#include <atomic>
++#include <deque>
++#include <functional>
++#include <map>
++#include <mutex>
++#include <set>
++#include <utility>
++
++namespace td {
++
++class UpdateRelay {
++ public:
++  // sends a copy to the consumer; called under the mutex of the relay, so that the copies are sent in the order of
++  // their publication; it must only queue the copy
++  using Consumer = std::function<void(BufferSlice &&update, uint64 auth_key_id)>;
++
++  struct Copy {
++    BufferSlice update;
++    uint64 auth_key_id = 0;
++  };
++
++  struct Stats {
++    uint64 published = 0;   // copies published since the journal was erased
++    uint64 sent = 0;        // copies sent to a consumer at their publication
++    uint64 taken = 0;       // copies taken from the journal by subscriptions
++    uint64 dropped = 0;     // copies not kept, because the journal was full
++    size_t max_size = 0;    // the largest size of the journal
++    size_t size = 0;        // the current size of the journal
++    size_t bytes = 0;       // the current size of the copies in the journal in bytes
++    int32 producers = 0;    // the instances, which publish
++    bool has_consumer = false;
++    bool is_journal_stopped = false;  // the next instance was authorized: copies are only sent to the consumer
++  };
++
++  // the copies of one producer since the journal was erased, for the log line at its close
++  struct ProducerStats {
++    uint64 published = 0;          // copies published by the producer
++    uint64 published_closing = 0;  // of them after its close started (mark_closing)
++  };
++
++  UpdateRelay(size_t max_size, size_t max_bytes) : max_size_(max_size), max_bytes_(max_bytes) {
++  }
++
++  void add_producer(uint64 producer) {
++    std::lock_guard<std::mutex> guard(mutex_);
++    producers_.insert(producer);
++  }
++
++  // publishes a copy of an update parsed by a Session of the producer
++  void publish(uint64 producer, const BufferSlice &update, uint64 auth_key_id) {
++    std::lock_guard<std::mutex> guard(mutex_);
++    stats_.published++;
++    auto &producer_stats = producer_stats_[producer];
++    producer_stats.published++;
++    if (closing_producers_.count(producer) != 0) {
++      producer_stats.published_closing++;
++    }
++    if (is_journal_stopped_) {
++      // no second attempt of the next instance can come anymore
++    } else if (journal_.size() < max_size_ && update.size() <= max_bytes_ - journal_bytes_) {
++      // an exact copy: a clone would keep the whole network buffer of the push alive, so the bytes of the journal
++      // wouldn't bound its memory (review findings E6, T3)
++      journal_.push_back(Entry{producer, update.copy(), auth_key_id});
++      journal_bytes_ += update.size();
++      if (journal_.size() > stats_.max_size) {
++        stats_.max_size = journal_.size();
++      }
++    } else {
++      // report RC2, 4.8 row 8: a failure, which is logged at once; a copy of a push, which its producer handled itself,
++      // isn't needed, but a copy of a push of the next instance is lost for its second attempt, and a copy of a push of
++      // the old instance after its close started is lost, if no consumer gets it at once
++      if (stats_.dropped++ == 0) {
++        LOG(WARNING) << "The journal of the relay of updates of the bot is full: " << journal_.size() << " copies of at most "
++                     << max_size_ << ", " << journal_bytes_ << " bytes of at most " << max_bytes_
++                     << "; later copies aren't kept for a second attempt of the next instance";
++      }
++    }
++    if (consumer_ != 0 && consumer_ != producer) {
++      stats_.sent++;
++      consumer_callback_(update.clone(), auth_key_id);
++    }
++  }
++
++  // the consumer takes the copies of the other producers in the order of their publication and gets every later copy
++  // through the callback; a later subscription replaces the consumer
++  vector<Copy> subscribe(uint64 consumer, Consumer callback) {
++    std::lock_guard<std::mutex> guard(mutex_);
++    vector<Copy> result;
++    for (auto &entry : journal_) {
++      if (entry.producer != consumer) {
++        result.push_back(Copy{entry.update.clone(), entry.auth_key_id});
++      }
++    }
++    stats_.taken += result.size();
++    consumer_ = consumer;
++    consumer_callback_ = std::move(callback);
++    was_consumed_ = true;
++    may_resubscribe_ = false;
++    return result;
++  }
++
++  void unsubscribe(uint64 consumer) {
++    std::lock_guard<std::mutex> guard(mutex_);
++    if (consumer_ == consumer) {
++      consumer_ = 0;
++      consumer_callback_ = nullptr;
++    }
++  }
++
++  // the server creates no other next instance, if this one fails: it is the second attempt, or the old instance was
++  // closed (report RC2, 4.8 row 6; review finding E2); returns false, if the instance was marked before
++  bool mark_last_attempt(uint64 instance) {
++    std::lock_guard<std::mutex> guard(mutex_);
++    return last_attempts_.insert(instance).second;
++  }
++
++  // the instance is closed: it publishes and consumes nothing anymore; the journal is erased, when nothing can need it:
++  // no producer is left, and a consumer has read it and left without a second attempt to come; a consumer, which is
++  // closed before the journal was stopped, is a failed next instance, whose second attempt subscribes later, also after
++  // the old instance was closed, unless the server said that it creates none (report RC2, 4.8 row 6); returns whether
++  // the journal was erased
++  bool remove_instance(uint64 instance) {
++    std::lock_guard<std::mutex> guard(mutex_);
++    producers_.erase(instance);
++    closing_producers_.erase(instance);
++    bool is_last_attempt = last_attempts_.erase(instance) != 0;
++    if (consumer_ == instance) {
++      consumer_ = 0;
++      consumer_callback_ = nullptr;
++      may_resubscribe_ = !is_journal_stopped_ && !is_last_attempt;
++    }
++    if (producers_.empty() && consumer_ == 0 && was_consumed_ && !may_resubscribe_) {
++      erase_impl();
++      return true;
++    }
++    return false;
++  }
++
++  // whether an instance other than the given one publishes or consumes; a new handover doesn't erase the journal of
++  // such a relay
++  bool has_other_instances(uint64 instance) const {
++    std::lock_guard<std::mutex> guard(mutex_);
++    return (consumer_ != 0 && consumer_ != instance) || producers_.size() > producers_.count(instance);
++  }
++
++  // the next instance was authorized, so no second attempt of it can come (report RC2, 4.8 rows 5 and 6 end here): it
++  // stops publishing, and the journal is erased and keeps nothing anymore; the consumer gets every later copy of the
++  // other producers at once
++  void stop_journal(uint64 instance) {
++    std::lock_guard<std::mutex> guard(mutex_);
++    producers_.erase(instance);
++    closing_producers_.erase(instance);
++    journal_.clear();
++    journal_bytes_ = 0;
++    is_journal_stopped_ = true;
++    may_resubscribe_ = false;
++  }
++
++  // the next instance failed twice (report RC2, 4.8 row 7): the old instance takes the copies of the other producers,
++  // which no instance handled, in the order of their publication, and stops publishing; the journal is erased
++  vector<Copy> take_over(uint64 instance) {
++    std::lock_guard<std::mutex> guard(mutex_);
++    vector<Copy> result;
++    for (auto &entry : journal_) {
++      if (entry.producer != instance) {
++        result.push_back(Copy{entry.update.clone(), entry.auth_key_id});
++      }
++    }
++    stats_.taken += result.size();
++    producers_.erase(instance);
++    closing_producers_.erase(instance);
++    consumer_ = 0;
++    consumer_callback_ = nullptr;
++    journal_.clear();
++    journal_bytes_ = 0;
++    is_journal_stopped_ = true;
++    may_resubscribe_ = false;
++    return result;
++  }
++
++  // the close of the producer started: its later copies are counted in ProducerStats::published_closing
++  void mark_closing(uint64 producer) {
++    std::lock_guard<std::mutex> guard(mutex_);
++    closing_producers_.insert(producer);
++  }
++
++  ProducerStats get_producer_stats(uint64 producer) const {
++    std::lock_guard<std::mutex> guard(mutex_);
++    auto it = producer_stats_.find(producer);
++    return it == producer_stats_.end() ? ProducerStats() : it->second;
++  }
++
++  // the producer stops publishing, but the journal is kept
++  void remove_producer(uint64 producer) {
++    std::lock_guard<std::mutex> guard(mutex_);
++    producers_.erase(producer);
++  }
++
++  // a cancel of the handover or the next instance became normal: nothing needs the journal anymore
++  void erase() {
++    std::lock_guard<std::mutex> guard(mutex_);
++    erase_impl();
++  }
++
++  // whether the journal didn't keep a copy, because it was full (report RC2, 4.8 row 8)
++  bool is_journal_full() const {
++    std::lock_guard<std::mutex> guard(mutex_);
++    return stats_.dropped != 0;
++  }
++
++  // whether the journal didn't keep a copy, and the copies can still be needed: the next instance isn't authorized,
++  // and the old instance didn't take them over; after the commit the old instance isn't closed meanwhile, so that a
++  // push, which it receives during its close, reaches an authorized next instance at once (report RC2, 4.8 row 8)
++  bool is_journal_broken() const {
++    std::lock_guard<std::mutex> guard(mutex_);
++    return stats_.dropped != 0 && !is_journal_stopped_;
++  }
++
++  Stats get_stats() const {
++    std::lock_guard<std::mutex> guard(mutex_);
++    auto stats = stats_;
++    stats.size = journal_.size();
++    stats.bytes = journal_bytes_;
++    stats.producers = static_cast<int32>(producers_.size());
++    stats.has_consumer = consumer_ != 0;
++    stats.is_journal_stopped = is_journal_stopped_;
++    return stats;
++  }
++
++ private:
++  struct Entry {
++    uint64 producer;
++    BufferSlice update;
++    uint64 auth_key_id;
++  };
++
++  mutable std::mutex mutex_;
++  const size_t max_size_;
++  const size_t max_bytes_;
++  std::deque<Entry> journal_;
++  size_t journal_bytes_ = 0;
++  std::set<uint64> producers_;
++  std::set<uint64> closing_producers_;
++  std::set<uint64> last_attempts_;  // the next instances, after which the server creates no other one
++  std::map<uint64, ProducerStats> producer_stats_;
++  uint64 consumer_ = 0;
++  Consumer consumer_callback_;
++  bool was_consumed_ = false;
++  bool may_resubscribe_ = false;     // the consumer was closed by a failure, and the server can create another one
++  bool is_journal_stopped_ = false;  // the next instance was authorized or the old one took the journal over
++  Stats stats_;
++
++  void erase_impl() {
++    journal_.clear();
++    journal_bytes_ = 0;
++    last_attempts_.clear();
++    producer_stats_.clear();
++    stats_ = Stats();
++    was_consumed_ = false;
++    may_resubscribe_ = false;
++    is_journal_stopped_ = false;
++  }
++};
++
++// the relays of the process by the relay identifier of a bot (the option xupdate_relay_id, which the server sets to
++// the same value in every instance of a bot) and the relay, which an instance publishes to, by its Global, with the
++// identifier of the instance in the relays; the relays are never destroyed, because Sessions of closed instances can
++// publish late
++class UpdateRelays {
++ public:
++  // the bounds of the journal of a bot: the number of the copies and their bytes (report RC2, 4.8 row 8)
++  static constexpr size_t MAX_JOURNAL_SIZE = 100000;
++  static constexpr size_t MAX_JOURNAL_BYTES = static_cast<size_t>(64) << 20;
++
++  static UpdateRelay *get(int64 relay_id) {
++    auto &self = instance();
++    std::lock_guard<std::mutex> guard(self.mutex_);
++    auto &relay = self.relays_[relay_id];
++    if (relay == nullptr) {
++      relay = new UpdateRelay(MAX_JOURNAL_SIZE, MAX_JOURNAL_BYTES);
++    }
++    return relay;
++  }
++
++  // a new identifier of a TDLib instance for the relays: unlike the address of its Global, it is never reused by a
++  // later instance, for example the second attempt of a failed next instance
++  static uint64 new_instance_id() {
++    static std::atomic<uint64> last_id{0};
++    return last_id.fetch_add(1, std::memory_order_relaxed) + 1;
++  }
++
++  struct Instance {
++    UpdateRelay *relay = nullptr;
++    uint64 id = 0;
++  };
++
++  // the instance with the Global publishes to the relay from now on (relay != nullptr) or not anymore (relay ==
++  // nullptr)
++  static void set_producer_relay(const void *global, UpdateRelay *relay, uint64 id = 0) {
++    auto &self = instance();
++    std::lock_guard<std::mutex> guard(self.mutex_);
++    if (relay == nullptr) {
++      self.producer_relays_.erase(global);
++    } else {
++      self.producer_relays_[global] = Instance{relay, id};
++    }
++    self.producer_count_.store(static_cast<int32>(self.producer_relays_.size()), std::memory_order_release);
++    self.generation_.fetch_add(1, std::memory_order_release);
++  }
++
++  // the relay, to which the Sessions of the instance publish, and the identifier of the instance; one atomic load, if
++  // no instance of the process publishes, and otherwise two atomic loads and a search in the copy of the index of the
++  // thread, which is renewed under the mutex only after a change of the index, so that the Sessions of all bots don't
++  // contend for the mutex with every push (report RC2, 4.6 p. 2); a Session sees a change, which it must see, through
++  // the actor message, which follows the change, for example a relay marker
++  static Instance get_producer_relay(const void *global) {
++    auto &self = instance();
++    if (self.producer_count_.load(std::memory_order_acquire) == 0) {
++      return Instance();
++    }
++    struct Cache {
++      uint64 generation = 0;
++      vector<std::pair<const void *, Instance>> relays;
++    };
++    static thread_local Cache cache;
++    if (cache.generation != self.generation_.load(std::memory_order_acquire)) {
++      std::lock_guard<std::mutex> guard(self.mutex_);
++      cache.relays.assign(self.producer_relays_.begin(), self.producer_relays_.end());
++      cache.generation = self.generation_.load(std::memory_order_relaxed);
++    }
++    for (auto &it : cache.relays) {
++      if (it.first == global) {
++        return it.second;
++      }
++    }
++    return Instance();
++  }
++
++  // the relay, which the instance publishes to or consumes from, so that the instance leaves it at its close
++  static void set_instance_relay(const void *global, UpdateRelay *relay, uint64 id = 0) {
++    auto &self = instance();
++    std::lock_guard<std::mutex> guard(self.mutex_);
++    if (relay == nullptr) {
++      self.instance_relays_.erase(global);
++    } else {
++      self.instance_relays_[global] = Instance{relay, id};
++    }
++  }
++
++  static Instance get_instance_relay(const void *global) {
++    auto &self = instance();
++    std::lock_guard<std::mutex> guard(self.mutex_);
++    auto it = self.instance_relays_.find(global);
++    return it == self.instance_relays_.end() ? Instance() : it->second;
++  }
++
++ private:
++  std::mutex mutex_;
++  std::map<int64, UpdateRelay *> relays_;
++  std::map<const void *, Instance> producer_relays_;
++  std::map<const void *, Instance> instance_relays_;
++  std::atomic<int32> producer_count_{0};
++  std::atomic<uint64> generation_{1};
++
++  static UpdateRelays &instance() {
++    static auto *relays = new UpdateRelays();  // never destroyed, because Sessions can publish at exit
++    return *relays;
++  }
++};
++
++}  // namespace td

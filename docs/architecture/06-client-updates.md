@@ -228,7 +228,9 @@ Hot handovers (fork, `--tdlib-restart-hot-handover`, `telegram-bot-api/Handover.
   (`get_common_box_message_id`, the predicate of the detector) is skipped as `already_queued`, if the bit of its first
   receipt in `MessageGapDetector` says that an instance queued it; the bit is read before the dedup, which doesn't
   remember such a copy (`can_remember` false), so that it doesn't make the other instance skip a later update with
-  the same key, for example the edit; the bit is set only after a successful push.
+  the same key, for example the edit; the bit is set only after a successful push. A missing range, which can consist
+  of the bot's own sends, which TDLib didn't confirm (`MessageGapDetector::on_outgoing_message`), gets the cause
+  `outgoing_unconfirmed` instead of `unseen`.
 * Queries: callback (also inline and business), inline, shipping, pre-checkout and custom queries pass
   `add_query_update`, which skips a query queued in the last 120 seconds (at most 4096, `HandoverDedup`), shared by
   the instances and independent of the overlap, and remembers a query after a successful push; `add_update_poll`

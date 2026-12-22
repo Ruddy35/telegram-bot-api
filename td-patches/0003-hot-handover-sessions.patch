@@ -19,6 +19,14 @@ works as before, except for the graceful change of the number of main sessions d
   to the server, which deletes them, and the new instance must still receive them.
 - xkeep_temp_auth_keys: auth.dropTempAuthKeys, which deletes all other temporary keys of the bot, is postponed while
   the other instance uses its own temporary key.
+- xfirst_main_session: the main session #0 of the main DC gets no new queries and is never opened again, whatever
+  changes the sessions (send, resize_sessions, init, close_idle_sessions), so that td-patch 0008 can release it at the
+  cut of a hot handover; the queries it got, but didn't send yet, are sent by other sessions
+  (Session::resend_pending_queries), those it sent finish there, and then TDLib sets the option
+  xfirst_main_session_idle (only for the current value of xfirst_main_session: every change of it is numbered, and the
+  proxy of the main sessions is created with the current value under the mutex of NetQueryDispatcher). A change of
+  use_pfs, which closes an open excluded #0 without handing it over, makes the release of 0008 fail. td-patch 0008
+  also holds #0 closed, while it releases it.
 
 Main sessions are named and their temporary keys are saved with their numbers as for the number of main sessions,
 which the server allows (session_count > 1), also while an instance uses fewer of them because of the options above,
@@ -43,7 +51,7 @@ handover/, merged because the second one changes lines added by the first one.
 The patch is applied automatically by CMake. See td-patches/README.md.
 
 diff --git a/td/telegram/OptionManager.cpp b/td/telegram/OptionManager.cpp
-index 4d441d7..88299b4 100644
+index 4d441d7..bc9c8c9 100644
 --- a/td/telegram/OptionManager.cpp
 +++ b/td/telegram/OptionManager.cpp
 @@ -31,6 +31,7 @@
@@ -54,11 +62,16 @@ index 4d441d7..88299b4 100644
  #include "td/telegram/UserManager.h"
  
  #include "td/db/KeyValueSyncInterface.h"
-@@ -751,6 +752,14 @@ void OptionManager::on_option_updated(Slice name) {
+@@ -751,6 +752,19 @@ void OptionManager::on_option_updated(Slice name) {
          }
        }
        break;
 +    case 'x':
++      if (name == "xfirst_main_session") {
++        // whether the first main session is idle is reported anew for the new value
++        set_option_boolean("xfirst_main_session_idle", false);
++        G()->net_query_dispatcher().update_first_main_session();
++      }
 +      if (name == "xinvoke_without_updates") {
 +        td_->updates_manager_->set_retired(get_option_boolean(name));
 +      }
@@ -144,7 +157,7 @@ index c3a1b13..3cfd148 100644
    int32 pts_short_gap_ = 0;
    int32 pts_fixed_short_gap_ = 0;
 diff --git a/td/telegram/net/NetQueryDispatcher.cpp b/td/telegram/net/NetQueryDispatcher.cpp
-index 67e5674..6ea085e 100644
+index 67e5674..edfc891 100644
 --- a/td/telegram/net/NetQueryDispatcher.cpp
 +++ b/td/telegram/net/NetQueryDispatcher.cpp
 @@ -244,7 +244,7 @@ Status NetQueryDispatcher::wait_dc_init(DcId dc_id, bool force) {
@@ -156,7 +169,43 @@ index 67e5674..6ea085e 100644
      int32 upload_session_count = (raw_dc_id != 2 && raw_dc_id != 4) || is_premium ? 8 : 4;
      int32 download_session_count = is_premium ? 8 : 2;
      int32 download_small_session_count = is_premium ? 8 : 2;
-@@ -362,11 +362,17 @@ bool NetQueryDispatcher::is_dc_inited(int32 raw_dc_id) {
+@@ -313,6 +313,35 @@ void NetQueryDispatcher::update_session_count() {
+     }
+   }
+ }
++
++// td-patch 0003: with xfirst_main_session the main session #0 of the main DC gets no new queries, so that td-patch 0008
++// can release it at the cut of a hot handover; the main sessions of the main DC report when #0 has no queries in flight
++void NetQueryDispatcher::update_first_main_session() {
++  std::lock_guard<std::mutex> guard(mutex_);
++  bool is_excluded = G()->get_option_boolean("xfirst_main_session");
++  auto generation = ++first_main_session_generation_;
++  for (int32 i = 1; i < DcId::MAX_RAW_DC_ID; i++) {
++    if (is_dc_inited(i)) {
++      send_closure_later(dcs_[i - 1].main_session_, &SessionMultiProxy::update_first_session, is_excluded,
++                         generation);
++    }
++  }
++  if (is_excluded && !is_dc_inited(main_dc_id_.load(std::memory_order_relaxed))) {
++    // the main DC has no sessions yet, and its sessions will be created without #0; the fact is reported after the
++    // answer to the option, as a report of the sessions would be
++    Scheduler::instance()->send_lambda_later(
++        G()->td(), [generation] { G()->net_query_dispatcher().on_first_main_session_idle(generation); });
++  }
++}
++
++// td-patch 0003: only a report for the current value of xfirst_main_session counts
++void NetQueryDispatcher::on_first_main_session_idle(uint64 generation) {
++  if (!G()->close_flag() && generation == get_first_main_session_generation() &&
++      G()->get_option_boolean("xfirst_main_session")) {
++    G()->set_option_boolean("xfirst_main_session_idle", true);
++  }
++}
++
+ void NetQueryDispatcher::destroy_auth_keys(Promise<> promise) {
+   for (int32 i = 1; i < DcId::MAX_RAW_DC_ID && i <= 5; i++) {
+     auto dc_id = DcId::internal(i);
+@@ -362,11 +391,17 @@ bool NetQueryDispatcher::is_dc_inited(int32 raw_dc_id) {
  }
  
  int32 NetQueryDispatcher::get_session_count() {
@@ -176,8 +225,33 @@ index 67e5674..6ea085e 100644
  }
  
  NetQueryDispatcher::NetQueryDispatcher(const std::function<ActorShared<>()> &create_reference) {
+diff --git a/td/telegram/net/NetQueryDispatcher.h b/td/telegram/net/NetQueryDispatcher.h
+index 48f1332..fee9548 100644
+--- a/td/telegram/net/NetQueryDispatcher.h
++++ b/td/telegram/net/NetQueryDispatcher.h
+@@ -49,6 +49,12 @@ class NetQueryDispatcher {
+   void destroy_auth_keys(Promise<> promise);
+   void update_use_pfs();
+   void update_mtproto_header();
++  // td-patch 0003: the option xfirst_main_session of a hot handover
++  void update_first_main_session();
++  void on_first_main_session_idle(uint64 generation);
++  uint64 get_first_main_session_generation() const {
++    return first_main_session_generation_.load(std::memory_order_relaxed);
++  }
+ 
+   DcId get_main_dc_id() const {
+     return DcId::internal(main_dc_id_.load(std::memory_order_relaxed));
+@@ -85,6 +91,7 @@ class NetQueryDispatcher {
+   ActorOwn<PublicRsaKeyWatchdog> public_rsa_key_watchdog_;
+   std::mutex mutex_;
+   std::shared_ptr<Guard> td_guard_;
++  std::atomic<uint64> first_main_session_generation_{0};  // td-patch 0003: the changes of xfirst_main_session
+ 
+   Status wait_dc_init(DcId dc_id, bool force);
+   bool is_dc_inited(int32 raw_dc_id);
 diff --git a/td/telegram/net/Session.cpp b/td/telegram/net/Session.cpp
-index d772c45..0be77db 100644
+index d772c45..49a7bed 100644
 --- a/td/telegram/net/Session.cpp
 +++ b/td/telegram/net/Session.cpp
 @@ -31,6 +31,7 @@
@@ -188,7 +262,24 @@ index d772c45..0be77db 100644
  #include "td/utils/logging.h"
  #include "td/utils/misc.h"
  #include "td/utils/port/thread_local.h"
-@@ -1150,9 +1151,17 @@ void Session::connection_send_query(ConnectionInfo *info, NetQueryPtr &&net_quer
+@@ -382,6 +383,16 @@ void Session::send(NetQueryPtr &&query) {
+   loop();
+ }
+ 
++// td-patch 0003: a query, which wasn't sent yet, can be sent by another session; one, which was sent, stays here
++void Session::resend_pending_queries() {
++  flush_pending_invoke_after_queries();
++  while (!pending_queries_.empty()) {
++    auto query = pending_queries_.pop();
++    query->set_error_resend();
++    return_query(std::move(query));
++  }
++}
++
+ void Session::on_bind_result(NetQueryPtr query) {
+   LOG(INFO) << "Receive answer to BindKey: " << query;
+   being_binded_tmp_auth_key_id_ = 0;
+@@ -1150,9 +1161,17 @@ void Session::connection_send_query(ConnectionInfo *info, NetQueryPtr &&net_quer
    const bool immediately_fail_query = false;
    if (!immediately_fail_query) {
      net_query->debug(PSTRING() << get_name() << ": send to " << info->connection_->get_debug_str());
@@ -209,36 +300,71 @@ index d772c45..0be77db 100644
  
      net_query->on_net_write(net_query->query().size());
    } else {
+diff --git a/td/telegram/net/Session.h b/td/telegram/net/Session.h
+index 2c3eb9f..9b49fa9 100644
+--- a/td/telegram/net/Session.h
++++ b/td/telegram/net/Session.h
+@@ -74,6 +74,8 @@ class Session final
+   void send(NetQueryPtr &&query);
+ 
+   void close();
++  // td-patch 0003: the queries, which weren't sent yet, are returned to be sent by other sessions
++  void resend_pending_queries();
+ 
+   static bool is_high_loaded();
+ 
 diff --git a/td/telegram/net/SessionMultiProxy.cpp b/td/telegram/net/SessionMultiProxy.cpp
-index b431261..8b31208 100644
+index b431261..85b3882 100644
 --- a/td/telegram/net/SessionMultiProxy.cpp
 +++ b/td/telegram/net/SessionMultiProxy.cpp
-@@ -6,6 +6,7 @@
+@@ -6,7 +6,10 @@
  //
  #include "td/telegram/net/SessionMultiProxy.h"
  
 +#include "td/telegram/Global.h"
++#include "td/telegram/net/NetQueryDispatcher.h"
  #include "td/telegram/net/SessionProxy.h"
++#include "td/telegram/Td.h"
  
  #include "td/utils/common.h"
-@@ -39,13 +40,14 @@ SessionMultiProxy::SessionMultiProxy(int32 session_count, std::shared_ptr<AuthDa
+ #include "td/utils/format.h"
+@@ -15,6 +18,7 @@
+ #include "td/utils/Random.h"
+ #include "td/utils/Slice.h"
+ #include "td/utils/SliceBuilder.h"
++#include "td/utils/Status.h"
+ 
+ namespace td {
+ 
+@@ -34,18 +38,24 @@ SessionMultiProxy::SessionMultiProxy(int32 session_count, std::shared_ptr<AuthDa
+   if (allow_media_only_) {
+     CHECK(is_media_);
+   }
++  // td-patch 0003: the proxy is created under the mutex of NetQueryDispatcher, which sends the changes of the option;
++  // the generation is read before the option, so that a later change of the option is applied again
++  first_session_generation_ = G()->net_query_dispatcher().get_first_main_session_generation();
++  is_first_session_excluded_ = G()->get_option_boolean("xfirst_main_session");
+ }
+ 
  void SessionMultiProxy::send(NetQueryPtr query) {
-   size_t pos = 0;
+-  size_t pos = 0;
++  size_t pos = get_first_index();
    if (query->auth_flag() == NetQuery::AuthFlag::On) {
-+    auto session_count = static_cast<size_t>(session_count_);  // the next sessions are closed after their queries
++    auto first = pos;
++    auto end = get_end_index();  // the next sessions are closed after their queries
      size_t session_rand = query->session_rand();
      if (session_rand) {
 -      pos = session_rand % sessions_.size();
-+      pos = session_rand % session_count;
++      pos = first + session_rand % (end - first);
      } else {
        size_t equal_count = 1;
        int min_query_count = sessions_[pos].query_count;
 -      for (size_t i = 1; i < sessions_.size(); i++) {
-+      for (size_t i = 1; i < session_count; i++) {
++      for (size_t i = first + 1; i < end; i++) {
          if (sessions_[i].query_count < min_query_count) {
            pos = i;
            min_query_count = sessions_[pos].query_count;
-@@ -91,12 +93,13 @@ void SessionMultiProxy::update_options(int32 session_count, bool use_pfs, bool n
+@@ -91,12 +101,13 @@ void SessionMultiProxy::update_options(int32 session_count, bool use_pfs, bool n
    }
  
    bool is_changed = false;
@@ -254,7 +380,7 @@ index b431261..8b31208 100644
    }
  
    if (use_pfs != use_pfs_) {
-@@ -116,6 +119,8 @@ void SessionMultiProxy::update_options(int32 session_count, bool use_pfs, bool n
+@@ -116,6 +127,8 @@ void SessionMultiProxy::update_options(int32 session_count, bool use_pfs, bool n
  
    if (is_changed) {
      init();
@@ -263,26 +389,85 @@ index b431261..8b31208 100644
    }
  }
  
-@@ -134,16 +139,29 @@ bool SessionMultiProxy::get_pfs_flag() const {
+@@ -129,21 +142,87 @@ void SessionMultiProxy::start_up() {
+   init();
+ }
+ 
++// td-patch 0003: with xfirst_main_session the session #0 of the main DC of an instance gets no new queries and is never
++// opened again, whatever changes the sessions: the next instance of a hot handover continues it after td-patch 0008
++// released it, which holds it until then; the instance uses at least one other session
++bool SessionMultiProxy::excludes_first_session() const {
++  return (is_first_session_excluded_ || is_first_session_held_) && is_main_ && is_primary_;
++}
++
++size_t SessionMultiProxy::get_first_index() const {
++  return excludes_first_session() ? 1 : 0;
++}
++
++size_t SessionMultiProxy::get_end_index() const {
++  return max(static_cast<size_t>(session_count_), get_first_index() + 1);
++}
++
++void SessionMultiProxy::update_first_session(bool is_excluded, uint64 generation) {
++  if (generation < first_session_generation_) {
++    return;  // the proxy was created with a newer value
++  }
++  first_session_generation_ = generation;
++  if (is_first_session_excluded_ != is_excluded) {
++    is_first_session_excluded_ = is_excluded;
++    is_first_session_closed_ = false;
++    if (is_main_ && is_primary_) {
++      LOG(WARNING) << (is_excluded ? "Send no new queries to the first main session"
++                                   : "Send queries to the first main session again");
++    }
++    if (excludes_first_session() && !sessions_.empty() && !sessions_[0].proxy.empty()) {
++      // only the queries in flight keep the session busy
++      send_closure(sessions_[0].proxy, &SessionProxy::resend_pending_queries);
++    }
++    resize_sessions();
++  }
++  check_first_session_idle();
++}
++
++// the fact "#0 has no queries in flight and gets no new ones" for the current value of the option; the queries, which
++// #0 got before, are sent and answered there
++void SessionMultiProxy::check_first_session_idle() {
++  if (!is_first_session_excluded_ || !excludes_first_session() ||
++      (!sessions_.empty() && sessions_[0].query_count > 0)) {
++    return;
++  }
++  send_lambda(G()->td(), [generation = first_session_generation_] {
++    G()->net_query_dispatcher().on_first_main_session_idle(generation);
++  });
++}
++
+ bool SessionMultiProxy::get_pfs_flag() const {
+   return use_pfs_ && !is_cdn_;
  }
  
  void SessionMultiProxy::init() {
 -  sessions_generation_++;
++  if (excludes_first_session() && !sessions_.empty() && !sessions_[0].proxy.empty()) {
++    // td-patch 0003: the excluded session #0 is closed without being handed over and isn't opened again
++    LOG(WARNING) << "The first main session is closed by a change of the sessions before its release";
++    is_first_session_closed_ = true;
++  }
    sessions_.clear();
    if (is_main_ && session_count_ > 1) {
      LOG(WARNING) << tag("session_count", session_count_);
    }
+-  for (int32 i = 0; i < session_count_; i++) {
 +  resize_sessions();
 +}
 +
 +void SessionMultiProxy::resize_sessions() {
 +  // existing sessions are kept; sessions after the first session_count_ are closed when their queries finish
-   for (int32 i = 0; i < session_count_; i++) {
++  for (int32 i = 0; static_cast<size_t>(i) < get_end_index(); i++) {
 +    if (static_cast<size_t>(i) == sessions_.size()) {
 +      sessions_.emplace_back();
 +    }
 +    auto &info = sessions_[i];
-+    if (!info.proxy.empty()) {
++    if (!info.proxy.empty() || (i == 0 && excludes_first_session())) {
 +      continue;
 +    }
 +    // main sessions are numbered, and their temporary keys are saved, as for the number of main sessions allowed by
@@ -296,7 +481,7 @@ index b431261..8b31208 100644
      class Callback final : public SessionProxy::Callback {
       public:
        Callback(ActorId<SessionMultiProxy> parent, uint32 generation, int32 session_id)
-@@ -158,22 +176,37 @@ void SessionMultiProxy::init() {
+@@ -158,22 +237,41 @@ void SessionMultiProxy::init() {
        uint32 generation_;
        int32 session_id_;
      };
@@ -314,13 +499,14 @@ index b431261..8b31208 100644
 +}
 +
 +void SessionMultiProxy::close_idle_sessions() {
-+  for (auto i = static_cast<size_t>(session_count_); i < sessions_.size(); i++) {
++  auto end = get_end_index();
++  for (auto i = end; i < sessions_.size(); i++) {
 +    if (!sessions_[i].proxy.empty() && sessions_[i].query_count == 0) {
 +      LOG(WARNING) << "Close idle session " << i;
 +      sessions_[i].proxy.reset();
 +    }
 +  }
-+  while (sessions_.size() > static_cast<size_t>(session_count_) && sessions_.back().proxy.empty()) {
++  while (sessions_.size() > end && sessions_.back().proxy.empty()) {
 +    sessions_.pop_back();
    }
  }
@@ -336,17 +522,39 @@ index b431261..8b31208 100644
 +  auto &query_count = sessions_[pos].query_count;
    CHECK(query_count > 0);
    query_count--;
-+  if (query_count == 0 && session_id >= session_count_) {
++  if (query_count == 0 && pos >= get_end_index()) {
 +    close_idle_sessions();
++  }
++  if (query_count == 0 && pos == 0) {
++    check_first_session_idle();
 +  }
  }
  
  }  // namespace td
 diff --git a/td/telegram/net/SessionMultiProxy.h b/td/telegram/net/SessionMultiProxy.h
-index 6aa8bce..fa67fbb 100644
+index 6aa8bce..97ad14e 100644
 --- a/td/telegram/net/SessionMultiProxy.h
 +++ b/td/telegram/net/SessionMultiProxy.h
-@@ -48,12 +48,15 @@ class SessionMultiProxy final : public Actor {
+@@ -11,6 +11,9 @@
+ 
+ #include "td/actor/actor.h"
+ 
++#include "td/utils/common.h"
++#include "td/utils/Promise.h"
++
+ #include <memory>
+ 
+ namespace td {
+@@ -32,6 +35,8 @@ class SessionMultiProxy final : public Actor {
+   void update_use_pfs(bool use_pfs);
+   void update_options(int32 session_count, bool use_pfs, bool need_destroy_auth_key);
+   void update_mtproto_header();
++  // td-patch 0003: xfirst_main_session of a hot handover: the session #0 of the main DC gets no new queries
++  void update_first_session(bool is_excluded, uint64 generation);
+ 
+   void destroy_auth_key();
+ 
+@@ -48,12 +53,26 @@ class SessionMultiProxy final : public Actor {
    struct SessionInfo {
      ActorOwn<SessionProxy> proxy;
      int query_count{0};
@@ -354,6 +562,17 @@ index 6aa8bce..fa67fbb 100644
    };
    uint32 sessions_generation_{0};
    std::vector<SessionInfo> sessions_;
++  // td-patch 0003: the session #0 of the main DC gets no new queries and is never opened again, while it is excluded by
++  // the option or held by td-patch 0008, which releases it
++  bool is_first_session_excluded_ = false;
++  bool is_first_session_held_ = false;
++  bool is_first_session_closed_ = false;  // the excluded session #0 was closed by init() without being handed over
++  uint64 first_session_generation_ = 0;
++
++  bool excludes_first_session() const;
++  size_t get_first_index() const;
++  size_t get_end_index() const;
++  void check_first_session_idle();
  
    void start_up() final;
    void init();
@@ -361,6 +580,42 @@ index 6aa8bce..fa67fbb 100644
 +  void close_idle_sessions();
  
    bool get_pfs_flag() const;
+ 
+diff --git a/td/telegram/net/SessionProxy.cpp b/td/telegram/net/SessionProxy.cpp
+index 0b9e2b1..64ca858 100644
+--- a/td/telegram/net/SessionProxy.cpp
++++ b/td/telegram/net/SessionProxy.cpp
+@@ -164,6 +164,18 @@ void SessionProxy::send(NetQueryPtr query) {
+   send_closure(session_, &Session::send, std::move(query));
+ }
+ 
++void SessionProxy::resend_pending_queries() {
++  for (auto &query : pending_queries_) {
++    query->resend();
++    callback_->on_query_finished();
++    G()->net_query_dispatcher().dispatch(std::move(query));
++  }
++  pending_queries_.clear();
++  if (!session_.empty()) {
++    send_closure(session_, &Session::resend_pending_queries);
++  }
++}
++
+ void SessionProxy::update_main_flag(bool is_main) {
+   if (is_main_ == is_main) {
+     return;
+diff --git a/td/telegram/net/SessionProxy.h b/td/telegram/net/SessionProxy.h
+index c373761..25199bb 100644
+--- a/td/telegram/net/SessionProxy.h
++++ b/td/telegram/net/SessionProxy.h
+@@ -39,6 +39,8 @@ class SessionProxy final : public Actor {
+   void send(NetQueryPtr query);
+ 
+   void update_main_flag(bool is_main);
++  // td-patch 0003: the queries, which wait for the session or weren't sent by it yet, are sent by other sessions
++  void resend_pending_queries();
+ 
+   void update_mtproto_header();
  
 diff --git a/td/telegram/net/TempAuthKeyWatchdog.h b/td/telegram/net/TempAuthKeyWatchdog.h
 index b3d7216..f622818 100644

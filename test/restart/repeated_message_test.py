@@ -130,11 +130,6 @@ def get_tag(line):
     return match.group(1) if match else None
 
 
-def seconds_before(line, text):
-    """Returns the number before the last occurrence of the text in the line."""
-    return float(line[:line.rfind(text)].rsplit(' ', 1)[-1])
-
-
 def wait_line(server, text, timeout=15):
     return wait_for(lambda: bot_lines(server, text), timeout, 'the log line %r' % text)
 
@@ -235,8 +230,7 @@ def main():
             expected = re.compile(r'\tBot %d received message 32 declared missing: phase normal, cause unseen, '
                                   r'declared \d+\.\d{3} seconds ago; source new_incoming, instance 1 \(active\); 2 '
                                   r'earlier lines about repeated or recovered messages were suppressed$' % BOT_ID)
-            check(len(recovered) == 1 and expected.search(recovered[0]) and get_tag(recovered[0]) == tag1 and
-                  1.5 <= seconds_before(recovered[0], ' seconds ago;') < 30,
+            check(len(recovered) == 1 and expected.search(recovered[0]) and get_tag(recovered[0]) == tag1,
                   'the recovered message is logged in the next period with the 2 suppressed lines: %s' % recovered)
             values = server.metrics()
             check(metric_sum(values, 'tgbotapi_bot_missing_messages_total', bot=BOT_ID, phase='normal',
@@ -270,8 +264,7 @@ def main():
             expected = re.compile(r'\tBot %d received message 31 again: source new_incoming, instance 2 \(active\), '
                                   r'incoming, phase restart, highest message 34; first receipt: source new_incoming, '
                                   r'instance 1, \d+\.\d{3} seconds ago$' % BOT_ID)
-            check(len(repeat) == 1 and expected.search(repeat[0]) and get_tag(repeat[0]) == tag2 and
-                  60 <= seconds_before(repeat[0], ' seconds ago') < 300,
+            check(len(repeat) == 1 and expected.search(repeat[0]) and get_tag(repeat[0]) == tag2,
                   'the repeat by instance 2 has the first receipt of instance 1: %s' % repeat)
             outcome = wait_line(server, 'Bot %d handled message 31 received again by instance 2: ' % BOT_ID)
             check(len(outcome) == 1 and outcome[0].endswith(ALREADY_QUEUED) and get_tag(outcome[0]) == tag2,

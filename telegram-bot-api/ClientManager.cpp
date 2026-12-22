@@ -204,6 +204,10 @@ void ClientManager::create_client_actor(td::uint64 id) {
   client_info->is_client_authorized_ = false;
   if (is_successor) {
     send_closure(client_info->old_client_, &Client::set_successor, client_info->client_.get());
+    if (client_info->is_successor_recreated_) {
+      // the second attempt of the next instance is the last one (report RC2, 4.8 row 6)
+      send_closure(client_info->client_, &Client::on_last_successor_attempt);
+    }
     send_closure(client_info->client_, &Client::wait_connected,
                  td::PromiseCreator::lambda([actor_id = actor_id(this), id,
                                              switch_count = client_info->switch_count_](td::Result<td::Unit> result) {
@@ -1208,6 +1212,10 @@ void ClientManager::hangup_shared() {
       } else if (!close_flag_ && info->is_restart_uncounted_) {
         // the new instance failed to start twice
         count_failed_restart(info, RestartFailReason::SuccessorFailed);
+      }
+      if (!close_flag_ && !info->is_client_authorized_) {
+        // the old instance gets its main session #0 back, which the failed new instance handed over at its close
+        send_closure(info->old_client_, &Client::on_successor_failed);
       }
       // the bot is removed when the old instance is closed too
       return;

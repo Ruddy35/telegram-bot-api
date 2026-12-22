@@ -49,8 +49,10 @@ RetiredUpdateAction get_retired_update_action(td::int32 td_api_update_id) {
   // may receive some messages of any message box, the common box of private chats and basic groups included: it handles
   // new and edited messages of all chats, and HandoverDedup skips each of them in the instance, which handles it second.
   // The updates with QTS are acknowledged by the old instance only up to the cut, so the new instance receives them,
-  // and the old one drops them. Updates without a sequence (queries, custom events, stopped drafts) are received only by
-  // one instance, polls are deduplicated, and all other updates change objects, which are needed by active requests.
+  // and the old one drops them. Updates without a sequence (queries, custom events, stopped drafts) are delivered once
+  // by the deduplication of queries and contents, also when the new instance gets them again as copies of the relay or
+  // repeats in a continued session; polls are deduplicated, and all other updates change objects, which are needed by
+  // active requests.
   return get_retired_dropped_update_name(td_api_update_id).empty() ? RetiredUpdateAction::Handle
                                                                    : RetiredUpdateAction::Drop;
 }
@@ -126,6 +128,16 @@ td::int32 HandoverDedup::add_instance() {
 void HandoverDedup::start() {
   is_overlap_ = true;
   skipped_count_ = 0;
+  ring_limit_forgotten_count_ = 0;
+}
+
+void HandoverDedup::cancel(td::int32 instance_id) {
+  is_overlap_ = false;
+  if (ring_limit_forgotten_count_ != 0) {
+    LOG(WARNING) << "The duplicate guard of the cancelled hot handover forgot " << ring_limit_forgotten_count_
+                 << " remembered updates at the limit of " << HANDOVER_RING_LIMIT << " in a ring";
+  }
+  td::table_remove_if(entries_, [&](const auto &it) { return it.second.instance_id == instance_id; });
 }
 
 bool HandoverDedup::is_duplicate(td::int32 instance_id, td::string key, double now, bool can_remember) {
@@ -156,6 +168,12 @@ bool HandoverDedup::is_duplicate(td::int32 instance_id, td::string key, double n
 
 void HandoverDedup::on_old_instance_closed(td::int32 old_instance_id, double now) {
   is_overlap_ = false;
+  if (ring_limit_forgotten_count_ != 0) {
+    LOG(WARNING) << "The duplicate guard of the hot handover forgot " << ring_limit_forgotten_count_
+                 << " remembered updates at the limit of " << HANDOVER_RING_LIMIT
+                 << " in a ring, so their late copies could be delivered again";
+  }
+  overlap_end_time_ = now;
   td::table_remove_if(entries_, [&](const auto &it) { return it.second.instance_id != old_instance_id; });
   for (auto &it : entries_) {
     if (it.first[0] != 'm') {
@@ -177,8 +195,11 @@ void HandoverDedup::on_query_queued(QueryKind kind, td::int64 query_id, double n
   if (!queued_queries_.insert(key).second) {
     return;
   }
-  if (query_queue_.size() >= QUERY_RING_SIZE) {
+  if (query_queue_.size() >= QUERY_RING_SIZE && can_forget(query_queue_.front().time, now)) {
     queued_queries_.erase(query_queue_.pop().key);
+  } else if (query_queue_.size() >= HANDOVER_RING_LIMIT) {
+    queued_queries_.erase(query_queue_.pop().key);
+    on_ring_limit("queries");
   }
   query_queue_.push(QueuedQuery{key, now});
 }
@@ -190,13 +211,54 @@ bool HandoverDedup::is_poll_state_queued(td::int64 poll_id, td::Slice state) con
 
 void HandoverDedup::on_poll_state_queued(td::int64 poll_id, td::string state, double now) {
   forget_old_queries(now);
-  if (poll_queue_.size() >= MAX_POLL_STATES) {
+  if (poll_queue_.size() >= MAX_POLL_STATES && can_forget(poll_queue_.front().time, now)) {
     forget_poll_update(poll_queue_.pop());
+  } else if (poll_queue_.size() >= HANDOVER_RING_LIMIT) {
+    forget_poll_update(poll_queue_.pop());
+    on_ring_limit("updates of polls");
   }
   auto &poll_state = poll_states_[poll_id];
   poll_state.state = std::move(state);
   poll_state.update_number = ++poll_update_count_;
   poll_queue_.push(QueuedPoll{poll_id, poll_update_count_, now});
+}
+
+bool HandoverDedup::skip_queued_version(td::int32 instance_id, const td::string &key) {
+  auto it = queued_versions_.find(key);
+  if (it == queued_versions_.end() || it->second == instance_id) {
+    return false;
+  }
+  skipped_count_++;
+  return true;
+}
+
+void HandoverDedup::on_version_queued(td::int32 instance_id, td::string key, double now) {
+  forget_old_queries(now);
+  auto it = queued_versions_.emplace(std::move(key), instance_id);
+  if (!it.second) {
+    it.first->second = instance_id;
+    return;
+  }
+  if (version_queue_.size() >= QUERY_RING_SIZE && can_forget(version_queue_.front().time, now)) {
+    forget_version(version_queue_.pop());
+  } else if (version_queue_.size() >= HANDOVER_RING_LIMIT) {
+    forget_version(version_queue_.pop());
+    on_ring_limit("versions of messages");
+  }
+  version_queue_.push(QueuedVersion{&it.first->first, now});
+}
+
+void HandoverDedup::forget_version(const QueuedVersion &version) {
+  auto it = queued_versions_.find(*version.key);
+  CHECK(it != queued_versions_.end());
+  queued_versions_.erase(it);
+}
+
+void HandoverDedup::on_ring_limit(td::Slice ring) {
+  if (ring_limit_forgotten_count_++ == 0) {
+    LOG(WARNING) << "Failure of the duplicate guard of the hot handover: " << HANDOVER_RING_LIMIT << " " << ring
+                 << " are remembered, so the oldest ones are forgotten, and their late copies can be delivered again";
+  }
 }
 
 void HandoverDedup::forget_poll_update(const QueuedPoll &poll) {
@@ -206,7 +268,15 @@ void HandoverDedup::forget_poll_update(const QueuedPoll &poll) {
   }
 }
 
+bool HandoverDedup::can_forget(double time, double now) const {
+  // during a handover nothing is forgotten; what was remembered before its end is kept QUERY_KEEP_TIME after it
+  return !is_overlap_ && (time >= overlap_end_time_ || overlap_end_time_ < now - QUERY_KEEP_TIME);
+}
+
 void HandoverDedup::forget_old_queries(double now) {
+  if (is_overlap_ || overlap_end_time_ >= now - QUERY_KEEP_TIME) {
+    return;
+  }
   auto min_time = now - QUERY_KEEP_TIME;
   if (!query_queue_.empty() && query_queue_.front().time < min_time) {
     while (!query_queue_.empty() && query_queue_.front().time < min_time) {
@@ -224,12 +294,20 @@ void HandoverDedup::forget_old_queries(double now) {
       td::reset_to_empty(poll_queue_);
     }
   }
+  if (!version_queue_.empty() && version_queue_.front().time < min_time) {
+    while (!version_queue_.empty() && version_queue_.front().time < min_time) {
+      forget_version(version_queue_.pop());
+    }
+    if (version_queue_.empty()) {
+      td::reset_to_empty(version_queue_);
+    }
+  }
 }
 
 namespace {
 // label values of the enumerations of MessageGapDetector in the order of their values
 const char *const MESSAGE_PHASE_NAMES[] = {"normal", "overlap", "restart"};
-const char *const MESSAGE_CAUSE_NAMES[] = {"unseen", "retired_drop"};
+const char *const MESSAGE_CAUSE_NAMES[] = {"unseen", "retired_drop", "outgoing_unconfirmed"};
 const char *const MESSAGE_SOURCE_NAMES[] = {"send_succeeded", "new_incoming", "new_outgoing", "dropped"};
 const char *const MESSAGE_OUTCOME_NAMES[] = {"queued",     "not_queued", "skipped", "deduplicated",
                                              "not_update", "dropped",    "unknown", "already_queued"};
@@ -280,6 +358,10 @@ MessageGapDetector::MessageResult MessageGapDetector::on_message(td::int32 messa
                                                                  td::int32 instance) {
   CHECK(source < Source::Size);
   counts_.checked[static_cast<std::size_t>(source)]++;
+  if (source == Source::SendSucceeded && unconfirmed_outgoing_count_ > 0) {
+    // the confirmation of a send ends it before its identifier is checked
+    unconfirmed_outgoing_count_--;
+  }
   MessageResult result;
   result.phase = phase_;
   bool is_dropped = source == Source::Dropped;
@@ -306,13 +388,17 @@ MessageGapDetector::MessageResult MessageGapDetector::on_message(td::int32 messa
       // the usual case
       max_id_ = id;
       gap_phase_ = phase_;
+      recent_unconfirmed_outgoing_count_ = unconfirmed_outgoing_count_;
       add_first_receipt(id, source, instance, now);
       result.max_id = max_id_;
       return result;
     }
     if (id > max_id_ + 1) {
-      // an unseen range gets the most specific phase since the arrival of the message before it
-      ranges_.push_back(Range{max_id_ + 1, id - 1, now, gap_phase_, Cause::Unseen, false});
+      // an unseen range gets the most specific phase since the arrival of the message before it; it can consist of own
+      // messages of the bot, which TDLib didn't confirm yet, only if the bot sent at least as many meanwhile
+      auto size = id - 1 - max_id_;
+      auto cause = size <= recent_unconfirmed_outgoing_count_ ? Cause::OutgoingUnconfirmed : Cause::Unseen;
+      ranges_.push_back(Range{max_id_ + 1, id - 1, now, gap_phase_, cause, false});
     }
     if (is_dropped) {
       if (!ranges_.empty() && ranges_.back().to == id - 1 && can_merge_drop(ranges_.back(), now)) {
@@ -323,6 +409,7 @@ MessageGapDetector::MessageResult MessageGapDetector::on_message(td::int32 messa
     }
     max_id_ = id;
     gap_phase_ = phase_;
+    recent_unconfirmed_outgoing_count_ = unconfirmed_outgoing_count_;
     add_first_receipt(id, source, instance, now);
     result.max_id = max_id_;
     limit_range_count();
@@ -350,8 +437,9 @@ MessageGapDetector::MessageResult MessageGapDetector::on_message(td::int32 messa
   --it;
 
   if (is_dropped) {
-    // the old instance drops a message, which no instance received yet; a declared or a dropped message stays as is
-    if (it->is_declared || it->cause != Cause::Unseen) {
+    // the old instance drops a message, which no instance received yet, also one of a range, which can consist of own
+    // unconfirmed messages: it is a message, which arrived; a declared or a dropped message stays as is
+    if (it->is_declared || it->cause == Cause::RetiredDrop) {
       return result;
     }
     add_first_receipt(id, source, instance, now);
@@ -367,7 +455,8 @@ MessageGapDetector::MessageResult MessageGapDetector::on_message(td::int32 messa
       }
       return result;
     }
-    // [from, id - 1] stays unseen, [id, id] is dropped since the time the range was opened, [id + 1, to] stays unseen
+    // [from, id - 1] keeps its cause, [id, id] is dropped since the time the range was opened, [id + 1, to] keeps its
+    // cause
     Range drop{id, id, range.time, phase_, Cause::RetiredDrop, false};
     auto drop_index = index;
     if (range.from < id) {
@@ -658,6 +747,15 @@ td::Slice MessageGapDetector::get_phase_name(Phase phase) {
   auto index = static_cast<std::size_t>(phase);
   CHECK(index < PHASE_COUNT);
   return td::Slice(MESSAGE_PHASE_NAMES[index]);
+}
+
+void MessageGapDetector::on_outgoing_message(bool is_started) {
+  if (is_started) {
+    unconfirmed_outgoing_count_++;
+    recent_unconfirmed_outgoing_count_++;
+  } else if (unconfirmed_outgoing_count_ > 0) {
+    unconfirmed_outgoing_count_--;
+  }
 }
 
 td::Slice MessageGapDetector::get_cause_name(Cause cause) {

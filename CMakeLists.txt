@@ -64,16 +64,30 @@ endif()
 # without td-patches 0003 and 0004 TDLib ignores the options of hot handovers, and two instances of a bot would open more
 # main sessions than the Telegram server allows; without 0005 messages skipped after updates.getDifference are lost
 # silently, most of all during hot handovers; without 0008 the new instance of a hot handover doesn't continue the main
-# sessions of the old one, and what the Telegram server kept for them is lost silently; so changed lines of these
+# sessions of the old one, and what the Telegram server kept for them is lost silently, and without its relay the pushes,
+# which the old instance received, but didn't handle, are lost; so changed lines of these
 # patches are checked, as for the patch 0002
 foreach (TD_HANDOVER_CHECK
          "0003-hot-handover-sessions|net/NetQueryDispatcher.cpp|\"xreserved_main_session_count\""
          "0003-hot-handover-sessions|UpdatesManager.cpp|retired_qts_"
+         "0003-hot-handover-sessions|net/SessionMultiProxy.cpp|SessionMultiProxy::update_first_session("
          "0004-successor-temp-key|net/SessionProxy.cpp|\"tmp_auth_successor\""
-         "0005-deliver-skipped-messages|MessagesManager.cpp|\"it is too old, sent \""
+         "0005-deliver-skipped-messages|MessagesManager.cpp|\" of the cold start\""
          "0005-deliver-skipped-messages|UpdatesManager.cpp|static bool check_pts_chain("
-         "0008-continue-main-sessions|net/Session.cpp|\"xcontinue_main_sessions\""
-         "0008-continue-main-sessions|net/TempAuthKeyWatchdog.h|add_handed_over_tmp_auth_key_ids(")
+         "0005-deliver-skipped-messages|MessagesManager.cpp| of them in channels; "
+         "0008-continue-main-sessions|net/Session.cpp|auth_data_.set_duplicate_checkers("
+         "0008-continue-main-sessions|net/TempAuthKeyWatchdog.h|add_handed_over_tmp_auth_key_ids("
+         "0008-continue-main-sessions|net/SessionMultiProxy.cpp|SessionMultiProxy::release_first_session("
+         "0008-continue-main-sessions|net/Session.cpp|UpdateRelays::get_producer_relay(G())"
+         "0008-continue-main-sessions|UpdatesManager.cpp|void UpdatesManager::check_update_relay_clean() {"
+         "0008-continue-main-sessions|Td.cpp|Close the relay of updates of the instance: "
+         "0008-continue-main-sessions|UpdatesManager.cpp|void UpdatesManager::take_over_update_relay("
+         "0008-continue-main-sessions|net/UpdateRelay.h|bool mark_last_attempt(uint64 instance) {"
+         "0008-continue-main-sessions|UpdatesManager.cpp|void UpdatesManager::skip_applied_difference_qts_updates("
+         "0008-continue-main-sessions|net/UpdateRelay.h|bool is_journal_broken() const {"
+         "0008-continue-main-sessions|MessagesManager.cpp|void MessagesManager::save_kept_channel_pts() {"
+         "0008-continue-main-sessions|UpdatesManager.cpp|passed_seqs_.extract("
+         "0008-continue-main-sessions|net/HandedOverSessions.h|class HandedOverSessionTable {")
   string(REPLACE "|" ";" TD_HANDOVER_CHECK "${TD_HANDOVER_CHECK}")
   list(GET TD_HANDOVER_CHECK 0 TD_HANDOVER_PATCH)
   list(GET TD_HANDOVER_CHECK 1 TD_HANDOVER_FILE)
@@ -228,6 +242,12 @@ add_executable(handover-test EXCLUDE_FROM_ALL test/handover/handover_test.cpp te
   telegram-bot-api/MetricsWriter.cpp)
 target_include_directories(handover-test PRIVATE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>)
 target_link_libraries(handover-test PRIVATE tdapi tdutils)
+
+# the relay of pushes of a hot handover, td-patch 0008: test/handover/relay_test.cpp; it uses only tdutils, so that it is
+# also built with ThreadSanitizer quickly
+add_executable(relay-test EXCLUDE_FROM_ALL test/handover/relay_test.cpp)
+target_include_directories(relay-test PRIVATE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/td>)
+target_link_libraries(relay-test PRIVATE tdutils)
 
 install(TARGETS telegram-bot-api RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 if (MSVC AND VCPKG_TOOLCHAIN)

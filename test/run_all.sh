@@ -8,8 +8,9 @@
 # Usage: test/run_all.sh <build dir> [<harness build dir>]
 #
 # <harness build dir> is a build of handover/CMakeLists.txt from the same sources (handover/README.md, "Offline tests"),
-# whose TDLib trusts the test RSA key of the fake DC; with it the end-to-end test of a hot handover with session
-# continuation, test/restart/continuation_test.py, runs too, with and without continuation.
+# whose TDLib trusts the test RSA key of the fake DC; with it the tests of real TDLib against the fake DC (wire-test,
+# continuation-test, successor-key-test) and the end-to-end test of hot handovers, test/restart/continuation_test.py,
+# run too, the latter with and without continuation.
 #
 set -e
 if [ $# -ne 1 ] && [ $# -ne 2 ]; then
@@ -23,7 +24,7 @@ if [ $# -eq 2 ]; then
 fi
 cd "$(dirname "$0")/.."
 
-cmake --build "$build" --target telegram-bot-api heap-sampler-test container-test handover-test log-tag-test \
+cmake --build "$build" --target telegram-bot-api heap-sampler-test container-test handover-test log-tag-test relay-test \
   restart-test-fake-auth restart-test-fake-updates restart-test-fake-dc
 
 echo "=== td::Container after an overflow of the generation of a slot"
@@ -31,6 +32,9 @@ echo "=== td::Container after an overflow of the generation of a slot"
 
 echo "=== parts of hot handovers: the update gate, deduplication, test hooks, the copy; the detector of missing messages"
 "$build/handover-test" telegram-bot-api/Client.cpp
+
+echo "=== the relay of pushes of a hot handover (td-patch 0008): the journal, the subscription, publications on threads"
+"$build/relay-test"
 
 echo "=== the log tags of TDLib instances: TDLib doesn't change the tag of a context, which other threads read"
 "$build/log-tag-test" td/td/telegram
@@ -53,6 +57,9 @@ echo "=== verification tools and documentation"
 python3 test/verify/test_tools.py
 python3 test/test_docs.py
 
+echo "=== the switch of a hot handover in every order of its events: the exhaustive model, RC2, v10.3.5, mutations"
+python3 test/handover/model/model_check.py
+
 echo "=== server"
 python3 test/restart/restart_test.py "$build"
 echo "=== server with --tdlib-restart-hot-handover for bots with one main session, whose restarts are hot handovers"
@@ -63,8 +70,16 @@ echo "=== repeated and recovered messages, which TDLib gives the server, through
 python3 test/restart/repeated_message_test.py "$build"
 
 if [ -n "$harness" ]; then
-  cmake --build "$harness" --target telegram-bot-api restart-test-fake-dc
-  echo "=== a hot handover with session continuation: the real server and both TDLib instances against the fake DC"
+  cmake --build "$harness" --target telegram-bot-api restart-test-fake-dc wire-test continuation-test successor-key-test
+  scheme=td/td/generate/scheme
+  work=$(mktemp -d)
+  echo "=== the wire: real TDLib against the fake DC with the session layer (td-patches 0005 and 0008; handover/README.md)"
+  "$harness/wire-test" "$work/wire" "$scheme/telegram_api.tl" "$scheme/mtproto_api.tl"
+  "$harness/continuation-test" "$work/continuation" "$scheme/telegram_api.tl" "$scheme/mtproto_api.tl"
+  "$harness/successor-key-test" "$work/successor-key" "$scheme/telegram_api.tl" "$scheme/mtproto_api.tl"
+  rm -rf "$work"
+  echo "=== hot handovers end to end: the real server and both TDLib instances against the fake DC, every kind of update"
+  echo "=== at every boundary of the phases, the lifetime, cancel and failure paths and a cold start (report RC2, 6.7)"
   python3 test/restart/continuation_test.py "$harness/bot-api" --fail-if-skipped
   echo "=== the same without session continuation"
   python3 test/restart/continuation_test.py "$harness/bot-api" --fail-if-skipped --without-continuation

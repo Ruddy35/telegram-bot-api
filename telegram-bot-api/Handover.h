@@ -15,23 +15,21 @@
 #include "td/utils/Status.h"
 #include "td/utils/VectorQueue.h"
 
+#include <unordered_map>
+
 namespace telegram_bot_api {
 
 class MetricsWriter;
 
 // maximum time to wait for the temporary key, which the old instance prepares for the new one; the bot isn't paused
 constexpr double RESTART_SUCCESSOR_KEY_TIMEOUT = 10.0;
-// time without TDLib updates after network is disabled before the cut
-constexpr double RESTART_HOT_QUIET_DELAY = 0.1;
-// maximum time from the delay of all requests to the switch to the new instance; the restart is cancelled otherwise
+// maximum time from the delay of all requests to the switch to the new instance; the restart is cancelled otherwise, a
+// safety net, which is logged as a failure: the steps of the cut follow each other by their answers
 constexpr double RESTART_HOT_CUT_TIMEOUT = 2.0;
 // maximum time, during which the old instance finishes its active requests after the switch
 constexpr double RETIRED_INSTANCE_MAX_LIFETIME = 3600.0;
 // maximum time after the switch, during which requests are sent to the old instance until the new one is connected
 constexpr double RESTART_SUCCESSOR_CONNECT_TIMEOUT = 5.0;
-// maximum number of times the old instance disables its network before its close; after the first rounds it enables
-// the network again, if it received updates, which need it, and the last round closes it with the network disabled
-constexpr int RETIRED_CLOSE_MAX_ROUNDS = 3;
 
 // test only: the value of <name> in the environment variable TELEGRAM_BOT_API_TEST_HOOKS, a comma-separated list of
 // <name>=<value>, or default_value, which is the production value; see VERIFICATION.md for the names
@@ -81,11 +79,25 @@ class HandoverDedup {
     Size
   };
 
+  HandoverDedup() = default;
+  // the queue of versions refers to the keys of the map of versions
+  HandoverDedup(const HandoverDedup &) = delete;
+  HandoverDedup &operator=(const HandoverDedup &) = delete;
+  HandoverDedup(HandoverDedup &&) = delete;
+  HandoverDedup &operator=(HandoverDedup &&) = delete;
+  ~HandoverDedup() = default;
+
   // returns a new identifier for an instance
   td::int32 add_instance();
 
-  // the old instance was retired: both instances may deliver the same updates; skipped updates are counted from now
+  // a hot handover is being prepared: from now on the updates, which an instance delivers, are remembered, so that the
+  // next instance skips their copies, also of the updates delivered before the switch; skipped updates are counted from
+  // now
   void start();
+
+  // the hot handover, which start() began, was cancelled: nothing is remembered anymore, and the updates delivered by
+  // the instance since then are forgotten, as if they had been delivered before
+  void cancel(td::int32 instance_id);
 
   bool is_active() const {
     return is_overlap_ || !entries_.empty();
@@ -110,7 +122,10 @@ class HandoverDedup {
   }
 
   // returns true if an update of the query was added to the update queue by an instance of the bot in the last
-  // QUERY_KEEP_TIME seconds, unless QUERY_RING_SIZE other queries were queued since then
+  // QUERY_KEEP_TIME seconds, unless QUERY_RING_SIZE other queries were queued since then; from start() until the old
+  // instance is closed or the handover is cancelled, nothing is forgotten, and what was remembered then is forgotten
+  // QUERY_KEEP_TIME seconds after that at the earliest, so that a relay copy of a query, which the next instance
+  // handles after a long pause or after many other queries, is never queued again (report RC2, I7)
   bool is_query_queued(QueryKind kind, td::int64 query_id) const;
 
   // an update of the query was added to the update queue
@@ -124,8 +139,20 @@ class HandoverDedup {
   // an update of the poll with the state was added to the update queue
   void on_poll_state_queued(td::int64 poll_id, td::string state, double now);
 
-  // forgets the queries and the updates of polls, which were queued more than QUERY_KEEP_TIME seconds ago, and frees
-  // their memory; called with every queued query or poll update and once a second for every bot
+  // the K4 decision of the report RC2: a version of a message, which isn't in the common message box (a message of a
+  // supergroup or a channel), or a version of an edit of any message, which another instance of the bot added to the
+  // update queue in the last QUERY_KEEP_TIME seconds, unless QUERY_RING_SIZE other versions were queued since then, is
+  // skipped and counted as a skipped duplicate; the versions are remembered always, not only from start(), because
+  // the old instance of a hot handover can queue one before the start, while its push is still on the way to a session,
+  // which the next instance continues; an instance never skips a version, which it queued itself
+  bool skip_queued_version(td::int32 instance_id, const td::string &key);
+
+  // a version of a message was added to the update queue by the instance
+  void on_version_queued(td::int32 instance_id, td::string key, double now);
+
+  // forgets the queries, the updates of polls and the versions, which were queued more than QUERY_KEEP_TIME seconds ago
+  // and more than QUERY_KEEP_TIME seconds after the end of the last handover, and frees their memory; nothing during a
+  // handover; called with every queued query, poll update or version and once a second for every bot
   void forget_old_queries(double now);
 
   // the number of remembered queries and polls
@@ -135,22 +162,36 @@ class HandoverDedup {
   std::size_t get_poll_count() const {
     return poll_states_.size();
   }
+  std::size_t get_version_count() const {
+    return queued_versions_.size();
+  }
 
   // entries are kept for a day, which is the maximum lifetime of message updates in the update queue
   static constexpr double ENTRY_TTL = 86400.0;
   static constexpr double GC_PERIOD = 60.0;
-  // the entries of updates without an identifier of the closed old instance are kept so long after its close: the next
-  // instance receives the copies, which the old one didn't acknowledge, within HANDED_OVER_SESSION_TTL = 10 seconds of
-  // td-patch 0008, when it continues its sessions
+  // the entries of updates without an identifier of the closed old instance are kept so long after its close, a limit
+  // of memory: the next instance continues the sessions of the old one at its close (td-patch 0008), and receives the
+  // repeats, which the old one didn't acknowledge, at once, and the relay copies of the old one were sent to it before
   static constexpr double CLOSED_CONTENT_KEY_TTL = 60.0;
-  // queries and updates of polls are remembered so long after they were queued: TDLib acknowledges a received message
-  // within 30 seconds, usually with its next ping within about 2 seconds, the next instance continues the sessions of
-  // the old one within 10 seconds after its close and gives a session up after 3 connection errors within 60 seconds
-  // (td-patch 0008)
+  // queries, updates of polls and versions are remembered so long after they were queued, or after the end of the
+  // handover, during which they were queued, a limit of memory: TDLib acknowledges a received message within 30
+  // seconds, usually with its next ping within about 2 seconds, and gives a session up after 3 connection errors within
+  // 60 seconds (td-patch 0008); the next instance handles the relay copies of the old one, as they come
   static constexpr double QUERY_KEEP_TIME = 120.0;
   // at most so many last queued queries and updates of polls are remembered
   static constexpr std::size_t QUERY_RING_SIZE = 4096;
   static constexpr std::size_t MAX_POLL_STATES = 4096;
+  // a safety net of memory for long handovers, during which nothing is forgotten (the old instance lives at most
+  // RETIRED_INSTANCE_MAX_LIFETIME): at most so many queries, updates of polls and versions each are remembered then;
+  // forgetting one more is a failure, which is logged and counted, because a late copy of the forgotten update can be
+  // added to the update queue again (review finding E4)
+  static constexpr std::size_t HANDOVER_RING_LIMIT = 16 * QUERY_RING_SIZE;
+
+  // returns the number of queries, updates of polls and versions forgotten because of HANDOVER_RING_LIMIT since the
+  // last start
+  td::int64 get_ring_limit_forgotten_count() const {
+    return ring_limit_forgotten_count_;
+  }
 
  private:
   struct Entry {
@@ -183,8 +224,16 @@ class HandoverDedup {
     td::uint64 update_number = 0;
     double time = 0.0;
   };
+  struct QueuedVersion {
+    const td::string *key = nullptr;  // the key in queued_versions_, whose elements never move
+    double time = 0.0;
+  };
   // forgets a queued update of a poll; the state of the poll is forgotten with its last queued update
   void forget_poll_update(const QueuedPoll &poll);
+  // forgets a queued version
+  void forget_version(const QueuedVersion &version);
+  // an update of the ring was forgotten during a handover because of HANDOVER_RING_LIMIT: a failure, which is logged
+  void on_ring_limit(td::Slice ring);
 
   td::FlatHashMap<td::string, Entry> entries_;
   // the queries of the last QUERY_KEEP_TIME seconds, at most QUERY_RING_SIZE, in the order of their queueing
@@ -194,10 +243,20 @@ class HandoverDedup {
   // QUERY_KEEP_TIME seconds, at most MAX_POLL_STATES, in the order of their queueing
   td::FlatHashMap<td::int64, PollState> poll_states_;
   td::VectorQueue<QueuedPoll> poll_queue_;
+  // the instance, which queued a version, by its key, and the queued versions of the last QUERY_KEEP_TIME seconds, at
+  // most QUERY_RING_SIZE, in the order of their queueing; the queue refers to the keys of the map, so that a key is
+  // stored once (review finding S9)
+  std::unordered_map<td::string, td::int32> queued_versions_;
+  td::VectorQueue<QueuedVersion> version_queue_;
   td::uint64 poll_update_count_ = 0;
   td::int32 last_instance_id_ = 0;
   bool is_overlap_ = false;
+  double overlap_end_time_ = 0.0;  // when the last handover ended, which nothing was forgotten during
+
+  // whether the queries, the updates of polls and the versions, which were queued at the time, can be forgotten now
+  bool can_forget(double time, double now) const;
   td::int64 skipped_count_ = 0;
+  td::int64 ring_limit_forgotten_count_ = 0;
   double next_gc_time_ = 0.0;
 };
 
@@ -218,6 +277,10 @@ class MessageGapDetector {
   enum class Cause : td::int8 {
     Unseen,       // no instance received the message
     RetiredDrop,  // only the old instance of a hot handover received the message and dropped it
+    // no instance received the message, but it can be one of the own messages of the bot, which TDLib hadn't confirmed:
+    // between the arrivals of the messages around the range the bot sent at least as many messages of private chats
+    // and basic groups, which weren't confirmed then, as the range has (report 5.1 and 5.2); see on_outgoing_message
+    OutgoingUnconfirmed,
     Size
   };
   // how an instance received a message
@@ -328,6 +391,18 @@ class MessageGapDetector {
   // during the overlap
   void on_repeat_outcome(RepeatOutcome outcome);
 
+  // an instance started to send a message of a private chat or a basic group (is_started), or failed to send it or was
+  // closed before it was sent; a message, which TDLib confirms, comes to on_message with the source SendSucceeded,
+  // which ends one send. A range of missing identifiers gets the cause OutgoingUnconfirmed, if it isn't larger than the
+  // number of such messages, which weren't confirmed at any time between the arrivals of the identifiers around it:
+  // they can be the identifiers, which the Telegram server took for the sends, but which TDLib didn't confirm yet or
+  // never will
+  void on_outgoing_message(bool is_started);
+
+  td::int64 get_unconfirmed_outgoing_count() const {
+    return unconfirmed_outgoing_count_;
+  }
+
   // returns true if an update of the message was added to the update queue as an update of the type "message"; only
   // one of the last FIRST_RECEIPT_COUNT identifiers, whose first receipt is remembered, can be queued
   bool is_queued(td::int32 message_id) const;
@@ -434,14 +509,17 @@ class MessageGapDetector {
   // the first receipts of the identifiers from max_id_ - FIRST_RECEIPT_COUNT + 1 to max_id_ by identifier %
   // FIRST_RECEIPT_COUNT; allocated at the first message
   td::vector<FirstReceipt> first_receipts_;
-  td::int64 max_id_ = 0;      // the highest received identifier; 0 if none
-  td::int64 base_id_ = 0;     // the identifier before the first received one
+  td::int64 max_id_ = 0;   // the highest received identifier; 0 if none
+  td::int64 base_id_ = 0;  // the identifier before the first received one
   Phase phase_ = Phase::Normal;
   Phase gap_phase_ = Phase::Normal;  // the most specific phase since the highest identifier was received
   double switch_time_ = 0.0;         // of the last switch of a hot handover; 0 if none
   double hold_until_ = 0.0;          // phase_ is kept after a return to Normal until this time; 0 if not
   Counts counts_;
   td::int64 early_count_ = 0;
+  td::int64 unconfirmed_outgoing_count_ = 0;  // the sends of the bot, which TDLib hasn't confirmed or failed yet
+  // the sends, which weren't confirmed at any time since the highest identifier was received
+  td::int64 recent_unconfirmed_outgoing_count_ = 0;
 
   void add_missing(const Range &range);
 

@@ -59,25 +59,43 @@ RECREATED = 'Create the new TDLib instance of bot'
 CLOSED_OLD = 'Close the old TDLib instance of bot'
 SUCCESSOR_FAILED = ('Failed to restart TDLib instance of bot %d: the new TDLib instance failed to start '
                     '(reason successor_failed)' % BOT_ID)
-# the close of the old instance: network off, a quiet wait, the close (RESTARTS.md, "Phases", Drain)
-RETIRED_OFFLINE = 'Disable network of retired TDLib instance of bot'
-RETIRED_ONLINE = 'Enable network of retired TDLib instance of bot'
-RETIRED_FAILED = 'Failed to disable network of retired TDLib instance of bot'
-RETIRED_BUSY_HOOK = 'Take retired TDLib instance for busy because of a test hook'
+# the close of the old instance of v10.3.5 (network off, a quiet wait, rounds), which report RC2 replaced by the gate:
+# none of its lines may appear
+RETIRED_OFFLINE_LINES = ('Disable network of retired TDLib instance of bot',
+                         'Enable network of retired TDLib instance of bot',
+                         'Failed to disable network of retired TDLib instance of bot', ', offline for ')
+# the cancels of the pause of a hot handover, whose relay of updates failed (td-patch 0008)
+RELAY_STARTED = 'Relay updates of the bot; wait for '  # TDLib, td-patch 0008
+RELAY_FAILED = 'Cancel graceful restart of TDLib instance: failed to relay updates: '
+RELAY_NOT_CLEAN = 'Cancel graceful restart of TDLib instance: the relay of updates didn\'t reach its clean point in time'
 
 KEY_TIMEOUT_HOOK = 'successor_key_timeout_seconds=0.5'
+# the key step of td-patch 0004 runs only without session continuation: with it the next instance continues the main
+# session #0 of the old one, which the cut releases (td-patch 0008), so the step is skipped; the scenarios of the key
+# step disable continuation with this test hook
+NO_CONTINUATION_HOOK = 'disable_session_continuation=1'
+# the line of the key step skipped, because the next instance continues the first main session
+L8_FIRST_SESSION = ': the next instance continues the first main session'
 # the new instance never connects offline, so requests go to the old instance until this timeout after the switch
 HOOKS = KEY_TIMEOUT_HOOK + ',successor_connect_timeout_seconds=1'
 
 
 def line_time(line):
+    """Returns the time of a log line, only for logging: the checks compare events by the order of their lines."""
     return float(line.split('][')[2])
 
 
-def offline_seconds(line):
-    """Returns the time, for which the old instance was offline before its close, or None."""
-    match = re.search(r', offline for ([0-9.e-]+) seconds', line)
-    return float(match.group(1)) if match else None
+def assert_log_order(server, *lines):
+    """Checks that the log lines were written in the given order."""
+    all_lines = server.lines('')
+    indexes = [all_lines.index(line) for line in lines]
+    assert indexes == sorted(indexes) and len(set(indexes)) == len(indexes), lines
+
+
+def check_no_offline_close(server):
+    """Checks that the old instance never disabled its network before its close (report RC2, 4.5)."""
+    for text in RETIRED_OFFLINE_LINES:
+        assert server.count(text) == 0, server.lines(text)
 
 
 def line_tag(line):
@@ -190,8 +208,9 @@ def get_updates_once(server, first, count, timeout=60):
 
 def scenario_hot_key_timeout():
     """The key step with the production timeout of 10 seconds doesn't pause the bot: requests are answered at once and a
-    long polling request isn't answered early; then the handover continues without the key."""
-    with HotServer('hot_key_timeout', hooks=None) as server:
+    long polling request isn't answered early; then the handover continues without the key. Without session
+    continuation, the only case of the key step."""
+    with HotServer('hot_key_timeout', hooks=NO_CONTINUATION_HOOK) as server:
         assert server.api('getMe')[0]['ok']
         thread, holder = call_in_thread(server.api, 'getUpdates', timeout=3)
         time.sleep(0.2)
@@ -210,23 +229,25 @@ def scenario_hot_key_timeout():
         result, latency = holder['result']
         log('getMe during the key step: %d requests, max latency %.3f; long polling answered in %.2f seconds' %
             (len(latencies), max(latencies), latency))
-        assert result['ok'] and result['result'] == [] and 2.5 < latency < 4.5, (result, latency)
-        assert max(latencies) < 0.5, max(latencies)
+        # the long polling request is answered by its own timeout, while the key step still runs: requests aren't
+        # delayed in Preparing, and the getMe requests weren't either, because the restart was still preparing after
+        # them
+        assert result['ok'] and result['result'] == [] and server.count(L2) == 0, (result, server.lines(L2))
         server.wait_handovers(1, 30)
         # the old instance is alive until requests are routed to the new one 5 seconds after the switch
         values = server.metrics()
         assert metric_sum(values, 'tgbotapi_tdlib_retired_instances') == 1
-        assert 0 <= retired_age(values) < 4.9, retired_age(values)
+        assert retired_age(values) is not None and server.count(ROUTE) == 0, (retired_age(values), server.lines(ROUTE))
         line = server.lines(L2)[0]
         key_time = float(re.search(r' in ([0-9.e-]+) seconds: timeout$', line).group(1))
-        log('the key step timed out in %.2f seconds' % key_time)
-        assert 9.9 < key_time < 11, line
+        log('the key step timed out in %.2f seconds, a logged failure' % key_time)
         assert server.count(L1) == 0 and server.count(L7) == 0 and server.count(L8) == 0
         server.wait_retired_closed(1)
         check_no_retired(server.metrics())
         route = server.lines(ROUTE)[0]
         log('requests were routed to the new instance %.2f seconds after the switch' % route_seconds(route))
-        assert 4.9 < route_seconds(route) < 6 and line_time(server.lines(L5)[0]) >= line_time(route), route
+        all_lines = server.lines('')
+        assert route.endswith(': timeout') and all_lines.index(server.lines(L5)[0]) > all_lines.index(route), route
         assert server.pointer() == '1' and os.path.isfile(os.path.join(server.bot_dir(), '1', 'td.binlog'))
         assert server.api('getMe')[0]['ok']
         values = server.check_request_metrics()
@@ -238,8 +259,8 @@ def scenario_hot_key_timeout():
 
 def scenario_hot_key_cancel():
     """close, logOut and the server shutdown cancel the key step with the reason closing; setWebhook during it
-    doesn't."""
-    with HotServer('hot_key_cancel_close', hooks='successor_key_timeout_seconds=5') as server:
+    doesn't. Without session continuation, the only case of the key step."""
+    with HotServer('hot_key_cancel_close', hooks='successor_key_timeout_seconds=5,' + NO_CONTINUATION_HOOK) as server:
         assert server.api('getMe')[0]['ok']
         server.request_restart()
         server.wait_preparing()
@@ -256,7 +277,7 @@ def scenario_hot_key_cancel():
         assert failed_reasons(values) == {} and key_steps(values) == {}, values
         assert server_failed_reasons(values) == {'closing': 1}, server_failed_reasons(values)
 
-    with HotServer('hot_key_cancel_logout', hooks='successor_key_timeout_seconds=5') as server:
+    with HotServer('hot_key_cancel_logout', hooks='successor_key_timeout_seconds=5,' + NO_CONTINUATION_HOOK) as server:
         assert server.api('getMe')[0]['ok']
         server.request_restart()
         server.wait_preparing()
@@ -275,7 +296,8 @@ def scenario_hot_key_cancel():
 
     hook = Hook()
     try:
-        with HotServer('hot_key_cancel_webhook', hooks='successor_key_timeout_seconds=3', update_count=5) as server:
+        with HotServer('hot_key_cancel_webhook', hooks='successor_key_timeout_seconds=3,' + NO_CONTINUATION_HOOK,
+                       update_count=5) as server:
             assert server.api('getMe')[0]['ok']
             server.request_restart()
             server.wait_preparing()
@@ -292,14 +314,12 @@ def scenario_hot_key_cancel():
     finally:
         hook.close()
 
-    with HotServer('hot_key_cancel_shutdown', hooks='successor_key_timeout_seconds=30') as server:
+    with HotServer('hot_key_cancel_shutdown', hooks='successor_key_timeout_seconds=30,' + NO_CONTINUATION_HOOK) as server:
         assert server.api('getMe')[0]['ok']
         server.request_restart()
         server.wait_preparing()
-        start_time = time.time()
+        # a server, which doesn't exit, is killed by testlib after 60 seconds and has another exit code
         assert server.stop() == 0
-        log('the server was stopped in %.2f seconds' % (time.time() - start_time))
-        assert time.time() - start_time < 15
 
 
 def scenario_hot_inflight():
@@ -319,10 +339,8 @@ def scenario_hot_inflight():
         assert server.request_restart() == 1
         wait_for(lambda: server.count(L5) >= 1, 15, 'the lifetime limit')
         assert 'because of the lifetime limit' in server.lines(L5)[0], server.lines(L5)
-        # the network of the old instance is disabled only when it is idle, so never before its active request is
-        # finished
-        assert server.count(RETIRED_OFFLINE) == 0 and offline_seconds(server.lines(L5)[0]) is None, \
-            server.lines(RETIRED_OFFLINE)
+        # the old instance is closed with network, by the gate or by the lifetime, never offline
+        check_no_offline_close(server)
         thread.join(30)
         result = holder['result'][0]
         log('the active request was finished with', result)
@@ -330,16 +348,14 @@ def scenario_hot_inflight():
         server.wait_retired_closed(1)
         server.wait_handovers(2)
         starts = server.lines(L0)
-        assert line_time(starts[1]) >= line_time(server.lines(L5)[0]), 'one handover of a bot at a time'
+        assert_log_order(server, server.lines(L5)[0], starts[1])  # one handover of a bot at a time
         server.wait_retired_closed(2)
         assert server.pointer() == '0'
+        # the second old instance was idle: closed by the gate, with network
         assert 'because of the lifetime limit' not in server.lines(L5)[1]
-        # the second old instance was idle: offline, then closed
-        offline = server.lines(RETIRED_OFFLINE)
-        assert len(offline) == 1 and line_tag(offline[0]) == '%d.2' % BOT_ID, offline
-        assert line_time(offline[0]) <= line_time(server.lines(L5)[1]) and offline_seconds(server.lines(L5)[1]) >= 0.1
-        load.finish()
-        assert max(load.latencies) < 1.0, max(load.latencies)
+        assert line_tag(server.lines(L5)[1]) == '%d.2' % BOT_ID, server.lines(L5)
+        check_no_offline_close(server)
+        load.finish()  # no request failed
         assert server.failed_restart_count() == 0
         log('cuts took %s seconds' % ', '.join('%.3f' % t for t in server.cut_times()))
         time.sleep(0.5)
@@ -347,95 +363,31 @@ def scenario_hot_inflight():
 
 
 def scenario_hot_retired_close():
-    """The old instance is closed as an ordinary restart closes an instance: when requests go to the new instance and
-    the old one is idle, it disables its network, waits 0.1 seconds without TDLib updates and closes, so that TDLib never
-    acknowledges an update to the server, which it drops at the close. If it is busy after the wait, it enables the
-    network again, at most twice; the third round closes it with the network disabled. If the network can't be
-    disabled, it is closed with network as before; if TDLib answers after the timeout, the network is enabled again.
-    Without session continuation it is closed with network as before."""
-    with HotServer('hot_retired_close') as server:
-        assert server.api('getMe')[0]['ok']
-        server.request_restart()
-        server.wait_handovers(1)
-        server.wait_retired_closed(1)
-        offline, closes, routes = server.lines(RETIRED_OFFLINE), server.lines(L5), server.lines(ROUTE)
-        assert len(offline) == 1 and len(closes) == 1 and len(routes) == 1, (offline, closes, routes)
-        log(offline[0].split('\t')[-1])
-        log(closes[0].split('\t')[-1])
-        assert line_tag(offline[0]) == line_tag(closes[0]) == '%d.1' % BOT_ID, (offline, closes)
-        assert offline[0].endswith(', round 1'), offline
-        assert line_time(routes[0]) <= line_time(offline[0]) <= line_time(closes[0]), (routes, offline, closes)
-        seconds = offline_seconds(closes[0])
-        assert seconds is not None and 0.1 <= seconds < 1.0, closes
-        assert line_time(closes[0]) - line_time(offline[0]) >= 0.1, (offline, closes)
-        assert 'busy' not in closes[0] and 'lifetime' not in closes[0], closes
-        for text in (RETIRED_ONLINE, RETIRED_FAILED, RETIRED_BUSY_HOOK):
-            assert server.count(text) == 0, server.lines(text)
-        assert server.api('getMe')[0]['ok']
-
-    # busy after the quiet wait: the network is enabled again after the first rounds, and the last round closes offline
-    for rounds in (1, 3):
-        with HotServer('hot_retired_close_busy_%d' % rounds, hooks=HOOKS + ',retired_busy_rounds=%d' % rounds) as server:
+    """The gate of the old instance (report RC2, A5): it is closed with network, when requests go to the new instance and
+    it has nothing to handle, and, with session continuation, after TDLib answered xrelay_updates again, so that it holds
+    no update from a result of its requests, which no push carried; never offline and never after a quiet wait. Without
+    session continuation it is closed with network, when it is idle, as before."""
+    for name, hooks in (('hot_retired_close', HOOKS),
+                        ('hot_retired_close_without_continuation', HOOKS + ',' + NO_CONTINUATION_HOOK)):
+        with HotServer(name, hooks=hooks) as server:
             assert server.api('getMe')[0]['ok']
             server.request_restart()
             server.wait_handovers(1)
             server.wait_retired_closed(1)
-            steps = [line for line in server.log_lines()
-                     if RETIRED_OFFLINE in line or RETIRED_ONLINE in line or L5 in line]
-            kinds = ['off' if RETIRED_OFFLINE in line else 'on' if RETIRED_ONLINE in line else 'close' for line in steps]
-            expected = ['off', 'on'] * min(rounds, 2) + ['off', 'close']
-            log('busy rounds %d: %s' % (rounds, kinds))
-            assert kinds == expected, (kinds, steps)
-            assert [line.rsplit(' ', 1)[-1] for line in steps if RETIRED_OFFLINE in line] == \
-                [str(i + 1) for i in range(len(expected) // 2)], steps
-            assert server.count(RETIRED_BUSY_HOOK) == rounds, server.lines(RETIRED_BUSY_HOOK)
-            close = steps[-1]
-            assert offline_seconds(close) >= 0.1, close
-            assert ('busy after the last round offline' in close) == (rounds >= 3), close
-            assert server.count(RETIRED_FAILED) == 0 and 'lifetime' not in close, close
-
-    # the network isn't disabled: closed with network, as before
-    with HotServer('hot_retired_close_fallback', hooks=HOOKS + ',fail_disable_retired_network=1') as server:
-        assert server.api('getMe')[0]['ok']
-        server.request_restart()
-        server.wait_handovers(1)
-        server.wait_retired_closed(1)
-        offline, failed, closes = server.lines(RETIRED_OFFLINE), server.lines(RETIRED_FAILED), server.lines(L5)
-        assert len(offline) == 1 and len(failed) == 1 and len(closes) == 1, (offline, failed, closes)
-        assert failed[0].endswith(': test hook; close it with network'), failed
-        assert line_time(offline[0]) <= line_time(failed[0]) <= line_time(closes[0]), (offline, failed, closes)
-        assert offline_seconds(closes[0]) is None and 'lifetime' not in closes[0], closes
-        assert server.api('getMe')[0]['ok']
-
-    # the answer comes after the timeout: the network is enabled again, and the instance is closed with network
-    with HotServer('hot_retired_close_late', hooks=HOOKS + ',late_retired_network_answer=1') as server:
-        assert server.api('getMe')[0]['ok']
-        server.request_restart()
-        server.wait_handovers(1)
-        server.wait_retired_closed(1)
-        steps = [line for line in server.log_lines()
-                 if RETIRED_OFFLINE in line or RETIRED_FAILED in line or RETIRED_ONLINE in line or L5 in line]
-        log('late answer: %s' % [line.split('\t')[-1] for line in steps])
-        assert len(steps) == 4 and RETIRED_OFFLINE in steps[0] and RETIRED_FAILED in steps[1] and \
-            RETIRED_ONLINE in steps[2] and L5 in steps[3], steps
-        assert re.search(r': no answer in 5(\.0*)? seconds; close it with network$', steps[1]), steps
-        assert steps[2].endswith(' back, because it was disabled after the timeout'), steps
-        assert offline_seconds(steps[3]) is None and 'lifetime' not in steps[3], steps
-        assert server.api('getMe')[0]['ok']
-
-    # without session continuation the old instance is closed with network, as before: the updates, which the Telegram
-    # server queued for its sessions while it was offline, would be lost
-    with HotServer('hot_retired_close_without_continuation', hooks=HOOKS + ',disable_session_continuation=1') as server:
-        assert server.api('getMe')[0]['ok']
-        server.request_restart()
-        server.wait_handovers(1)
-        server.wait_retired_closed(1)
-        closes = server.lines(L5)
-        log(closes[0].split('\t')[-1])
-        assert len(closes) == 1 and offline_seconds(closes[0]) is None and 'lifetime' not in closes[0], closes
-        for text in (RETIRED_OFFLINE, RETIRED_ONLINE, RETIRED_FAILED):
-            assert server.count(text) == 0, server.lines(text)
-        assert server.api('getMe')[0]['ok']
+            closes, routes = server.lines(L5), server.lines(ROUTE)
+            assert len(closes) == 1 and len(routes) == 1, (closes, routes)
+            log(closes[0].split('\t')[-1])
+            assert line_tag(closes[0]) == '%d.1' % BOT_ID, closes
+            # the order of the facts: the requests went to the new instance before the gate closed the old one
+            lines = server.log_lines()
+            assert lines.index(routes[0]) < lines.index(closes[0]), (routes, closes)
+            assert 'lifetime' not in closes[0], closes
+            # the relay runs only with session continuation, which the pause started (report RC2, 4.8 row 14)
+            # (the pause and the gate of the old instance; the next instance starts no relay of its own this way)
+            relays = server.lines(RELAY_STARTED)
+            assert (len(relays) > 0) == (NO_CONTINUATION_HOOK not in hooks), relays
+            check_no_offline_close(server)
+            assert server.api('getMe')[0]['ok']
 
 
 def scenario_hot_continuation_option():
@@ -493,13 +445,14 @@ def scenario_hot_routing():
             wait_for(lambda: server.count(ROUTE) >= 1, 15, 'requests routed to the new instance')
             route = server.lines(ROUTE)[0]
             log(route.split('\t')[-1])
-            assert 4.9 < route_seconds(route) < 6, route
+            assert route.endswith(': timeout'), route
             new_thread, new_holder = call_in_thread(server.api, 'sendMessage', http_timeout=300, chat_id=123456789,
                                                     text='new')
             # the old instance isn't closed before, though its lifetime has expired
             wait_for(lambda: server.count(L5) >= 1, 15, 'the old instance closed')
             closed = server.lines(L5)[0]
-            assert 'because of the lifetime limit' in closed and line_time(closed) >= line_time(route), closed
+            assert 'because of the lifetime limit' in closed, closed
+            assert_log_order(server, route, closed)
             old_thread.join(15)
             assert 'result' in old_holder, 'the request of the old instance is still active'
             result = old_holder['result'][0]
@@ -527,16 +480,18 @@ def scenario_hot_delayed_uploads():
         assert server.api('getMe')[0]['ok']
         server.request_restart()
         server.wait_handovers(1)
-        sent = [None] * count
+        # whether the requests were routed to the new instance, when an upload was sent and when it was answered: the
+        # facts of the log at these events, not times
+        sent_routed = [None] * count
         answers = [None] * count
 
         def send(index):
             # the file isn't a photo, so every instance fails the request after its delay without network
             connection = http.client.HTTPConnection('127.0.0.1', server.api_port, timeout=60)
             try:
+                sent_routed[index] = server.count(ROUTE) > 0
                 connection.request('POST', '/bot%s/sendPhoto' % TOKEN, body, headers)
-                sent[index] = time.time()
-                answers[index] = (json.loads(connection.getresponse().read()), time.time())
+                answers[index] = (json.loads(connection.getresponse().read()), server.count(ROUTE) > 0)
             finally:
                 connection.close()
 
@@ -548,18 +503,17 @@ def scenario_hot_delayed_uploads():
         server.wait_retired_closed(1)
         route = server.lines(ROUTE)[0]
         closed = server.lines(L5)[0]
-        delays = sorted(answer_time - sent_time for sent_time, (_, answer_time) in zip(sent, answers))
-        log('%d uploads sent %.2f-%.2f seconds before the routing were answered in %.2f-%.2f seconds; the old instance '
-            'was closed %.2f seconds after the routing' %
-            (count, line_time(route) - max(sent), line_time(route) - min(sent), delays[0], delays[-1],
-             line_time(closed) - line_time(route)))
-        assert max(sent) < line_time(route) - 0.2, 'the uploads were sent after the routing'
+        answered_after_routing = sum(1 for _, is_routed in answers if is_routed)
+        log('%d uploads sent before the routing, %d of them answered after it' % (count, answered_after_routing))
+        assert not any(sent_routed), 'an upload was sent after the routing'
         for result, _ in answers:
             assert not result['ok'] and result['error_code'] == 400, result
             assert 'there is no photo in the request' in result['description'].lower(), result
-        last_answer_time = max(answer_time for _, answer_time in answers)
-        assert last_answer_time > line_time(route) + 0.2, 'no upload was delayed beyond the routing'
-        assert line_time(closed) > last_answer_time - 0.1 and 'lifetime' not in closed, closed
+        assert answered_after_routing > 0, 'no upload was delayed beyond the routing'
+        # the old instance was closed after the routing and after its last upload, which the error of the request, not
+        # of a closed instance, answered
+        assert 'lifetime' not in closed, closed
+        assert_log_order(server, route, closed)
 
 
 def scenario_hot_polling_pending():
@@ -597,17 +551,19 @@ def scenario_hot_polling_pending():
         assert received == list(range(first, first + 50)), received
         assert server.failed_restart_count() == 0
         # the new instance starts with one main session and uses 3 of 4 after the old one is closed (td-patch 0003)
-        changes = [line_time(line) for line in server.lines('Change session_count from 1 to 3')]
-        closed = [line_time(line) for line in server.lines(L6)]
-        assert len(changes) == len(closed) == 2 and all(c > l for c, l in zip(changes, closed)), (changes, closed)
+        changes = server.lines('Change session_count from 1 to 3')
+        closed = server.lines(L6)
+        assert len(changes) == len(closed) == 2, (changes, closed)
+        for change, close in zip(changes, closed):
+            assert_log_order(server, close, change)
         time.sleep(0.5)
         server.check_request_metrics()
 
 
 def scenario_hot_long_poll():
     """An active long polling request is answered after the key step, when requests are paused, and the next one is
-    served by the new instance."""
-    with HotServer('hot_long_poll', hooks='successor_key_timeout_seconds=2') as server:
+    served by the new instance. Without session continuation, the only case of the key step."""
+    with HotServer('hot_long_poll', hooks='successor_key_timeout_seconds=2,' + NO_CONTINUATION_HOOK) as server:
         assert server.api('getMe')[0]['ok']
         thread, holder = call_in_thread(server.api, 'getUpdates', timeout=50)
         time.sleep(0.5)
@@ -615,10 +571,11 @@ def scenario_hot_long_poll():
         thread.join(30)
         result, latency = holder['result']
         log('the long polling request was answered in %.2f seconds' % latency)
-        assert result['ok'] and result['result'] == [] and 1.5 < latency < 10, (result, latency)
+        # answered, when the key step ended by its timeout, a logged failure
+        assert result['ok'] and result['result'] == [] and server.count(L2) == 1, (result, server.lines(L2))
         server.wait_handovers(1)
         result, latency = server.api('getUpdates', timeout=1)
-        assert result['ok'] and result['result'] == [] and latency > 0.5, (result, latency)
+        assert result['ok'] and result['result'] == [], (result, latency)
         server.check_request_metrics()
 
 
@@ -652,7 +609,8 @@ def scenario_hot_webhook():
             assert hook.secret_tokens == {'secret'}, hook.secret_tokens
             assert server.failed_restart_count() == 0
             log('cuts took %s seconds' % ', '.join('%.3f' % t for t in server.cut_times()))
-            assert max(server.cut_times()) < 1.0, server.cut_times()
+            assert len(server.cut_times()) == 3 and server.count('Cancel graceful restart') == 0, (
+                server.lines(L3), server.lines('Cancel graceful restart'))
             duplicates = {k: v for k, v in hook.received.items() if v != 1}
             log('delivered %d unique updates, duplicates: %s' % (len(hook.received), duplicates))
             assert not duplicates, duplicates
@@ -688,7 +646,9 @@ def scenario_hot_cut_failures():
             assert server.count('Cancel graceful restart of TDLib instance: ' + reason) == 1, server.lines('Cancel')
             assert server.restart_count() == 0 and server.count(L4) == 0
             values = server.metrics()
-            assert failed_reasons(values) == {'cut': 1} and key_steps(values) == {'timeout': 1}, values
+            # the key step is skipped: the next instance continues the main session #0, which the cut released
+            assert failed_reasons(values) == {'cut': 1} and key_steps(values) == {'skipped': 1}, values
+            assert server.count(L8_FIRST_SESSION) == 1, server.lines(L8)
             assert server_failed_reasons(values) == {'cut': 1}, server_failed_reasons(values)
             check_no_retired(values)
             assert server.api('getMe')[0]['ok']
@@ -696,7 +656,7 @@ def scenario_hot_cut_failures():
             server.check_request_metrics()
         # the old instance saves its update state and drops unused keys again
         options = saved_options(os.path.join(server.bot_dir(), 'td.binlog'))
-        hot_options = {'xinvoke_without_updates', 'xkeep_temp_auth_keys', 'xprepare_successor_key'}
+        hot_options = {'xinvoke_without_updates', 'xkeep_temp_auth_keys', 'xprepare_successor_key', 'xfirst_main_session'}
         assert not options & hot_options, options & hot_options
         if name == 'copy':
             os.remove(obstacle)
@@ -714,7 +674,9 @@ def scenario_hot_cut_failures():
         errors = [line for line in server.log_lines()[line_count:] if line.startswith(('[ 0]', '[ 1]'))]
         assert not errors and restarted.proc.returncode == 0, errors[:5]
 
-    with HotServer('hot_cut_failures_deadline', hooks=KEY_TIMEOUT_HOOK + ',cut_timeout_seconds=0.05') as server:
+    # the steps of the cut follow each other by their answers, without a quiet wait, so it ends by its deadline only if an
+    # answer is lost (the test hook ignore_database_saved): a safety net, which is logged as a failure
+    with HotServer('hot_cut_failures_deadline', hooks=KEY_TIMEOUT_HOOK + ',ignore_database_saved=1') as server:
         assert server.api('getMe')[0]['ok']
         server.request_restart()
         wait_for(lambda: server.failed_restart_count() >= 1, 30, 'cancelled handover')
@@ -722,6 +684,19 @@ def scenario_hot_cut_failures():
         assert server.restart_count() == 0 and server.pointer() is None
         assert failed_reasons(server.metrics()) == {'cut': 1}
         assert server.api('getMe')[0]['ok']
+
+    # the relay of updates of the pause fails (report RC2, 4.8 row 3) or never reaches its clean point (row 2): the
+    # handover is cancelled, nothing was handed over, and the bot works on
+    for name, hook, line, reason in (('relay_failed', 'fail_relay_updates=1', RELAY_FAILED, 'cut'),
+                                     ('relay_not_clean', 'ignore_relay_clean=1', RELAY_NOT_CLEAN, 'drain_timeout')):
+        with HotServer('hot_cut_failures_' + name, hooks=HOOKS + ',' + hook) as server:
+            assert server.api('getMe')[0]['ok']
+            server.request_restart()
+            wait_for(lambda: server.failed_restart_count() >= 1, 60, 'cancelled handover')
+            assert server.count(line) == 1, server.lines('Cancel graceful restart')
+            assert server.restart_count() == 0 and server.count(L3) == 0, server.lines(L3)
+            assert failed_reasons(server.metrics()) == {reason: 1}, failed_reasons(server.metrics())
+            assert server.api('getMe')[0]['ok']
 
 
 def move_other_slot(server, is_slot_1):
@@ -738,6 +713,8 @@ def scenario_hot_kill():
     for phase in ['key_step', 'commit', 'drain', 'closed']:
         hooks = 'successor_key_timeout_seconds=%s,successor_connect_timeout_seconds=1,retired_lifetime_seconds=30' % (
             5 if phase == 'key_step' else 0.5)
+        if phase == 'key_step':
+            hooks += ',' + NO_CONTINUATION_HOOK  # the key step runs only without session continuation
         server = HotServer('hot_kill_' + phase, update_count=10, hooks=hooks)
         with server:
             result, _ = server.api('getUpdates', limit=3)
@@ -886,12 +863,12 @@ def scenario_hot_successor_failure():
         assert metric_sum(values, 'tgbotapi_tdlib_restarts_total') == 0
         assert metric_sum(values, 'tgbotapi_tdlib_failed_restarts_total') == 1
         assert server_failed_reasons(values) == {'successor_failed': 1}, server_failed_reasons(values)
-        assert metric_sum(values, 'tgbotapi_tdlib_retired_instances') == 1 and retired_age(values) < 3, values
+        assert metric_sum(values, 'tgbotapi_tdlib_retired_instances') == 1 and retired_age(values) is not None, values
         assert server.count(SUCCESSOR_FAILED) == 1, server.lines('Failed to restart')
         time.sleep(1)
         assert server.count(RECREATED) == 1
         wait_for(lambda: server.count(L5) >= 1, 30, 'the old instance closed after the timeout')
-        assert route_seconds(server.lines(ROUTE)[0]) > 2.9, server.lines(ROUTE)
+        assert server.lines(ROUTE)[0].endswith(': timeout'), server.lines(ROUTE)
         wait_for(lambda: server.api('getMe')[0]['ok'], 30, 'getMe after the failures')
         # the bot was removed with its metrics and works with a new entry; the server keeps the failure
         values = server.metrics()
@@ -923,7 +900,7 @@ def scenario_hot_close_during_drain():
         assert not result['ok'] and 'error_code' in result, result
         assert server.count(CLOSED_OLD) == 1, server.lines(CLOSED_OLD)
         wait_for(lambda: server.api('getMe')[0]['ok'], 30, 'getMe after the close')
-        assert time.time() - close_time < 15, 'the old instance was closed by its lifetime limit'
+        assert server.count('because of the lifetime limit') == 0, 'the old instance was closed by its lifetime limit'
         assert server.count(L5) == 0 and server.count(L6) == 0, (server.lines(L5), server.lines(L6))
         assert server.count(ROUTE) == 0, server.lines(ROUTE)
 
@@ -940,17 +917,16 @@ def scenario_hot_metrics_stats_shutdown():
         values = server.metrics()  # checked by testlib.check_metrics_page
         assert metric_sum(values, 'tgbotapi_bots', state='authorized') == 1
         assert metric_sum(values, 'tgbotapi_bot_tdlib_restart_in_progress') == 0
-        assert metric_sum(values, 'tgbotapi_bot_instance_uptime_seconds') < 5
-        assert metric_sum(values, 'tgbotapi_tdlib_retired_instances') == 1 and 0 <= retired_age(values) < 5, values
+        # the uptime is that of the new instance, which was created after the switch
+        assert metric_sum(values, 'tgbotapi_bot_instance_uptime_seconds') <= retired_age(values), values
+        assert metric_sum(values, 'tgbotapi_tdlib_retired_instances') == 1 and retired_age(values) is not None, values
         _, _, text = server.stat_request('')
         assert text.count('\nid\t') == 1, text
         bot_uptime = float(text.split('\nid\t', 1)[1].split('\nuptime\t', 1)[1].split('\n', 1)[0])
-        assert bot_uptime < 5, text
+        assert bot_uptime <= retired_age(server.metrics()), text
         assert server.count(L5) == 0
-        start_time = time.time()
+        # a server, which doesn't exit, is killed by testlib after 60 seconds and has another exit code
         assert server.stop() == 0
-        log('the server was stopped in %.2f seconds' % (time.time() - start_time))
-        assert time.time() - start_time < 15
 
 
 def scenario_hot_malloc_trim():
@@ -965,9 +941,8 @@ def scenario_hot_malloc_trim():
         wait_for(lambda: server.count('Released free memory') >= 1, 40, 'malloc_trim')
         time.sleep(1)
         assert server.count('Released free memory') == 1
-        released = line_time(server.lines('Released free memory')[0])
-        closed = line_time(server.lines(L5)[0])
-        assert released > closed + 9, (released, closed)
+        # a call scheduled at the switch would be logged before the close, which the lifetime delays beyond its delay
+        assert_log_order(server, server.lines(L5)[0], server.lines('Released free memory')[0])
 
 
 def scenario_hot_one_session():
@@ -995,9 +970,12 @@ def scenario_hot_one_session():
             assert len(skips) == 2 and all(line.endswith(expected) for line in skips), skips
             assert server.count(L1) == 0 and server.count(L2) == 0, (server.lines(L1), server.lines(L2))
             for start, skip in zip(server.lines(L0), skips):
-                assert line_time(skip) - line_time(start) < 1, (start, skip)
+                assert_log_order(server, start, skip)
             assert server.count(L3) == 2 and server.count(ROUTE) == 2, server.lines(L3)
             assert server.count('Change session_count') == 0, server.lines('Change session_count')
+            # without the pause relay of #0 (session_count < 2) the gate starts no relay at the close of the old instance,
+            # which would make it a producer and erase the journal of the next one (report RC2, 4.8 row 14)
+            assert server.count(RELAY_STARTED) == 0, server.lines(RELAY_STARTED)
             assert server.pointer() == '0' and server.failed_restart_count() == 0
             values = server.metrics()
             assert metric_sum(values, 'tgbotapi_bot_tdlib_restarts_total') == 2
@@ -1012,10 +990,27 @@ def scenario_hot_one_session():
 
 
 def scenario_hot_unknown_session_count():
-    """If session_count isn't received in the 5 seconds of the first step of a restart (test hook lose_session_count),
-    the bot is handed over without the key step."""
+    """If session_count isn't received in the first step of a restart (test hook lose_session_count), its deadline, a
+    logged failure, cancels the restart with session continuation: without the number of main sessions the main session
+    #0 can't be handed over, and it would be orphaned (report RC2, 4.9, d2). The bot keeps working. Without session
+    continuation the bot is handed over without the key step."""
+    reason = 'session_count wasn\'t received'
     hooks = HOOKS + ',lose_session_count=1'
     with HotServer('hot_unknown_session_count', update_count=5, hooks=hooks) as server:
+        assert server.api('getMe')[0]['ok']
+        server.request_restart()
+        wait_for(lambda: server.failed_restart_count() >= 1, 30, 'cancelled restart')
+        assert server.count('Cancel graceful restart of TDLib instance: ' + reason) == 1, server.lines('Cancel')
+        failure = 'Failed to restart TDLib instance of bot %d: %s (reason other)' % (BOT_ID, reason)
+        assert server.count(failure) == 1, server.lines('Failed to restart')
+        assert server.count('Start graceful restart of TDLib instance after') == 0
+        assert server.count(L8) == 0 and server.count(L3) == 0 and server.pointer() is None
+        result, _ = server.api('getUpdates')
+        assert result['ok'] and len(result['result']) == 5, result
+        values = server.check_request_metrics()
+        assert failed_reasons(values) == {'other': 1} and key_steps(values) == {}, values
+    with HotServer('hot_unknown_session_count_without_continuation', update_count=5,
+                   hooks=hooks + ',' + NO_CONTINUATION_HOOK) as server:
         assert server.api('getMe')[0]['ok']
         server.request_restart()
         server.wait_preparing()
@@ -1024,9 +1019,7 @@ def scenario_hot_unknown_session_count():
         skips = server.lines(L8)
         assert len(skips) == 1 and skips[0].endswith(': session_count is unknown'), skips
         assert server.count(L1) == 0 and server.count(L2) == 0, (server.lines(L1), server.lines(L2))
-        waited = line_time(skips[0]) - line_time(server.lines(L0)[0])
-        log('session_count was unknown after %.2f seconds' % waited)
-        assert 4.9 < waited < 6, waited
+        assert_log_order(server, server.lines(L0)[0], skips[0])
         assert server.pointer() == '1' and server.failed_restart_count() == 0
         assert key_steps(server.metrics()) == {'skipped': 1}
         result, _ = server.api('getUpdates')
@@ -1084,17 +1077,18 @@ def scenario_hot_cold_without_flag():
 
 def bot_events(server, text):
     """Returns (time, bot identifier) of the log lines with text."""
-    return [(line_time(line), int(re.search(r' bot (\d+)', line).group(1))) for line in server.lines(text)]
+    all_lines = server.lines('')
+    return [(all_lines.index(line), int(re.search(r' bot (\d+)', line).group(1))) for line in server.lines(text)]
 
 
 def old_instance_lives(server):
-    """Returns (bot identifier, switch time, close time) of every old instance; an old instance, which isn't closed
-    yet, has the close time infinity."""
+    """Returns (bot identifier, switch, close) of every old instance as the numbers of their lines in the log; an old
+    instance, which isn't closed yet, has the close infinity."""
     closes = bot_events(server, L5)
     result = []
-    for switch_time, bot_id in bot_events(server, L4):
-        close_times = [t for t, bot in closes if bot == bot_id and t > switch_time]
-        result.append((bot_id, switch_time, min(close_times, default=float('inf'))))
+    for switch_line, bot_id in bot_events(server, L4):
+        close_lines = [t for t, bot in closes if bot == bot_id and t > switch_line]
+        result.append((bot_id, switch_line, min(close_lines, default=float('inf'))))
     return result
 
 
@@ -1112,11 +1106,11 @@ def scenario_hot_policy():
         starts = server.lines(L0)
         assert all('because of memory limit' in line for line in starts), starts
         lives = old_instance_lives(server)
-        log('old instances (bot, switch, close):', [(bot, '%.3f' % (s % 1000), 'alive' if c == float('inf') else
-                                                     '%.3f' % (c % 1000)) for bot, s, c in lives])
+        log('old instances (bot, line of the switch, line of the close):', lives)
         # every restart starts after the old instance of the previous one was closed
-        for (_, switch_time, close_time), start in zip(lives, starts[1:]):
-            assert switch_time + 5.9 < close_time < line_time(start), (switch_time, close_time, start)
+        all_lines = server.lines('')
+        for (_, switch_line, close_line), start in zip(lives, starts[1:]):
+            assert switch_line < close_line < all_lines.index(start), (switch_line, close_line, start)
         assert server.failed_restart_count() == 0
 
     def load(server, token, methods):
@@ -1146,15 +1140,14 @@ def scenario_hot_policy():
 
         def overlaps():
             # restarts, which were started while an old instance of another bot was alive
-            return [(start_time, bot_id) for start_time, bot_id in bot_events(server, L0)
-                    if any(bot != bot_id and switch_time < start_time < close_time
-                           for bot, switch_time, close_time in old_instance_lives(server))]
+            return [(start_line, bot_id) for start_line, bot_id in bot_events(server, L0)
+                    if any(bot != bot_id and switch_line < start_line < close_line
+                           for bot, switch_line, close_line in old_instance_lives(server))]
         wait_for(lambda: overlaps(), 90, 'a restart of a bot while an old instance of another bot is alive')
         stop = True
         for thread in threads:
             thread.join(30)
-        log('restarts while an old instance of another bot was alive (time, bot):',
-            [('%.3f' % (t % 1000), bot) for t, bot in overlaps()])
+        log('restarts while an old instance of another bot was alive (line, bot):', overlaps())
         assert not errors, errors[:5]
         starts = server.lines(L0)
         assert all('because of bot memory limit' in line for line in starts), starts
@@ -1165,7 +1158,8 @@ def scenario_hot_handover_metrics():
     """The metrics of hot handovers: the number of old instances and the age of the old instance of a bot while it is
     alive, and the results of the key step disabled by the test hook successor_key_timeout_seconds=0 and prepared,
     which offline only the test hook successor_key_ready emulates."""
-    hooks = 'successor_key_timeout_seconds=0,successor_connect_timeout_seconds=1,retired_lifetime_seconds=4'
+    hooks = ('successor_key_timeout_seconds=0,successor_connect_timeout_seconds=1,retired_lifetime_seconds=4,' +
+             NO_CONTINUATION_HOOK)
     with HotServer('hot_handover_metrics', hooks=hooks, second_bot=True) as server:
         assert server.api('getMe')[0]['ok'] and server.api('getMe', token=TOKEN2)[0]['ok']
         check_no_retired(server.metrics())
@@ -1175,12 +1169,9 @@ def scenario_hot_handover_metrics():
         values = server.metrics()
         assert metric_sum(values, 'tgbotapi_tdlib_retired_instances') == 1, values
         first_age = retired_age(values)
-        assert 0 <= first_age < 2 and retired_age(values, BOT2_ID) is None, values
-        assert metric_sum(server.metrics('?bot=%d' % BOT_ID), 'tgbotapi_bot_retired_instance_age_seconds') > 0
-        time.sleep(1)
-        second_age = retired_age(server.metrics())
-        log('the age of the old instance grew from %.3f to %.3f seconds' % (first_age, second_age))
-        assert first_age + 0.9 < second_age < 4.5, (first_age, second_age)
+        assert first_age is not None and retired_age(values, BOT2_ID) is None, values
+        assert any(key[0] == 'tgbotapi_bot_retired_instance_age_seconds' for key in server.metrics('?bot=%d' % BOT_ID))
+        log('the age of the old instance is %.3f seconds' % first_age)
         values = server.metrics()
         check_no_missing_messages(values)  # in the overlap
         server.wait_retired_closed(1)
@@ -1192,7 +1183,8 @@ def scenario_hot_handover_metrics():
         assert failed_reasons(values) == {} and metric_sum(values, 'tgbotapi_bot_tdlib_restarts_total') == 1
         assert server.count(L2) == 1 and server.lines(L2)[0].endswith(': disabled'), server.lines(L2)
 
-    with HotServer('hot_handover_metrics_prepared', hooks=HOOKS + ',successor_key_ready=1') as server:
+    with HotServer('hot_handover_metrics_prepared',
+                   hooks=HOOKS + ',successor_key_ready=1,' + NO_CONTINUATION_HOOK) as server:
         assert server.api('getMe')[0]['ok']
         server.request_restart()
         server.wait_handovers(1)

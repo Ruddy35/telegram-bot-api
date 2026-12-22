@@ -1,0 +1,757 @@
+Test-only patch of TDLib sources: the hold points of report RC2, 6.6: H4, the release of the main session #0 at the cut of
+a hot handover (td-patch 0008, xrelease_first_main_session), and H2, the path of the pushes and the relay markers from
+the Sessions through Td to UpdatesManager. It is applied after the td-patches and the hunks of
+handover/0006-test-only-fake-session-count.patch, only in the tree of the offline tests of handover/
+(handover/continuation_test.cpp), never in a production server.
+
+While the option xtest_hold_first_main_session_release is set, SessionMultiProxy::release_first_session does
+everything the release does in the proxy of the main sessions (the session #0 gets no new queries and isn't opened
+again), but keeps the message, which tells the session to close and hand itself over, as if it were still in flight;
+it logs "Hold the release of the first main session because of a test hook". When the test clears the option, the
+change reaches the proxy as an event (as a change of xfirst_main_session does), and the release goes on: "Continue the
+held release of the first main session". So a test decides deterministically, without waiting for any time, what
+happens before the session is published: the answer to the release mustn't come (P5, scenario W22 of the report), and
+a cancel during the release mustn't open a new #0 before the old one is published (W8).
+
+While the option xtest_hold_updates is set, Td keeps the pushes and the relay markers, which the Sessions pass to it, in
+their order ("Hold an update because of a test hook"), as if they were still on their way to UpdatesManager, and passes
+them on in the same order, when the test clears the option ("Continue <n> held updates because of a test hook"). So a
+test holds a push, which A parsed before the relay was turned on, and checks that the clean point waits for it: the
+relay markers come behind it (I4 (a), the mutation TM22).
+
+The other hold points of 6.6 share one registry (Td.cpp): the test arms a point for a number of events
+(test_hold_arm); the hook of an armed point keeps its event, as if it were still in flight ("Test hold #<id> at
+<point>: <description>"), and the test resumes it (test_hold_release, from a thread of the schedulers of the
+instances), which goes on on the actor of the hook and logs "Test hold #<id> resumed". The points: H1a and H1b, a push
+in a Session before and after its publication in the relay (Session::continue_update); H3s and H3r, the send of a
+relay marker by a SessionMultiProxy and its arrival in Td; H5, the subscription of the next instance to the relay; H6
+and H8, the creation of a main Session (#0 and #1..#18), which continues a handed over session, and H8w, the
+registration of a temporary key with TempAuthKeyWatchdog, as if the watchdog got it after a sync it ran meanwhile;
+H7td and H7s, td_api::close received by Td and the close of a main Session, which keeps its connections and works
+meanwhile. A hook holds only events, whose order the code doesn't fix: a push is held before it is parsed by the
+Session (H1a) or before it is passed to Td (H1b), never between the two steps of one container. The driver of the test
+(handover/continuation_test.cpp, the all-orders scenarios W1-W28) releases them in every order; the fake DC holds H9
+(acknowledgements, the re-send of an outbox on a new connection and the answers of getDifference) itself.
+
+The option xtest_relay_journal_bytes, set before the relay of an instance starts, lowers the bound of the bytes of the
+journal of its relay (64 MiB, td/telegram/net/UpdateRelay.h), so that a test fills it with a few pushes: the journal
+is broken after the commit, until the next instance is authorized (W29, report RC2, 4.8 row 8).
+
+The function test_shift_handed_over_clock (Session.cpp) moves the clock of the table of the sessions, which closed
+instances handed over (td-patch 0008), by the given seconds and erases the records, which expired by then; every
+later erasure (each sync of the keys of TempAuthKeyWatchdog and each hand over) uses the moved clock too. So the time,
+which a record lives, is an event of the test, not a wait: W23 moves the clock past the former limit of 10 seconds
+(the mutation TM15), while the temporary keys of the records are still valid.
+
+The patch changes lines of td-patches 0003 and 0008, so after it is applied CMake no longer detects them as applied:
+configure a tree with this patch only once (the Docker image does), as with handover/0006.
+
+diff --git a/td/telegram/OptionManager.cpp b/td/telegram/OptionManager.cpp
+index 7304cea..dc23bb9 100644
+--- a/td/telegram/OptionManager.cpp
++++ b/td/telegram/OptionManager.cpp
+@@ -765,6 +765,15 @@ void OptionManager::on_option_updated(Slice name) {
+         set_option_boolean("xfirst_main_session_idle", false);
+         G()->net_query_dispatcher().update_first_main_session();
+       }
++      if (name == "xtest_hold_first_main_session_release") {
++        // test only (handover/0090-test-only-hold-hooks.patch): the proxies of the main sessions read the hold point
++        G()->net_query_dispatcher().update_first_main_session();
++      }
++      if (name == "xtest_hold_updates" && !get_option_boolean(name)) {
++        // test only (handover/0090-test-only-hold-hooks.patch): the test cleared the hold point H2
++        void release_test_held_updates(Td * td);
++        release_test_held_updates(td_);
++      }
+       if (name == "xinvoke_without_updates") {
+         td_->updates_manager_->set_retired(get_option_boolean(name));
+       }
+diff --git a/td/telegram/Td.cpp b/td/telegram/Td.cpp
+index c657e1a..b0e1be7 100644
+--- a/td/telegram/Td.cpp
++++ b/td/telegram/Td.cpp
+@@ -125,6 +125,11 @@
+ #include "td/utils/Time.h"
+ #include "td/utils/Timer.h"
+ 
++#include <map>
++#include <mutex>
++#include <set>
++#include <tuple>
++
+ namespace td {
+ 
+ int VERBOSITY_NAME(td_init) = VERBOSITY_NAME(DEBUG) + 3;
+@@ -561,7 +566,148 @@ static void log_unlogged_dropped_pushes() {
+   }
+ }
+ 
++// test only (handover/0090-test-only-hold-hooks.patch): the hold point H2 of report RC2, 6.6, between Td and
++// UpdatesManager; while the option xtest_hold_updates is set, the pushes and the relay markers, which the Sessions pass
++// to Td, are kept in their order, as if they were still in flight, and are passed on in the same order, when the test
++// clears the option
++struct TestHeldUpdate {
++  telegram_api::object_ptr<telegram_api::Updates> updates;
++  uint64 auth_key_id = 0;
++  bool is_continued_session = false;
++};
++static std::mutex test_held_updates_mutex;
++static std::map<const Td *, vector<TestHeldUpdate>> test_held_updates;
++
++static bool hold_test_update(const Td *td, telegram_api::object_ptr<telegram_api::Updates> &updates, uint64 auth_key_id,
++                             bool is_continued_session) {
++  if (!G()->get_option_boolean("xtest_hold_updates")) {
++    return false;
++  }
++  std::lock_guard<std::mutex> guard(test_held_updates_mutex);
++  test_held_updates[td].push_back(TestHeldUpdate{std::move(updates), auth_key_id, is_continued_session});
++  LOG(WARNING) << "Hold " << (is_continued_session ? "a continued session or a relay marker" : "an update")
++               << " because of a test hook";
++  return true;
++}
++
++void release_test_held_updates(Td *td) {
++  vector<TestHeldUpdate> held;
++  {
++    std::lock_guard<std::mutex> guard(test_held_updates_mutex);
++    auto it = test_held_updates.find(td);
++    if (it == test_held_updates.end()) {
++      return;
++    }
++    held = std::move(it->second);
++    test_held_updates.erase(it);
++  }
++  LOG(WARNING) << "Continue " << held.size() << " held updates because of a test hook";
++  for (auto &update : held) {
++    if (update.is_continued_session) {
++      td->on_continued_session(update.auth_key_id);
++    } else {
++      td->on_update(std::move(update.updates), update.auth_key_id);
++    }
++  }
++}
++
++// test only (handover/0090-test-only-hold-hooks.patch): the hold points H1, H3 and H5-H8 of report RC2, 6.6; the test
++// arms a point for a number of events (test_hold_arm); the hook of an armed point keeps its event, as if it were still
++// in flight ("Test hold #<id> at <point>: <description>"), and the test resumes it on the actor of the hook
++// (test_hold_release from a thread of the schedulers of the instances), which logs "Test hold #<id> resumed" after it
++// went on; nothing waits for any time
++struct TestHeldEvent {
++  uint64 id = 0;
++  string point;
++  string description;
++  Promise<Unit> resume;
++};
++static std::mutex test_hold_mutex;
++static std::map<string, std::pair<int32, string>> test_hold_armed;  // point -> count and a part of the description
++static vector<TestHeldEvent> test_held_events;
++static std::set<uint64> test_resumed_events;
++static uint64 test_hold_last_id = 0;
++
++// the hook: 0, if the point isn't armed, otherwise the identifier of the event, which the hook must keep
++uint64 test_hold_take(Slice point, Slice description) {
++  std::lock_guard<std::mutex> guard(test_hold_mutex);
++  auto it = test_hold_armed.find(point.str());
++  if (it == test_hold_armed.end() || it->second.first == 0 ||
++      description.str().find(it->second.second) == string::npos) {
++    return 0;
++  }
++  if (it->second.first > 0) {
++    it->second.first--;
++  }
++  TestHeldEvent event;
++  event.id = ++test_hold_last_id;
++  event.point = point.str();
++  event.description = description.str();
++  LOG(WARNING) << "Test hold #" << event.id << " at " << point << ": " << description;
++  test_held_events.push_back(std::move(event));
++  return test_hold_last_id;
++}
++
++void test_hold_keep(uint64 id, Promise<Unit> resume) {
++  std::lock_guard<std::mutex> guard(test_hold_mutex);
++  for (auto &event : test_held_events) {
++    if (event.id == id) {
++      event.resume = std::move(resume);
++    }
++  }
++}
++
++void test_hold_resumed(uint64 id) {
++  LOG(WARNING) << "Test hold #" << id << " resumed";
++  std::lock_guard<std::mutex> guard(test_hold_mutex);
++  test_resumed_events.insert(id);
++}
++
++// the next count events of the point, whose description contains match, are held; count < 0: every such event; 0:
++// disarms the point
++void test_hold_arm(const string &point, int32 count, const string &match) {
++  std::lock_guard<std::mutex> guard(test_hold_mutex);
++  test_hold_armed[point] = {count, match};
++}
++
++// the held events: identifier, point and description
++vector<std::tuple<uint64, string, string>> test_hold_list() {
++  std::lock_guard<std::mutex> guard(test_hold_mutex);
++  vector<std::tuple<uint64, string, string>> result;
++  for (auto &event : test_held_events) {
++    result.emplace_back(event.id, event.point, event.description);
++  }
++  return result;
++}
++
++bool test_hold_release(uint64 id) {
++  Promise<Unit> resume;
++  {
++    std::lock_guard<std::mutex> guard(test_hold_mutex);
++    for (auto it = test_held_events.begin(); it != test_held_events.end(); ++it) {
++      if (it->id == id) {
++        resume = std::move(it->resume);
++        test_held_events.erase(it);
++        break;
++      }
++    }
++  }
++  if (!resume) {
++    return false;
++  }
++  resume.set_value(Unit());
++  return true;
++}
++
++bool test_hold_is_resumed(uint64 id) {
++  std::lock_guard<std::mutex> guard(test_hold_mutex);
++  return test_resumed_events.count(id) != 0;
++}
++
+ void Td::on_update(telegram_api::object_ptr<telegram_api::Updates> updates, uint64 auth_key_id) {
++  if (close_flag_ <= 1 && updates != nullptr && hold_test_update(this, updates, auth_key_id, false)) {
++    return;
++  }
+   if (close_flag_ > 1) {
+     if (updates != nullptr) {
+       // td-patch 0005: a push, which a closing instance receives, is lost; it is logged without the content
+@@ -590,6 +736,27 @@ void Td::on_continued_session(uint64 auth_key_id) {
+   if (close_flag_ > 1) {
+     return;
+   }
++  telegram_api::object_ptr<telegram_api::Updates> no_updates;
++  if (hold_test_update(this, no_updates, auth_key_id, true)) {
++    return;
++  }
++  if (auth_key_id == 0) {
++    // test only (handover/0090-test-only-hold-hooks.patch): H3, the arrival of a relay marker in Td
++    auto hold_id = test_hold_take("H3r", "arrival of a relay marker");
++    if (hold_id != 0) {
++      test_hold_keep(hold_id, PromiseCreator::lambda([actor_id = actor_id(this), td = this, hold_id](Result<Unit> result) {
++                       if (result.is_ok()) {
++                         send_lambda(actor_id, [td, hold_id] {
++                           if (td->close_flag_ <= 1) {
++                             td->updates_manager_->on_continued_session(0);
++                           }
++                           test_hold_resumed(hold_id);
++                         });
++                       }
++                     }));
++      return;
++    }
++  }
+   updates_manager_->on_continued_session(auth_key_id);
+ }
+ 
+@@ -984,6 +1151,19 @@ void Td::clear() {
+ }
+ 
+ void Td::close() {
++  // test only (handover/0090-test-only-hold-hooks.patch): H7, td_api::close, which Td received, before it is handled
++  auto hold_id = close_flag_ == 0 ? test_hold_take("H7td", "close of the instance") : 0;
++  if (hold_id != 0) {
++    test_hold_keep(hold_id, PromiseCreator::lambda([actor_id = actor_id(this), td = this, hold_id](Result<Unit> result) {
++                     if (result.is_ok()) {
++                       send_lambda(actor_id, [td, hold_id] {
++                         td->close_impl(false);
++                         test_hold_resumed(hold_id);
++                       });
++                     }
++                   }));
++    return;
++  }
+   close_impl(false);
+ }
+ 
+diff --git a/td/telegram/UpdatesManager.cpp b/td/telegram/UpdatesManager.cpp
+index b161106..36e1ea5 100644
+--- a/td/telegram/UpdatesManager.cpp
++++ b/td/telegram/UpdatesManager.cpp
+@@ -127,6 +127,11 @@
+ 
+ namespace td {
+ 
++// test only (handover/0090-test-only-hold-hooks.patch): the hold points of report RC2, 6.6 (Td.cpp)
++uint64 test_hold_take(Slice point, Slice description);
++void test_hold_keep(uint64 id, Promise<Unit> resume);
++void test_hold_resumed(uint64 id);
++
+ int VERBOSITY_NAME(get_difference) = VERBOSITY_NAME(INFO);
+ 
+ class GetUpdatesStateQuery final : public Td::ResultHandler {
+@@ -2151,6 +2156,10 @@ void UpdatesManager::start_update_relay(Promise<Unit> &&promise) {
+   }
+   if (producer_relay_ == nullptr) {
+     producer_relay_ = UpdateRelays::get(relay_id);
++    auto test_max_bytes = G()->get_option_integer("xtest_relay_journal_bytes");
++    if (test_max_bytes > 0) {
++      producer_relay_->test_set_max_bytes(static_cast<size_t>(test_max_bytes));
++    }
+     if (!producer_relay_->has_other_instances(get_relay_instance_id())) {
+       // the copies of an earlier handover of the bot are obsolete: it ended before this one could start
+       producer_relay_->erase();
+@@ -2306,6 +2315,26 @@ void UpdatesManager::subscribe_to_update_relay() {
+     return;
+   }
+   is_update_relay_subscribed_ = true;
++  // test only (handover/0090-test-only-hold-hooks.patch): H5, the subscription of the next instance, as if it came later
++  auto hold_id = test_hold_take("H5", PSLICE() << "subscription of instance " << get_relay_instance_id() << " to relay "
++                                                << G()->get_option_integer("xupdate_relay_id"));
++  if (hold_id != 0) {
++    test_hold_keep(hold_id, PromiseCreator::lambda([actor_id = actor_id(this), hold_id](Result<Unit> result) {
++                     if (result.is_ok()) {
++                       send_closure(actor_id, &UpdatesManager::on_test_subscription_resumed, hold_id);
++                     }
++                   }));
++    return;
++  }
++  subscribe_to_update_relay_impl();
++}
++
++void UpdatesManager::on_test_subscription_resumed(uint64 hold_id) {
++  subscribe_to_update_relay_impl();
++  test_hold_resumed(hold_id);
++}
++
++void UpdatesManager::subscribe_to_update_relay_impl() {
+   // the journal is taken and this instance becomes the consumer under one mutex, so that no copy is lost or reordered
+   auto copies = successor_relay_->subscribe(
+       get_relay_instance_id(), [actor_id = actor_id(this)](BufferSlice &&update, uint64 auth_key_id) {
+diff --git a/td/telegram/UpdatesManager.h b/td/telegram/UpdatesManager.h
+index e0897c0..fe2eef9 100644
+--- a/td/telegram/UpdatesManager.h
++++ b/td/telegram/UpdatesManager.h
+@@ -422,6 +422,9 @@ class UpdatesManager final : public Actor {
+ 
+   void start_successor_update_relay();
+   void subscribe_to_update_relay();
++  // test only (handover/0090-test-only-hold-hooks.patch): H5
++  void subscribe_to_update_relay_impl();
++  void on_test_subscription_resumed(uint64 hold_id);
+   void finish_take_over_update_relay(Promise<Unit> &&promise);
+   uint64 get_relay_instance_id();
+   void start_processing_old_seq_updates();
+diff --git a/td/telegram/net/Session.cpp b/td/telegram/net/Session.cpp
+index 0dce887..7968d0e 100644
+--- a/td/telegram/net/Session.cpp
++++ b/td/telegram/net/Session.cpp
+@@ -56,6 +56,11 @@
+ 
+ namespace td {
+ 
++// test only (handover/0090-test-only-hold-hooks.patch): the hold points of report RC2, 6.6 (Td.cpp)
++uint64 test_hold_take(Slice point, Slice description);
++void test_hold_keep(uint64 id, Promise<Unit> resume);
++void test_hold_resumed(uint64 id);
++
+ namespace {
+ // td-patch 0008: a closing TDLib instance hands over the state of its main sessions to the next instance of the bot in
+ // the process, which continues them with the same session_id: the server keeps the messages of a session, whose receipt
+@@ -93,8 +98,11 @@ struct HandedOverSessions {
+   // its name runs, e.g. the main session #0 of the next instance of a hot handover, because nothing would continue it
+   std::map<std::pair<uint64, string>, int32> live_session_counts;
+   uint64 last_claim_id = 0;
++  // test only (handover/0090-test-only-hold-hooks.patch): the seconds, which the test added to the clock of the table
++  double test_clock_shift = 0.0;
+ 
+   void erase_expired(double now) {
++    now += test_clock_shift;  // test only: the clock of the table passed the shift, as if the time went on
+     sessions.erase_expired(now, [](const HandedOverSession &session) {
+       if (!session.is_continued) {
+         LOG(WARNING) << "Drop handed over session_id " << session.session_id << " of temp auth key "
+@@ -108,6 +116,21 @@ HandedOverSessions &get_handed_over_sessions() {
+   static auto *sessions = new HandedOverSessions();  // never destroyed, because Sessions can be closed at exit
+   return *sessions;
+ }
++}  // namespace
++
++// test only (handover/0090-test-only-hold-hooks.patch): moves the clock of the table of the handed over sessions by the
++// seconds, which the time would take, and erases the records, which expired by then, as every sync of the keys of
++// TempAuthKeyWatchdog and every hand over does (W23: the former limit of 10 seconds as an event of the test)
++void test_shift_handed_over_clock(double seconds) {
++  auto &handed_over = get_handed_over_sessions();
++  std::lock_guard<std::mutex> guard(handed_over.mutex);
++  handed_over.test_clock_shift = seconds;
++  handed_over.erase_expired(Time::now());
++  LOG(WARNING) << "Shift the clock of the handed over sessions by " << seconds << " seconds because of a test hook: "
++               << handed_over.sessions.size() << " records";
++}
++
++namespace {
+ 
+ // the session, which prepared the temporary key of the main session of the next instance (td-patch 0004)
+ bool is_successor_key_session(Slice name) {
+@@ -815,6 +838,30 @@ void Session::release(Promise<Unit> promise) {
+ }
+ 
+ void Session::close() {
++  if (test_close_held_) {
++    return;  // test only (handover/0090-test-only-hold-hooks.patch): the hangup after the held close
++  }
++  if (is_main_ && !test_close_passed_ && !close_flag_) {
++    // test only (handover/0090-test-only-hold-hooks.patch): H7, the close of a main Session, as if the Session got the
++    // message later; it keeps its connections and works meanwhile
++    auto hold_id = test_hold_take("H7s", PSLICE() << "close of main session_id " << auth_data_.get_session_id()
++                                                  << " of temp auth key " << auth_data_.get_tmp_auth_key().id());
++    if (hold_id != 0) {
++      test_close_held_ = true;
++      test_hold_keep(hold_id, PromiseCreator::lambda([actor_id = actor_id(this), session = this,
++                                                      hold_id](Result<Unit> result) {
++                       if (result.is_ok()) {
++                         send_lambda(actor_id, [session, hold_id] {
++                           session->test_close_held_ = false;
++                           session->test_close_passed_ = true;
++                           session->close();
++                           test_hold_resumed(hold_id);
++                         });
++                       }
++                     }));
++      return;
++    }
++  }
+   LOG(INFO) << "Close session (external)";
+   bool is_failed = close_flag_;  // td-patch 0008: set by on_session_failed
+   close_flag_ = true;
+@@ -1229,14 +1276,42 @@ Status Session::on_update(BufferSlice packet) {
+     last_success_timestamp_ = Time::now();
+   }
+   last_activity_timestamp_ = Time::now();
+-  // td-patch 0008 (relay): during a hot handover the push is copied to the next instance in this step of the Session,
+-  // before its receipt can be acknowledged and whatever the close flag of the instance is
+-  auto relay = UpdateRelays::get_producer_relay(G());
+-  if (relay.relay != nullptr) {
+-    relay.relay->publish(relay.id, packet, auth_data_.get_auth_key().id());
++  continue_update(std::move(packet), 0);
++  return Status::OK();
++}
++
++void Session::continue_update(BufferSlice packet, int32 step) {
++  if (step == 0 || step == 2) {
++    // test only (handover/0090-test-only-hold-hooks.patch): H1, the push in the Session before and after its
++    // publication in the relay, as if the Session parsed it later
++    auto hold_id = test_hold_take(step == 0 ? "H1a" : "H1b",
++                                  PSLICE() << "push of " << packet.size() << " bytes in session_id "
++                                           << auth_data_.get_session_id() << " of temp auth key "
++                                           << auth_data_.get_auth_key().id());
++    if (hold_id != 0) {
++      test_hold_keep(hold_id, PromiseCreator::lambda([actor_id = actor_id(this), session = this, hold_id, step,
++                                                      packet = std::move(packet)](Result<Unit> result) mutable {
++                       if (result.is_ok()) {
++                         send_lambda(actor_id, [session, hold_id, step, packet = std::move(packet)]() mutable {
++                           session->continue_update(std::move(packet), step + 1);
++                           test_hold_resumed(hold_id);
++                         });
++                       }
++                     }));
++      return;
++    }
++    step++;
++  }
++  if (step == 1) {
++    // td-patch 0008 (relay): during a hot handover the push is copied to the next instance in this step of the Session,
++    // before its receipt can be acknowledged and whatever the close flag of the instance is
++    auto relay = UpdateRelays::get_producer_relay(G());
++    if (relay.relay != nullptr) {
++      relay.relay->publish(relay.id, packet, auth_data_.get_auth_key().id());
++    }
++    return continue_update(std::move(packet), 2);
+   }
+   callback_->on_update(std::move(packet), auth_data_.get_auth_key().id());
+-  return Status::OK();
+ }
+ 
+ Status Session::on_message_result_ok(mtproto::MessageId message_id, BufferSlice packet, size_t original_size) {
+diff --git a/td/telegram/net/Session.h b/td/telegram/net/Session.h
+index 2d186cd..d76a3cc 100644
+--- a/td/telegram/net/Session.h
++++ b/td/telegram/net/Session.h
+@@ -202,6 +202,9 @@ class Session final
+   bool is_released_ = false;   // released by xrelease_first_main_session while the instance runs
+   Promise<Unit> release_promise_;
+   bool is_continued_ = false;  // the session continues a session of a closed Session
++  // test only (handover/0090-test-only-hold-hooks.patch): H7 holds the close, or was resumed
++  bool test_close_held_ = false;
++  bool test_close_passed_ = false;
+   bool was_created_anew_ = false;
+   bool has_pong_ = false;  // the server answered in the Session
+   double continued_at_ = 0;
+@@ -264,6 +267,9 @@ class Session final
+   void on_container_sent(mtproto::MessageId container_message_id, vector<mtproto::MessageId> message_ids) final;
+ 
+   Status on_update(BufferSlice packet) final;
++  // test only (handover/0090-test-only-hold-hooks.patch): the hold point H1 before (step 0) and after (step 2) the
++  // publication of the push in the relay
++  void continue_update(BufferSlice packet, int32 step);
+ 
+   void on_message_ack(mtproto::MessageId message_id) final;
+   Status on_message_result_ok(mtproto::MessageId message_id, BufferSlice packet, size_t original_size) final;
+diff --git a/td/telegram/net/SessionMultiProxy.cpp b/td/telegram/net/SessionMultiProxy.cpp
+index ec369cd..0c7371f 100644
+--- a/td/telegram/net/SessionMultiProxy.cpp
++++ b/td/telegram/net/SessionMultiProxy.cpp
+@@ -22,6 +22,11 @@
+ 
+ namespace td {
+ 
++// test only (handover/0090-test-only-hold-hooks.patch): the hold points of report RC2, 6.6 (Td.cpp)
++uint64 test_hold_take(Slice point, Slice description);
++void test_hold_keep(uint64 id, Promise<Unit> resume);
++void test_hold_resumed(uint64 id);
++
+ SessionMultiProxy::~SessionMultiProxy() = default;
+ 
+ // td-patch 0008: the session #0 of the main DC, which gets no new queries (td-patch 0003), is closed and handed over to
+@@ -53,8 +58,15 @@ void SessionMultiProxy::release_first_session(Promise<Unit> promise) {
+         send_closure(actor_id, &SessionMultiProxy::on_first_session_released);
+         promise.set_result(std::move(result));
+       });
+-  send_closure(sessions_[0].proxy, &SessionProxy::release_session, std::move(release_promise));
+-  sessions_[0].proxy.reset();
++  if (G()->get_option_boolean("xtest_hold_first_main_session_release")) {
++    // test only (handover/0090-test-only-hold-hooks.patch): the message to the session is held, as if it were in flight
++    LOG(WARNING) << "Hold the release of the first main session because of a test hook";
++    held_release_proxy_ = std::move(sessions_[0].proxy);
++    held_release_promise_ = std::move(release_promise);
++  } else {
++    send_closure(sessions_[0].proxy, &SessionProxy::release_session, std::move(release_promise));
++    sessions_[0].proxy.reset();
++  }
+   sessions_[0].generation = ++sessions_generation_;
+ }
+ 
+@@ -67,6 +79,20 @@ void SessionMultiProxy::on_first_session_released() {
+ // so every push, which they parsed before this, is queued in Td before the marker; a marker is the notice of a
+ // continued session with the auth key 0, which no session has, so that Td.h isn't changed
+ void SessionMultiProxy::send_update_relay_marker() {
++  // test only (handover/0090-test-only-hold-hooks.patch): H3, the send of a relay marker, as if the proxy got the event
++  // later; the pushes, which its Sessions parse meanwhile, go to Td before it
++  auto hold_id = test_hold_take("H3s", PSLICE() << "relay marker of " << get_name());
++  if (hold_id != 0) {
++    test_hold_keep(hold_id, PromiseCreator::lambda([actor_id = actor_id(this), hold_id](Result<Unit> result) {
++                     if (result.is_ok()) {
++                       send_lambda(actor_id, [hold_id] {
++                         send_closure_later(G()->td(), &Td::on_continued_session, 0);
++                         test_hold_resumed(hold_id);
++                       });
++                     }
++                   }));
++    return;
++  }
+   send_closure_later(G()->td(), &Td::on_continued_session, 0);
+ }
+ 
+@@ -235,6 +261,12 @@ void SessionMultiProxy::update_first_session(bool is_excluded, uint64 generation
+     resize_sessions();
+   }
+   check_first_session_idle();
++  if (!held_release_proxy_.empty() && !G()->get_option_boolean("xtest_hold_first_main_session_release")) {
++    // test only (handover/0090-test-only-hold-hooks.patch): the test cleared the hold point
++    LOG(WARNING) << "Continue the held release of the first main session";
++    send_closure(held_release_proxy_, &SessionProxy::release_session, std::move(held_release_promise_));
++    held_release_proxy_.reset();
++  }
+ }
+ 
+ // the fact "#0 has no queries in flight and gets no new ones" for the current value of the option; the queries, which
+diff --git a/td/telegram/net/SessionMultiProxy.h b/td/telegram/net/SessionMultiProxy.h
+index be769a8..c9726a4 100644
+--- a/td/telegram/net/SessionMultiProxy.h
++++ b/td/telegram/net/SessionMultiProxy.h
+@@ -87,6 +87,10 @@ class SessionMultiProxy final : public Actor {
+ 
+   void on_query_finished(uint32 generation, int session_id);
+   void on_first_session_released();  // td-patch 0008
++
++  // test only (handover/0090-test-only-hold-hooks.patch): the release of the first main session held by the test
++  ActorOwn<SessionProxy> held_release_proxy_;
++  Promise<Unit> held_release_promise_;
+ };
+ 
+ }  // namespace td
+diff --git a/td/telegram/net/SessionProxy.cpp b/td/telegram/net/SessionProxy.cpp
+index 24f791f..22f6ef2 100644
+--- a/td/telegram/net/SessionProxy.cpp
++++ b/td/telegram/net/SessionProxy.cpp
+@@ -32,6 +32,11 @@
+ 
+ namespace td {
+ 
++// test only (handover/0090-test-only-hold-hooks.patch): the hold points of report RC2, 6.6 (Td.cpp)
++uint64 test_hold_take(Slice point, Slice description);
++void test_hold_keep(uint64 id, Promise<Unit> resume);
++void test_hold_resumed(uint64 id);
++
+ namespace mtproto {
+ class RawConnection;
+ }  // namespace mtproto
+@@ -235,6 +240,12 @@ void SessionProxy::send(NetQueryPtr query) {
+     return;
+   }
+   open_session(true);
++  if (session_.empty()) {
++    // test only (handover/0090-test-only-hold-hooks.patch): the creation of the Session is held
++    query->debug(PSTRING() << get_name() << ": wait for the session");
++    pending_queries_.emplace_back(std::move(query));
++    return;
++  }
+   query->debug(PSTRING() << get_name() << ": sent to session");
+   send_closure(session_, &Session::send, std::move(query));
+ }
+@@ -289,12 +300,13 @@ void SessionProxy::release_session(Promise<Unit> promise) {
+ 
+ void SessionProxy::close_session(const char *source) {
+   LOG(INFO) << "Close session from " << source;
++  test_open_held_ = false;  // test only (handover/0090-test-only-hold-hooks.patch): the held creation isn't resumed
+   send_closure(std::move(session_), &Session::close);
+   session_generation_++;
+ }
+ 
+ void SessionProxy::open_session(bool force) {
+-  if (!session_.empty() || successor_key_registration_ != nullptr) {
++  if (!session_.empty() || successor_key_registration_ != nullptr || test_open_held_) {
+     return;
+   }
+   // There are several assumption that make this code OK
+@@ -337,6 +349,29 @@ void SessionProxy::open_session(bool force) {
+     send_closure_later(G()->td(), &Td::on_update, telegram_api::make_object<telegram_api::updates>(),
+                        tmp_auth_key_.id());
+   }
++  if (is_main_ && !test_open_passed_) {
++    // test only (handover/0090-test-only-hold-hooks.patch): H6 and H8, the creation of a main Session, which continues
++    // the session handed over with its name, if any, as if the proxy got the event later
++    auto hold_id = test_hold_take(ends_with(name, "main#0") ? "H6" : "H8", PSLICE() << "creation of " << name);
++    if (hold_id != 0) {
++      test_open_held_ = true;
++      test_hold_keep(hold_id, PromiseCreator::lambda([actor_id = actor_id(this), proxy = this,
++                                                      hold_id](Result<Unit> result) {
++                       if (result.is_ok()) {
++                         send_lambda(actor_id, [proxy, hold_id] {
++                           if (proxy->test_open_held_) {
++                             proxy->test_open_held_ = false;
++                             proxy->test_open_passed_ = true;
++                             proxy->update_auth_key_state();
++                             proxy->test_open_passed_ = false;
++                           }
++                           test_hold_resumed(hold_id);
++                         });
++                       }
++                     }));
++      return;
++    }
++  }
+   session_ = create_actor<Session>(
+       name,
+       make_unique<SessionCallback>(actor_shared(this, session_generation_), dc_id, allow_media_only_, is_media_, hash),
+diff --git a/td/telegram/net/SessionProxy.h b/td/telegram/net/SessionProxy.h
+index 90b584c..a0e9ba1 100644
+--- a/td/telegram/net/SessionProxy.h
++++ b/td/telegram/net/SessionProxy.h
+@@ -71,6 +71,9 @@ class SessionProxy final : public Actor {
+   uint64 session_generation_ = 1;
+   bool is_successor_key_;
+   TempAuthKeyWatchdog::RegisteredAuthKey successor_key_registration_;  // the key is ready and is kept
++  // test only (handover/0090-test-only-hold-hooks.patch): H6 and H8, the creation of a main Session is held, or resumed
++  bool test_open_held_ = false;
++  bool test_open_passed_ = false;
+ 
+   void on_failed();
+   void on_closed();
+diff --git a/td/telegram/net/TempAuthKeyWatchdog.h b/td/telegram/net/TempAuthKeyWatchdog.h
+index 5828f75..fb9497a 100644
+--- a/td/telegram/net/TempAuthKeyWatchdog.h
++++ b/td/telegram/net/TempAuthKeyWatchdog.h
+@@ -17,6 +17,8 @@
+ 
+ #include "td/utils/common.h"
+ #include "td/utils/logging.h"
++#include "td/utils/Promise.h"
++#include "td/utils/Slice.h"
+ #include "td/utils/Time.h"
+ 
+ #include <map>
+@@ -27,6 +29,11 @@ namespace td {
+ // handed over to the next one and which aren't continued yet or are continued by a running Session (Session.cpp)
+ void add_handed_over_tmp_auth_key_ids(uint64 main_auth_key_id, vector<int64> &auth_key_ids);
+ 
++// test only (handover/0090-test-only-hold-hooks.patch): the hold points of report RC2, 6.6 (Td.cpp)
++uint64 test_hold_take(Slice point, Slice description);
++void test_hold_keep(uint64 id, Promise<Unit> resume);
++void test_hold_resumed(uint64 id);
++
+ class TempAuthKeyWatchdog final : public NetQueryCallback {
+   class RegisteredAuthKeyImpl {
+    public:
+@@ -71,11 +78,31 @@ class TempAuthKeyWatchdog final : public NetQueryCallback {
+   bool run_sync_ = false;
+ 
+   void register_auth_key_id_impl(int64 id) {
++    // test only (handover/0090-test-only-hold-hooks.patch): H8, the registration of a key, as if the watchdog got it
++    // later, for example after a sync it ran meanwhile
++    auto hold_id = test_hold_take("H8w", PSLICE() << "registration of temp auth key " << id);
++    if (hold_id != 0) {
++      test_hold_keep(hold_id, PromiseCreator::lambda([actor_id = actor_id(this), hold_id, id](Result<Unit> result) {
++                       if (result.is_ok()) {
++                         send_closure(actor_id, &TempAuthKeyWatchdog::on_test_registration_resumed, id, hold_id);
++                       }
++                     }));
++      return;
++    }
++    LOG(INFO) << "Register key " << id;
++    if (!++id_count_[id]) {
++      id_count_.erase(id);
++    }
++    need_sync();
++  }
++
++  void on_test_registration_resumed(int64 id, uint64 hold_id) {
+     LOG(INFO) << "Register key " << id;
+     if (!++id_count_[id]) {
+       id_count_.erase(id);
+     }
+     need_sync();
++    test_hold_resumed(hold_id);
+   }
+ 
+   void unregister_auth_key_id_impl(int64 id) {
+diff --git a/td/telegram/net/UpdateRelay.h b/td/telegram/net/UpdateRelay.h
+index a3ab32d..0f4ba11 100644
+--- a/td/telegram/net/UpdateRelay.h
++++ b/td/telegram/net/UpdateRelay.h
+@@ -233,6 +233,12 @@ class UpdateRelay {
+     erase_impl();
+   }
+ 
++  // test only: a lower bound of the bytes of the journal (the option xtest_relay_journal_bytes)
++  void test_set_max_bytes(size_t max_bytes) {
++    std::lock_guard<std::mutex> guard(mutex_);
++    max_bytes_ = max_bytes;
++  }
++
+   // whether the journal didn't keep a copy, because it was full (report RC2, 4.8 row 8)
+   bool is_journal_full() const {
+     std::lock_guard<std::mutex> guard(mutex_);
+@@ -267,7 +273,7 @@ class UpdateRelay {
+ 
+   mutable std::mutex mutex_;
+   const size_t max_size_;
+-  const size_t max_bytes_;
++  size_t max_bytes_;  // test only: the bound of a relay of the test can be lower
+   std::deque<Entry> journal_;
+   size_t journal_bytes_ = 0;
+   std::set<uint64> producers_;

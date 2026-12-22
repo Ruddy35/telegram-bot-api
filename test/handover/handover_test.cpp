@@ -228,6 +228,46 @@ void test_dedup() {
   CHECK_TEST(dedup.get_skipped_count() == 1, "%d skipped in the next overlap",
              static_cast<int>(dedup.get_skipped_count()));
 
+  // HandoverDedup starts, when a hot handover is prepared, before anything is handed over (report RC2, I5): an update,
+  // which the old instance delivers in Preparing or Pausing, is skipped once by the next instance, whatever brings its
+  // copy there: the push of a continued session, a copy of the relay, its own getDifference
+  HandoverDedup prepared;
+  auto preparing = prepared.add_instance();
+  auto key_p = get_message_dedup_key(-1001234567890, 20 << 20, 1700000010, td_api::messageText::ID);
+  auto key_q = get_message_dedup_key(-1001234567890, 21 << 20, 0, td_api::messageText::ID);
+  prepared.start();
+  CHECK_TEST(!prepared.is_duplicate(preparing, key_p, 1.0) && !prepared.is_duplicate(preparing, key_q, 1.5),
+             "deliveries by the old instance in Preparing");
+  auto successor = prepared.add_instance();  // created at the commit
+  CHECK_TEST(prepared.is_duplicate(successor, key_p, 2.0) && prepared.is_duplicate(successor, key_q, 2.0),
+             "the next instance skips the copies of updates, which the old one delivered before the commit");
+
+  // a cancelled hot handover: the updates, which the instance delivered since start(), are forgotten, and nothing new is
+  // remembered; the entries of an older instance, whose copies the instance still skips once, stay
+  HandoverDedup cancelled;
+  auto older = cancelled.add_instance();
+  auto current = cancelled.add_instance();
+  auto key_older = get_message_dedup_key(-1001234567890, 30 << 20, 0, td_api::messageText::ID);
+  auto key_current = get_message_dedup_key(-1001234567890, 31 << 20, 0, td_api::messageText::ID);
+  auto key_later = get_message_dedup_key(-1001234567890, 32 << 20, 0, td_api::messageText::ID);
+  cancelled.start();
+  CHECK_TEST(!cancelled.is_duplicate(older, key_older, 1.0), "a delivery by the older instance");
+  cancelled.on_old_instance_closed(older, 2.0);
+  cancelled.start();  // the current instance prepares the next handover
+  CHECK_TEST(!cancelled.is_duplicate(current, key_current, 3.0) && cancelled.size() == 2,
+             "%zu entries before the cancel", cancelled.size());
+  cancelled.cancel(current);
+  CHECK_TEST(cancelled.size() == 1 && cancelled.is_active(), "%zu entries after the cancel", cancelled.size());
+  CHECK_TEST(!cancelled.is_duplicate(current, key_later, 4.0) && cancelled.size() == 1,
+             "nothing is remembered after the cancel");
+  CHECK_TEST(cancelled.is_duplicate(current, key_older, 5.0) && cancelled.size() == 0,
+             "the entry of the older instance stays after the cancel");
+  auto retry = cancelled.add_instance();
+  cancelled.start();  // the handover is prepared again later
+  CHECK_TEST(!cancelled.is_duplicate(retry, key_current, 6.0) && !cancelled.is_duplicate(current, key_later, 6.0) &&
+                 cancelled.is_duplicate(retry, key_later, 7.0),
+             "the entries of the cancelled handover are forgotten, the next start remembers again");
+
   // entries expire in a day; expired entries are erased once in GC_PERIOD
   HandoverDedup ttl;
   auto c = ttl.add_instance();
@@ -403,7 +443,6 @@ void test_successor_methods() {
 void test_hooks() {
   // the production values, which RESTARTS.md documents
   static_assert(telegram_bot_api::RESTART_SUCCESSOR_KEY_TIMEOUT == 10.0 &&
-                    telegram_bot_api::RESTART_HOT_QUIET_DELAY == 0.1 &&
                     telegram_bot_api::RESTART_HOT_CUT_TIMEOUT == 2.0 &&
                     telegram_bot_api::RETIRED_INSTANCE_MAX_LIFETIME == 3600.0 &&
                     telegram_bot_api::RESTART_SUCCESSOR_CONNECT_TIMEOUT == 5.0,
@@ -654,6 +693,63 @@ void test_message_gaps_in_order() {
   invalid.on_message(5, INCOMING, 1.0);
   CHECK_TEST(invalid.get_range_count() == 0 && !invalid.need_check(), "%zu ranges after invalid identifiers",
              invalid.get_range_count());
+}
+
+// report 5.1 and 5.2: a range of missing identifiers, which can be own messages of the bot, which TDLib didn't confirm
+// (yet), gets the cause outgoing_unconfirmed instead of unseen, but only if the bot had at least as many unconfirmed
+// sends between the arrivals around the range
+void test_message_gaps_outgoing_unconfirmed() {
+  MessageGapDetector d;
+  d.on_message(100, INCOMING, 0.0);
+  // the bot sends a message; an incoming message arrives with the identifier after the one, which the send took
+  d.on_outgoing_message(true);
+  CHECK_TEST(d.get_unconfirmed_outgoing_count() == 1, "one unconfirmed send");
+  d.on_message(102, INCOMING, 1.0);
+  CHECK_GAPS(d, 1.0, "101-101:normal:outgoing_unconfirmed@1");
+  // the send is confirmed 197 seconds later, as in 5.2: the message is recovered under the cause outgoing_unconfirmed
+  auto late = d.on_message(101, Source::SendSucceeded, 198.0);
+  CHECK_TEST(late.is_recovered && late.range_cause == Cause::OutgoingUnconfirmed &&
+                 d.get_counts().recovered[static_cast<int>(Phase::Normal)][static_cast<int>(Cause::OutgoingUnconfirmed)] ==
+                     1 &&
+                 d.get_unconfirmed_outgoing_count() == 0,
+             "the late confirmation is a recovered outgoing_unconfirmed message");
+  // without a send a missing message is unseen
+  d.on_message(103, INCOMING, 200.0);
+  d.on_message(105, INCOMING, 201.0);
+  CHECK_GAPS(d, 201.0, "104-104:normal:unseen@201");
+  // a range larger than the unconfirmed sends is unseen: a real loss isn't hidden by a send
+  d.on_outgoing_message(true);
+  d.on_message(108, INCOMING, 202.0);
+  CHECK_GAPS(d, 202.0, "106-107:normal:unseen@202");
+  // a send, which was confirmed before the next arrival, ends before its identifier is checked: the next gap is unseen
+  d.on_message(109, Source::SendSucceeded, 203.0);
+  CHECK_TEST(d.get_unconfirmed_outgoing_count() == 0, "the confirmation ends the send");
+  d.on_message(111, INCOMING, 204.0);
+  CHECK_GAPS(d, 204.0, "110-110:normal:unseen@204");
+  // a send, which failed, may have taken an identifier, which never comes (5.1, H-e1): outgoing_unconfirmed
+  d.on_outgoing_message(true);
+  d.on_outgoing_message(false);
+  CHECK_TEST(d.get_unconfirmed_outgoing_count() == 0, "the failure ends the send");
+  d.on_message(113, INCOMING, 205.0);
+  CHECK_GAPS(d, 205.0, "112-112:normal:outgoing_unconfirmed@205");
+  // but only until the next arrival: a later gap is unseen
+  d.on_message(114, INCOMING, 206.0);
+  d.on_message(116, INCOMING, 207.0);
+  CHECK_GAPS(d, 207.0, "115-115:normal:unseen@207");
+  // a message, which the old instance of a hot handover drops, in a range of unconfirmed sends is a retired drop
+  d.set_phase(Phase::Overlap, 208.0);
+  d.on_outgoing_message(true);
+  d.on_outgoing_message(true);
+  d.on_message(119, INCOMING, 209.0);
+  d.on_message(117, DROPPED, 209.5);
+  CHECK_GAPS(d, 209.5, "117-117:overlap:retired_drop@209 118-118:overlap:outgoing_unconfirmed@209");
+  // a send is never counted below zero
+  MessageGapDetector e;
+  e.on_outgoing_message(false);
+  e.on_message(5, Source::SendSucceeded, 0.0);
+  CHECK_TEST(e.get_unconfirmed_outgoing_count() == 0, "no negative count");
+  auto names = std::string(MessageGapDetector::get_cause_name(Cause::OutgoingUnconfirmed).str());
+  CHECK_TEST(names == "outgoing_unconfirmed", "the name of the cause: %s", names.c_str());
 }
 
 void test_message_gaps_out_of_order() {
@@ -1511,12 +1607,18 @@ void test_message_gap_metrics_and_log_lines() {
           "repeated{phase=\"normal\"} 0\nrepeated{phase=\"overlap\"} 0\nrepeated{phase=\"restart\"} 0\n"
           "# HELP missing M\n# TYPE missing counter\n"
           "missing{phase=\"normal\",cause=\"unseen\"} 0\nmissing{phase=\"normal\",cause=\"retired_drop\"} 0\n"
+          "missing{phase=\"normal\",cause=\"outgoing_unconfirmed\"} 0\n"
           "missing{phase=\"overlap\",cause=\"unseen\"} 0\nmissing{phase=\"overlap\",cause=\"retired_drop\"} 0\n"
+          "missing{phase=\"overlap\",cause=\"outgoing_unconfirmed\"} 0\n"
           "missing{phase=\"restart\",cause=\"unseen\"} 0\nmissing{phase=\"restart\",cause=\"retired_drop\"} 0\n"
+          "missing{phase=\"restart\",cause=\"outgoing_unconfirmed\"} 0\n"
           "# HELP recovered R\n# TYPE recovered counter\n"
           "recovered{phase=\"normal\",cause=\"unseen\"} 0\nrecovered{phase=\"normal\",cause=\"retired_drop\"} 0\n"
+          "recovered{phase=\"normal\",cause=\"outgoing_unconfirmed\"} 0\n"
           "recovered{phase=\"overlap\",cause=\"unseen\"} 0\nrecovered{phase=\"overlap\",cause=\"retired_drop\"} 0\n"
+          "recovered{phase=\"overlap\",cause=\"outgoing_unconfirmed\"} 0\n"
           "recovered{phase=\"restart\",cause=\"unseen\"} 0\nrecovered{phase=\"restart\",cause=\"retired_drop\"} 0\n"
+          "recovered{phase=\"restart\",cause=\"outgoing_unconfirmed\"} 0\n"
           "# HELP outcomes O\n# TYPE outcomes counter\n"
           "outcomes{outcome=\"queued\"} 0\noutcomes{outcome=\"not_queued\"} 0\noutcomes{outcome=\"skipped\"} 0\n"
           "outcomes{outcome=\"deduplicated\"} 0\noutcomes{outcome=\"not_update\"} 0\n"
@@ -1567,12 +1669,18 @@ void test_message_gap_metrics_and_log_lines() {
           "repeated{phase=\"normal\"} 0\nrepeated{phase=\"overlap\"} 40\nrepeated{phase=\"restart\"} 50\n"
           "# HELP missing M\n# TYPE missing counter\n"
           "missing{phase=\"normal\",cause=\"unseen\"} 1\nmissing{phase=\"normal\",cause=\"retired_drop\"} 0\n"
+          "missing{phase=\"normal\",cause=\"outgoing_unconfirmed\"} 0\n"
           "missing{phase=\"overlap\",cause=\"unseen\"} 0\nmissing{phase=\"overlap\",cause=\"retired_drop\"} 5\n"
+          "missing{phase=\"overlap\",cause=\"outgoing_unconfirmed\"} 0\n"
           "missing{phase=\"restart\",cause=\"unseen\"} 6\nmissing{phase=\"restart\",cause=\"retired_drop\"} 8\n"
+          "missing{phase=\"restart\",cause=\"outgoing_unconfirmed\"} 0\n"
           "# HELP recovered R\n# TYPE recovered counter\n"
           "recovered{phase=\"normal\",cause=\"unseen\"} 0\nrecovered{phase=\"normal\",cause=\"retired_drop\"} 0\n"
+          "recovered{phase=\"normal\",cause=\"outgoing_unconfirmed\"} 0\n"
           "recovered{phase=\"overlap\",cause=\"unseen\"} 4\nrecovered{phase=\"overlap\",cause=\"retired_drop\"} 0\n"
+          "recovered{phase=\"overlap\",cause=\"outgoing_unconfirmed\"} 0\n"
           "recovered{phase=\"restart\",cause=\"unseen\"} 7\nrecovered{phase=\"restart\",cause=\"retired_drop\"} 9\n"
+          "recovered{phase=\"restart\",cause=\"outgoing_unconfirmed\"} 0\n"
           "# HELP outcomes O\n# TYPE outcomes counter\n"
           "outcomes{outcome=\"queued\"} 2\noutcomes{outcome=\"not_queued\"} 0\noutcomes{outcome=\"skipped\"} 0\n"
           "outcomes{outcome=\"deduplicated\"} 0\noutcomes{outcome=\"not_update\"} 3\n"
@@ -1660,8 +1768,8 @@ double measure(const char *name, td::int64 call_count, F &&f) {
             static_cast<double>(call_count);
   std::printf("  MessageGapDetector::on_message, %s: %.1f ns per call (%lld calls)\n", name, ns,
               static_cast<long long>(call_count));
-  // the bound only catches an accidental quadratic algorithm; the numbers are for the reader
-  CHECK_TEST(ns < 1000.0, "%s: %.1f ns per call", name, ns);
+  // the numbers are for the reader: no test asserts elapsed time (round 3 review, F1); an accidental quadratic
+  // algorithm wouldn't finish the 10-50 million calls
   return ns;
 }
 
@@ -1947,7 +2055,7 @@ td::int32 Client::get_common_box_message_id(int64 chat_id, int64 message_id) con
                                   "bool is_already_queued = common_box_message_id != 0 && "
                                   "metrics_->is_message_queued(common_box_message_id);",
                                   "dedup_->is_duplicate(",
-                                  "td::Time::now(), !is_already_queued)) {",
+                                  "td::Time::now(),", "!is_already_queued && !is_version_queued)) {",
                                   "if (repeat_mark != RepeatMark::None) {",
                                   "RepeatOutcome::Deduplicated, td::Slice(), 0);",
                                   "continue;",
@@ -2024,10 +2132,11 @@ void test_dedup_calls(const char *client_source_path) {
   auto client = read(client_source_path);
   auto queue = get_function_source(client, "void Client::process_new_message_queue(int64 chat_id, int state) {");
   CHECK_TEST(has_in_order(queue, {"if (need_skip_update_message(chat_id, message_info, is_edited, &skip_reason)) {",
-                                  "if (need_deduplicate_update(update_type) &&", "dedup_->is_duplicate(",
                                   "get_message_dedup_key(chat_id, message_info->id, message_info->edit_date, "
-                                  "message_info->content->get_id()),",
-                                  "continue;", "add_message_update(update_type, message_info, chat_id);"}),
+                                  "message_info->content->get_id());",
+                                  "if (need_deduplicate_update(update_type) &&",
+                                  "dedup_->is_duplicate(dedup_instance_id_, get_dedup_key(),", "continue;",
+                                  "add_message_update(update_type, message_info, chat_id);"}),
              "Client::process_new_message_queue doesn't deduplicate messages of all chats");
   CHECK_TEST(queue.find("Supergroup && need_deduplicate_update") == std::string::npos,
              "the deduplication of messages depends on the type of the chat");
@@ -2038,11 +2147,126 @@ void test_dedup_calls(const char *client_source_path) {
                                     "case RetiredUpdateAction::Drop:", "return true;"}) &&
                  dropped.find("get_chat(") == std::string::npos,
              "Client::is_dropped_by_retirement: %s", dropped.empty() ? "not found" : "changed");
+  // HandoverDedup starts in Preparing, before anything is handed over, and is reset, when the handover is cancelled
+  // (report RC2, I5 and 4.7; the mutation guard_from_commit of the model)
+  CHECK_TEST(has_in_order(get_function_source(client, "void Client::prepare_hot_restart(int64 session_count) {"),
+                          {"is_hot_restart_ = true;", "if (dedup_ != nullptr) {", "dedup_->start();",
+                           "if (session_count < 2) {"}),
+             "HandoverDedup doesn't start, when the hot handover is prepared");
+  auto commit = get_function_source(client, "void Client::on_restart_database_copied(");
+  CHECK_TEST(!commit.empty() && commit.find("dedup_->start()") == std::string::npos,
+             "HandoverDedup starts again at the commit");
+  CHECK_TEST(has_in_order(get_function_source(client, "void Client::cancel_restart("),
+                          {"if (is_hot_restart_) {", "is_hot_restart_ = false;", "dedup_->cancel(dedup_instance_id_);"}),
+             "a cancelled hot handover doesn't reset HandoverDedup");
+  CHECK_TEST(has_in_order(get_function_source(client, "void Client::restart(double drain_timeout,"),
+                          {"if (!can_restart()) {", "is_hot_restart_ = false;", "dedup_->cancel(dedup_instance_id_);",
+                           "return promise.set_error("}),
+             "a hot handover, which can't start, doesn't reset HandoverDedup");
   CHECK_TEST(has_in_order(get_function_source(client, "void Client::close_retired("),
                           {"Close retired TDLib instance of bot ",
                            "get_retired_drop_description(retired_dropped_update_counts_) << \", \"",
                            "retired_forwarded_update_count_ << \" forwarded, \"", " duplicates skipped\";"}),
              "the log line of the close of the old instance doesn't have the counts of dropped updates by type");
+}
+
+// the main session #0 is handed over at the cut by facts (report RC2, 4.3 and 4.7; td-patch 0008): with session
+// continuation the key step of td-patch 0004 is skipped; the pause sets xfirst_main_session and ends only after
+// xfirst_main_session_idle received after its answer; the cut releases #0 with xrelease_first_main_session and saves
+// and copies the database only after its answer, when the session is published for the next instance; a cancel resets
+// xfirst_main_session, so that a new #0 of the instance continues the released one; every start resets it, because the
+// database of the next instance is a copy, in which #0 was excluded
+void test_first_session_calls(const char *client_source_path) {
+  std::string client_path = client_source_path;
+  auto slash = client_path.find_last_of("/\\");
+  auto dir = slash == std::string::npos ? std::string() : client_path.substr(0, slash + 1);
+  auto client = read(client_path);
+  auto manager = read(dir + "ClientManager.cpp");
+  struct Call {
+    const char *function;
+    std::vector<std::string> parts;
+    const char *error;
+  };
+  std::vector<Call> calls = {
+      {"void Client::prepare_hot_restart(int64 session_count) {",
+       {"if (session_count < 0 && is_session_continuation_enabled()) {",
+        "return cancel_restart(RestartFailReason::Other, \"session_count wasn't received\");",
+        "if (session_count < 2) {", "if (is_session_continuation_enabled()) {",
+        "\"Skip temporary key for the next TDLib instance of bot \"",
+        "\": the next instance continues the first main session\"",
+        "metrics_->on_handover_key_step(BotMetrics::KeyStepResult::Skipped);", "is_first_session_handover_ = true;",
+        "return restart_promise_.set_value(td::Unit());", "\"xprepare_successor_key\""},
+       "the key step isn't skipped with a line and the result skipped, when the next instance continues the main "
+       "session #0"},
+      {"void Client::prepare_restart(td::Promise<td::Unit> promise) {",
+       {"is_hot_restart_ = false;", "is_first_session_handover_ = false;"},
+       "a new restart keeps the handover of #0 of the previous one"},
+      {"void Client::restart(double drain_timeout,",
+       {"if (!can_restart()) {", "is_first_session_handover_ = false;", "reset_hot_restart_options(false);",
+        "restart_state_ = RestartState::Pausing;", "is_first_session_requested_ = false;",
+        "is_first_session_idle_ = false;", "if (is_first_session_handover_) {", "\"xfirst_main_session\"",
+        "make_object<td_api::optionValueBoolean>(true)", "&Client::on_first_session_excluded",
+        "\"failed to exclude the first main session: \"", "check_restart();"},
+       "the pause doesn't exclude the main session #0"},
+      {"bool Client::can_finish_restart_pause() const {",
+       {"(!is_first_session_handover_ || (is_first_session_idle_ && is_relay_clean_));"},
+       "the pause doesn't wait for the facts, that #0 is idle and the relay reached its clean point"},
+      {"void Client::on_first_session_excluded(",
+       {"if (restart_generation != restart_generation_ || restart_state_ != RestartState::Pausing) {", "return;",
+        "is_first_session_requested_ = true;"},
+       "the answer to xfirst_main_session isn't awaited"},
+      {"void Client::on_update(object_ptr<td_api::Object> result) {",
+       {"name == \"xfirst_main_session_idle\" && restart_state_ == RestartState::Pausing && is_first_session_requested_",
+        "->value_", "is_first_session_idle_ = true;", "check_restart();"},
+       "xfirst_main_session_idle doesn't end the pause, or ends it before the answer to xfirst_main_session"},
+      {"void Client::on_restart_retired(",
+       {"is_update_buffering_ = true;", "if (is_first_session_handover_) {", "return do_send_request(",
+        "\"xrelease_first_main_session\"", "&Client::on_first_session_released",
+        "\"failed to release the first main session: \"", "save_restart_database();"},
+       "the cut doesn't wait for the answer to xrelease_first_main_session before the database is saved"},
+      {"void Client::on_first_session_released(",
+       {"restart_state_ != RestartState::Retiring", "return;", "save_restart_database();"},
+       "the database isn't saved after the release of #0"},
+      {"void Client::reset_hot_restart_options(bool need_reset_retirement) {",
+       {"reset_option(\"xprepare_successor_key\");", "reset_option(\"xfirst_main_session\");"},
+       "a cancel doesn't reset xfirst_main_session"},
+      {"void Client::cancel_restart(",
+       {"if (is_hot_restart_) {", "is_hot_restart_ = false;", "is_first_session_handover_ = false;",
+        "reset_hot_restart_options("},
+       "a cancel keeps the handover of #0"},
+      {"void Client::on_update_authorization_state() {",
+       {"set_handover_option(\"xfirst_main_session\", false);", "setTdlibParameters"},
+       "xfirst_main_session isn't reset at every start before setTdlibParameters"},
+      {"void Client::on_successor_failed() {",
+       {"if (!is_first_session_handover_ || td_client_.empty() || closing_ || logging_out_) {", "return;",
+        "\"Send queries to the first main session of the old TDLib instance of bot \"",
+        "\"xfirst_main_session\", make_object<td_api::optionValueEmpty>()"},
+       "the old instance doesn't get #0 back, when the new instance failed to start twice (4.8, row 7)"},
+      // E1: the next instance saves its update state only after it was authorized, when no second attempt can come
+      {"void Client::on_update_authorization_state() {",
+       {"was_authorized_ = true;", "if (is_successor_) {", "\"xsuccessor_authorized\"",
+        "make_object<td_api::optionValueBoolean>(true)", "if (is_predecessor_closed_ && is_successor_) {",
+        "finish_successor_start();"},
+       "the next instance doesn't report its authorization to TDLib (4.8, rows 5 and 6)"},
+  };
+  for (auto &call : calls) {
+    auto source = get_function_source(client, call.function);
+    CHECK_TEST(has_in_order(source, call.parts), "%s %s: %s", call.function, source.empty() ? "not found" : "changed",
+               call.error);
+  }
+  // the double failure of the new instance gives #0 back to the old one (report RC2, 4.8, row 7)
+  auto closed = get_function_source(manager, "void ClientManager::hangup_shared() {");
+  CHECK_TEST(has_in_order(closed, {"\"Create the new TDLib instance of bot \"", "create_client_actor(id);",
+                                   "count_failed_restart(info, RestartFailReason::SuccessorFailed);",
+                                   "if (!close_flag_ && !info->is_client_authorized_) {",
+                                   "send_closure(info->old_client_, &Client::on_successor_failed);"}),
+             "ClientManager doesn't give #0 back to the old instance after the second failure of the new one");
+  // the commit is reached only through the saved database, which follows the release
+  auto retired = get_function_source(client, "void Client::on_restart_retired(");
+  CHECK_TEST(retired.find("save_restart_database();") != std::string::npos &&
+                 retired.find("save_restart_database();") == retired.rfind("save_restart_database();") &&
+                 retired.find("make_object<td_api::setDatabaseEncryptionKey>()") == std::string::npos,
+             "Client::on_restart_retired saves the database also before the release of #0");
 }
 
 // the guard of process_new_message_queue: a common-box message is queued as a message update at most once, while the
@@ -2367,8 +2591,161 @@ void test_query_ring() {
   }
 }
 
+// report RC2, I7: during a hot handover nothing is forgotten by time or by the size of the rings, so that a relay copy
+// of a query, a poll state or a version, which the next instance handles after a long pause or after many other ones,
+// is skipped; what was remembered then is kept QUERY_KEEP_TIME after the close of the old instance; the times are
+// values given to the functions, so no check depends on elapsed time
+void test_rings_pinned_during_handovers() {
+  using Kind = HandoverDedup::QueryKind;
+  const auto KEEP = HandoverDedup::QUERY_KEEP_TIME;
+  const auto SIZE = static_cast<td::int64>(HandoverDedup::QUERY_RING_SIZE);
+  HandoverDedup dedup;
+  auto a = dedup.add_instance();
+  auto b = dedup.add_instance();
+  auto version = [](td::int64 i) {
+    return telegram_bot_api::get_message_dedup_key(-1003, i, 0, 7);
+  };
+  dedup.on_version_queued(a, version(0), 1.0);  // queued before the start: pinned too
+  dedup.start();
+  for (td::int64 id = 1; id <= SIZE + 100; id++) {
+    dedup.on_query_queued(Kind::CallbackQuery, id, 2.0);
+    dedup.on_poll_state_queued(id, "s", 2.0);
+    dedup.on_version_queued(a, version(id), 2.0);
+  }
+  dedup.forget_old_queries(10 * KEEP);
+  CHECK_TEST(
+      dedup.is_query_queued(Kind::CallbackQuery, 1) && dedup.get_query_count() == static_cast<size_t>(SIZE + 100),
+      "a query of the pause after 10 periods and %zu queries", dedup.get_query_count());
+  CHECK_TEST(dedup.is_poll_state_queued(1, "s") && dedup.get_poll_count() == static_cast<size_t>(SIZE + 100),
+             "a poll state of the pause: %zu", dedup.get_poll_count());
+  CHECK_TEST(dedup.skip_queued_version(b, version(0)) && dedup.skip_queued_version(b, version(1)),
+             "the versions queued before and during the handover");
+  // the old instance is closed: what was remembered is kept QUERY_KEEP_TIME after the close, also beyond the ring
+  dedup.on_old_instance_closed(a, 20 * KEEP);
+  dedup.on_query_queued(Kind::InlineQuery, 1, 20 * KEEP + 10.0);
+  dedup.forget_old_queries(21 * KEEP - 1.0);
+  CHECK_TEST(dedup.is_query_queued(Kind::CallbackQuery, 1) && dedup.is_poll_state_queued(1, "s") &&
+                 dedup.skip_queued_version(b, version(2)),
+             "kept until QUERY_KEEP_TIME after the close");
+  dedup.forget_old_queries(21 * KEEP + 2.0);
+  CHECK_TEST(!dedup.is_query_queued(Kind::CallbackQuery, 1) && dedup.is_query_queued(Kind::InlineQuery, 1) &&
+                 dedup.get_query_count() == 1 && dedup.get_poll_count() == 0 && dedup.get_version_count() == 0,
+             "forgotten after it: %zu queries, %zu polls, %zu versions", dedup.get_query_count(),
+             dedup.get_poll_count(), dedup.get_version_count());
+  // a cancel ends the handover without a next instance: the usual limits apply at once
+  HandoverDedup cancelled;
+  auto c = cancelled.add_instance();
+  cancelled.start();
+  cancelled.on_query_queued(Kind::CallbackQuery, 1, 1.0);
+  cancelled.forget_old_queries(10 * KEEP);
+  CHECK_TEST(cancelled.is_query_queued(Kind::CallbackQuery, 1), "pinned before the cancel");
+  cancelled.cancel(c);
+  cancelled.forget_old_queries(10 * KEEP);
+  CHECK_TEST(!cancelled.is_query_queued(Kind::CallbackQuery, 1), "forgotten after the cancel");
+}
+
+// review finding E4: during a long handover the rings forget nothing, but at most HANDOVER_RING_LIMIT entries each are
+// remembered; forgetting one more is a counted failure (and a logged one), never a silent eviction; without a handover
+// the usual ring size applies, and a new handover counts from zero
+void test_ring_safety_limit() {
+  using Kind = HandoverDedup::QueryKind;
+  const auto LIMIT = static_cast<td::int64>(HandoverDedup::HANDOVER_RING_LIMIT);
+  const td::int64 OVER = 5;
+  HandoverDedup dedup;
+  auto a = dedup.add_instance();
+  auto b = dedup.add_instance();
+  auto version = [](td::int64 i) {
+    return telegram_bot_api::get_message_dedup_key(-1004, i, 0, 7);
+  };
+  dedup.start();
+  for (td::int64 id = 1; id <= LIMIT; id++) {
+    dedup.on_query_queued(Kind::CallbackQuery, id, 2.0);
+    dedup.on_poll_state_queued(id, "s", 2.0);
+    dedup.on_version_queued(a, version(id), 2.0);
+  }
+  CHECK_TEST(dedup.get_ring_limit_forgotten_count() == 0 && dedup.get_query_count() == static_cast<size_t>(LIMIT) &&
+                 dedup.get_poll_count() == static_cast<size_t>(LIMIT) &&
+                 dedup.get_version_count() == static_cast<size_t>(LIMIT),
+             "nothing is forgotten up to the limit: %d, %zu, %zu, %zu",
+             static_cast<int>(dedup.get_ring_limit_forgotten_count()), dedup.get_query_count(), dedup.get_poll_count(),
+             dedup.get_version_count());
+  for (td::int64 id = LIMIT + 1; id <= LIMIT + OVER; id++) {
+    dedup.on_query_queued(Kind::CallbackQuery, id, 3.0);
+    dedup.on_poll_state_queued(id, "s", 3.0);
+    dedup.on_version_queued(a, version(id), 3.0);
+  }
+  CHECK_TEST(dedup.get_query_count() == static_cast<size_t>(LIMIT) &&
+                 dedup.get_poll_count() == static_cast<size_t>(LIMIT) &&
+                 dedup.get_version_count() == static_cast<size_t>(LIMIT),
+             "the memory is bounded by the limit: %zu, %zu, %zu", dedup.get_query_count(), dedup.get_poll_count(),
+             dedup.get_version_count());
+  CHECK_TEST(!dedup.is_query_queued(Kind::CallbackQuery, OVER) && dedup.is_query_queued(Kind::CallbackQuery, OVER + 1) &&
+                 !dedup.is_poll_state_queued(OVER, "s") && dedup.is_poll_state_queued(OVER + 1, "s") &&
+                 !dedup.skip_queued_version(b, version(OVER)) && dedup.skip_queued_version(b, version(OVER + 1)),
+             "the oldest entries are forgotten first");
+  CHECK_TEST(dedup.get_ring_limit_forgotten_count() == 3 * OVER, "every forgotten entry is counted: %d",
+             static_cast<int>(dedup.get_ring_limit_forgotten_count()));
+  // a version queued again by the other instance takes its key over and isn't counted
+  dedup.on_version_queued(b, version(LIMIT), 3.0);
+  CHECK_TEST(dedup.skip_queued_version(a, version(LIMIT)) && dedup.get_version_count() == static_cast<size_t>(LIMIT) &&
+                 dedup.get_ring_limit_forgotten_count() == 3 * OVER,
+             "a repeated version keeps its place");
+  // the end of the handover: the usual limits apply QUERY_KEEP_TIME after it
+  dedup.on_old_instance_closed(a, 10.0);
+  dedup.forget_old_queries(11.0 + HandoverDedup::QUERY_KEEP_TIME);
+  CHECK_TEST(dedup.get_query_count() == 0 && dedup.get_poll_count() == 0 && dedup.get_version_count() == 0,
+             "all forgotten after the handover: %zu, %zu, %zu", dedup.get_query_count(), dedup.get_poll_count(),
+             dedup.get_version_count());
+  for (td::int64 id = 1; id <= static_cast<td::int64>(HandoverDedup::QUERY_RING_SIZE) + OVER; id++) {
+    dedup.on_query_queued(Kind::InlineQuery, id, 200.0);
+  }
+  CHECK_TEST(dedup.get_query_count() == HandoverDedup::QUERY_RING_SIZE && dedup.get_ring_limit_forgotten_count() == 3 * OVER,
+             "without a handover the ring size applies, and nothing is counted as a failure");
+  dedup.start();
+  CHECK_TEST(dedup.get_ring_limit_forgotten_count() == 0, "a new handover counts from zero");
+}
+
 // every update without a sequence passes the ring or the cross-instance keys; the retired instance is closed with its
 // network disabled
+// K4 of report RC2: a version of a message outside of the common box or of an edit is queued once by the instances of a
+// bot, also if the old instance queued it before the start of a hot handover; an instance never skips its own versions
+void test_queued_versions() {
+  HandoverDedup dedup;
+  auto a = dedup.add_instance();
+  auto b = dedup.add_instance();
+  auto post = telegram_bot_api::get_message_dedup_key(-1001, 5 << 20, 0, 7);
+  auto edit1 = telegram_bot_api::get_message_dedup_key(-1001, 5 << 20, 1000, 7);
+  auto edit2 = telegram_bot_api::get_message_dedup_key(-1001, 5 << 20, 1001, 7);
+  CHECK_TEST(!dedup.skip_queued_version(b, post) && dedup.get_version_count() == 0, "an unknown version");
+  // queued by A before the start of the handover: HandoverDedup doesn't remember it, the versions do
+  dedup.on_version_queued(a, post, 1.0);
+  dedup.on_version_queued(a, edit1, 1.0);
+  CHECK_TEST(!dedup.is_active() && dedup.size() == 0 && dedup.get_version_count() == 2,
+             "the versions are remembered always, without HandoverDedup::start");
+  CHECK_TEST(!dedup.skip_queued_version(a, post) && !dedup.skip_queued_version(a, edit1),
+             "an instance never skips a version, which it queued itself: a repeat of TDLib outside of handovers");
+  auto skipped = dedup.get_skipped_count();
+  CHECK_TEST(dedup.skip_queued_version(b, post) && dedup.skip_queued_version(b, edit1) &&
+                 dedup.get_skipped_count() == skipped + 2,
+             "the next instance skips the versions, which the old one queued, and counts them");
+  CHECK_TEST(!dedup.skip_queued_version(b, edit2), "a newer version of the edit is new");
+  dedup.on_version_queued(b, edit2, 2.0);
+  CHECK_TEST(dedup.skip_queued_version(a, edit2), "and is skipped by the other instance after it was queued");
+  // forgotten QUERY_KEEP_TIME after its queueing, like queries
+  dedup.forget_old_queries(1.5 + HandoverDedup::QUERY_KEEP_TIME);
+  CHECK_TEST(!dedup.skip_queued_version(b, post) && dedup.skip_queued_version(a, edit2) &&
+                 dedup.get_version_count() == 1,
+             "the versions of 1 s are forgotten after 121.5 s: %zu left", dedup.get_version_count());
+  // at most QUERY_RING_SIZE versions
+  for (std::size_t i = 0; i < HandoverDedup::QUERY_RING_SIZE + 10; i++) {
+    dedup.on_version_queued(a, telegram_bot_api::get_message_dedup_key(-1002, static_cast<td::int64>(i), 0, 7), 3.0);
+  }
+  CHECK_TEST(dedup.get_version_count() == HandoverDedup::QUERY_RING_SIZE &&
+                 !dedup.skip_queued_version(b, telegram_bot_api::get_message_dedup_key(-1002, 0, 0, 7)) &&
+                 dedup.skip_queued_version(b, telegram_bot_api::get_message_dedup_key(-1002, 10, 0, 7)),
+             "the oldest versions are forgotten beyond the ring: %zu", dedup.get_version_count());
+}
+
 void test_query_and_close_calls(const char *client_source_path) {
   auto client = read(client_source_path);
   struct Call {
@@ -2420,32 +2797,100 @@ void test_query_and_close_calls(const char *client_source_path) {
        {"metrics_->on_repeated_query(static_cast<int32>(update_type));",
         "if (metrics_->allow_repeated_query_line(td::Time::now(), suppressed_count)) {", "Skip repeated ",
         "LOG(WARNING) << sb.as_cslice();"}},
-      // the retired instance: network off when idle, quiet, close; at most RETIRED_CLOSE_MAX_ROUNDS rounds
+      // the gate of the retired instance (report RC2, A5): the lifetime is a logged failure; the instance is closed with
+      // network, when it gets no requests and has nothing to handle, and with session continuation after TDLib
+      // answered xrelay_updates again: it holds no update from a result of its requests (K5)
       {"void Client::check_retired_close() {",
-       {"if (!is_request_target_ && !is_expired && !is_retired_network_failed_ && is_session_continuation_enabled()) {",
-        "case RetiredCloseStep::Online:", "if (!is_idle) {", "retired_close_round_++;",
-        "Disable network of retired TDLib instance of bot ", "retired_close_step_ = RetiredCloseStep::GoingOffline;",
-        "make_object<td_api::networkTypeNone>()", "case RetiredCloseStep::GoingOffline:",
-        "on_retired_network_failed(PSLICE() << \"no answer in \"", "case RetiredCloseStep::Offline: {",
-        "auto quiet_time = td::max(retired_step_time_, last_tdlib_update_time_) + RESTART_HOT_QUIET_DELAY;",
-        "if (now < quiet_time) {", "if (!is_idle && retired_close_round_ < RETIRED_CLOSE_MAX_ROUNDS) {",
-        "make_object<td_api::networkTypeOther>()", "return close_retired(now, now - retired_step_time_,",
-        "if (is_request_target_ || (!is_idle && !is_expired)) {", "close_retired("}},
-      {"void Client::on_retired_network_disabled(",
-       {"if (is_retired_network_failed_) {", "if (is_ok) {", "make_object<td_api::networkTypeOther>()",
-        "return set_timeout_in(RESTART_CHECK_INTERVAL);", "if (!is_ok) {", "on_retired_network_failed(",
-        "retired_close_step_ = RetiredCloseStep::Offline;", "retired_step_time_ = td::Time::now();"}},
-      {"void Client::on_retired_network_failed(", {"; close it with network\";", "is_retired_network_failed_ = true;"}},
+       {"if (is_request_target_) {", "return set_timeout_in(RESTART_CHECK_INTERVAL);",
+        "if (now >= retired_time_ + get_test_hook(\"retired_lifetime_seconds\", RETIRED_INSTANCE_MAX_LIFETIME)) {",
+        "return close_retired(now, \"because of the lifetime limit\");", "if (!can_close_for_restart()) {",
+        "return set_timeout_in(RESTART_CHECK_INTERVAL);",
+        "if (is_first_session_handover_ && !is_retired_relay_clean_) {", "if (!is_retired_relay_clean_requested_) {",
+        "request_retired_relay_clean();", "return set_timeout_in(RESTART_CHECK_INTERVAL);",
+        "close_retired(now, td::Slice());"}},
+      // a new request for every check; after a double failure of the next instance TDLib takes over its copies
+      {"void Client::request_retired_relay_clean() {",
+       {"is_retired_relay_clean_requested_ = true;", "\"xrelay_updates\"",
+        "make_object<td_api::optionValueBoolean>(!is_successor_failed_)", "++retired_relay_check_generation_",
+        "&Client::on_retired_relay_clean", "retired_relay_clean_request_count_ = sent_request_count_;"}},
+      // every request to TDLib is counted (review finding S4)
+      {"void Client::do_send_request(",
+       {"auto id = handlers_.create(std::move(handler));", "sent_request_count_++;",
+        "send_closure(td_client_, &td::ClientActor::request, id, std::move(f));"}},
+      // the answer counts only for the last request and only if the instance is still idle (K5)
+      {"void Client::on_retired_relay_clean(",
+       {"if (check_generation != retired_relay_check_generation_ || need_close_ || closing_ || logging_out_) {",
+        "is_retired_relay_clean_requested_ = false;",
+        // a broken journal of the relay keeps the instance until the next one is authorized (report RC2, 4.8 row 8)
+        "if (error->code_ == 409) {", "Keep retired TDLib instance of bot ",
+        "return set_timeout_in(RESTART_CHECK_INTERVAL);", "Failed to check the relay of updates of retired TDLib",
+        "is_retired_relay_clean_ = true;",
+        "send_closure_later(actor_id(this), &Client::on_retired_relay_clean_answered, check_generation);"}},
+      // ... and only if no request was sent to TDLib after it: TDLib can answer before such a request finishes, and
+      // the result can be handled before the answer (review finding S4)
+      {"void Client::on_retired_relay_clean_answered(td::uint64 check_generation) {",
+       {"if (check_generation != retired_relay_check_generation_ || need_close_ || closing_ || logging_out_) {",
+        "if (sent_request_count_ != retired_relay_clean_request_count_ || !can_close_for_restart()) {",
+        "return check_retired_close();", "is_retired_relay_clean_ = true;", "check_retired_close();"}},
       {"bool Client::is_session_continuation_enabled() const {",
        {"return parameters_->tdlib_restart_hot_handover_ && parameters_->tdlib_restart_session_continuation_ &&",
         "get_test_hook(\"disable_session_continuation\", 0) == 0;"}},
       {"void Client::close_retired(",
-       {"Close retired TDLib instance of bot ", "\", offline for \"", "need_close_ = true;",
-        "make_object<td_api::close>()"}},
+       {"Close retired TDLib instance of bot ", "need_close_ = true;", "make_object<td_api::close>()"}},
       {"void Client::on_update(object_ptr<td_api::Object> result) {",
-       {"(is_retired_ && retired_close_step_ != RetiredCloseStep::Online)) &&",
-        "last_tdlib_update_time_ = td::Time::now();",
-        "bool is_dropped = is_retired_ && is_dropped_by_retirement(*result);"}},
+       {"bool is_dropped = is_retired_ && is_dropped_by_retirement(*result);"}},
+      // the pause waits for the clean point of the relay; the cut goes on at the answer to network-off
+      {"void Client::restart(double drain_timeout, td::Promise<td::Unit> promise) {",
+       {"is_relay_clean_ = false;", "if (is_first_session_handover_) {", "\"xfirst_main_session\"",
+        "get_test_hook(\"fail_relay_updates\", 0) > 0 ? td::string(256, 'x') : \"xrelay_updates\";",
+        "make_object<td_api::setOption>(relay_option, make_object<td_api::optionValueBoolean>(true))",
+        "&Client::on_relay_clean,", "\"failed to relay updates: \""}},
+      {"bool Client::can_finish_restart_pause() const {",
+       {"(!is_first_session_handover_ || (is_first_session_idle_ && is_relay_clean_));"}},
+      {"void Client::on_relay_clean(",
+       {"if (restart_generation != restart_generation_ || restart_state_ != RestartState::Pausing ||",
+        "get_test_hook(\"ignore_relay_clean\", 0) > 0) {", "is_relay_clean_ = true;", "check_restart();"}},
+      {"void Client::on_restart_network_disabled(td::uint64 restart_generation, bool is_ok) {",
+       {"if (is_hot_restart_) {", "return start_hot_retirement();", "restart_state_ = RestartState::Offline;",
+        "RESTART_OFFLINE_DELAY;"}},
+      {"void Client::start_hot_retirement() {",
+       {"restart_state_ = RestartState::Retiring;", "\"xkeep_temp_auth_keys\"", "\"xinvoke_without_updates\"",
+        "&Client::on_restart_retired,"}},
+      {"void Client::reset_hot_restart_options(bool need_reset_retirement) {",
+       {"reset_option(\"xfirst_main_session\");", "reset_option(\"xrelay_updates\");"}},
+      {"void Client::on_successor_failed() {",
+       {"\"xfirst_main_session\", make_object<td_api::optionValueEmpty>()", "is_successor_failed_ = true;",
+        "is_retired_relay_clean_ = false;", "request_retired_relay_clean();"}},
+      // 4.8 row 7: without a relay the instance is closed offline, after the clean point
+      {"void Client::check_retired_close() {",
+       {"if (is_first_session_handover_ && !is_retired_relay_clean_) {",
+        "if (is_successor_failed_ && !is_retired_offline_) {", "if (!is_retired_offline_requested_) {",
+        "make_object<td_api::setNetworkType>(make_object<td_api::networkTypeNone>())", "&Client::on_retired_offline",
+        "close_retired(now, td::Slice());"}},
+      {"void Client::on_retired_offline(", {"is_retired_offline_ = true;", "check_retired_close();"}},
+      // the next instance takes the copies of the relay at its start and finishes the handover after its
+      // authorization, also if the old instance was closed before
+      {"void Client::on_predecessor_closed() {",
+       {"is_predecessor_closed_ = true;", "if (!was_authorized_) {", "on_last_successor_attempt();", "return;",
+        "finish_successor_start();"}},
+      // review finding E2: TDLib keeps the journal of the relay for a second attempt of a failed next instance, until
+      // the server says that it creates none: the second attempt and a next instance without the old one are the last
+      {"void Client::on_last_successor_attempt() {",
+       {"if (!is_successor_ || is_last_successor_attempt_ || was_authorized_) {", "is_last_successor_attempt_ = true;",
+        "if (authorization_state_ == nullptr || td_client_.empty() || closing_ || logging_out_) {",
+        "\"xsuccessor_last_attempt\", make_object<td_api::optionValueBoolean>(true)"}},
+      {"void Client::finish_successor_start() {",
+       {"is_successor_ = false;", "\"xrelay_updates\", make_object<td_api::optionValueEmpty>()",
+        "\"xsingle_main_session\", make_object<td_api::optionValueEmpty>()"}},
+      // K4: the versions of other messages and of edits are queued once, whichever instance queued them first
+      {"void Client::process_new_message_queue(int64 chat_id, int state) {",
+       {"bool has_version = dedup_ != nullptr && common_box_message_id == 0;",
+        "bool is_version_queued = has_version && dedup_->skip_queued_version(dedup_instance_id_, get_dedup_key());",
+        "dedup_->is_duplicate(dedup_instance_id_, get_dedup_key(), td::Time::now(),",
+        "!is_already_queued && !is_version_queued)) {", "if (is_version_queued) {", "continue;",
+        "auto update_id = add_message_update(update_type, message_info, chat_id);",
+        "if (has_version && update_id != 0) {",
+        "dedup_->on_version_queued(dedup_instance_id_, std::move(dedup_key), td::Time::now());"}},
       {"void Client::on_closed() {",
        {"td_client_.reset();", "auto closing_drop_line = get_closing_drop_line();",
         "LOG(WARNING) << closing_drop_line;"}},
@@ -2454,17 +2899,30 @@ void test_query_and_close_calls(const char *client_source_path) {
     auto source = get_function_source(client, call.function);
     CHECK_TEST(has_in_order(source, call.parts), "%s: %s", call.function, source.empty() ? "not found" : "changed");
   }
-  static_assert(telegram_bot_api::RETIRED_CLOSE_MAX_ROUNDS == 3, "the value documented in RESTARTS.md");
   // the options of hot handovers at every start: the continuation only with the flag and without the option against it
   CHECK_TEST(has_in_order(get_function_source(client, "void Client::on_update_authorization_state() {"),
                           {"set_handover_option(\"xsuccessor_key_ready\", false);",
                            "set_handover_option(\"xcontinue_main_sessions\", is_session_continuation_enabled());",
+                           "set_handover_option(\"xsuccessor_last_attempt\", is_last_successor_attempt_);",
+                           "if (is_session_continuation_enabled()) {",
+                           "relay_id = make_object<td_api::optionValueInteger>(tqueue_id_);",
+                           "make_object<td_api::setOption>(\"xupdate_relay_id\", std::move(relay_id))",
                            "setTdlibParameters"}),
              "xcontinue_main_sessions isn't set at every start before setTdlibParameters");
   // the queries and polls of old updates are forgotten every second for every bot, also without new updates
   std::string client_manager_path = client_source_path;
   client_manager_path.replace(client_manager_path.rfind("Client.cpp"), 10, "ClientManager.cpp");
-  auto periodic = get_function_source(read(client_manager_path), "void ClientManager::run_periodic_tasks() {");
+  auto client_manager = read(client_manager_path);
+  // review finding E2: the second attempt of the next instance is the last one
+  CHECK_TEST(has_in_order(get_function_source(client_manager, "void ClientManager::create_client_actor(td::uint64 id) {"),
+                          {"if (is_successor) {", "if (client_info->is_successor_recreated_) {",
+                           "send_closure(client_info->client_, &Client::on_last_successor_attempt);"}),
+             "the second attempt of the next instance isn't told that it is the last one");
+  CHECK_TEST(has_in_order(get_function_source(client_manager, "void ClientManager::hangup_shared() {"),
+                          {"if (!close_flag_ && !info->is_client_authorized_ && !info->is_successor_recreated_) {",
+                           "info->is_successor_recreated_ = true;", "create_client_actor(id);"}),
+             "the second attempt isn't created only once and only before the old instance was released");
+  auto periodic = get_function_source(client_manager, "void ClientManager::run_periodic_tasks() {");
   CHECK_TEST(has_in_order(periodic, {"for (auto id : clients_.ids()) {", "if (client_info->dedup_ != nullptr) {",
                                      "client_info->dedup_->forget_old_queries(now);"}),
              "ClientManager::run_periodic_tasks doesn't forget old queries");
@@ -2480,6 +2938,61 @@ void test_query_and_close_calls(const char *client_source_path) {
 
 }  // namespace
 
+// the data races of vanilla TDLib at the close of an instance, which ThreadSanitizer reports in the all-orders scenarios
+// of continuation-test, are harmless because of these facts of the TDLib sources; a check fails, if an update of TDLib
+// changes one of them, so that the races are assessed again (handover/README.md, "ThreadSanitizer")
+void test_close_race_premises(const std::string &client_source_path) {
+  auto root = client_source_path.substr(0, client_source_path.rfind("telegram-bot-api/Client.cpp"));
+  auto td = read(root + "td/td/telegram/Td.cpp");
+  auto watchdog = read(root + "td/td/telegram/net/TempAuthKeyWatchdog.h");
+  auto dispatcher = read(root + "td/td/telegram/net/NetQueryDispatcher.cpp");
+  auto auth_data = read(root + "td/td/telegram/net/AuthDataShared.cpp");
+  auto session = read(root + "td/td/telegram/net/Session.h");
+  auto actor_id = read(root + "td/tdactor/td/actor/impl/ActorId.h");
+  auto object_pool = read(root + "td/tdutils/td/utils/ObjectPool.h");
+  // (a) Td::clear resets the watchdog of Global, while a Session of the instance, which starts on a thread of the
+  // network, reads it to register its key: the close flag is set before, and the watchdog sends no
+  // auth.dropTempAuthKeys after it, so a registration, which is lost or reaches the watchdog, which is being closed,
+  // changes nothing
+  CHECK_TEST(has_in_order(get_function_source(td, "void Td::close_impl(bool destroy_flag) {"),
+                          {"close_flag_ = 1;", "G()->set_close_flag();"}) &&
+                 has_in_order(get_function_source(td, "void Td::clear() {"),
+                              {"G()->net_query_dispatcher().stop();",
+                               "G()->set_temp_auth_key_watchdog(ActorOwn<TempAuthKeyWatchdog>());"}),
+             "Td sets the close flag and stops the dispatcher before it resets the watchdog");
+  CHECK_TEST(has_in_order(watchdog, {"void timeout_expired() final {", "if (!G()->close_flag()) {",
+                                     "telegram_api::auth_dropTempAuthKeys(", "void on_result(NetQueryPtr query) final {"}),
+             "TempAuthKeyWatchdog sends auth.dropTempAuthKeys only before the close flag");
+  // the identifier of an actor, which is read while it is reset, names the old actor or none: a message to an actor,
+  // which no longer lives, is dropped by the generation of its slot, whose memory the pool frees only in its destructor
+  CHECK_TEST(has_in_order(actor_id, {"ActorInfo *ActorId<ActorType>::get_actor_info() const {", "if (ptr_.is_alive()) {",
+                                     "return nullptr;"}),
+             "a message to an actor, which no longer lives, isn't dropped by the generation of its slot");
+  auto pool_destructor = object_pool.find("~ObjectPool() {");
+  auto pool_delete = object_pool.find(" delete ");
+  CHECK_TEST(pool_destructor != std::string::npos && pool_delete != std::string::npos && pool_delete > pool_destructor &&
+                 object_pool.find(" delete ", pool_delete + 1) == std::string::npos,
+             "ObjectPool frees the memory of a slot before its destructor");
+  // (b) Td::close_impl writes close_flag_, while Td::send_update reads it for the server time update of a Session: the
+  // update is dropped only after close_flag_ is 5, which is set only after every Session released the reference of
+  // AuthDataShared to Td, so every value, which the Session can read, gives the same result
+  CHECK_TEST(has_in_order(get_function_source(td, "void Td::send_update(tl_object_ptr<td_api::Update> &&object) {"),
+                          {"if (close_flag_ >= 5 && object_id != td_api::updateAuthorizationState::ID) {",
+                           "callback_->on_result(0, std::move(object));"}),
+             "Td::send_update compares close_flag_ not only with 5");
+  auto on_closed = get_function_source(td, "void Td::on_closed() {");
+  CHECK_TEST(has_in_order(on_closed, {"close_flag_ = 5;"}) &&
+                 has_in_order(get_function_source(td, "void Td::dec_actor_refcnt() {"),
+                              {"if (actor_refcnt_ == 0) {", "G()->set_option_manager(nullptr);", "close_flag_ = 4;",
+                               "} else if (close_flag_ == 4) {", "on_closed();"}),
+             "close_flag_ is 5 before the references to Td were released");
+  CHECK_TEST(has_in_order(dispatcher, {"td_guard_ = create_shared_lambda_guard([actor = create_reference()] {});"}) &&
+                 has_in_order(dispatcher, {"AuthDataShared::create(dc_id, std::move(public_rsa_key), td_guard_)"}) &&
+                 has_in_order(auth_data, {"guard_(std::move(guard))"}) &&
+                 has_in_order(session, {"std::shared_ptr<AuthDataShared> shared_auth_data_;"}),
+             "a Session doesn't keep the reference to Td through AuthDataShared");
+}
+
 int main(int argc, char **argv) {
   if (argc != 2) {
     std::printf("Usage: %s <path to telegram-bot-api/Client.cpp>\n", argv[0]);
@@ -2487,6 +3000,7 @@ int main(int argc, char **argv) {
   }
   std::setvbuf(stdout, nullptr, _IOLBF, 0);
   test_retired_update_actions(argv[1]);
+  test_close_race_premises(argv[1]);
   test_retired_drop_description();
   test_dedup();
   test_successor_methods();
@@ -2494,6 +3008,7 @@ int main(int argc, char **argv) {
   test_restart_errors();
   test_message_gaps_in_order();
   test_message_gaps_out_of_order();
+  test_message_gaps_outgoing_unconfirmed();
   test_message_gaps_declared();
   test_message_gaps_phases();
   test_message_gaps_retired_drops();
@@ -2506,9 +3021,13 @@ int main(int argc, char **argv) {
   test_message_gap_metrics_and_log_lines();
   test_message_gap_calls(argv[1]);
   test_dedup_calls(argv[1]);
+  test_first_session_calls(argv[1]);
   test_message_queued_bit();
   test_queue_once_orders();
   test_query_ring();
+  test_queued_versions();
+  test_rings_pinned_during_handovers();
+  test_ring_safety_limit();
   test_query_and_close_calls(argv[1]);
   test_message_gaps_performance();
 

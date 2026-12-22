@@ -98,6 +98,12 @@ class Client final : public WebhookActor::Callback {
   // the previous Client of the bot was stopped after a hot handover
   void on_predecessor_closed();
 
+  // this next instance of a hot handover is the last attempt: if it fails, the server creates no other one, because it
+  // is the second attempt or the old instance was closed (report RC2, 4.8 row 6; review finding E2)
+  void on_last_successor_attempt();
+
+  void on_successor_failed();
+
   // the promise is resolved when the TDLib instance is connected to Telegram for the first time or receives its first
   // update for the bot, which may be filtered out by allowed_updates, whichever happens first
   void wait_connected(td::Promise<td::Unit> promise);
@@ -632,7 +638,18 @@ class Client final : public WebhookActor::Callback {
   // error is the reason of a failed key step for the log
   void finish_restart_preparation(BotMetrics::KeyStepResult result, td::Slice error = td::Slice());
 
+  void on_first_session_excluded(td::uint64 restart_generation, object_ptr<td_api::Object> result);
+
+  // the answer to xrelay_updates in the pause: the clean point of the relay of updates (td-patch 0008)
+  void on_relay_clean(td::uint64 restart_generation, object_ptr<td_api::Object> result);
+
+  void start_hot_retirement();
+
   void on_restart_retired(td::uint64 restart_generation, object_ptr<td_api::Object> result);
+
+  void on_first_session_released(td::uint64 restart_generation, object_ptr<td_api::Object> result);
+
+  void save_restart_database();
 
   void on_restart_database_saved(td::uint64 restart_generation, object_ptr<td_api::Object> result);
 
@@ -669,18 +686,26 @@ class Client final : public WebhookActor::Callback {
 
   void on_connected();
 
+  // the gate of the old instance of a hot handover: it is closed, when it gets no requests, has nothing to handle and
+  // TDLib holds no update, which wasn't copied to the next instance
   void check_retired_close();
 
-  void on_retired_network_disabled(td::uint64 round, object_ptr<td_api::Object> result);
+  void request_retired_relay_clean();
+  void on_retired_relay_clean_answered(td::uint64 check_generation);
+  bool is_test_authorization_held() const;
+  static int test_held_authorization_count_;  // all Clients run on the same scheduler
+  void on_retired_offline(td::uint64 check_generation, object_ptr<td_api::Object> result);
+  void on_retired_relay_clean(td::uint64 check_generation, object_ptr<td_api::Object> result);
 
-  void on_retired_network_failed(td::Slice reason);
+  // the next instance of a hot handover uses all main sessions and stops its relay of updates; only after it was
+  // authorized, so that it took the copies of the old instance first
+  void finish_successor_start();
 
   // returns true if the next instance continues the main sessions of this one (xcontinue_main_sessions of td-patch 0008)
   bool is_session_continuation_enabled() const;
 
-  // closes the old instance of a hot handover; offline_time is the time since its network was disabled or 0, reason is
-  // empty for an idle instance
-  void close_retired(double now, double offline_time, td::Slice reason);
+  // closes the old instance of a hot handover; reason is empty for an idle instance and names the failure otherwise
+  void close_retired(double now, td::Slice reason);
 
   void on_successor_single_session_cleared(td::uint64 restart_generation, object_ptr<td_api::Object> result);
 
@@ -1826,6 +1851,13 @@ class Client final : public WebhookActor::Callback {
   bool has_hot_option_error_ = false;  // an option of hot handovers wasn't set at start
   bool is_hot_restart_ = false;        // the current restart is a hot handover
   bool is_successor_key_requested_ = false;  // TDLib prepares the temporary key for the next instance
+  // the next instance continues the main session #0 of this one, which is released at the cut (td-patch 0008)
+  bool is_first_session_handover_ = false;
+  bool is_first_session_requested_ = false;  // xfirst_main_session was answered, so xfirst_main_session_idle counts
+  bool is_first_session_idle_ = false;       // the session #0 has no queries in flight and gets no new ones
+  bool is_relay_clean_ = false;  // xrelay_updates was answered: the instance handled every push, which wasn't copied
+  bool is_predecessor_closed_ = false;  // the old instance was closed before this one was authorized
+  bool is_last_successor_attempt_ = false;  // no other next instance is created, if this one fails
   bool is_update_buffering_ = false;         // updates received after the cut are kept until the commit
   bool is_copying_ = false;                  // the database is being copied
   bool is_copy_retried_ = false;
@@ -1834,20 +1866,29 @@ class Client final : public WebhookActor::Callback {
   RestartFailReason deferred_cancel_fail_reason_ = RestartFailReason::Other;
   double restart_start_time_ = 0.0;
   double restart_cut_start_time_ = 0.0;
-  double last_tdlib_update_time_ = 0.0;
   double retired_time_ = 0.0;
   td::FlatHashMap<td::int32, td::int64> retired_dropped_update_counts_;  // by the identifier of the TDLib update
   td::int64 retired_forwarded_update_count_ = 0;
-  // the close of the old instance after the switch, like the close of an ordinary restart (check_retired_close):
-  //  Online: waiting until requests go to the new instance and this one is idle;
-  //  GoingOffline: waiting for an answer to setNetworkType(networkTypeNone);
-  //  Offline: waiting RESTART_HOT_QUIET_DELAY without TDLib updates, then closing, if idle; otherwise the network is
-  //  enabled again, unless it is the last of RETIRED_CLOSE_MAX_ROUNDS rounds
-  enum class RetiredCloseStep : td::int8 { Online, GoingOffline, Offline };
-  RetiredCloseStep retired_close_step_ = RetiredCloseStep::Online;
-  int retired_close_round_ = 0;     // the number of times the network was disabled
-  double retired_step_time_ = 0.0;  // GoingOffline: when the network was being disabled; Offline: when it was disabled
-  bool is_retired_network_failed_ = false;  // the network wasn't disabled; the instance is closed with network
+  // the gate of the old instance (check_retired_close): with session continuation it closes the instance only after
+  // TDLib answered xrelay_updates again, when the instance got no requests and had nothing to handle: then TDLib holds
+  // no update from a result of its requests, which no push carried, so the relay has no copy of it (report RC2, K5)
+  bool is_retired_relay_clean_requested_ = false;
+  bool is_retired_relay_clean_ = false;
+  // TDLib answered, that the journal of the relay didn't keep some copies, and the next instance isn't authorized: the
+  // gate waits (report RC2, 4.8 row 8)
+  bool is_retired_relay_journal_broken_ = false;
+  // the number of the last request of the gate, whose answer counts; after the next instance failed twice the gate asks
+  // TDLib to take over the copies, which the next instance published (report RC2, 4.8 row 7)
+  td::uint64 retired_relay_check_generation_ = 0;
+  // the number of requests sent to TDLib, when the last request of the gate was sent: its answer counts only if no
+  // request was sent after it, because TDLib can answer it before such a request finishes and holds an update from its
+  // result (report RC2, K5; review finding S4)
+  td::uint64 retired_relay_clean_request_count_ = 0;
+  bool is_successor_failed_ = false;
+  // after the next instance failed twice, the instance disables its network before its close, because nothing copies
+  // the pushes, which it would receive after its close started
+  bool is_retired_offline_requested_ = false;
+  bool is_retired_offline_ = false;
   // received messages and callback queries dropped, because the instance was closing; see get_closing_drop_line
   td::int64 closing_dropped_message_count_ = 0;
   std::array<int32, 5> closing_dropped_message_ids_{};  // the first ones
@@ -1903,6 +1944,7 @@ class Client final : public WebhookActor::Callback {
 
   struct YetUnsentMessage {
     int64 send_message_query_id = 0;
+    bool is_common_box = false;  // a message of a private chat or a basic group, see on_outgoing_common_box_message
   };
   td::FlatHashMap<MessageFullId, YetUnsentMessage, MessageFullIdHash> yet_unsent_messages_;
 
@@ -2013,6 +2055,7 @@ class Client final : public WebhookActor::Callback {
   std::queue<PromisedQueryPtr> cmd_queue_;
   td::vector<object_ptr<td_api::Object>> pending_updates_;
   td::Container<td::unique_ptr<TdQueryCallback>> handlers_;
+  td::uint64 sent_request_count_ = 0;  // the number of requests sent to TDLib
 
   static constexpr int32 LONG_POLL_MAX_TIMEOUT = 50;
   static constexpr double LONG_POLL_MAX_DELAY = 0.002;

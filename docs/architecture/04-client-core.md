@@ -379,9 +379,11 @@ Preparing: has_hot_option_error_ -> cancel_restart (P0 error; retried with the b
            otherwise setOption(xprepare_successor_key=true); wait for updateOption
            xsuccessor_key_ready=true received after that answer, or 10 s; on a timeout or an error reset the option;
            state None, P0.ok
-restart (hot): as above, but can_finish_restart_pause() ignores the active request count
+restart (hot): as above, but can_finish_restart_pause() ignores the active request count; with session continuation
+          also setOption(xfirst_main_session) and setOption(xrelay_updates=true), and the pause waits for the facts
+          xfirst_main_session_idle and the answer to xrelay_updates (the clean point of the relay, on_relay_clean)
 continue_restart (hot): cut deadline = now + 2 s
-Draining (hot): -> GoingOffline at once; Offline (hot): quiet 0.1 s after the answer and the last TDLib update ->
+Draining (hot): -> GoingOffline at once; the answer to network-off -> start_hot_retirement at once, no quiet wait ->
 Retiring: setOption(xkeep_temp_auth_keys=true), setOption(xinvoke_without_updates=true); its answer is the cut:
           is_update_buffering_ (updates go to pending_updates_); setDatabaseEncryptionKey("") (binlog barrier);
           copy_database_and_switch on scheduler 10 of webhook certificates, which has no long tasks
@@ -389,13 +391,11 @@ Retiring: setOption(xkeep_temp_auth_keys=true), setOption(xinvoke_without_update
           written); a changed database is copied once more after a new barrier
 commit:   is_retired_, state Closing, dedup start, log "Hand over bot ...", process_pending_updates() through the gate,
           webhook_id_.reset() (WebhookActor::hangup keeps the webhook), setNetworkType(Other), P2.ok
-retired:  check_retired_close every 50 ms from timeout_expired: when requests go to the new instance and
-          can_close_for_restart() (with session continuation; without it closed with network at once),
-          setNetworkType(None) (RetiredCloseStep GoingOffline), the answer (Offline), 0.1 s
-          without TDLib updates (last_tdlib_update_time_ is refreshed while offline), then close_retired -> TDLib
-          close; busy again -> setNetworkType(Other) and a next round, at most RETIRED_CLOSE_MAX_ROUNDS = 3, the last
-          one closes offline; an error or 5 s without an answer: closed with network (a later answer enables the
-          network again); 3600 s: closed in any step;
+retired:  check_retired_close (the gate, report RC2 step 3) re-checks its facts every 50 ms from timeout_expired:
+          never while is_request_target_; then the lifetime of 3600 s closes it as a logged failure; when
+          can_close_for_restart(), with session continuation setOption(xrelay_updates=true) once and the close after
+          its answer (on_retired_relay_clean: TDLib holds no update from a result of its requests), without it at
+          once; close_retired -> TDLib close with the network on;
           finish_closing stops the Client; on_closed logs the closing drops (get_closing_drop_line), skips the rmrf and
           the webhook erase of logOut
 cancel_restart (hot, before the commit): reset the options of TDLib (xinvoke and xkeep after the cut, always
