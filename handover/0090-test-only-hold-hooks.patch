@@ -37,6 +37,12 @@ The option xtest_relay_journal_bytes, set before the relay of an instance starts
 journal of its relay (64 MiB, td/telegram/net/UpdateRelay.h), so that a test fills it with a few pushes: the journal
 is broken after the commit, until the next instance is authorized (W29, report RC2, 4.8 row 8).
 
+The function test_shift_handed_over_clock (Session.cpp) moves the clock of the table of the sessions, which closed
+instances handed over (td-patch 0008), by the given seconds and erases the records, which expired by then; every
+later erasure (each sync of the keys of TempAuthKeyWatchdog and each hand over) uses the moved clock too. So the time,
+which a record lives, is an event of the test, not a wait: W23 moves the clock past the former limit of 10 seconds
+(the mutation TM15), while the temporary keys of the records are still valid.
+
 The patch changes lines of td-patches 0003 and 0008, so after it is applied CMake no longer detects them as applied:
 configure a tree with this patch only once (the Docker image does), as with handover/0006.
 
@@ -717,3 +723,40 @@ diff --git a/td/telegram/UpdatesManager.cpp b/td/telegram/UpdatesManager.cpp
      if (!producer_relay_->has_other_instances(get_relay_instance_id())) {
        // the copies of an earlier handover of the bot are obsolete: it ended before this one could start
        producer_relay_->erase();
+diff --git a/td/telegram/net/Session.cpp b/td/telegram/net/Session.cpp
+--- a/td/telegram/net/Session.cpp
++++ b/td/telegram/net/Session.cpp
+@@ -97,8 +97,11 @@
+   // its name runs, e.g. the main session #0 of the next instance of a hot handover, because nothing would continue it
+   std::map<std::pair<uint64, string>, int32> live_session_counts;
+   uint64 last_claim_id = 0;
++  // test only (handover/0090-test-only-hold-hooks.patch): the seconds, which the test added to the clock of the table
++  double test_clock_shift = 0.0;
+ 
+   void erase_expired(double now) {
++    now += test_clock_shift;  // test only: the clock of the table passed the shift, as if the time went on
+     for (auto it = sessions.begin(); it != sessions.end();) {
+       if (it->second.tmp_auth_key_expires_at <= now) {
+         if (!it->second.is_continued) {
+@@ -117,6 +120,21 @@
+   static auto *sessions = new HandedOverSessions();  // never destroyed, because Sessions can be closed at exit
+   return *sessions;
+ }
++}  // namespace
++
++// test only (handover/0090-test-only-hold-hooks.patch): moves the clock of the table of the handed over sessions by the
++// seconds, which the time would take, and erases the records, which expired by then, as every sync of the keys of
++// TempAuthKeyWatchdog and every hand over does (W23: the former limit of 10 seconds as an event of the test)
++void test_shift_handed_over_clock(double seconds) {
++  auto &handed_over = get_handed_over_sessions();
++  std::lock_guard<std::mutex> guard(handed_over.mutex);
++  handed_over.test_clock_shift = seconds;
++  handed_over.erase_expired(Time::now());
++  LOG(WARNING) << "Shift the clock of the handed over sessions by " << seconds << " seconds because of a test hook: "
++               << handed_over.sessions.size() << " records";
++}
++
++namespace {
+ 
+ // the session, which prepared the temporary key of the main session of the next instance (td-patch 0004)
+ bool is_successor_key_session(Slice name) {

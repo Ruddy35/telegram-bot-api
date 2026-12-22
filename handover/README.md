@@ -264,7 +264,7 @@ without it, `[continue]` checks with it.
   sessions only.
 
 The wire level of report RC2, 6.6 (`handover/all_orders.h`, run by `continuation-test` with the other scenarios, or
-alone with `--only=orders` or `--only=W1,W12,...`): the scenarios W1-W29 (and W1b, W18b, W23b, W26b), each played in every
+alone with `--only=orders` or `--only=W1,W12,...`): the scenarios W1-W29 (and W1b, W1c, W3b, W11b, W18b, W23b, W26b), each played in every
 order of its held events. The hold points of `0090-test-only-hold-hooks.patch` keep an event of TDLib, as if it were
 still in flight, until the test releases it: H1a and H1b, a push in a Session before and after its publication in the
 relay; H2, the path from Td to UpdatesManager (an option); H3s and H3r, the send of a relay marker by the proxy of the
@@ -285,12 +285,14 @@ The hooks hold only events, whose order the code doesn't fix, so no explored ord
 a push before its Session parses it, a marker on its way, the creation of a Session, a registration with the watchdog,
 a close request; the next instance is authorized (`xsuccessor_authorized`) after its subscription, as the server does,
 and in W26b at every point of its steps (the server authorizes it, when its Client is ready, which can come before or
-after any of them). The orders explored (2026-12-21): W1 8, W1b 8, W2 12, W3 4, W4 3, W5 2, W6 2, W7 15, W8 4, W9 7, W10
-3, W11 3, W12 12, W13 10, W14 10, W15 40, W16 5, W17 8, W18 12, W18b 18, W19 2, W20 3, W21 12, W22 12, W23 8, W23b 6,
-W24 15, W25 6, W26 3, W26b 5, W27 2, W28 2, W29 1: 263 runs in about 150 s. The pushes, which only the relay brings to
-the next instance, are omitted by the `getDifference` of the fake DC, so the relay is needed for them. Mutations of TDLib
-killed by the scenarios: TM1, TM4-TM7, TM10, TM12-TM14, TM16, TM18, TM20, TM21, TM23, TM24, TM34 and TM40-TM43
-(VERIFICATION.md lists which scenario kills which). Under ThreadSanitizer every scenario passes; its reports (4 to 8 in a run of all scenarios) are two data races
+after any of them). The orders explored (2026-12-22): W1 8, W1b 8, W1c 3, W2 12, W3 4, W3b 3, W4 10, W5 4, W6 2, W7 15,
+W8 3, W9 7, W10 12, W11 3, W11b 2, W12 12, W13 10, W14 10, W15 40, W16 5, W17 8, W18 12, W18b 18, W19 6, W20 3, W21 12,
+W22 12, W23 8, W23b 6, W24 15, W25 6, W26 3, W26b 5, W27 2, W28 2, W29 1: 292 runs (the whole `continuation-test` with
+them in 8.8 minutes; an order, in which a closing Session acknowledges a push only after `ACK_DELAY`, waits for it). The pushes, which only the relay brings to
+the next instance, are omitted by the `getDifference` of the fake DC, so the relay is needed for them. Every scenario has a
+mutation of TDLib, which it kills (VERIFICATION.md, "The wire level of hot handovers: a killing mutation per scenario",
+lists which scenario kills which and in how many orders): TM1, TM4-TM8, TM10-TM24, TM34, TM40-TM49, TM50,
+TM51, TM52c and TM53. Under ThreadSanitizer every scenario passes; its reports (4 to 8 in a run of all scenarios) are two data races
 of vanilla TDLib at the close of an instance, which neither td-patches nor hooks touch, and which are harmless by
 the code (round 3 of the final verification; `handover-test` checks these facts of the sources, so that an update of
 TDLib, which changes one of them, fails it, and the source mutations SM1-SM6 are killed):
@@ -334,6 +336,41 @@ W20 asserts the removal of the pending update of the channel after `CHANNEL_PRIV
 (`Drop postponed update <id> with PTS 13 of server message 2002 in chat <chat>, which the bot can't access`), which the
 log has at the default verbosity; vanilla TDLib removes it too, but logs it only at verbosity 3
 (`TM43-inaccessible_channel_update_applied_again` lets vanilla TDLib handle it again: killed in 3 of 3 orders).
+
+Round 3 of the final verification gave every scenario a mutation of the mechanism, which it covers, and made the
+events, which report 6.6 lists, held events. The server closes an instance with `td_api::close`, which Td holds (H7td),
+so that the close is an event in the order of W3, W3b, W4, W10 and W26; the acknowledgement of a push by the old
+instance is an event (H9, W3b, W4: a Session acknowledges a push with its next packet or after `ACK_DELAY`, 30 seconds
+of `td/mtproto/SessionConnection.h`, so these steps have a safety net of 60 seconds, and S_1 of A is held open by H7s
+until its acknowledgement arrived, because a closing Session may never send it). New and changed scenarios: W1c, a push
+on its way from the Session to UpdatesManager (H2), while the relay starts and its marker is sent (H3s): the clean
+point comes only after the push (TM22, 2 of 3 orders); W3b, a push, which A's S_1 parses after Td of A handled the
+close, acknowledged before the session closes, so only the copy covers it (`TM44-relay_skips_closing`: no copy after the
+close flag); W4, the acknowledgement of a push held in a gap and the omitted message (TM20, 10 of 10); W5, the PTS of
+M50 is taken before B starts, so that B's forced `getDifference` starts after it, and the re-sends are held (TM8, the
+former rule "PTS up to the start of getDifference", 4 of 4); W8, the release of `#0` held (H4) and the cancel before or
+after it (`TM17-hold_ignored`: A's new `#0` was created before the held release went on; `TM46-released_not_taken_back`);
+W10, the gate asks A for the clean point again while its gap is open and closes it by its lifetime (H7td): the answer
+comes only after the gap was filled (TM21, `TM47-clean_ignores_gap`); W11 sends 6 new queries after the exclusion, so
+that a mutation, which sends to `#0` again, sends one of them there (TM11, 3 of 3); W11b, queries, which `#0` didn't send
+yet, because A is offline, at the exclusion (TM19, 1 of 2); W15 pushes callback queries, which `getDifference` never
+returns (`TM48-one_relay_for_all_bots`, 40 of 40); W16 (`TM49-refused_session_kept`: bad_msg 17 doesn't fail the
+continued session); W17 waits, until no `getDifference` of B runs, before B grows (`TM50-created_anew_no_get_difference`,
+6 of 8: neither the updatesTooLong of new_session_created nor the one forced after the continuation of a session of a
+closed instance; TM50a, without only the first, survives, because the second covers it); W19 authorizes B in every
+order of the two pushes (`TM51-own_copies_returned`: B gets its own copies back, 3 of 6); W23 moves the clock of the
+table of handed over sessions past the former limit of 10 seconds (`test_shift_handed_over_clock` of `0090`) before
+another bot syncs its keys (TM15, 5 of 8); W26 (`TM52c-difference_from_next_qts`, 3 of 3: in W26 vanilla TDLib drops the
+postponed copy of QTS 52 at the empty answer of a `getDifference`, which the fake DC computed before QTS 51 and 52
+existed, and fills the QTS gap by its next `getDifference`, so `TM52-applied_qts_update_again` and
+`TM52b-qts_update_applied_twice` can't be reached there); W27 (`TM53-no_cold_start_rule`, 1 of 2). The mutations are
+written by `mkmut.py` of the verification (`TMxx` patches against the harness td with `0090`) and run by `tdmut.sh`, as
+before. W13 and W10 at the level of the server are not played in every order: the hold points are armed by the C++ test
+in its own process, and the end-to-end test drives a server process, whose TDLib it can't hold; the guard removes the
+second delivery whichever instance delivers first (`handover-test`, `test_dedup`: "in the other order"), and
+`continuation_test.py lifetime` closes A by its lifetime (the option `retired_lifetime_seconds`, a hook) while its
+`getDifference` is held, the order, in which only the copy covers the message; the other order (the gap filled before
+the lifetime) is the normal close of `kinds`.
 
 Every check of the run must pass (`ALL OK`). `CONTINUATION_TEST_VERBOSITY=<n>` raises the verbosity of `tdlib.log` in
 the work directory for debugging.

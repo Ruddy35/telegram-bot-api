@@ -1,5 +1,7 @@
-// The wire level of report RC2, 6.6: the scenarios W1-W28, each played in every order of its held events, with the
-// real TDLib against the fake DC (included by continuation_test.cpp, --only=orders or --only=W1,...).
+// The wire level of report RC2, 6.6: the scenarios W1-W29 (and the variants W1b, W1c, W3b, W11b, W18b, W23b, W26b),
+// each played in every order of its held events, with the real TDLib against the fake DC (included by
+// continuation_test.cpp, --only=orders or --only=W1,...); each one fails under a mutation of the mechanism, which it
+// covers (VERIFICATION.md, "The wire level of hot handovers: a killing mutation per scenario").
 //
 // The hold points of handover/0090-test-only-hold-hooks.patch (H1a, H1b, H3s, H3r, H5, H6, H7td, H7s, H8, H8w; H2 and
 // H4 by their options) keep an event of TDLib, as if it were still in flight, until the test releases it; the fake DC
@@ -26,6 +28,8 @@ void test_hold_arm(const string &point, int32 count, const string &match);
 vector<std::tuple<uint64, string, string>> test_hold_list();
 bool test_hold_release(uint64 id);
 bool test_hold_is_resumed(uint64 id);
+// handover/0090-test-only-hold-hooks.patch (Session.cpp)
+void test_shift_handed_over_clock(double seconds);
 }  // namespace td
 
 namespace {
@@ -74,6 +78,7 @@ struct Step {
   std::function<void()> run;            // the action, or the release of the held event
   std::function<bool()> done;           // the fact, which completes the step; empty: none
   std::shared_ptr<size_t> released_at;  // a held event of TDLib: the size of the log, when the test released it
+  double timeout = 30;                  // the safety net of the waits for its event and its fact, a failure of the run
 };
 
 struct Run {
@@ -127,9 +132,13 @@ struct Run {
       if (available.empty()) {
         return check(false, "no step can run after " + td::to_string(done.size()) + " steps");
       }
-      // every held event, whose causes ran, is reached before the choice; a step, whose event isn't reached in 30
-      // seconds, is a failure of the run
+      // every held event, whose causes ran, is reached before the choice; a step, whose event isn't reached within
+      // its safety net (30 seconds by default), is a failure of the run
       string missing;
+      double limit = 0;
+      for (auto *step : available) {
+        limit = std::max(limit, step->timeout);
+      }
       bool reached = driver.wait(
           [&] {
             missing.clear();
@@ -140,7 +149,7 @@ struct Run {
             }
             return missing.empty();
           },
-          30);
+          limit);
       if (!reached) {
         return check(false, "not reached: " + missing);
       }
@@ -168,7 +177,7 @@ struct Run {
       if (chosen->run) {
         chosen->run();
       }
-      if (chosen->done && !driver.wait(chosen->done, 30)) {
+      if (chosen->done && !driver.wait(chosen->done, chosen->timeout)) {
         return check(false, "the step " + chosen->name + " didn't complete");
       }
       done.insert(chosen->name);
@@ -437,9 +446,12 @@ struct Bot {
   }
   // A starts the relay and is cut, B starts with the relay and subscribes; the server authorizes B, unless a scenario
   // does it in its steps
-  bool handover_until_b(bool authorize = true) {
+  bool handover_until_b(bool authorize = true, const std::function<void()> &before_b = nullptr) {
     if (!start_a() || !relay_on() || !cut()) {
       return false;
+    }
+    if (before_b) {
+      before_b();
     }
     start_b_async(b, dir + "-b");
     return driver.wait([&] { return is_ready(b) && subscribed(b); }, 15) &&
@@ -623,6 +635,48 @@ void w1(Run &run, Context &context, bool is_container) {
   }
 }
 
+// ---------------------------------------------------------------- W1c: a push on its way to UpdatesManager
+// A's S_1 parsed M5 before the relay started, and Td holds it (H2), as if it were still on its way to UpdatesManager;
+// the relay starts, the relay marker of the main sessions is sent (H3s), and Td passes M5 on, in every order: the clean
+// point comes only after M5 was handled, because the marker comes behind it (I4 (a), TM22)
+void w1c(Run &run, Context &context) {
+  Bot bot(run.driver, context, "w1c");
+  if (!run.check(bot.start_a(), "A didn't start")) {
+    return;
+  }
+  auto &driver = run.driver;
+  auto &a = *bot.a;
+  driver.call(a.client, set_option({"xtest_hold_updates", 'b'}));
+  bot.dc->push_to_session(bot.K[1], bot.S[1], bot.server->new_message(5, false));
+  if (!run.check(driver.wait([&] { return !lines_since(bot.log_start, a.client, {"Hold an update because of"}).empty(); },
+                             15),
+                 "Td didn't hold M5 (H2)")) {
+    return;
+  }
+  td::test_hold_arm("H3s", 1, ":main");
+  uint64 relay = 0;
+  vector<Step> steps;
+  steps.push_back(action_step(
+      "relay on", {}, [&] { relay = driver.send(a.client, set_option({"xrelay_updates", 'b'})); },
+      [&] { return !lines_since(bot.log_start, a.client, {"Relay updates of the bot; wait for "}).empty(); }));
+  steps.push_back(hold_step(driver, "marker sent (H3s)", {"relay on"}, "H3s", ":main", bot.taken));
+  steps.push_back(action_step(
+      "Td passes M5 on (H2)", {}, [&] { driver.send(a.client, set_option({"xtest_hold_updates", 'e'})); },
+      [&] { return !lines_since(bot.log_start, a.client, {"held updates because of a test hook"}).empty(); }));
+  if (!run.play(steps)) {
+    return;
+  }
+  auto clean = driver.wait_response(relay, 15);
+  run.check(is_ok(clean), "xrelay_updates: " + describe(clean));
+  auto passed = line_index_since(bot.log_start, a.client, {"held updates because of a test hook"});
+  auto reached = line_index_since(bot.log_start, a.client, {"Reach the clean point"});
+  run.check(passed >= 0 && reached > passed, "the clean point came, while Td held M5 (TM22)");
+  bot.wait_delivered({{'m', 5}});
+  driver.call(a.client, set_option({"xrelay_updates", 'e'}));
+  run.check(bot.close_all(), "an instance didn't close");
+  bot.once(run, 'm', 5);
+}
+
 // ---------------------------------------------------------------- W2: a push parked on #0 at the cut
 // M43, omitted by getDifference, is parked on S_0 after the pause, while A's getDifference passed its PTS; in every
 // order of its push, of the release of #0 (H4), of B's start and of the re-send of S_0 to B (H9), B receives it once
@@ -710,8 +764,62 @@ Step resend_step(Bot &bot, const string &name, vector<string> after) {
   return step;
 }
 
+// the server closes the instance: its td_api::close is held in Td, before Td handles it (H7td); the step close_step
+// releases it in the order of the scenario
+bool hold_close(Bot &bot, Instance &instance) {
+  td::test_hold_arm("H7td", 1, "close of the instance");
+  bot.close_async(instance);
+  return bot.driver.wait(
+      [&] {
+        for (auto &event : td::test_hold_list()) {
+          if (std::get<1>(event) == "H7td" && bot.taken.count(std::get<0>(event)) == 0) {
+            return true;
+          }
+        }
+        return false;
+      },
+      15);
+}
+Step close_step(Bot &bot, const string &name, vector<string> after) {
+  return hold_step(bot.driver, name, std::move(after), "H7td", "close of the instance", bot.taken);
+}
+
+// whether the message is still in the outbox of the session of the fake DC: the server would re-send it
+bool in_outbox(Bot &bot, uint64 key_id, uint64 session_id, uint64 msg_id) {
+  for (auto &info : bot.dc->sessions()) {
+    if (info.key_id == key_id && info.session_id == session_id) {
+      return std::find(info.unacked.begin(), info.unacked.end(), msg_id) != info.unacked.end();
+    }
+  }
+  return false;
+}
+
+// the acknowledgements, which the fake DC holds (H9), reach it; done, when the push left the outbox of its session, so
+// that the server never sends it again
+Step ack_step(Bot &bot, const string &name, vector<string> after, uint64 key_id, uint64 session_id,
+              std::shared_ptr<uint64> msg_id) {
+  Step step;
+  step.name = name;
+  step.after = std::move(after);
+  step.reached = [&bot] {
+    return bot.dc->held_ack_count() > 0;
+  };
+  step.run = [&bot] {
+    bot.dc->hold_acks(false);
+    bot.dc->release_acks();
+  };
+  step.done = [&bot, key_id, session_id, msg_id] {
+    return *msg_id != 0 && !in_outbox(bot, key_id, session_id, *msg_id);
+  };
+  // a Session acknowledges a push with its next packet, or without one after ACK_DELAY (30 seconds,
+  // td/mtproto/SessionConnection.h), for example while its instance closes: the safety net is longer
+  step.timeout = 60;
+  return step;
+}
+
 // ---------------------------------------------------------------- W3: a push parsed by A after it began to close
-// M30 reaches S_1 of A before A's close, while S_1 closes (its close held, H7s) or after it closed: copied by the relay
+// the server closes A: Td holds td_api::close (H7td) and handles it in the order of the scenario; M30 reaches S_1 of A
+// before or after Td handled the close, while S_1 closes (its close held, H7s) or after it closed: copied by the relay
 // and delivered by B, or re-sent to B's continued S_1, once in every order
 void w3(Run &run, Context &context) {
   Bot bot(run.driver, context, "w3");
@@ -721,12 +829,13 @@ void w3(Run &run, Context &context) {
   auto &a = *bot.a;
   auto m30 = bot.server->new_message(30, true);  // getDifference doesn't return it: B gets it only through the relay
   td::test_hold_arm("H7s", 1, "session_id " + str(bot.S[1]));
+  if (!run.check(hold_close(bot, a), "Td of A didn't hold td_api::close (H7td)")) {
+    return;
+  }
   vector<Step> steps;
-  steps.push_back(action_step(
-      "close A", {}, [&] { bot.close_async(a); },
-      [&] { return !lines_since(bot.log_start, a.client, {"Close Td in state"}).empty(); }));
-  steps.push_back(
-      hold_step(run.driver, "S_1 of A closes (H7s)", {"close A"}, "H7s", "session_id " + str(bot.S[1]), bot.taken));
+  steps.push_back(close_step(bot, "Td of A handles the close (H7td)", {}));
+  steps.push_back(hold_step(run.driver, "S_1 of A closes (H7s)", {"Td of A handles the close (H7td)"}, "H7s",
+                            "session_id " + str(bot.S[1]), bot.taken));
   steps.push_back(action_step("push M30 to S_1", {}, [&] { bot.dc->push_to_session(bot.K[1], bot.S[1], m30); }));
   steps.push_back(grow_step(bot, "B grows", {"S_1 of A closes (H7s)"}));
   if (!run.play(steps)) {
@@ -737,9 +846,44 @@ void w3(Run &run, Context &context) {
   bot.once(run, 'm', 30);
 }
 
+// W3b: the copy is the only cover: A's S_1 parses M31 before or after Td of A handled the close (H7td), and A's
+// acknowledgement of M31 reaches the fake DC (H9) before S_1 of A closes (H7s), so the server never re-sends M31 to B's
+// continued S_1; the relay copies M31 whatever the close flag of A is (TM44), and B delivers it once in every order
+void w3b(Run &run, Context &context) {
+  Bot bot(run.driver, context, "w3b");
+  if (!run.check(bot.handover_until_b(), "the handover until B failed")) {
+    return;
+  }
+  auto &a = *bot.a;
+  auto m31 = bot.server->new_message(31, true);  // getDifference doesn't return it: B gets it only through the relay
+  td::test_hold_arm("H7s", 1, "session_id " + str(bot.S[1]));
+  bot.dc->hold_acks(true);
+  if (!run.check(hold_close(bot, a), "Td of A didn't hold td_api::close (H7td)")) {
+    return;
+  }
+  auto m31_id = std::make_shared<uint64>(0);
+  vector<Step> steps;
+  steps.push_back(close_step(bot, "Td of A handles the close (H7td)", {}));
+  steps.push_back(action_step("push M31 to S_1", {}, [&] { *m31_id = bot.dc->push_to_session(bot.K[1], bot.S[1], m31); }));
+  steps.push_back(ack_step(bot, "A's ack of M31 reaches the fake DC (H9)", {"push M31 to S_1"}, bot.K[1], bot.S[1], m31_id));
+  steps.push_back(hold_step(run.driver, "S_1 of A closes (H7s)",
+                            {"Td of A handles the close (H7td)", "A's ack of M31 reaches the fake DC (H9)"}, "H7s",
+                            "session_id " + str(bot.S[1]), bot.taken));
+  steps.push_back(grow_step(bot, "B grows", {"S_1 of A closes (H7s)"}));
+  if (!run.play(steps)) {
+    return;
+  }
+  bot.wait_delivered({{'m', 31}});
+  run.check(bot.count(bot.b.get(), 'm', 31) == 1, "B didn't deliver the copy of M31 (TM44)");
+  run.check(bot.close_all(), "an instance didn't close");
+  bot.once(run, 'm', 31);
+}
+
 // ---------------------------------------------------------------- W4: the ack of a held push left with the repair
-// A holds M41 in a gap (M40 is missing) and acknowledged it, its getDifference is held; A closes before or after the
-// answer: the copy of M41 and B's own getDifference cover M40 and M41 once
+// A holds M41 in a gap (M40 is missing), its getDifference is held, and its acknowledgement of M41 is held by the fake DC
+// (H9); getDifference doesn't return M41, so that the copy covers it, if the ack reached the server; Td of A handles
+// the close (H7td), the ack arrives, before S_1 of A closes (H7s: a closing Session may never send its ack), and A's
+// getDifference is answered in every order: B covers M40 and M41 once
 void w4(Run &run, Context &context) {
   Bot bot(run.driver, context, "w4");
   if (!run.check(bot.handover_until_b(), "the handover until B failed")) {
@@ -751,18 +895,24 @@ void w4(Run &run, Context &context) {
     bot.server->hold_sessions = {bot.S[1], bot.S[2]};
   }
   bot.hold_queries("updates.getDifference");
+  bot.dc->hold_acks(true);
+  td::test_hold_arm("H7s", 1, "session_id " + str(bot.S[1]));
   bot.server->new_message(40, false);
-  bot.dc->push_to_session(bot.K[1], bot.S[1], bot.server->new_message(41, false));
-  if (!run.check(run.driver.wait([&] { return bot.held_query_count() == 1; }, 15), "A's getDifference wasn't held")) {
+  auto m41_id = std::make_shared<uint64>(
+      bot.dc->push_to_session(bot.K[1], bot.S[1], bot.server->new_message(41, true)));  // only the copy covers it
+  if (!run.check(run.driver.wait([&] { return bot.held_query_count() == 1; }, 15), "A's getDifference wasn't held") ||
+      !run.check(hold_close(bot, a), "Td of A didn't hold td_api::close (H7td)")) {
     return;
   }
   vector<Step> steps;
-  steps.push_back(action_step(
-      "close A", {}, [&] { bot.close_async(a); },
-      [&] { return !lines_since(bot.log_start, a.client, {"Close Td in state"}).empty(); }));
+  steps.push_back(ack_step(bot, "A's ack of M41 reaches the fake DC (H9)", {}, bot.K[1], bot.S[1], m41_id));
+  steps.push_back(close_step(bot, "Td of A handles the close (H7td)", {}));
   steps.push_back(bot.get_difference_step("A's getDifference answered", {}, bot.a, true));
   steps.back().done = nullptr;  // after the close of A nothing handles it
-  steps.push_back(grow_step(bot, "B grows", {"close A"}));
+  steps.push_back(hold_step(run.driver, "S_1 of A closes (H7s)",
+                            {"Td of A handles the close (H7td)", "A's ack of M41 reaches the fake DC (H9)"}, "H7s",
+                            "session_id " + str(bot.S[1]), bot.taken));
+  steps.push_back(grow_step(bot, "B grows", {"S_1 of A closes (H7s)"}));
   if (!run.play(steps)) {
     return;
   }
@@ -773,20 +923,30 @@ void w4(Run &run, Context &context) {
 }
 
 // ---------------------------------------------------------------- W5, W6: B continues the parked pushes
-// after A's close M50 (omitted by getDifference) is parked on S_2, a callback query Q51 on S_1, and Q52 in a container
-// with the old seq 1 on S_1 (W6); B grows: in every order of the creation of #1 and #2 (H8), and then the forced
-// getDifference is answered (H9; R12b holds it across a continuation): each reaches B once
+// W5: the PTS of M50 is taken before B starts, so that B's first getDifference passes it without returning it (the
+// server omits it), and M50 is parked on S_2 of A, which closed without it; Q51 is parked on S_1. B grows: in every
+// order of the creation of #1 and #2 (H8), of the answer of the forced getDifference, which starts after the PTS of
+// M50 (H9; R12b holds it across a continuation), and of the re-sends of S_1 and S_2 to B (H9): each reaches B once (the
+// former rule "PTS up to the start of getDifference" drops M50: TM8). W6: Q52 in a container with the old seq 1 on S_1
+// after A's close, in every order of the creation of #1 and #2 and the answer of the forced getDifference
 void w5(Run &run, Context &context, bool is_old_seq) {
   Bot bot(run.driver, context, is_old_seq ? "w6" : "w5");
-  if (!run.check(bot.handover_until_b() && bot.close_a(), "the handover until A's close failed")) {
+  string m50;
+  bool is_handed_over = bot.handover_until_b(true, [&] {
+    if (!is_old_seq) {
+      m50 = bot.server->new_message(50, true);
+    }
+  });
+  if (!run.check(is_handed_over && bot.close_a(), "the handover until A's close failed")) {
     return;
   }
   auto &b = *bot.b;
   if (is_old_seq) {
     bot.dc->push_to_session(bot.K[1], bot.S[1], bot.server->callback_query(1052, 1));
   } else {
-    bot.dc->push_to_session(bot.K[2], bot.S[2], bot.server->new_message(50, true));
+    bot.dc->push_to_session(bot.K[2], bot.S[2], m50);
     bot.dc->push_to_session(bot.K[1], bot.S[1], bot.server->callback_query(1051));
+    bot.dc->hold_resends(true);
   }
   td::test_hold_arm("H8", -1, "main#");
   bot.hold_queries("updates.getDifference");
@@ -797,6 +957,9 @@ void w5(Run &run, Context &context, bool is_old_seq) {
   // a query, which B sends meanwhile, may wait for the creation of the other Session, so the answer comes after both
   steps.push_back(
       bot.get_difference_step("getDifference answered", {"#1 created (H8)", "#2 created (H8)"}, bot.b, true));
+  if (!is_old_seq) {
+    steps.push_back(resend_step(bot, "re-sends of S_1 and S_2 to B (H9)", {"#1 created (H8)", "#2 created (H8)"}));
+  }
   if (!run.play(steps)) {
     return;
   }
@@ -848,8 +1011,9 @@ void w7(Run &run, Context &context) {
 }
 
 // ---------------------------------------------------------------- W8: a cancel after the release of #0
-// Q80 is parked on the released S_0; the cancel gives #0 back to A, whose new #0 (H6) continues S_0 and gets the
-// re-send (H9): Q80 reaches A once in every order
+// the release of S_0 is held (H4); Q80 is pushed to the released S_0 (parked); the cancel comes during or after the
+// release (the held release mustn't let a new #0 open before S_0 is published: TM17); A's new #0 (H6) continues
+// the released S_0 (TM46) and gets the re-send (H9): Q80 reaches A once in every order
 void w8(Run &run, Context &context) {
   Bot bot(run.driver, context, "w8");
   if (!run.check(bot.start_a() && bot.relay_on(), "A didn't start the relay")) {
@@ -858,27 +1022,40 @@ void w8(Run &run, Context &context) {
   auto &driver = run.driver;
   auto &a = *bot.a;
   bool idle = exclude_first_session(driver, a) != 0;
-  bool released = is_ok(driver.call(a.client, set_option({"xrelease_first_main_session", 'b'}), 15));
-  if (!run.check(idle && released, "the release of #0 failed")) {
+  hold_release(driver, a, true);
+  auto release = driver.send(a.client, set_option({"xrelease_first_main_session", 'b'}));
+  bool held = driver.wait(
+      [&] { return !lines_since(bot.log_start, a.client, {"Hold the release of the first main session"}).empty(); },
+      15);
+  if (!run.check(idle && held, "the release of #0 wasn't held")) {
     return;
   }
   td::test_hold_arm("H6", 1, "main#0");
   bot.dc->hold_resends(true);
   auto q80 = bot.server->callback_query(1080);
   vector<Step> steps;
-  steps.push_back(action_step("push Q80 to S_0", {}, [&] { bot.dc->push_to_session(bot.K[0], bot.S[0], q80); }));
+  steps.push_back(action_step(
+      "release #0 (H4)", {}, [&] { driver.send(a.client, set_option({"xtest_hold_first_main_session_release", 'e'})); },
+      [&] { return driver.has_response(release); }));
+  steps.push_back(action_step("push Q80 to S_0", {"release #0 (H4)"}, [&] { bot.dc->push_to_session(bot.K[0], bot.S[0], q80); }));
   steps.push_back(action_step(
       "cancel", {}, [&] { driver.send(a.client, set_option({"xfirst_main_session", 'e'})); },
       [&] { return !lines_since(bot.log_start, a.client, {"Send queries to the first main session again"}).empty(); }));
-  steps.push_back(hold_step(driver, "A's new #0 created (H6)", {"cancel"}, "H6", "main#0", bot.taken));
+  steps.push_back(hold_step(driver, "A's new #0 created (H6)", {"cancel", "push Q80 to S_0"}, "H6", "main#0", bot.taken));
   steps.push_back(resend_step(bot, "re-send of S_0 to A (H9)", {"A's new #0 created (H6)"}));
   if (!run.play(steps)) {
     return;
   }
+  run.check(is_ok(driver.wait_response(release, 15)), "the release wasn't answered");
+  // A's new #0 was created only after the release went on, also when the cancel came during the release (TM17)
+  auto created = line_index_since(bot.log_start, 0, {"Test hold #", " at H6"});
+  auto continued = line_index_since(bot.log_start, a.client, {"Continue the held release of the first main session"});
+  run.check(created >= 0 && continued >= 0 && created > continued,
+            "A's new #0 was created, before the held release went on (TM17)");
   bot.wait_delivered({{'q', 1080}});
   run.check(lines_since(bot.log_start, a.client, {"Continue session_id " + str(bot.S[0])}).size() == 1 &&
                 generated_sessions(bot.K[0], a.start).size() == 1,
-            "A's new #0 didn't continue S_0");
+            "A's new #0 didn't continue S_0 (TM17, TM46)");
   run.check(bot.close_all(), "an instance didn't close");
   bot.once(run, 'q', 1080);
 }
@@ -927,13 +1104,16 @@ void w9(Run &run, Context &context) {
 }
 
 // ---------------------------------------------------------------- W10: A never reaches the clean point
-// after the commit A holds M101 in a gap (M100 missing), whose getDifference is held; the server closes A by its
-// lifetime (here an action of the test): the answer before, during or after the close; B grows and has both once
+// after the commit A holds M101 in a gap (M100 missing), whose getDifference is held; getDifference doesn't return
+// M101, so that the copy covers it. The gate of the server asks A for the clean point again, which A mustn't answer
+// while the gap is open (TM21, TM47), and closes A by its lifetime (here td_api::close, held in Td: H7td): the request,
+// the answer of getDifference and the close in every order; B grows and has both once
 void w10(Run &run, Context &context) {
   Bot bot(run.driver, context, "w10");
   if (!run.check(bot.handover_until_b(), "the handover until B failed")) {
     return;
   }
+  auto &driver = run.driver;
   auto &a = *bot.a;
   {
     std::lock_guard<std::mutex> guard(bot.server->mutex);
@@ -941,22 +1121,44 @@ void w10(Run &run, Context &context) {
   }
   bot.hold_queries("updates.getDifference");
   bot.server->new_message(100, false);
-  bot.dc->push_to_session(bot.K[1], bot.S[1], bot.server->new_message(101, false));
-  if (!run.check(run.driver.wait([&] { return bot.held_query_count() == 1; }, 15), "A's getDifference wasn't held")) {
+  bot.dc->push_to_session(bot.K[1], bot.S[1], bot.server->new_message(101, true));  // only the copy covers it
+  if (!run.check(driver.wait([&] { return bot.held_query_count() == 1; }, 15), "A's getDifference wasn't held")) {
     return;
   }
+  auto held_at = log_size();
+  if (!run.check(hold_close(bot, a), "Td of A didn't hold td_api::close (H7td)")) {
+    return;
+  }
+  uint64 clean = 0;
+  size_t asked_at = 0;
   vector<Step> steps;
   steps.push_back(action_step(
-      "close A by its lifetime", {}, [&] { bot.close_async(a); },
-      [&] { return !lines_since(bot.log_start, a.client, {"Close Td in state"}).empty(); }));
+      "the gate asks A for the clean point", {},
+      [&] {
+        asked_at = log_size();
+        clean = driver.send(a.client, set_option({"xrelay_updates", 'b'}));
+      },
+      [&] {
+        return driver.has_response(clean) ||
+               !lines_since(asked_at, a.client, {"Relay updates of the bot; wait for "}).empty();
+      }));
+  steps.push_back(close_step(bot, "Td of A handles the close by its lifetime (H7td)", {}));
   steps.push_back(bot.get_difference_step("A's getDifference answered", {}, bot.a, true));
-  steps.back().done = nullptr;
-  steps.push_back(grow_step(bot, "B grows", {"close A by its lifetime"}));
+  steps.back().done = nullptr;  // after the close of A nothing handles it
+  steps.push_back(grow_step(bot, "B grows", {"Td of A handles the close by its lifetime (H7td)"}));
   if (!run.play(steps)) {
     return;
   }
   bot.wait_delivered({{'m', 100}, {'m', 101}});
   run.check(bot.close_all(), "an instance didn't close");
+  // the clean point is answered only after the gap was filled: A handled the answer of its getDifference before
+  auto answer = driver.wait_response(clean, 15);
+  if (is_ok(answer)) {
+    auto filled = std::max(line_index_since(held_at, a.client, {"Receive the result of getDifference"}),
+                           line_index_since(held_at, a.client, {"Receive the result of the repair"}));
+    auto reached = line_index_since(asked_at, a.client, {"Reach the clean point"});
+    run.check(filled >= 0 && reached > filled, "A answered the clean point, while its gap was open (TM21, TM47)");
+  }
   bot.once(run, 'm', 100);
   bot.once(run, 'm', 101);
 }
@@ -1001,9 +1203,15 @@ void w11(Run &run, Context &context) {
     t_exclude = now();
     driver.send(a.client, set_option({"xfirst_main_session", 'b'}));
   }));
+  // 6 new queries: a mutation, which sends to #0 again (TM11), sends one of them to #0, whatever the load of the others
   steps.push_back(action_step(
-      "new query", {"exclude #0"}, [&] { set_commands(6); },
-      [&] { return bot.server->answered_since("bots.setBotCommands", t_exclude) >= 1; }));
+      "new queries", {"exclude #0"},
+      [&] {
+        for (int i = 6; i < 12; i++) {
+          set_commands(i);
+        }
+      },
+      [&] { return bot.server->answered_since("bots.setBotCommands", t_exclude) >= 6; }));
   steps.push_back(action_step("answer the held queries", {}, [&] {
     if (t_exclude != 0) {
       driver.call(a.client, td_api::make_object<td_api::getOption>("version"));  // the barrier of the updates
@@ -1016,7 +1224,47 @@ void w11(Run &run, Context &context) {
   }
   auto t_idle = driver.wait_option_true(a.client, "xfirst_main_session_idle", t_exclude, 15);
   run.check(!idle_while_held && t_idle != 0, "#0 was idle while its query was in flight, or never");
-  run.check(bot.server->queries(bot.K[0], bot.S[0], t_exclude).empty(), "a new query went to S_0");
+  run.check(bot.server->queries(bot.K[0], bot.S[0], t_exclude).empty(), "a new query went to S_0 (TM11)");
+  run.check(bot.close_all(), "an instance didn't close");
+}
+
+// W11b: the queries of #0, which it hasn't sent yet, at the pause: A is offline, 6 queries wait in its main sessions,
+// some of them in #0; the pause excludes #0 before or after A is online again: #0 gives its unsent queries to the other
+// sessions (TM19), and no query goes to S_0 after the exclusion, in every order
+void w11b(Run &run, Context &context) {
+  Bot bot(run.driver, context, "w11b");
+  if (!run.check(bot.start_a(), "A didn't start")) {
+    return;
+  }
+  auto &driver = run.driver;
+  auto &a = *bot.a;
+  std::set<uint64> sessions{bot.S[0], bot.S[1], bot.S[2]};
+  bool off = set_network(driver, a, false) && driver.wait([&] { return !bot.server->any_live(sessions); }, 10);
+  if (!run.check(off, "A didn't go offline")) {
+    return;
+  }
+  auto t_queries = now();
+  for (int i = 0; i < 6; i++) {
+    auto commands = vector<td_api::object_ptr<td_api::botCommand>>();
+    commands.push_back(td_api::make_object<td_api::botCommand>("c" + td::to_string(i), "command", false));
+    driver.send(a.client, td_api::make_object<td_api::setCommands>(nullptr, string(), std::move(commands)));
+  }
+  double t_exclude = 0;
+  vector<Step> steps;
+  steps.push_back(action_step("exclude #0", {}, [&] {
+    t_exclude = now();
+    driver.send(a.client, set_option({"xfirst_main_session", 'b'}));
+  }));
+  steps.push_back(action_step(
+      "A online", {}, [&] { set_network(driver, a, true); },
+      [&] { return t_exclude != 0 || bot.server->answered_since("bots.setBotCommands", t_queries) >= 6; }));
+  if (!run.play(steps)) {
+    return;
+  }
+  run.check(driver.wait([&] { return bot.server->answered_since("bots.setBotCommands", t_queries) >= 6; }, 15),
+            "a query wasn't sent");
+  run.check(driver.wait_option_true(a.client, "xfirst_main_session_idle", t_exclude, 15) != 0, "#0 was never idle");
+  run.check(bot.server->queries(bot.K[0], bot.S[0], t_exclude).empty(), "a query went to S_0 after the exclusion (TM19)");
   run.check(bot.close_all(), "an instance didn't close");
 }
 
@@ -1101,8 +1349,9 @@ void w14(Run &run, Context &context) {
 }
 
 // ---------------------------------------------------------------- W15: two bots in one process
-// the bots X and Y hand over at once; M150 is pushed to X's A, M151 to Y's A, before or after the subscriptions of
-// their next instances (H5): every relay copies only its bot's pushes
+// the bots X and Y hand over at once; the callback query Q150 is pushed to X's A, Q151 to Y's A, before or after the
+// subscriptions of their next instances (H5): getDifference never returns them, so each next instance gets the copy of
+// its bot only through its relay, and every relay copies only its bot's pushes (TM48)
 void w15(Run &run, Context &context) {
   Bot x(run.driver, context, "w15x");
   Bot y(run.driver, context, "w15y");
@@ -1113,8 +1362,8 @@ void w15(Run &run, Context &context) {
   td::test_hold_arm("H5", 2, "");
   x.start_b_async(x.b, x.dir + "-b");
   y.start_b_async(y.b, y.dir + "-b");
-  auto m150 = x.server->new_message(150, false);
-  auto m151 = y.server->new_message(151, false);
+  auto q150 = x.server->callback_query(1150);
+  auto q151 = y.server->callback_query(1151);
   vector<Step> steps;
   steps.push_back(hold_step(driver, "X's B subscribes (H5)", {}, "H5", "relay " + td::to_string(x.relay_id), x.taken));
   steps.push_back(hold_step(driver, "Y's B subscribes (H5)", {}, "H5", "relay " + td::to_string(y.relay_id), y.taken));
@@ -1125,27 +1374,28 @@ void w15(Run &run, Context &context) {
     driver.call(y.b->client, set_option({"xsuccessor_authorized", 'b'}));
   }));
   steps.push_back(action_step(
-      "push M150 to X's A", {}, [&] { x.dc->push_to_session(x.K[1], x.S[1], m150); },
-      [&] { return driver.new_message_count(x.a->client, 150) == 1; }));
+      "push Q150 to X's A", {}, [&] { x.dc->push_to_session(x.K[1], x.S[1], q150); },
+      [&] { return driver.callback_query_count(x.a->client, 1150) == 1; }));
   steps.push_back(action_step(
-      "push M151 to Y's A", {}, [&] { y.dc->push_to_session(y.K[1], y.S[1], m151); },
-      [&] { return driver.new_message_count(y.a->client, 151) == 1; }));
+      "push Q151 to Y's A", {}, [&] { y.dc->push_to_session(y.K[1], y.S[1], q151); },
+      [&] { return driver.callback_query_count(y.a->client, 1151) == 1; }));
   if (!run.play(steps)) {
     return;
   }
   driver.wait(
       [&] {
-        return driver.new_message_count(x.b->client, 150) == 1 && driver.new_message_count(y.b->client, 151) == 1;
+        return driver.callback_query_count(x.b->client, 1150) == 1 && driver.callback_query_count(y.b->client, 1151) == 1;
       },
       15);
-  run.check(driver.new_message_count(x.b->client, 150) == 1 && driver.new_message_count(y.b->client, 151) == 1,
-            "a next instance didn't get its bot's copy");
-  run.check(driver.new_message_count(x.b->client, 151) == 0 && driver.new_message_count(y.b->client, 150) == 0 &&
-                driver.new_message_count(x.a->client, 151) == 0 && driver.new_message_count(y.a->client, 150) == 0,
-            "a copy reached the other bot");
+  run.check(driver.callback_query_count(x.b->client, 1150) == 1 && driver.callback_query_count(y.b->client, 1151) == 1,
+            "a next instance didn't get its bot's copy (TM48)");
+  run.check(driver.callback_query_count(x.b->client, 1151) == 0 && driver.callback_query_count(y.b->client, 1150) == 0 &&
+                driver.callback_query_count(x.a->client, 1151) == 0 &&
+                driver.callback_query_count(y.a->client, 1150) == 0,
+            "a copy reached the other bot (TM48)");
   run.check(x.close_all() && y.close_all(), "an instance didn't close");
-  x.once(run, 'm', 150);
-  y.once(run, 'm', 151);
+  x.once(run, 'q', 1150);
+  y.once(run, 'q', 1151);
 }
 
 // ---------------------------------------------------------------- W22: the release of #0 is held
@@ -1232,11 +1482,21 @@ void w23(Run &run, Context &context, bool is_growth) {
       t_b = now();
       bot.start_b_async(bot.b, bot.dir + "-b");
     }));
-    // another bot starts: its watchdog syncs its keys and erases the expired records of the table of every bot, the
-    // code, which dropped the records older than 10 seconds before
+    // the clock of the table passes the former limit of 10 seconds (a hook of the test erases the records, which
+    // expired by then: TM15 drops every record older than 10 seconds), and another bot starts: its watchdog syncs its
+    // keys and erases the expired records of the table of every bot
     Bot other(driver, context, "w23-other");
+    struct ClockShift {
+      ~ClockShift() {
+        td::test_shift_handed_over_clock(0);
+      }
+    } clock_shift;
     steps.push_back(action_step(
-        "another bot syncs its keys", {}, [&] { other.start_a(); },
+        "10 seconds pass, another bot syncs its keys", {},
+        [&] {
+          td::test_shift_handed_over_clock(11);
+          other.start_a();
+        },
         [&] {
           return other.a != nullptr &&
                  !lines_since(other.log_start, other.a->client, {"Start auth_dropTempAuthKeys except keys"}).empty();
@@ -1692,7 +1952,11 @@ void w16(Run &run, Context &context) {
 
 // ---------------------------------------------------------------- W17: the server forgot a continued session
 // after A's close M170 is pushed to S_1 before or after the server forgets S_1, and before or after B's #1 (H8) is
-// created: B's #1 gets new_session_created ("created anew"), runs getDifference and delivers M170 once
+// created: B's #1 gets new_session_created ("created anew"), runs getDifference and delivers M170 once. B grows, when
+// no getDifference of it runs: a continuation during a getDifference makes another one after it (the limit of I6), so
+// the getDifference, which brings M170, has the two causes of a continued session, which the server forgot: the
+// updatesTooLong of new_session_created (vanilla TDLib) and the one forced after the continuation of a session of a
+// closed instance (td-patch 0008); TM50 removes both, TM50a only the first
 void w17(Run &run, Context &context) {
   Bot bot(run.driver, context, "w17");
   if (!run.check(bot.handover_until_b() && bot.close_a(), "the handover until A's close failed")) {
@@ -1700,6 +1964,13 @@ void w17(Run &run, Context &context) {
   }
   auto &driver = run.driver;
   auto m170 = bot.server->new_message(170, false);
+  auto runs = [&] {
+    return lines_since(bot.log_start, bot.b->client, {"Run getDifference #"}).size() ==
+           lines_since(bot.log_start, bot.b->client, {"Receive the result of getDifference #"}).size();
+  };
+  if (!run.check(driver.wait(runs, 15), "a getDifference of B didn't end")) {
+    return;
+  }
   td::test_hold_arm("H8", 1, "main#1");
   vector<Step> steps;
   steps.push_back(action_step("push M170 to S_1", {}, [&] { bot.dc->push_to_session(bot.K[1], bot.S[1], m170); }));
@@ -1814,10 +2085,12 @@ void w18b(Run &run, Context &context) {
 // ---------------------------------------------------------------- W19: an update without an identity on two routes
 // the server routes the chosen inline result I190 to A's S_1 and to B's S_0 (the dual routing of the overlap): each
 // instance delivers it at most once; two deliveries are the documented residue R4 (K3), which the server's guard can't
-// remove; the count is printed
+// remove; the count is printed. The server authorizes B before, between or after the pushes: until then B copies its
+// own pushes for a second attempt, but never takes them back (TM51), so B delivers I190 at most twice (its own push and
+// A's copy)
 void w19(Run &run, Context &context) {
   Bot bot(run.driver, context, "w19");
-  if (!run.check(bot.handover_until_b(), "the handover until B failed")) {
+  if (!run.check(bot.handover_until_b(false), "the handover until B failed")) {
     return;
   }
   auto &driver = run.driver;
@@ -1829,6 +2102,7 @@ void w19(Run &run, Context &context) {
   steps.push_back(action_step(
       "push I190 to B's S_0", {}, [&] { bot.dc->push_to_session(bot.K[0], bot.S[0], i190); },
       [&] { return driver.other_count(bot.b->client, "ir190") >= 1; }));
+  steps.push_back(bot.authorize_step("B authorized", {}, bot.b));
   if (!run.play(steps)) {
     return;
   }
@@ -1837,6 +2111,7 @@ void w19(Run &run, Context &context) {
   auto total = other_total(bot, "ir190", counts);
   run.check(total >= 1 && total <= 3, "I190:" + counts);
   run.check(driver.other_count(bot.a->client, "ir190") <= 1, "A delivered I190 twice");
+  run.check(driver.other_count(bot.b->client, "ir190") <= 2, "B delivered I190 more than twice (TM51)");
   std::printf("    W19: I190 delivered%s (A, B): the residue R4 is %d\n", counts.c_str(), static_cast<int>(total) - 1);
 }
 
@@ -2010,8 +2285,8 @@ void w24(Run &run, Context &context) {
 
 // ---------------------------------------------------------------- W26: a QTS update held at the relay
 // A holds the bot-stopped update of user 2 (QTS 52) in a QTS gap (QTS 51, user 1, is missing), whose getDifference is
-// held; A closes before or after the answer; B gets the copy, fills the gap with getDifference by QTS and delivers both
-// once
+// held; Td of A handles its close (H7td) before or after the answer; B gets the copy, fills the gap with getDifference
+// by QTS and delivers both once: it skips the copy of QTS 52, which it applied from the difference (TM52)
 void w26(Run &run, Context &context) {
   Bot bot(run.driver, context, "w26");
   auto extra = add_extra(*bot.server);
@@ -2028,16 +2303,15 @@ void w26(Run &run, Context &context) {
   }
   bot.hold_queries("updates.getDifference");
   bot.dc->push_to_session(bot.K[1], bot.S[1], tl_one_update(*bot.server, extra->qts_log[1].second));
-  if (!run.check(run.driver.wait([&] { return bot.held_query_count() == 1; }, 15), "A's getDifference wasn't held")) {
+  if (!run.check(run.driver.wait([&] { return bot.held_query_count() == 1; }, 15), "A's getDifference wasn't held") ||
+      !run.check(hold_close(bot, a), "Td of A didn't hold td_api::close (H7td)")) {
     return;
   }
   vector<Step> steps;
-  steps.push_back(action_step(
-      "close A", {}, [&] { bot.close_async(a); },
-      [&] { return !lines_since(bot.log_start, a.client, {"Close Td in state"}).empty(); }));
+  steps.push_back(close_step(bot, "Td of A handles the close (H7td)", {}));
   steps.push_back(bot.get_difference_step("A's getDifference answered", {}, bot.a, true));
   steps.back().done = nullptr;
-  steps.push_back(grow_step(bot, "B grows", {"close A"}));
+  steps.push_back(grow_step(bot, "B grows", {"Td of A handles the close (H7td)"}));
   if (!run.play(steps)) {
     return;
   }
@@ -2214,6 +2488,10 @@ void run_all_orders(const TestRsaKey &rsa, int64 fingerprint, const string &work
     explore("W1b", "a container of two messages held in a gap at the start of the relay", driver,
             [&](Run &run) { w1(run, context, true); });
   }
+  if (want_w("W1c")) {
+    explore("W1c", "a push on its way to UpdatesManager at the start of the relay", driver,
+            [&](Run &run) { w1c(run, context); });
+  }
   if (want_w("W2")) {
     explore("W2", "a push parked on #0 at the cut, whose PTS A's getDifference passed", driver,
             [&](Run &run) { w2(run, context); });
@@ -2227,6 +2505,10 @@ void run_all_orders(const TestRsaKey &rsa, int64 fingerprint, const string &work
       {"W3", "a push parsed by A after it began to close",
        [&](Run &run) {
          w3(run, context);
+       }},
+      {"W3b", "a push parsed by A after it began to close, acknowledged",
+       [&](Run &run) {
+         w3b(run, context);
        }},
       {"W4", "the acknowledgement of a held push left with the repair",
        [&](Run &run) {
@@ -2259,6 +2541,10 @@ void run_all_orders(const TestRsaKey &rsa, int64 fingerprint, const string &work
       {"W11", "a query in flight on #0 at the pause",
        [&](Run &run) {
          w11(run, context);
+       }},
+      {"W11b", "queries of #0 not sent yet at the pause",
+       [&](Run &run) {
+         w11b(run, context);
        }},
       {"W12", "an edit and a channel post held in gaps at the start of the relay",
        [&](Run &run) {
