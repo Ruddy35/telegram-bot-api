@@ -35,8 +35,10 @@
 // recorded as "duplicate": two live connections of one session, the AUTH_KEY_DUPLICATED case of the server
 // (https://core.telegram.org/api/errors), which a test must treat as a failure. session_events() and sessions() show
 // what happened. For the continuation of sessions by td-patch 0008: reject_session() makes a strict server, which
-// answers every message of a session with a bad_msg_notification; set_time_offset() moves the clock of the server
-// msg_ids of the sessions of a key; send_result_and_bad_msg_to_session() answers a query and fails it in one container.
+// answers every message of a session with a bad_msg_notification; forget_key() answers every message encrypted with a
+// key with the transport error -404, so that TDLib creates a new key; set_time_offset() moves the clock of the server for
+// the msg_ids of the sessions of a key; send_result_and_bad_msg_to_session() answers a query and fails it in one
+// container.
 #pragma once
 
 #include "td/telegram/net/Proxy.h"
@@ -470,6 +472,19 @@ class FakeDc {
     std::lock_guard<std::mutex> guard(keys_mutex_);
     keys_[id] = {kind, key};
   }
+  // the server forgot the key with its sessions: from now on every message encrypted with it is answered with the
+  // transport error -404 (https://core.telegram.org/mtproto/mtproto-transports#transport-errors)
+  void forget_key(uint64 id) {
+    {
+      std::lock_guard<std::mutex> guard(session_mutex_);
+      for (auto it = sessions_.begin(); it != sessions_.end();) {
+        it = it->first.first == id ? sessions_.erase(it) : std::next(it);
+      }
+    }
+    std::lock_guard<std::mutex> guard(keys_mutex_);
+    keys_.erase(id);
+    forgotten_keys_.insert(id);
+  }
   // from now on only this salt is accepted for the key
   void set_salt(uint64 key_id, uint64 salt) {
     std::lock_guard<std::mutex> guard(keys_mutex_);
@@ -652,6 +667,7 @@ class FakeDc {
   td::BigNum rsa_d_;
   int64 rsa_fingerprint_ = 0;
   vector<CreatedKey> created_keys_;
+  std::set<uint64> forgotten_keys_;
   std::map<uint64, uint64> salts_;  // key id -> the only accepted salt; keys without an entry accept any salt
   vector<BadSalt> bad_salts_;
 
@@ -1124,16 +1140,21 @@ class FakeDc {
       return;
     }
     std::pair<string, string> found_key;
+    bool is_forgotten = false;
     {
       std::lock_guard<std::mutex> guard(keys_mutex_);
       auto it = keys_.find(base.key_id);
       if (it != keys_.end()) {
         found_key = it->second;
       }
+      is_forgotten = forgotten_keys_.count(base.key_id) != 0;
     }
     if (found_key.first.empty() || packet.size() < 24 + 32) {
       base.key = "unknown";
       add(std::move(base));
+      if (is_forgotten) {
+        send_transport_error(connection, -404);
+      }
       return;
     }
     base.key = found_key.first;
@@ -1207,6 +1228,17 @@ class FakeDc {
                        .s;
     connection->output.encrypt(frame, frame);
     return write_all(connection->fd, frame.data(), frame.size());
+  }
+
+  void send_transport_error(int id, int32 code) {
+    auto connection = get_connection(id);
+    if (connection == nullptr) {
+      return;
+    }
+    std::lock_guard<std::mutex> guard(connection->write_mutex);
+    string frame = Tl().i32(4).i32(static_cast<uint32>(code)).s;
+    connection->output.encrypt(frame, frame);
+    write_all(connection->fd, frame.data(), frame.size());
   }
 
   // the server side of https://core.telegram.org/mtproto/auth_key, enough for TDLib

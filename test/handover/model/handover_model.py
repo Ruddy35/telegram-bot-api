@@ -20,7 +20,7 @@ once. The designs:
               record, A closed with the network on, when it holds nothing (K5), every session continued exactly once
               with seeded duplicate checkers, B copying its own pushes until it is normal (K2), the always-on queued
               bit for messages of channels and versions of edits (K4), the identity rule I5 (the S rule only for a
-              cold start, never for the successor), I6 for relay copies and continued sessions
+              cold start, never for the successor), I6 by the identity of a container, its seq, in the switch
 
 The abstract server (doc api/datacenter, mtproto/description; the report, 4.4 R1-R4):
   * every update is routed at its creation to one session of the bot (with --duprouting an update without an
@@ -33,7 +33,8 @@ The abstract server (doc api/datacenter, mtproto/description; the report, 4.4 R1
 Update kinds and their identity: m<k> a new message of a private chat (PTS; queued bit of the common box), e<k> an edit
 of the first message (PTS; the key with the edit date), c<k> a callback query (a pack with seq 0; the query ring),
 u<k> an update without an identifier (a pack with seq 0; the content keys of HandoverDedup), cs<k> and us<k> the same in
-a container with a seq (the seq rules of UpdatesManager::on_pending_updates and I6), q<k> a QTS update (no guard; A
+a container with a seq (the seq rules of UpdatesManager::on_pending_updates and I6: a getDifference returns the seq, but
+not such updates, so it passes a container, which is on its way), q<k> a QTS update (no guard; A
 drops it after the retirement), ch<k> a message of a channel (channel PTS; HandoverDedup and the queued bit), r<k> an
 update in the result of a request of the instance, which serves requests (PTS; no push carries it, so it is never
 copied). The second message replies
@@ -82,18 +83,18 @@ MUTATIONS = {
                                'second attempt of a failed B is coming (stage 4)',
     'i6_limit_at_continuation': 'the limit of I6 is the seq of the instance at the continuation, not the seq of a '
                                 'getDifference after it',
-    'i6_no_getdifference_after_continuation': 'only the first session of A, which B continues, forces getDifference, '
-                                              'and a getDifference, during which a session was continued, is not '
-                                              'repeated: the limit of I6 waits for an unrelated getDifference, when B '
-                                              'continues a session after the forced one started (the code before the '
-                                              'fix of B1 of the final verification)',
-    'i6_getdifference_not_repeated': 'the first half of i6_no_getdifference_after_continuation: a getDifference, '
-                                     'during which a session was continued, is not repeated',
-    'i6_first_continuation_forces_only': 'the second half of i6_no_getdifference_after_continuation: only the first '
-                                         'session of A, which B continues, forces getDifference',
-    'old_instance_repeats_getdifference': 'A, which released its #0, repeats a getDifference, during which it took '
-                                          'back #0 after a cancel, as B does (the code of the fix of B1, N1 of the '
-                                          'final verification)',
+    'i6_received_again': 'I6 processes every container with an old seq, also a received one: the copy of an update, '
+                         'which the server routed to two sessions, is delivered again (the defect B1 of the final '
+                         'verification, when the limit is unknown)',
+    'i6_only_continued_sessions': 'I6 only for relay copies and sessions, which continue one of A: a container on a '
+                                  'session of B, which continues nothing, or on a session of A is dropped, when a '
+                                  'getDifference passed it (F4 of the review of round 3)',
+    'i6_new_session_ignored': 'a new session of B in place of one, which it does not continue, does not open the scope '
+                              'of I6 again: the getDifference, which it forces, makes its containers old',
+    'i6_ends_during_relay': 'the scope of I6 ends with the first getDifference after a continuation, although the relay '
+                            'is on (the limit before the fix of F4)',
+    'i6_passed_in_scope_only': 'the containers, which a getDifference passed, are remembered only in the scope of I6: '
+                               'one, which was on its way at the start of the relay, is dropped',
 }
 
 VARIANTS = {
@@ -108,8 +109,10 @@ VARIANTS = {
                       'attempt handles the repeats of the server (the first K2 candidate)',
     'a_relay_only': 'A delivers nothing to the bot after the commit and only copies its pushes to B (P18, the K1 '
                     'candidate)',
-    'i6_unbounded': 'I6 has no limit: every container with an old seq from a continued session is processed for the '
-                    'whole life of its key, as in stage 4 (P8 residue in the normal phase)',
+    'i6_always': 'I6 in every instance at any time, also in normal work: a container, which a getDifference passed, is '
+                 'never dropped (a change of vanilla TDLib in normal work, a deferred option)',
+    'getdifference_repeated': 'a getDifference, during which an instance continued a session, is followed by one more '
+                              '(the fix of B1, which the identity of a container replaced)',
 }
 
 # fields of a state tuple
@@ -117,11 +120,12 @@ VARIANTS = {
 # fields of an instance tuple
 (I_ALIVE, I_ONLINE, I_CLOSED, I_PTS, I_HELD, I_QTS, I_QHELD, I_SEQ, I_SHELD, I_CHPTS, I_CHHELD, I_GD, I_GDDONE,
  I_GDSTART, I_GDFIRST, I_FORCED, I_POST, I_SENT, I_LOADED, I_VER, I_MBOX, I_RETIRED, I_QBUF, I_ID, I_SUCC,
- I_S, I_AUTH, I_CBUF, I_OSL, I_OSLNEED, I_OSLARM) = range(31)
+ I_S, I_AUTH, I_CBUF, I_OSL, I_OSLNEED, I_OSLARM, I_PASS) = range(32)
 # I_AUTH: the Client of the instance is authorized; before that it keeps every update of TDLib (I_CBUF: the deliveries
-# in their order, ('m'|'e'|'u'|'q', item, version)), which a failure of the instance loses; I_OSL: the limit of I6, the
-# seq of a getDifference requested after the last continuation (-1 until it is known), I_OSLNEED: a continuation needs
-# it, I_OSLARM: the running getDifference was requested after the last continuation
+# in their order, ('m'|'e'|'u'|'q', item, version)), which a failure of the instance loses; I_PASS: the containers with a
+# seq, which a getDifference passed and the instance never received; I_OSLNEED: the scope of I6 is open; I_OSL: its limit
+# after its end, the seq of the getDifference, which ended it (0 before); I_OSLARM: the running getDifference was
+# requested after the last event, which opened the scope, so it can end it
 # fields of a session tuple: owner ('A', 'B', 'T' a record in the table, 'X' orphaned, None not created), connected,
 # the server queue, the messages sent since the connection (a tuple only if continuations can be unseeded, else a
 # flag), whether the Session object of the owner continues a record, whether the record (or the Session object) has
@@ -134,7 +138,7 @@ CLOSE = -2  # td_api::close in the mailbox of A
 
 def new_instance(iid):
     return (False, False, False, 0, frozenset(), 0, frozenset(), 0, frozenset(), 0, frozenset(), 0, True, -1, False,
-            False, (), frozenset(), frozenset(), 0, (), False, (), iid, False, 0, True, (), -1, False, False)
+            False, (), frozenset(), frozenset(), 0, (), False, (), iid, False, 0, True, (), 0, False, False, frozenset())
 
 
 # equal parts of states are kept once: most steps change one part of a state, so the parts are shared between states
@@ -182,7 +186,7 @@ class W:
 
 class Model:
     def __init__(self, items, design='rc2', mutations=(), variants=(), atomic_gd=True, sessions=2, duprouting=False,
-                 bfail=False, toolong=False, lifetime=True, attribute=False):
+                 bfail=False, toolong=False, lifetime=True, attribute=False, replaced=False):
         assert design in DESIGNS
         for m in mutations:
             assert m in MUTATIONS, m
@@ -213,10 +217,14 @@ class Model:
         # the lifetime of A, a logged emergency transition, which a configuration can leave out to prove the gate
         self.lifetime = lifetime
         # the cause of a loss of an update in a container with a seq, which an instance dropped as old: 'rc2', if a
-        # getDifference of the instance, which RC2 forced (a continuation of B) or repeated (after_get_difference), was
-        # answered after the update was created and before the drop, else 'gap' (only TDLib's own getDifference: the
-        # race of vanilla TDLib); the lost item is reported as <item>@<cause> (flags of the state, so it costs states)
+        # getDifference, which passed the container, was forced by RC2 (a continuation of B) or ended in the switch (A
+        # from the start of the relay, B until it continued or replaced every session), else 'gap' (normal work: the race
+        # of vanilla TDLib); the lost item is reported as <item>@<cause> (flags of the state, so it costs states)
         self.attribute = attribute
+        # one session of A, which B can't continue: its #k isn't handed over, because it failed at the close of A, or the
+        # server refuses its continuation (also of #0), while nothing is parked in it; B opens a new session instead,
+        # which continues nothing, at any time after it
+        self.replaced = replaced
         self.kind, self.seqt, self.num = [], [], []
         counters = {}
         for name in self.items:
@@ -472,15 +480,18 @@ class Model:
         return 'deliver'
 
     def old_seq(self, w, who, x, src):
-        """A container with seq up to the current one: vanilla TDLib drops its unsequenced updates; RC2 (I6) handles
-        them for relay copies and every packet of a continued Session object (the variant i6_vanilla_in_normal stops
-        that in the normal phase of B, as the cell of 6.4 says)."""
+        """A container with a seq up to the current one: vanilla TDLib drops its unsequenced updates; RC2 (I6) handles
+        them in its scope, if a getDifference passed the container and the instance never received it, whatever session
+        it comes from (the variant i6_vanilla_in_normal stops that in the normal phase of B, as the cell of 6.4 says)."""
+        i = w.inst(who)
         if self.rc2 and 'oldseq_dropped' not in self.mut:
             vanilla_b5 = who == 'B' and w.pb == 'B5' and 'i6_vanilla_in_normal' in self.var
-            i = w.inst(who)
-            limited = ('i6_unbounded' not in self.var and i[I_OSL] >= 0 and self.num[x] > i[I_OSL])
-            if 'oldseq_unrestricted' in self.mut or ((src == 'relay' or (isinstance(src, int) and not limited)) and
-                                                     not vanilla_b5):
+            in_scope = i[I_OSLNEED] or self.num[x] <= i[I_OSL] or 'i6_always' in self.var
+            if 'i6_only_continued_sessions' in self.mut:
+                in_scope = in_scope and (src == 'relay' or isinstance(src, int))
+            passed = x in i[I_PASS] or 'i6_received_again' in self.mut
+            if 'oldseq_unrestricted' in self.mut or (in_scope and passed and not vanilla_b5):
+                i[I_PASS] = i[I_PASS] - {x}
                 if who == 'B':
                     self.cell(w, 'B', w.pb, 'old_seq', 'process')
                 self.deliver_unsequenced(w, who, x)
@@ -494,8 +505,7 @@ class Model:
                 w.set(('dropped', x, cause))
 
     def rc2_force(self, w, who):
-        """A getDifference, which RC2 forces: updatesTooLong of a continued session of B, or the repetition of
-        after_get_difference."""
+        """A getDifference, which RC2 forces: updatesTooLong of a continued session of B."""
         w.inst(who)[I_FORCED] = True
         if self.attribute:
             w.set(('rc2force', who))
@@ -510,18 +520,30 @@ class Model:
             if not (i[I_HELD] or i[I_QHELD] or i[I_SHELD] or not i[I_GDDONE]):
                 w.set(('rc2run', who))
 
-    def continued(self, w, who):
-        """A Session of the instance continues a session (UpdatesManager::on_continued_session): the limit of I6 is
-        unknown until a getDifference requested after it is answered; in B, a getDifference, during which a session was
-        continued, is followed by one more (difference); A, which released its #0, takes it back after a cancel and
-        waits for its next getDifference (K3)."""
+    def relay_on(self, w, who):
+        """The relay keeps the scope of I6 open: in A from its start until a cancel, in B from its start until the server
+        stops it right before the resize."""
+        if 'i6_ends_during_relay' in self.mut:
+            return False
+        return (w.relay[0] and w.pa != 'C') if who == 'A' else w.pb in ('B1', 'B2', 'B3')
+
+    def in_switch(self, w, who):
+        if who == 'A':
+            return w.pa in ('A2', 'A3', 'A4', 'A5', 'A6')
+        return (w.pb in ('B1', 'B2', 'B3') or any(s[S_OWNER] == 'T' for s in w.sess[1:self.nsess]) or
+                any(('replace', k) in w.fl for k in range(self.nsess)))
+
+    def open_scope(self, w, who):
+        """The start of the relay, a continuation of a session (UpdatesManager::on_continued_session) or a new session of
+        B in place of one, which it doesn't continue (on_new_main_session): from now on the updates without a sequence
+        of every container, which a getDifference passed, are handled, until a getDifference requested after the last of
+        these events is answered without the relay; its seq is the limit from then on."""
         if not self.rc2:
             return
         i = w.inst(who)
         if 'i6_limit_at_continuation' in self.mut:
             i[I_OSL] = i[I_SEQ]
             return
-        i[I_OSL] = -1
         i[I_OSLNEED] = True
         i[I_OSLARM] = False
 
@@ -651,13 +673,15 @@ class Model:
             if self.seqt[x] == 'q' and self.num[x] > i[I_QTS]:
                 self.apply_new(w, who, x)
         i[I_QTS] = max(i[I_QTS], self.server_top(w, 'q'))
+        passed = frozenset(x for x in range(w.created) if self.seqt[x] == 's' and self.num[x] > i[I_SEQ])
+        if self.rc2 and ('i6_passed_in_scope_only' not in self.mut or i[I_OSLNEED]):
+            i[I_PASS] = i[I_PASS] | passed
         i[I_SEQ] = max(i[I_SEQ], self.server_top(w, 's'))
-        if self.attribute and ('rc2run', who) in w.fl:
-            w.clear(('rc2run', who))
-            for x in range(w.created):
-                if self.seqt[x] == 's':
-                    w.set(('rc2after', who, x))
-        if i[I_OSLNEED] and (self.atomic or i[I_OSLARM]):
+        if self.attribute and (('rc2run', who) in w.fl or self.in_switch(w, who)):
+            for x in passed:
+                w.set(('rc2after', who, x))
+        w.clear(('rc2run', who))
+        if i[I_OSLNEED] and (self.atomic or i[I_OSLARM]) and not self.relay_on(w, who):
             i[I_OSL] = i[I_SEQ]
             i[I_OSLNEED] = False
             i[I_OSLARM] = False
@@ -668,12 +692,8 @@ class Model:
         i[I_FORCED] = False
         if self.attribute:
             w.clear(('rc2force', who))
-        if (i[I_OSLNEED] and not self.mut & {'i6_no_getdifference_after_continuation', 'i6_getdifference_not_repeated'}
-                and (who == 'B' or 'old_instance_repeats_getdifference' in self.mut)):
-            # a session was continued, while this getDifference ran: one more (UpdatesManager::after_get_difference),
-            # only in B; A released its #0 and runs none, which vanilla TDLib wouldn't: one more would make a container
-            # with a seq, which is in flight on its own session S1, old, and it would be lost (N1)
-            self.rc2_force(w, who)
+        if i[I_OSLNEED] and not self.atomic and not i[I_OSLARM] and 'getdifference_repeated' in self.var:
+            i[I_FORCED] = True
         held = sorted(i[I_HELD], key=lambda h: self.num[h])
         i[I_HELD] = frozenset()
         for h in held:
@@ -833,6 +853,8 @@ class Model:
         # getDifference of both instances
         for who in ('A', 'B'):
             i = st[F_A] if who == 'A' else st[F_B]
+            if who == 'B' and ('replace', 0) in st[F_FL]:
+                continue  # its only session is refused: no request is sent, before it is created anew
             if self.needs_gd(i):
                 if self.atomic:
                     cands = self.gd_candidates(st[F_CREATED], i)
@@ -993,6 +1015,8 @@ class Model:
         b[I_GDDONE] = False
         b[I_SUCC] = True
         b[I_S] = w.S[0]
+        # TDLib doesn't save the seq, so the first getDifference of B passes every container up to its answer
+        b[I_PASS] = frozenset(x for x in range(w.created) if self.seqt[x] == 's' and self.num[x] <= w.S[2])
         b[I_ID] = 'B' if not w.has('bfail1') else 'B2'
         w.B = b
         w.pb = 'B1'
@@ -1073,6 +1097,11 @@ class Model:
         elif pa == 'A6':
             if a[I_CLOSED] and 'sessclosed' not in fl:
                 out += self.step(st, 'A closes its sessions and hands them over', self.rc2_close_sessions)
+                if self.can_replace(st):
+                    for k in range(1, self.nsess):
+                        if st[F_SESS][k][S_OWNER] == 'A' and not st[F_SESS][k][S_PEND]:
+                            out += self.step(st, 'A closes its sessions and hands them over except S%d, which failed' % k,
+                                             self.rc2_close_sessions, k)
             if 'sessclosed' in fl:
                 out += self.step(st, 'Td of A is closed', self.rc2_closed)
         if pa in ('A1', 'A2', 'A3') and 'committed' not in fl:
@@ -1082,6 +1111,10 @@ class Model:
         # B
         if pb == 'B1':
             out += self.rc2_b_ready(st)
+        if self.replaced and pb in ('B2', 'B3', 'B4', 'B5'):
+            for k in range(self.nsess):
+                if ('replace', k) in fl and (k == 0 or 'resized' in fl):
+                    out += self.step(st, 'B creates S%d with a new session_id' % k, self.rc2_b_create_anew, k)
         if st[F_RELAY][5] >= 0:
             out += self.step(st, 'B becomes the consumer of the relay', self.b_assign)
         if (pb in ('B2', 'B3') and pa == 'A7' and 'resized' not in fl) or (pb == 'B4' and self.to_continue(st)):
@@ -1119,6 +1152,7 @@ class Model:
             w.set('q0')
         if 'no_relay' not in self.mut:
             w.relay[0] = True
+            self.open_scope(w, 'A')
             # every live session of the main DC sends a marker after the packet it is parsing: through the same path
             w.A[I_MBOX] = w.A[I_MBOX] + ((MARKER, ''),)
         if 'no_clean' in self.mut:
@@ -1171,8 +1205,26 @@ class Model:
         w.pa = 'A6'
         w.A[I_MBOX] = w.A[I_MBOX] + ((CLOSE, ''),)
 
-    def rc2_close_sessions(self, w):
+    def can_replace(self, st):
+        return self.replaced and 'replaced' not in st[F_FL]
+
+    def lose_session(self, w, k):
+        """The session k of A, in which the server keeps nothing, isn't continued: B creates a new one later."""
+        w.sess[k] = [None, False, (), () if self.track else False, False, True]
+        w.set('replaced')
+        w.set(('replace', k))
+
+    def rc2_b_create_anew(self, w, k):
+        w.clear(('replace', k))
+        self.connect(w, k, 'B', False, None)
+        if 'i6_new_session_ignored' not in self.mut:
+            self.open_scope(w, 'B')
+        w.B[I_FORCED] = True  # updatesTooLong of new_session_created, as in vanilla TDLib
+
+    def rc2_close_sessions(self, w, failed=None):
         w.set('sessclosed')
+        if failed is not None:
+            self.lose_session(w, failed)
         for k in range(self.nsess):
             if w.sess[k][S_OWNER] == 'A':
                 self.scell(w, k, 'close_A', 'to_HANDED')
@@ -1208,7 +1260,7 @@ class Model:
         if w.has('released') and 'cancel_without_reset' not in self.mut:
             self.scell(w, 0, 'return0', 'to_A_CONN')
             self.connect(w, 0, 'A', True, None)
-            self.continued(w, 'A')
+            self.open_scope(w, 'A')
             w.clear('released')
         for k in range(self.nsess):
             if w.sess[k][S_OWNER] == 'A' and not w.sess[k][S_CONN]:
@@ -1226,9 +1278,16 @@ class Model:
                 w.pb = 'B2'
                 self.scell(w, 0, 'continue_B', 'to_B_CONN')
                 self.connect(w, 0, 'B', True, split)
-                self.continued(w, 'B')
+                self.open_scope(w, 'B')
                 out.append(('B ready: subscribes to the relay, continues #0 (prefix %s acknowledged)' % split,
                             w.freeze()))
+            if self.can_replace(st) and not s0[S_PEND]:
+                w = W(st)
+                self.b_subscribe(w)
+                w.pb = 'B2'
+                self.open_scope(w, 'B')
+                self.lose_session(w, 0)
+                out.append(('B ready: subscribes to the relay, continues #0, which the server refuses', w.freeze()))
         else:
             # no record: a new #0 with a new session_id (mutations orphan0, release_not_awaited, record_ttl_expires)
             w = W(st)
@@ -1273,19 +1332,30 @@ class Model:
                 self.scell(w, k, 'continue_B', 'to_B_CONN')
                 self.connect(w, k, 'B', True, split)
             if ks:
-                self.continued(w, 'B')
+                self.open_scope(w, 'B')
             if first:
                 if 'orphan0' in self.mut and w.sess[0][S_OWNER] == 'T':
                     self.scell(w, 0, 'orphaned', 'to_ORPHAN')
                     w.sess[0][S_OWNER] = 'X'
                 w.set('resized')
-            if first or not self.mut & {'i6_no_getdifference_after_continuation', 'i6_first_continuation_forces_only'}:
-                # updatesTooLong of every session of the closed A, which B continues (before the fix of B1: of the
-                # first one only); B ignores it, while a getDifference runs (0008)
+            if ks or not self.replaced:
+                # updatesTooLong of every session of the closed A, which B continues; B ignores it, while a getDifference
+                # runs (0008)
                 self.rc2_force(w, 'B')
             out.append(('%s %s (prefix %s acknowledged)' % (
                 'B resizes: continues' if first else 'B continues', ','.join(self.names[k] for k in ks) or 'nothing',
                 splits[0] if splits else None), w.freeze()))
+        if ks and self.can_replace(st) and not st[F_SESS][ks[0]][S_PEND]:
+            w = W(st)
+            if first:
+                self.cell(w, 'B', w.pb, 'predecessor_closed', 'to_B4')
+                w.pb = 'B4'
+                w.set('resized')
+            self.open_scope(w, 'B')
+            self.rc2_force(w, 'B')
+            self.lose_session(w, ks[0])
+            out.append(('%s S%d, which the server refuses' % ('B resizes: continues' if first else 'B continues', ks[0]),
+                        w.freeze()))
         return out
 
     def rc2_b_normal(self, w):
@@ -1659,10 +1729,11 @@ if __name__ == '__main__':
     p.add_argument('--toolong', action='store_true')
     p.add_argument('--nolifetime', action='store_true')
     p.add_argument('--attribute', action='store_true', help='report a dropped lost item as <item>@rc2 or <item>@gap')
+    p.add_argument('--replaced', action='store_true', help='B can not continue one session of A and opens a new one')
     p.add_argument('--examples', action='store_true')
     args = p.parse_args()
     model = Model(args.items.split(','), args.design, args.mutation, args.variant, not args.nonatomic, args.sessions,
-                  args.duprouting, args.bfail, args.toolong, not args.nolifetime, args.attribute)
+                  args.duprouting, args.bfail, args.toolong, not args.nolifetime, args.attribute, args.replaced)
     r = model.run()
     for line in describe(r):
         print(line)

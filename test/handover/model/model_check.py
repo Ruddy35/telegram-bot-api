@@ -8,10 +8,12 @@ no time. Exits with a non-zero code if a criterion fails:
 
   1. RC2 (with the corrections of the report, 4.12): no loss, no duplicate, no deadlock and no rollback of an edit by
      one instance on every set, with the getDifference of TDLib atomic and non-atomic; the documented exceptions K1, K3 and K5
-     are listed in KNOWN and reported with their numbers; in the sets with a PTS gap and an update in a container with
-     a seq (GAP_SEQ_SETS) a loss is allowed only as the race of vanilla TDLib: dropped as old after getDifference
-     calls of TDLib's own (<item>@gap), never after one, which RC2 forced or repeated (<item>@rc2), and only in the
-     final states of GAP_SEQ_LOSSES;
+     are listed in KNOWN and reported with their numbers; also when B can't continue a session of A and opens a new one
+     (REPLACED_SETS); an update without an identifier in a container with a seq, created in the switch and routed to two
+     sessions, is delivered once; in the sets with a PTS gap and an update in a container with a seq (GAP_SEQ_SETS) a
+     loss is allowed only as the race of vanilla TDLib in normal work: dropped as old after a getDifference of TDLib's
+     own outside of the switch (<item>@gap), never after one, which RC2 forced or which ended in the switch
+     (<item>@rc2), and only in the final states of GAP_SEQ_LOSSES;
   2. the state x event matrix (report, 6.4, refined): no impossible cell is visited and every required effect is;
   3. v10.3.5 and v10.3.5 with ideal events instead of its timers lose updates (regression documentation);
   4. every mutation of RC2 is killed: a loss or a duplicate, which RC2 doesn't show in the same set, a deadlock, a
@@ -19,7 +21,7 @@ no time. Exits with a non-zero code if a criterion fails:
      mutation, which the model shows harmless, is in SURVIVORS with the reason;
   5. the variants are reported against their expectations.
 
-The default bounded configuration runs in a few minutes; --full adds the sets of three updates and three sessions of A.
+The default bounded configuration runs in about 15 minutes; --full adds the sets of three updates and three sessions of A.
 No check depends on time: the model has no clock.
 
 Usage: python3 test/handover/model/model_check.py [--full] [--jobs N] [--json FILE] [--examples]
@@ -67,23 +69,36 @@ FULL_SETS = BOUNDED_SETS + [
     ('m1,r1,m2', {'nolifetime': True}),
     ('m1,e1,m2', {'bfail': True}),
 ]
-# a PTS gap of A (m2 before m1) and an update in a container with a seq, which a getDifference can make old (N1 of the
-# final verification): any loss, whose path has a getDifference forced or repeated by RC2 of the instance, which drops
-# the update, fails; the other losses are the race of vanilla TDLib (README.md, round 3), and are reported
+# one session of A, which B can't continue: not handed over, because it failed at the close of A, or refused by the server
+# (also #0); B opens a new one in its place, which continues nothing (F4 of the review of round 3)
+REPLACED_SETS = [
+    ('cs1', {'sessions': 3, 'replaced': True}),
+    ('us1', {'sessions': 3, 'duprouting': True, 'replaced': True}),
+    ('m1,cs1', {'replaced': True}),
+    ('m1,us1', {'duprouting': True, 'replaced': True}),
+]
+# a PTS gap (m2 before m1) and an update in a container with a seq, which the getDifference for the gap passes (N1 of the
+# final verification): any loss after a getDifference, which RC2 forced or which ended in the switch, fails; the other
+# losses are the race of vanilla TDLib in normal work (README.md), and are reported
 GAP_SEQ_SETS = [
     ('m1,m2,cs1', {'attribute': True}),
     ('m1,m2,us1', {'duprouting': True, 'attribute': True}),
 ]
-# the losses of GAP_SEQ_SETS by the atomicity of getDifference: exactly these final states (README.md, round 3), so that
-# a change, which makes the race lose an update in more final states, fails too (review of round 3, F3)
+# the losses of GAP_SEQ_SETS by the atomicity of getDifference: exactly these final states (README.md), so that a change,
+# which makes the race lose an update in more final states, fails too (review of round 3, F3)
 GAP_SEQ_LOSSES = {
-    ('m1,m2,cs1', True): {'cs1@gap': 100},
-    ('m1,m2,cs1', False): {'cs1@gap': 101},
-    ('m1,m2,us1', True): {'us1@gap': 168},
-    ('m1,m2,us1', False): {'us1@gap': 169},
+    ('m1,m2,cs1', True): {'cs1@gap': 44},
+    ('m1,m2,cs1', False): {'cs1@gap': 67},
+    ('m1,m2,us1', True): {'us1@gap': 74},
+    ('m1,m2,us1', False): {'us1@gap': 101},
 }
-# the mutations run on GAP_SEQ_SETS too (non-atomic getDifference)
-GAP_MUTATIONS = ('old_instance_repeats_getdifference',)
+# the mutations and the variants of I6 run on REPLACED_SETS and on the first of GAP_SEQ_SETS too (non-atomic
+# getDifference)
+I6_MUTATIONS = ('oldseq_dropped', 'oldseq_unrestricted', 'i6_limit_at_continuation', 'i6_received_again',
+                'i6_only_continued_sessions', 'i6_new_session_ignored', 'i6_ends_during_relay',
+                'i6_passed_in_scope_only')
+I6_VARIANTS = ('i6_always', 'getdifference_repeated')
+I6_SETS = REPLACED_SETS + GAP_SEQ_SETS[:1]
 # the comparison of the strict clean point with its relaxation of 4.12 p. 2: A may get updatesTooLong in Pausing
 CLEAN_SETS_BOUNDED = [('m1,m2', {'toolong': True}), ('m1,c1', {'toolong': True})]
 CLEAN_SETS_FULL = CLEAN_SETS_BOUNDED + [('m1,m2,c1', {'toolong': True})]
@@ -93,8 +108,9 @@ KNOWN = {
     'K1': 'an edit delivered by one instance before the other delivers its message as new: an older version after a '
           'newer one across the instances (both deliver in the overlap; v10.3.5 too); P18 (variant a_relay_only) '
           'does not remove it and loses updates from the results of requests of A',
-    'K3': 'an update without an identifier routed to two sessions (R4) is delivered up to 3 times (seq 0) or 2 times '
-          '(in a container with a seq); v10.3.5 gives the same maxima',
+    'K3': 'an update without an identifier routed to two sessions (R4) is delivered up to 3 times (seq 0); in a '
+          'container with a seq up to 2 times, only if A received one of the copies before the guard and the relay '
+          'started and B got the other one; v10.3.5 gives the same maxima',
     'K5': 'the lifetime of A, a logged emergency transition, closes A while it holds an update from the result of its '
           'own request in a gap: no push carried it, so the relay has no copy, and getDifference of B may omit it; the '
           'sets with nolifetime prove that the gate itself loses nothing',
@@ -124,10 +140,11 @@ MUST_KILL_BY_DELIVERY = {
     'successor_saves_state': 'loss',  # 4.8 rows 5 and 6: the second attempt starts from the cut state
     'journal_erased_at_close': 'loss',  # 4.8 row 6: the journal is kept for the second attempt
     'i6_limit_at_continuation': 'loss',  # I6: the limit is the seq of a getDifference after the continuation
-    'i6_no_getdifference_after_continuation': 'duplicate',  # I6, P8: B1 of the final verification
-    'i6_getdifference_not_repeated': 'duplicate',
-    'i6_first_continuation_forces_only': 'duplicate',
-    'old_instance_repeats_getdifference': 'loss',  # N1: an update in a container with a seq dropped after it (@rc2)
+    'i6_received_again': 'duplicate',  # I6, P8: B1 of the final verification
+    'i6_only_continued_sessions': 'loss',  # F4 of the review of round 3
+    'i6_new_session_ignored': 'loss',
+    'i6_ends_during_relay': 'loss',
+    'i6_passed_in_scope_only': 'loss',
 }
 
 EXPECTED_VARIANTS = {
@@ -142,12 +159,13 @@ EXPECTED_VARIANTS = {
                                    'pause, and on every set no loss except K5, no duplicate',
     'a_relay_only': 'keeps the rollbacks of K1 and loses an update from the result of a request of A after the commit '
                     '(why P18 is not adopted)',
-    'i6_unbounded': 'the I6 of stage 4 without its limit: no loss either, but a dual-routed update in a container with '
-                    'a seq is delivered twice in the normal phase, where the limit of RC2 delivers it once at least on '
-                    'one set',
+    'i6_always': 'no loss of an update in a container with a seq at all, also not by the race of vanilla TDLib in normal '
+                 'work, and no other duplicate than RC2: a deferred option (README.md)',
+    'getdifference_repeated': 'the repetition of the fix of B1 loses and duplicates nothing more or less than RC2: the '
+                              'identity of a container made it needless',
 }
 VARIANT_RUNS = ('i6_vanilla_in_normal', 'content_keys_kept', 'newest_version_guard', 'bfail_unseeded', 'a_relay_only',
-                'clean_ignores_getdifference', 'i6_unbounded')
+                'clean_ignores_getdifference') + I6_VARIANTS
 
 
 def T(opts):
@@ -156,9 +174,19 @@ def T(opts):
 
 def normal_b_repeats(res):
     """The deliveries of a dual-routed update in a container with a seq, created in the normal phase of B (A closed, B
-    normal), above one: vanilla TDLib drops the second copy by its old seq (P8), and so does B, because its limit of I6
-    is known, when it becomes normal."""
+    normal), above one: vanilla TDLib drops the second copy by its old seq (P8), and so does B, because it received the
+    first one."""
     return {k: v for k, v in res['residue'].items() if k.startswith('us') and k.endswith(' normal-BB') and v > 1}
+
+
+def switch_repeats(res):
+    """The same for one created in the switch, routed to any sessions: B or A received the first copy (I6), or the guard
+    drops it."""
+    return {k: v for k, v in res['residue'].items() if k.startswith('us') and ' switch-' in k and v > 1}
+
+
+def with_i6_sets(name, sets):
+    return sets + (I6_SETS if name in I6_MUTATIONS + I6_VARIANTS else [])
 
 
 def run_job(job):
@@ -166,7 +194,7 @@ def run_job(job):
     opts = dict(opts)
     model = hm.Model(items.split(','), design, muts, variants, atomic, opts.get('sessions', 2),
                      opts.get('duprouting', False), opts.get('bfail', False), opts.get('toolong', False),
-                     not opts.get('nolifetime', False), opts.get('attribute', False))
+                     not opts.get('nolifetime', False), opts.get('attribute', False), opts.get('replaced', False))
     started = time.time()
     r = model.run()
     residue = {}
@@ -242,7 +270,7 @@ def main():
     mutsets = [s for s in sets if not s[1].get('toolong')]
 
     jobs = []
-    for items, opts in sets + GAP_SEQ_SETS:
+    for items, opts in sets + REPLACED_SETS + GAP_SEQ_SETS:
         for atomic in (True, False):
             jobs.append(('rc2', items, (), (), atomic, T(opts)))
     for items, opts in clean_sets:
@@ -253,10 +281,10 @@ def main():
             for atomic in (True, False):
                 jobs.append((design, items, (), (), atomic, T(opts)))
     for mut in sorted(hm.MUTATIONS):
-        for items, opts in mutsets + (GAP_SEQ_SETS if mut in GAP_MUTATIONS else []):
+        for items, opts in with_i6_sets(mut, mutsets):
             jobs.append(('rc2', items, (mut,), (), False, T(opts)))
     for var in VARIANT_RUNS:
-        for items, opts in mutsets:
+        for items, opts in with_i6_sets(var, mutsets):
             jobs.append(('rc2', items, (), (var,), False, T(opts)))
 
     started = time.time()
@@ -278,7 +306,7 @@ def main():
     # 1. RC2
     print('=== 1. RC2 as specified (report 4, corrections 4.12)')
     cov = {}
-    for items, opts in sets + GAP_SEQ_SETS:
+    for items, opts in sets + REPLACED_SETS + GAP_SEQ_SETS:
         for atomic in (True, False):
             res = by_job[('rc2', items, (), (), atomic, T(opts))]
             show(res)
@@ -306,9 +334,11 @@ def main():
                         label(res['job']), kind, res['residue']['max ' + kind]))
             for key, count in sorted(normal_b_repeats(res).items()):
                 fail('RC2 %s: %s delivered %d times in the normal phase of B (P8)' % (label(res['job']), key, count))
-    print('  the losses of GAP_SEQ_SETS are the race of vanilla TDLib (README.md, round 3): an update in a container '
-          'with a seq, dropped as old after a getDifference of TDLib\'s own (<item>@gap), never after one, which RC2 '
-          'forced or repeated (<item>@rc2)')
+            for key, count in sorted(switch_repeats(res).items()):
+                fail('RC2 %s: %s delivered %d times in the switch (I6)' % (label(res['job']), key, count))
+    print('  the losses of GAP_SEQ_SETS are the race of vanilla TDLib in normal work (README.md): an update in a '
+          'container with a seq, dropped as old after a getDifference of TDLib\'s own (<item>@gap), never after one, '
+          'which RC2 forced or which ended in the switch (<item>@rc2)')
     print('  known open issues of RC2, which the model shows:')
     for key, text in sorted(KNOWN.items()):
         print('    %s %s' % (key, text))
@@ -338,11 +368,11 @@ def main():
     # 4. mutations
     print('=== 4. mutations of RC2 (report 6.3), non-atomic getDifference')
     base = {(items, tuple(sorted(opts.items()))): by_job[('rc2', items, (), (), False, T(opts))]
-            for items, opts in mutsets + GAP_SEQ_SETS}
+            for items, opts in mutsets + REPLACED_SETS + GAP_SEQ_SETS}
     for mut in sorted(hm.MUTATIONS):
         killers = []
         states = finals = 0
-        msets = mutsets + (GAP_SEQ_SETS if mut in GAP_MUTATIONS else [])
+        msets = with_i6_sets(mut, mutsets)
         for items, opts in msets:
             res = by_job[('rc2', items, (mut,), (), False, T(opts))]
             states += res['states']
@@ -371,6 +401,8 @@ def main():
             for key, count in sorted(normal_b_repeats(res).items()):
                 if count > b['residue'].get(key, 0):
                     why.append('duplicate %s delivered %d times (RC2 %d)' % (key, count, b['residue'].get(key, 0)))
+            for key, count in sorted(switch_repeats(res).items()):
+                why.append('duplicate %s delivered %d times (RC2 1)' % (key, count))
             if why:
                 killers.append((items + ''.join(' ' + k for k, v in sorted(opts.items()) if v), why, res))
         delivery = set()
@@ -405,7 +437,7 @@ def main():
                 relaxed['states'], strict['states']))
     print('    expected: ' + EXPECTED_VARIANTS['clean_ignores_getdifference'])
     for var in VARIANT_RUNS:
-        rows = [by_job[('rc2', items, (), (var,), False, T(opts))] for items, opts in mutsets]
+        rows = [by_job[('rc2', items, (), (var,), False, T(opts))] for items, opts in with_i6_sets(var, mutsets)]
         for res in rows:
             if res['lost'] or res['dup'] or res['rollback_cross'] or any(k.startswith('max ') for k in res['residue']):
                 show(res)
@@ -427,22 +459,17 @@ def main():
                     fail('clean_ignores_getdifference %s: %s' % (label(r['job']), outcome(r)))
         if var == 'bfail_unseeded' and not any(r['lost'] for r in rows if dict(r['job'][5]).get('bfail')):
             fail('bfail_unseeded loses nothing: K2 could be fixed by unseeded records alone')
-        if var == 'i6_unbounded':
+        if var in I6_VARIANTS:
             for r in rows:
-                opts = dict(r['job'][5])
+                items, opts = r['job'][1], dict(r['job'][5])
+                b = base[(items, T(opts))]
                 k5 = not opts.get('nolifetime') and all(i.rstrip('0123456789') == 'r' for key in r['lost']
                                                         for i in key.split('+'))
-                if (r['lost'] and not k5) or r['dup']:
-                    fail('i6_unbounded %s: %s' % (label(r['job']), outcome(r)))
-            # the limit of RC2 removes the P8 duplicate of the normal phase: a getDifference follows every
-            # continuation (atomic and non-atomic getDifference)
-            rc2_normal = [by_job[('rc2', items, (), (), atomic, T(opts))]['residue'].get('us1 normal-BB', 0)
-                          for items, opts in sets if opts.get('duprouting') and 'us1' in items.split(',')
-                          for atomic in (True, False)]
-            unbounded_normal = [r['residue'].get('us1 normal-BB', 0) for r in rows]
-            print('    us1 normal-BB: RC2 %s, i6_unbounded (non-atomic) %s' % (rc2_normal, unbounded_normal))
-            if not rc2_normal or max(rc2_normal) > 1 or max(unbounded_normal or [0]) < 2:
-                fail('i6_unbounded: the limit of I6 does not remove the duplicate of the normal phase')
+                expected_lost = set() if var == 'i6_always' else set(b['lost'])
+                if (set(r['lost']) - expected_lost and not k5) or r['dup'] or r['deadlocks'] or r['rollback_self']:
+                    fail('%s %s: %s' % (var, label(r['job']), outcome(r)))
+                if any(count > b['residue'].get(key, 0) for key, count in r['residue'].items()):
+                    fail('%s %s: more deliveries of a dual-routed update: %s' % (var, label(r['job']), outcome(r)))
         if var == 'a_relay_only':
             if not any(r['rollback_cross'] for r in rows):
                 fail('a_relay_only removes K1: reconsider P18')

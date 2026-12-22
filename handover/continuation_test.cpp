@@ -33,7 +33,7 @@
 //   key K_1, which it adopts instead of the key of its copy of the database (C8), and S_2: no new_session_created, no
 //   bad_msg, B's first msg_id above A's last one, its seq_no at least A's (C2); Q2, M2 and M3 reach B once, M5, whose
 //   PTS is up to the start of B's getDifference, once (td-patch 0005 decides it by its identity, W5), Q2s of the
-//   re-sent container with an old seq once (td-patch 0008 processes it for a continued session, W6), the repeats of
+//   re-sent container with an old seq once (B never received it, so td-patch 0008 processes it, W6), the repeats of
 //   Q0 and M0, which A received, are dropped by their msg_id, because the continued session takes over the duplicate
 //   checkers of A's session (td-patch 0008, P1); Q7 is lost: in this flow with the key of td-patch 0004, which the
 //   server no longer uses with continuation, nothing continues S_0 (R0 tests the release of S_0 at the cut).
@@ -71,17 +71,16 @@
 //   state, and the journal is kept for B', which takes B's own copies.
 // R9b (4.8 row 7), B and B' fail: A takes over their copies and delivers them.
 // R10 (hold point H2, I4 (a)), the clean point waits for a push held between Td and UpdatesManager.
-// R11 (I6, P8), a container with an old seq from a continued session is processed up to the seq of a getDifference
-//   after the continuation and dropped above it.
-// R12 (I6, P8), B continues S_1 and S_2 at its resize: the limit of I6 comes from a getDifference, which started after
-//   both continuations, and a callback query routed in a container with a seq to both sessions reaches the bot once;
-//   R12b, S_2 is continued, while the getDifference forced by S_1 runs (the order of B1 of the final verification);
-//   R12c, S_2 is continued after the getDifference forced by S_1 ended.
-// R13 (N1), a cancel after the release of #0, while the fake DC holds a getDifference of A: A takes back S_0 and,
-//   having released its #0, runs no extra getDifference after the answer, so a callback query in a container with the
-//   next seq on A's own S_1 reaches the bot once.
+// R11 (I6, P8), a container with an old seq, which a getDifference passed, is processed once up to the limit, the seq
+//   of a getDifference after the continuation, and dropped above it; a repeat of a received one is always dropped.
+// R12 (I6, P8), B continues S_1 and S_2 at its resize and repeats no getDifference, and a callback query routed in a
+//   container with a seq to both sessions reaches the bot once; R12b, S_2 is continued, while the getDifference forced
+//   by S_1 runs (the order of B1 of the final verification); R12c, S_2 is continued after it ended.
+// R13 (N1), a cancel after the release of #0, while the fake DC holds a getDifference of A: A takes back S_0 and runs
+//   no extra getDifference after the answer, so a callback query in a container with the next seq on A's own S_1
+//   reaches the bot once, and so does one, whose container A's next getDifference passes.
 //
-// The scenarios W1-W30 of report RC2, 6.6, each in every order of its held events (all_orders.h; "orders" runs all).
+// The scenarios W1-W32 of report RC2, 6.6, each in every order of its held events (all_orders.h; "orders" runs all).
 //
 // Usage: continuation_test <work dir> <telegram_api.tl> <mtproto_api.tl>
 //     [--only=C0,C1,C7,C5,C9b,C13,W23,C10,C11,C12,R0,R8,R3,R9,R9b,R9c,R9d,R10,R11,R12,R12b,R12c,R13,orders,W1,...]
@@ -1445,9 +1444,10 @@ void run_handover(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, cons
         "W5: B received M5, which the server re-sent in the continued S_2 with a PTS up to the start of the last "
         "getDifference, once: td-patch 0005 decides it by its identity");
     fix(queries(2003) == 1 && driver.callback_query_count(b->client, 2003) == 1 &&
-            log_with("updates without a sequence of a container with seq 1-1, but current seq ", t_resize).size() == 1,
+            log_with("updates without a sequence of a container with seq 1-1, which a getDifference passed, ", t_resize)
+                    .size() == 1,
         "W6: B received Q2s of the container with the old seq 1, which the server re-sent in the continued S_2, once: "
-        "td-patch 0008 processes the updates without a sequence of an old container of a continued session");
+        "td-patch 0008 processes the updates without a sequence of an old container, which the instance never received");
   } else {
     b1 = opened_sessions(K1X, t_resize);  // the key of B's copy of the database
     today(grown && b1.size() == 1 && b2.size() == 1 && b1.count(S1) == 0 && b2.count(S2) == 0 &&
@@ -1563,10 +1563,34 @@ void run_forgotten_and_refused(Driver &driver, const TestRsaKey &rsa, int64 fing
   dc.stop();
 }
 
+}  // namespace
+namespace td {
+void test_shift_handed_over_clock(double seconds);  // handover/0090-test-only-hold-hooks.patch (Session.cpp)
+}  // namespace td
+namespace {
+
+// the number of the records in the table of the sessions, which closed instances of all bots handed over
+int handed_over_record_count() {
+  auto from = log_size();
+  td::test_shift_handed_over_clock(0);
+  std::lock_guard<std::mutex> guard(log_mutex);
+  for (size_t i = from; i < log_lines.size(); i++) {
+    auto &text = log_lines[i].text;
+    auto end = text.find(" records", 0);
+    auto begin = text.find("because of a test hook: ");
+    if (begin != string::npos && end != string::npos) {
+      begin += std::strlen("because of a test hook: ");
+      return td::to_integer<int>(text.substr(begin, end - begin));
+    }
+  }
+  return -1;
+}
+
 // C9b: a strict server refuses the continued S_2 at once with bad_msg_notification 17, so that its Session fails, and
 // its replacement with the same name is created, while the record of the hand-over is still in the table (it lives by
 // events, until the temporary key expires): the table gives the session to one Session only, so the replacement opens a
-// new session_id
+// new session_id; the record of the failed session is erased, when its Session is closed (TM63), and the ones of S_0 and
+// S_1 stay
 void run_refused_at_once(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const string &work_dir) {
   const int bot = 9;
   const uint64 K2 = tmp_key(2, bot).id;
@@ -1585,6 +1609,7 @@ void run_refused_at_once(Driver &driver, const TestRsaKey &rsa, int64 fingerprin
   baseline(a_run.ok && prepared.ready != 0 && b->ready && handed_over_sessions(K2, t_close) == std::set<uint64>{S2},
            "A handed over S_2");
   dc.reject_session(K2, S2, 17);
+  auto record_count = handed_over_record_count();
   auto t_resize = now();
   driver.call(b->client, set_option({"xkeep_temp_auth_keys", 'e'}));
   driver.call(b->client, set_option({"xsingle_main_session", 'e'}));
@@ -1603,6 +1628,10 @@ void run_refused_at_once(Driver &driver, const TestRsaKey &rsa, int64 fingerprin
       "C9b: the replacement of the failed session opened a new session_id " + hex(new2) +
           " without considering S_2 again: the table gives a session to one Session only");
   fix(handed_over_sessions(K2, t_resize).empty(), "C11: the failed continued S_2 wasn't handed over");
+  auto left_record_count = handed_over_record_count();
+  fix(record_count > 0 && left_record_count == record_count - 1,
+      "C9b: only the record of the failed S_2 was erased: " + td::to_string(record_count) + " records before, " +
+          td::to_string(left_record_count) + " after");
   auto m9 = dc.push_to_session(K2, new2, server->new_message(19, false));
   bool got9 = driver.wait([&] { return driver.new_message_count(b->client, 19) == 1; }, 10);
   fix(m9 != 0 && got9, "C9b: the new session works: B received M9 pushed to it");
@@ -1762,11 +1791,6 @@ void copy_database(Driver &driver, Instance &from, const string &to_dir) {
 // Then B continues the released S_0 of A without a new key, and its watchdog keeps K_1 and K_2 of the sessions, which
 // it continues later; B closes before it grows, as a failed successor, and B', the second attempt, continues S_0 from
 // B and S_1 and S_2 from A (W23b). Level 2: an update, which can't be parsed, in the line about the session.
-}  // namespace
-namespace td {
-void test_shift_handed_over_clock(double seconds);  // handover/0090-test-only-hold-hooks.patch (Session.cpp)
-}  // namespace td
-namespace {
 
 void run_w23(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const string &work_dir) {
   const int bot = 3;
@@ -2635,10 +2659,11 @@ void run_markers(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const
   dc.stop();
 }
 
-// R11 (I6, P8, review findings E5 and S7): the updates without a sequence of a container with an old seq from a
-// continued session are processed, if its seq is up to the seq of a getDifference, which started after the
-// continuation (the containers, which the server kept for the session), and dropped above it as by vanilla TDLib (the
-// same updates sent to another session too); here the getDifference after the continuation is caused by a PTS gap
+// R11 (I6, P8, review findings E5 and S7): the updates without a sequence of a container with an old seq, which a
+// getDifference passed, are processed once, because the instance never received them, up to the limit: the seq of a
+// getDifference, which started after the continuation and ended without the relay (here for a PTS gap); a repeat of a
+// received container is dropped, and in normal work, above the limit, also a container, which a getDifference passed,
+// as by vanilla TDLib
 void run_old_seq_limit(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const string &work_dir) {
   const int bot = 17;
   const int64 RELAY_ID = 7000017;
@@ -2654,13 +2679,17 @@ void run_old_seq_limit(Driver &driver, const TestRsaKey &rsa, int64 fingerprint,
   auto t_b = now();
   auto b = open_next_instance(driver, *server, dir_b, RELAY_ID, bot);
   bool continued0 = driver.wait([&] { return continued_sessions(K0, t_b).count(S0) == 1; }, 10);
-  // B's first getDifference starts before S_0 is continued, so it doesn't set the limit; M90 is created only after its
-  // result, which otherwise can return M90 and M91 at once, so that no gap and no later getDifference follow (a fact,
+  // B's first getDifference ends with the relay on, so it doesn't set the limit; M89 and M90 are created only after its
+  // result, which otherwise can return them with M91 at once, so that no gap and no later getDifference follow (a fact,
   // not a delay: found under ThreadSanitizer, where the first getDifference was answered after M91 was created)
   bool synchronized = driver.wait(
       [&] { return !instance_lines(b->client, "", "Receive the result of getDifference #1:", t_b).empty(); }, 10);
-  // a PTS gap after the continuation: B's getDifference returns M90 and the seq of the server, 1
-  server->new_message(90, false);  // logged for getDifference, never pushed
+  bool is_open = instance_lines(b->client, "", "Drop the containers with an old seq above ", t_b).empty();
+  bool stopped = is_ok(driver.call(b->client, set_option({"xrelay_updates", 'e'})));
+  // a PTS gap after the continuation: B's getDifference returns M89 and M90 and the seq of the server, 1; a gap of one
+  // PTS is repaired without the state of the server
+  server->new_message(89, false);  // logged for getDifference, never pushed
+  server->new_message(90, false);
   auto m91 = dc.push_to_session(K0, S0, server->new_message(91, false));
   bool limited = driver.wait(
       [&] {
@@ -2668,37 +2697,52 @@ void run_old_seq_limit(Driver &driver, const TestRsaKey &rsa, int64 fingerprint,
                !instance_lines(b->client, "", "Drop the containers with an old seq above 1", t_b).empty();
       },
       10);
-  baseline(b->ready && continued0 && synchronized && m91 != 0 && limited,
-           "B continued S_0, filled a PTS gap by getDifference after it and logged the limit of I6: seq 1");
+  baseline(b->ready && continued0 && synchronized && is_open && stopped && m91 != 0 && limited,
+           "B continued S_0, stopped the relay, filled a PTS gap by getDifference after it and logged the limit of I6: "
+           "seq 1");
   auto q92 = dc.push_to_session(K0, S0, server->callback_query(1092, 2));  // in sequence
-  auto q93 = dc.push_to_session(K0, S0, server->callback_query(1093, 2));  // the old seq 2, above the limit
-  auto q94 = dc.push_to_session(K0, S0, server->callback_query(1094, 1));  // the old seq 1, up to the limit
-  bool got = driver.wait(
-      [&] {
-        return driver.callback_query_count(b->client, 1092) == 1 && driver.callback_query_count(b->client, 1094) == 1;
-      },
-      10);
-  driver.pump(0.5);
-  fix(q92 != 0 && q93 != 0 && q94 != 0 && got && driver.callback_query_count(b->client, 1093) == 0,
-      "I6: Q92 in sequence and Q94 with an old seq up to the limit were processed, Q93 with an old seq above it was "
-      "dropped (P8)");
+  auto q93 = dc.push_to_session(K0, S0, server->callback_query(1093, 2));  // the received seq 2 again
+  auto q94 = dc.push_to_session(K0, S0, server->callback_query(1094, 1));  // the seq 1, which a getDifference passed
+  auto q95 = dc.push_to_session(K0, S0, server->callback_query(1095, 1));  // the seq 1, received now, again
+  auto q96 = dc.push_to_session(K0, S0, server->callback_query(1096, 3));  // in sequence: B handled the ones before
+  bool got = driver.wait([&] { return driver.callback_query_count(b->client, 1096) == 1; }, 10);
+  fix(q92 != 0 && q93 != 0 && q94 != 0 && q95 != 0 && q96 != 0 && got &&
+          driver.callback_query_count(b->client, 1092) == 1 && driver.callback_query_count(b->client, 1094) == 1 &&
+          driver.callback_query_count(b->client, 1093) == 0 && driver.callback_query_count(b->client, 1095) == 0,
+      "I6: Q92 in sequence and Q94 with the seq 1, which a getDifference passed, were processed, Q93 and Q95 with a "
+      "received seq were dropped (P8)");
+  // normal work: a getDifference passes the seq 4, whose container comes after it
+  {
+    std::lock_guard<std::mutex> guard(server->mutex);
+    server->state_seq = 4;
+  }
+  auto from = log_size();
+  auto too_long = dc.push_to_session(K0, S0, tl_updates_too_long());
+  bool passed = driver.wait(
+      [&] { return !instance_line_indexes(b->client, {"Receive the result of getDifference #"}, from).empty(); }, 10);
+  auto q97 = dc.push_to_session(K0, S0, server->callback_query(1097, 4));  // above the limit
+  auto q98 = dc.push_to_session(K0, S0, server->callback_query(1098, 5));  // in sequence
+  bool got98 = driver.wait([&] { return driver.callback_query_count(b->client, 1098) == 1; }, 10);
+  fix(too_long != 0 && passed && q97 != 0 && q98 != 0 && got98 && driver.callback_query_count(b->client, 1097) == 0,
+      "I6: in normal work, above the limit, Q97, whose seq a getDifference passed, is dropped as by vanilla TDLib");
   close_instance(driver, *b);
   close_instance(driver, *h.a);
   dc.stop();
 }
 
-// R12, R12b and R12c (I6, P8, B1 of the final verification of RC2): B continues S_1 and S_2 of the closed A after its
-// resize, and the limit of I6 comes from a getDifference, which started after both continuations (facts in the order of
-// the log lines, no time), because every continued session forces a getDifference and one, during which a session was
-// continued, is followed by one more:
+// R12, R12b and R12c (I6, P8, B1 of the final verification of RC2, F4 of its round 3): B continues S_1 and S_2 of the
+// closed A after its resize, and every continued session forces a getDifference, but none is repeated, also if a
+// session was continued during it, when its seq can't be the limit of I6 (facts in the order of the log lines, no
+// time):
 //   R12, B grows from one main session to three at once, as after the close of A in the server: the continuations and
 //     the getDifference forced by S_1 reach Td in either order (the order is printed);
 //   R12b, the order of B1: B grows to two main sessions (the test-only xtest_session_count of handover/0006), S_1
-//     forces a getDifference, which the fake DC holds, and B grows to three, so S_2 is continued while it runs;
+//     forces a getDifference, which the fake DC holds, and B grows to three, so S_2 is continued while it runs: no
+//     getDifference follows, and the limit isn't known;
 //   R12c, B grows to two main sessions, the getDifference forced by S_1 ends and sets the limit, and B grows to three:
 //     S_2, continued after it, forces one of its own.
 // Then a callback query, which the server routes in a container with the next seq to S_1 and S_2 (R4), reaches the bot
-// once: the copy of S_2 has an old seq above the limit, and B drops it as vanilla TDLib (P8)
+// once, whether the limit is known or not: the copy of S_2 has a received seq (P8; TM6, TM56)
 void run_resize_old_seq_limit(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const string &work_dir,
                               const string &scenario) {
   const int bot = scenario == "R12" ? 18 : scenario == "R12b" ? 19 : 20;
@@ -2722,14 +2766,14 @@ void run_resize_old_seq_limit(Driver &driver, const TestRsaKey &rsa, int64 finge
   auto t_b = now();
   auto b = open_next_instance(driver, *server, dir_b, RELAY_ID, bot);
   bool continued0 = driver.wait([&] { return continued_sessions(K0, t_b).count(S0) == 1; }, 10);
-  // the fact, that no getDifference of B runs before the resize: the one after the continuation of S_0 set the limit
-  bool limited0 = driver.wait(
-      [&] { return !instance_lines(b->client, "", "Drop the containers with an old seq above ", t_b).empty(); }, 10);
+  // the fact, that no getDifference of B runs before the resize
+  bool synchronized = driver.wait(
+      [&] { return !instance_lines(b->client, "", "Receive the result of getDifference #1:", t_b).empty(); }, 10);
   // A closes and hands S_1 and S_2 over; B stops the relay and grows, as the server does after the close of A
   bool a_closed = close_instance(driver, *h.a);
   bool stopped = is_ok(driver.call(b->client, set_option({"xrelay_updates", 'e'})));
-  baseline(b->ready && continued0 && limited0 && a_closed && stopped,
-           "B continued S_0, and a getDifference after it set the limit; A closed; B stopped the relay");
+  baseline(b->ready && continued0 && synchronized && a_closed && stopped,
+           "B continued S_0, and its first getDifference ended; A closed; B stopped the relay");
 
   // the lines of B since the resize: the continuations, the getDifferences and the limits
   auto from = log_size();
@@ -2795,26 +2839,17 @@ void run_resize_old_seq_limit(Driver &driver, const TestRsaKey &rsa, int64 finge
   }
   int64 c1 = -1;
   int64 c2 = -1;
-  int64 limit = -1;
-  int64 run = -1;
-  bool limited = driver.wait(
+  size_t runs = 0;
+  auto results = [&] {
+    return instance_line_indexes(b->client, {"Receive the result of getDifference #"}, from).size();
+  };
+  // every getDifference is forced by a continuation: one, during which the other session was continued, or two
+  bool ended = driver.wait(
       [&] {
         c1 = continuation(S1, K1);
         c2 = continuation(S2, K2);
-        if (c1 < 0 || c2 < 0) {
-          return false;
-        }
-        limit = first_after("Drop the containers with an old seq above ", std::max(c1, c2));
-        if (limit < 0) {
-          return false;
-        }
-        run = -1;
-        for (auto i : instance_line_indexes(b->client, {"Run getDifference #"}, from)) {
-          if (i < limit) {
-            run = i;
-          }
-        }
-        return true;
+        runs = instance_line_indexes(b->client, {"Run getDifference #"}, from).size();
+        return c1 >= 0 && c2 >= 0 && runs > 0 && results() == runs;
       },
       10);
   auto forced = first_after("Run getDifference #", c1);
@@ -2824,21 +2859,24 @@ void run_resize_old_seq_limit(Driver &driver, const TestRsaKey &rsa, int64 finge
     baseline(forced > c1 && forced < c2, "B1: the getDifference forced by S_1 started before S_2 was continued: " +
                                              log_text(forced, "Run getDifference"));
   }
-  fix(limited && run > std::max(c1, c2) && run < limit,
-      "I6: the limit comes from a getDifference, which started after both continuations: " +
-          log_text(run, "Run getDifference") + "; " + log_text(limit, "Drop the containers"));
 
   // R4: a callback query in a container with the next seq is routed to S_1 and S_2; the next one after it on S_2 is
-  // the fact, that B handled the copy of S_2 before
+  // the fact, that B handled the copy of S_2 before, and that it handled the end of the last getDifference
   const int64 query_id = 1200 + 10 * (bot - 18);
   auto q1 = dc.push_to_session(K1, S1, server->callback_query(query_id, 2));  // in sequence
   bool got1 = driver.wait([&] { return driver.callback_query_count(b->client, query_id) == 1; }, 10);
-  auto q2 = dc.push_to_session(K2, S2, server->callback_query(query_id, 2));  // the old seq 2, above the limit
+  auto q2 = dc.push_to_session(K2, S2, server->callback_query(query_id, 2));  // the received seq 2
   auto q3 = dc.push_to_session(K2, S2, server->callback_query(query_id + 1, 3));  // in sequence
   bool got3 = driver.wait([&] { return driver.callback_query_count(b->client, query_id + 1) == 1; }, 10);
+  runs = instance_line_indexes(b->client, {"Run getDifference #"}, from).size();
+  auto forced_runs = instance_line_indexes(b->client, {"Run getDifference #", "from updatesTooLong"}, from).size();
+  fix(ended && runs == forced_runs && runs == results() &&
+          (scenario == "R12b" ? runs == 1 : scenario == "R12c" ? runs == 2 : runs <= 2),
+      "F4: B runs only the getDifferences forced by the continuations and repeats none of them: " +
+          td::to_string(runs));
   fix(q1 != 0 && q2 != 0 && q3 != 0 && got1 && got3 && driver.callback_query_count(b->client, query_id) == 1,
       "P8: Q" + td::to_string(query_id) +
-          ", routed to S_1 in sequence and to S_2 with the old seq above the limit, reached the bot once (" +
+          ", routed to S_1 in sequence and to S_2 with the received seq, reached the bot once (" +
           td::to_string(driver.callback_query_count(b->client, query_id)) + " times)");
   check_no_duplicate(*server, scenario.c_str());
   close_instance(driver, *b);
@@ -2846,12 +2884,12 @@ void run_resize_old_seq_limit(Driver &driver, const TestRsaKey &rsa, int64 finge
 }
 
 // R13 (N1 of the final verification of RC2): a cancel after the release of #0, while a getDifference of A runs, which
-// the fake DC holds across the cancel; A's new #0 takes back its released S_0 meanwhile, a continuation. A released
-// its #0, so after the answer it runs no extra getDifference for the limit of I6 (the limit waits for its next one,
-// K3), and a callback query Q, which the server sends in a container with the next seq to A's own session S_1 after
-// the answer, reaches the bot once. With the repetition of the fix of B1 in the old instance (TDLib mutation TM39) the
-// fake DC holds the extra getDifference, Q comes during it, and its answer, which has the seq of Q, makes Q old: S_1
-// continues nothing, so Q is dropped. Every step waits for a fact: a held query, a log line, a delivery.
+// the fake DC holds across the cancel; A's new #0 takes back its released S_0 meanwhile, a continuation. After the
+// answer A runs no extra getDifference for the limit of I6, and a callback query Q, which the server sends in a
+// container with the next seq to A's own session S_1 after the answer, reaches the bot once. Then A's next
+// getDifference (updatesTooLong), which sets the limit, passes the seq of a container on its way in S_1: the query of
+// it reaches the bot once too, although S_1 continues nothing (TM57). Every step waits for a fact: a held query, a log
+// line, a delivery.
 void run_take_back_get_difference(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const string &work_dir) {
   const int bot = 21;
   const uint64 K0 = tmp_key(0, bot).id;
@@ -2904,28 +2942,22 @@ void run_take_back_get_difference(Driver &driver, const TestRsaKey &rsa, int64 f
            "A's getDifference after updatesTooLong is held, while A's new #0 took back S_0: " +
                log_text(run.empty() ? -1 : run[0], "Run getDifference"));
 
-  // the answer, then the fact of A's decision: an extra getDifference (held), or the line of the old instance
+  // the answer, then the fact, that A handled it: an extra getDifference would start in the same event
   auto from_answer = log_size();
   auto answered = answer_held();
-  int64 extra = -1;
-  int64 waits = -1;
-  bool decided = driver.wait(
+  bool handled = driver.wait(
       [&] {
-        auto runs = instance_line_indexes(a.client, {"Run getDifference #", "on a continuation during getDifference"},
-                                          from_answer);
-        auto lines = instance_line_indexes(a.client, {"the old instance runs no extra one"}, from_answer);
-        extra = runs.empty() ? -1 : runs[0];
-        waits = lines.empty() ? -1 : lines[0];
-        return (extra >= 0 && held_count() == 1) || waits >= 0;
+        return !instance_line_indexes(a.client, {"Receive the result of getDifference #"}, from_answer).empty();
       },
       10);
-  fix(answered == 1 && decided && extra < 0 && waits >= 0,
-      "N1: after the getDifference, during which A took back its released S_0, A runs no extra getDifference: " +
-          log_text(extra >= 0 ? extra : waits, extra >= 0 ? "Run getDifference" : "Process the containers"));
+  driver.call(a.client, td_api::make_object<td_api::getOption>("version"));
+  auto extra = instance_line_indexes(a.client, {"Run getDifference #"}, from_answer);
+  fix(answered == 1 && handled && extra.empty(),
+      "N1: after the getDifference, during which A took back its released S_0, A runs no extra getDifference" +
+          (extra.empty() ? string() : ": " + log_text(extra[0], "Run getDifference")));
 
-  // Q in a container with the next seq to S_1, while an extra getDifference of A, if any, is held; the server's seq is
-  // Q's from now on; then the held getDifference, if any, is answered, and Q2 with the seq after it on S_1 is the fact,
-  // that A handled what S_1 sent before
+  // Q in a container with the next seq to S_1; the server's seq is Q's from now on; Q2 with the seq after it on S_1 is
+  // the fact, that A handled what S_1 sent before
   const int64 query_id = 1300;
   {
     std::lock_guard<std::mutex> guard(server->mutex);
@@ -2935,7 +2967,6 @@ void run_take_back_get_difference(Driver &driver, const TestRsaKey &rsa, int64 f
   auto answered_extra = answer_held();
   {
     std::lock_guard<std::mutex> guard(server->mutex);
-    server->hold_name.clear();
     server->state_seq = 3;
   }
   auto q2 = dc.push_to_session(K1, S1, server->callback_query(query_id + 1, 3));
@@ -2944,6 +2975,31 @@ void run_take_back_get_difference(Driver &driver, const TestRsaKey &rsa, int64 f
       "N1: Q" + td::to_string(query_id) + ", sent in a container with the next seq to A's own session S_1 after the "
       "answer, reached the bot once (" + td::to_string(driver.callback_query_count(a.client, query_id)) +
           " times; " + td::to_string(answered_extra) + " extra getDifference answered after it)");
+
+  // the next getDifference of A, held: Q3 is sent to S_1 meanwhile, and the answer has its seq
+  auto from_next = log_size();
+  auto next_too_long = dc.push_to_session(K1, S1, tl_updates_too_long());
+  bool next_held = driver.wait([&] { return held_count() == 1; }, 10);
+  {
+    std::lock_guard<std::mutex> guard(server->mutex);
+    server->hold_name.clear();
+    server->state_seq = 4;
+  }
+  auto q3 = dc.push_to_session(K1, S1, server->callback_query(query_id + 2, 4));
+  answer_held();
+  bool limited = driver.wait(
+      [&] {
+        return !instance_line_indexes(a.client, {"Drop the containers with an old seq above 4 as usual"}, from_next)
+                    .empty();
+      },
+      10);
+  auto q4 = dc.push_to_session(K1, S1, server->callback_query(query_id + 3, 5));
+  bool got4 = driver.wait([&] { return driver.callback_query_count(a.client, query_id + 3) == 1; }, 10);
+  fix(next_too_long != 0 && next_held && q3 != 0 && limited && q4 != 0 && got4 &&
+          driver.callback_query_count(a.client, query_id + 2) == 1,
+      "I6: Q" + td::to_string(query_id + 2) + ", whose seq A's next getDifference passed, while its container was on its "
+      "way in A's own session S_1, reached the bot once (" +
+          td::to_string(driver.callback_query_count(a.client, query_id + 2)) + " times)");
   check_no_duplicate(*server, "R13");
   close_instance(driver, a);
   dc.stop();

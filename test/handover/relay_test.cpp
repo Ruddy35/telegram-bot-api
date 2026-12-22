@@ -12,8 +12,20 @@
 // at the same time as a subscription on real threads (P13), which the build under ThreadSanitizer checks for races. No
 // check depends on time: the threads wait only for counts, which the other threads reach.
 //
+// And of the seqs, which updates.getDifference passed without their containers, td/td/telegram/PassedSeqRanges.h of
+// td-patch 0008 (I6): the ranges behave as a set of every single seq, and when there are too many of them, no seq,
+// which was never received, is forgotten.
+//
+// And of the table of the sessions, which closed instances handed over, td/td/telegram/net/HandedOverSessions.h of
+// td-patch 0008: it behaves as a table, whose every operation scans all records (the code before the review of round 3,
+// C1), and an operation of a bot among 100000 records of others uses only its own records: the test counts the
+// comparisons of the keys of the bots and the reads of the expirations.
+//
 // Usage: relay-test
 //
+#include "td/telegram/PassedSeqRanges.h"
+
+#include "td/telegram/net/HandedOverSessions.h"
 #include "td/telegram/net/UpdateRelay.h"
 
 #include "td/utils/buffer.h"
@@ -23,7 +35,10 @@
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <mutex>
+#include <random>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -595,9 +610,265 @@ void test_threads(int round) {
              round, static_cast<int>(all.size()), static_cast<int>(taken.size()), static_cast<int>(direct.size()));
 }
 
+void test_passed_seqs_equal_set() {
+  std::set<int> reference;  // every seq, which a getDifference passed and whose container wasn't received
+  td::PassedSeqRanges ranges;
+  std::mt19937 random(2);
+  auto next = [&](int limit) {
+    return static_cast<int>(random() % static_cast<unsigned>(limit));
+  };
+  int seq = 0;
+  int mismatch_count = 0;
+  int passed_container_count = 0;
+  int repeat_count = 0;
+  size_t max_size = 0;
+  for (int step = 0; step < 300000; step++) {
+    switch (next(8)) {
+      case 0:
+      case 1: {  // a getDifference: the seq grows by 0-4
+        int new_seq = seq + next(5);
+        ranges.on_get_difference(seq, new_seq);
+        for (int i = seq + 1; i <= new_seq; i++) {
+          reference.insert(i);
+        }
+        seq = new_seq;
+        break;
+      }
+      case 2:
+        if (next(200) == 0) {  // a getDifference of a server, which is behind
+          int new_seq = seq - next(10) < 0 ? 0 : seq - next(10);
+          ranges.on_get_difference(seq, new_seq);
+          reference.erase(reference.upper_bound(new_seq), reference.end());
+          seq = new_seq;
+        }
+        break;
+      case 3:
+      case 4:  // a container in sequence
+        seq++;
+        break;
+      default: {  // a container with an old seq: seq_begin-seq_end
+        int seq_end = seq - next(60);
+        int seq_begin = seq_end - (next(4) == 0 ? next(6) : 0);
+        if (seq_begin < 1) {
+          break;
+        }
+        auto it = reference.lower_bound(seq_begin);
+        auto end = reference.upper_bound(seq_end);
+        bool expected = it != end;
+        reference.erase(it, end);
+        mismatch_count += ranges.extract(seq_begin, seq_end) != expected;
+        (expected ? passed_container_count : repeat_count)++;
+      }
+    }
+    max_size = ranges.size() > max_size ? ranges.size() : max_size;
+    if (ranges.size() == td::PassedSeqRanges::MAX_RANGES || step % 20000 == 19999) {
+      // the containers of the far past come, before ranges are joined
+      for (int i = 1; i <= seq; i++) {
+        mismatch_count += ranges.extract(i, i) != (reference.erase(i) != 0);
+      }
+      mismatch_count += ranges.size() != 0;
+    }
+  }
+  CHECK_TEST(mismatch_count == 0, "the passed seqs differ from the set in %d operations", mismatch_count);
+  CHECK_TEST(passed_container_count > 10000 && repeat_count > 10000 && max_size > 100, "%d passed, %d repeats, %d",
+             passed_container_count, repeat_count, static_cast<int>(max_size));
+}
+
+void test_passed_seqs_limit() {
+  // every odd seq is passed by a getDifference, every even one is a received container
+  constexpr int COUNT = 2 * static_cast<int>(td::PassedSeqRanges::MAX_RANGES);
+  td::PassedSeqRanges ranges;
+  size_t max_size = 0;
+  for (int i = 0; i < COUNT; i++) {
+    ranges.on_get_difference(2 * i, 2 * i + 1);
+    max_size = ranges.size() > max_size ? ranges.size() : max_size;
+  }
+  CHECK_TEST(max_size == td::PassedSeqRanges::MAX_RANGES, "%d ranges", static_cast<int>(max_size));
+  int lost_count = 0;
+  int repeated_new_count = 0;
+  int repeated_old_count = 0;
+  for (int i = COUNT - 1; i >= 0; i--) {
+    lost_count += !ranges.extract(2 * i + 1, 2 * i + 1);
+    if (i > 0 && ranges.extract(2 * i, 2 * i)) {
+      (i > COUNT / 2 + 1 ? repeated_new_count : repeated_old_count)++;
+    }
+  }
+  CHECK_TEST(lost_count == 0, "%d passed seqs were forgotten", lost_count);
+  CHECK_TEST(repeated_new_count == 0, "%d received seqs of the last ranges are passed", repeated_new_count);
+  CHECK_TEST(repeated_old_count <= COUNT / 2 + 1 && ranges.size() == 0, "%d received seqs of the joined ranges",
+             repeated_old_count);
+}
+
+// the permanent key of a bot and the expiration of a record, which count their uses
+int64_t key_use_count = 0;
+int64_t expiration_use_count = 0;
+struct CountedKey {
+  td::uint64 id;
+  CountedKey(td::uint64 id) : id(id) {
+  }
+  bool operator<(const CountedKey &other) const {
+    key_use_count++;
+    return id < other.id;
+  }
+  bool operator==(const CountedKey &other) const {
+    key_use_count++;
+    return id == other.id;
+  }
+};
+struct CountedExpiration {
+  double time;
+  explicit operator double() const {
+    expiration_use_count++;
+    return time;
+  }
+};
+struct CountedSession {
+  CountedExpiration tmp_auth_key_expires_at;
+  int value;
+};
+using CountedTable = td::HandedOverSessionTable<CountedSession, CountedKey>;
+
+void test_handed_over_sessions_equal_full_scan() {
+  // the reference: every operation scans all records, as before
+  std::map<std::pair<td::uint64, std::string>, std::pair<double, int>> reference;
+  CountedTable table;
+  std::mt19937 random(1);
+  auto next = [&](int limit) {
+    return static_cast<int>(random() % static_cast<unsigned>(limit));
+  };
+  double now = 0;
+  int value = 0;
+  int mismatch_count = 0;
+  int expired_count = 0;
+  for (int step = 0; step < 200000; step++) {
+    td::uint64 bot = next(5);
+    auto name = "Session:2:main#" + std::to_string(next(6));
+    auto it = reference.find({bot, name});
+    switch (next(5)) {
+      case 0: {
+        double expires_at = now + next(20);
+        value++;
+        reference[{bot, name}] = {expires_at, value};
+        table.set({bot, name}, CountedSession{{expires_at}, value});
+        break;
+      }
+      case 1: {
+        auto *session = table.get({bot, name});
+        if ((session == nullptr) != (it == reference.end()) ||
+            (session != nullptr && session->value != it->second.second)) {
+          mismatch_count++;
+        } else if (session != nullptr) {
+          // as a continuation, which changes the record in the table
+          session->value = it->second.second = ++value;
+        }
+        break;
+      }
+      case 2:
+        if (it != reference.end()) {
+          reference.erase(it);
+        }
+        table.erase({bot, name});
+        break;
+      case 3: {
+        std::vector<std::pair<std::string, int>> expected;
+        for (auto &record : reference) {
+          if (record.first.first == bot) {
+            expected.emplace_back(record.first.second, record.second.second);
+          }
+        }
+        std::vector<std::pair<std::string, int>> found;
+        table.for_each(bot, [&](const std::string &session_name, CountedSession &session) {
+          found.emplace_back(session_name, session.value);
+        });
+        mismatch_count += found != expected;
+        break;
+      }
+      default: {
+        now += next(3);
+        std::map<int, double> expected;
+        for (auto record = reference.begin(); record != reference.end();) {
+          if (record->second.first <= now) {
+            expected[record->second.second] = record->second.first;
+            record = reference.erase(record);
+          } else {
+            ++record;
+          }
+        }
+        std::map<int, double> found;
+        double last_time = 0;
+        table.erase_expired(now, [&](const CountedSession &session) {
+          mismatch_count += session.tmp_auth_key_expires_at.time < last_time;
+          last_time = session.tmp_auth_key_expires_at.time;
+          found[session.value] = last_time;
+        });
+        expired_count += static_cast<int>(found.size());
+        mismatch_count += found != expected;
+      }
+    }
+    mismatch_count += table.size() != reference.size();
+  }
+  CHECK_TEST(mismatch_count == 0, "the table differs from the full scan in %d operations", mismatch_count);
+  CHECK_TEST(expired_count > 1000, "only %d records expired", expired_count);
+}
+
+void test_handed_over_sessions_of_one_bot() {
+  CountedTable table;
+  constexpr int OTHER_BOTS = 5000;
+  constexpr int SESSIONS = 20;
+  constexpr td::uint64 BOT = 2500;
+  auto name = [](int i) {
+    return "Session:2:main#" + std::to_string(100 + i);
+  };
+  for (int bot = 0; bot < OTHER_BOTS; bot++) {
+    for (int i = 0; i < SESSIONS && bot != BOT; i++) {
+      table.set({static_cast<td::uint64>(bot), name(i)}, CountedSession{{1000.0 + bot}, bot});
+    }
+  }
+  auto others = table.size();
+  CHECK_TEST(others == (OTHER_BOTS - 1) * SESSIONS, "%d records of other bots", static_cast<int>(others));
+  // the uses of the records by one operation; a full scan needs one for each of the 99980 records
+  auto uses = [](const auto &operation) {
+    key_use_count = expiration_use_count = 0;
+    operation();
+    return key_use_count + expiration_use_count;
+  };
+  constexpr int64_t MAX_USES = 200;
+  int64_t max_uses = 0;
+  int visited = 0;
+  auto count = [&](const auto &operation, const char *text) {
+    auto result = uses(operation);
+    max_uses = result > max_uses ? result : max_uses;
+    CHECK_TEST(result <= MAX_USES, "%s uses records %lld times", text, static_cast<long long>(result));
+  };
+  for (int i = 0; i < SESSIONS; i++) {
+    count([&] { table.set({BOT, name(i)}, CountedSession{{10.0 + i}, i}); }, "a hand over");
+  }
+  count([&] { visited += table.get({BOT, name(3)}) != nullptr; }, "a continuation");
+  count([&] { visited += table.get({BOT, "Session:2:main"}) == nullptr; }, "a continuation of nothing");
+  count(
+      [&] {
+        table.for_each(BOT, [&](const std::string &, CountedSession &session) { visited += session.value < SESSIONS; });
+      },
+      "a sync of the keys");
+  count([&] { table.for_each(BOT + OTHER_BOTS, [&](const std::string &, CountedSession &) { visited += 1000; }); },
+        "a sync of the keys of a bot without records");
+  count([&] { table.erase_expired(9.0, [&](const CountedSession &) { visited += 1000; }); }, "an expiration of nothing");
+  count([&] { table.erase_expired(11.0, [&](const CountedSession &session) { visited += session.value < 2; }); },
+        "an expiration of two records");
+  count([&] { table.erase({BOT, name(5)}); }, "a close of the continuing Session");
+  CHECK_TEST(visited == 2 + SESSIONS + 2, "visited %d", visited);
+  CHECK_TEST(table.size() == others + SESSIONS - 3, "%d records left", static_cast<int>(table.size()));
+  std::printf("the table of %d handed over sessions: at most %lld uses of records by an operation of one bot\n",
+              static_cast<int>(others), static_cast<long long>(max_uses));
+}
+
 }  // namespace
 
 int main() {
+  test_passed_seqs_equal_set();
+  test_passed_seqs_limit();
+  test_handed_over_sessions_equal_full_scan();
+  test_handed_over_sessions_of_one_bot();
   test_journal_then_direct();
   test_own_copies_and_second_attempt();
   test_end_of_instances();

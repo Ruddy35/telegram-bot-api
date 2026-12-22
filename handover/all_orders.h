@@ -1,4 +1,5 @@
-// The wire level of report RC2, 6.6: the scenarios W1-W30 (and the variants W1b, W1c, W3b, W11b, W18b, W23b, W26b),
+// The wire level of report RC2, 6.6: the scenarios W1-W32 (and the variants W1b, W1c, W3b, W11b, W18b, W23b, W26b,
+// W31b, W32b, W32c),
 // each played in every order of its held events, with the real TDLib against the fake DC (included by
 // continuation_test.cpp, --only=orders or --only=W1,...); each one fails under a mutation of the mechanism, which it
 // covers (VERIFICATION.md, "The wire level of hot handovers: a killing mutation per scenario").
@@ -471,6 +472,32 @@ struct Bot {
   }
   bool close_a() {
     return close_instance(driver, *a);
+  }
+
+  // whether the instance handled the result of every getDifference, which it started; TDLib starts none, while one runs,
+  // also none for a session continued during it
+  bool runs_no_get_difference(const Instance &instance) {
+    return lines_since(log_start, instance.client, {"Run getDifference #"}).size() ==
+           lines_since(log_start, instance.client, {"Receive the result of getDifference #"}).size();
+  }
+  // updatesTooLong on the session starts a getDifference, when none runs, and it ends
+  bool run_get_difference(const Instance &instance, int session) {
+    if (!driver.wait([&] { return runs_no_get_difference(instance); }, 15)) {
+      return false;
+    }
+    auto from = log_size();
+    dc->push_to_session(K[session], S[session], tl_updates_too_long());
+    return driver.wait(
+        [&] {
+          return line_index_since(from, instance.client, {"Receive the result of getDifference #"}) >= 0 &&
+                 runs_no_get_difference(instance);
+        },
+        15);
+  }
+  // the seq of the last container, which the server created: the answers of getDifference have it
+  void set_state_seq(int32 seq) {
+    std::lock_guard<std::mutex> guard(server->mutex);
+    server->state_seq = seq;
   }
 
   // the fake DC holds the queries with the name until release_queries
@@ -947,6 +974,10 @@ void w5(Run &run, Context &context, bool is_old_seq) {
     bot.dc->push_to_session(bot.K[2], bot.S[2], m50);
     bot.dc->push_to_session(bot.K[1], bot.S[1], bot.server->callback_query(1051));
     bot.dc->hold_resends(true);
+  }
+  // the getDifference forced by the first continuation starts, if none runs
+  if (!run.check(run.driver.wait([&] { return bot.runs_no_get_difference(b); }, 15), "a getDifference didn't end")) {
+    return;
   }
   td::test_hold_arm("H8", -1, "main#");
   bot.hold_queries("updates.getDifference");
@@ -1953,8 +1984,8 @@ void w16(Run &run, Context &context) {
 // ---------------------------------------------------------------- W17: the server forgot a continued session
 // after A's close M170 is pushed to S_1 before or after the server forgets S_1, and before or after B's #1 (H8) is
 // created: B's #1 gets new_session_created ("created anew"), runs getDifference and delivers M170 once. B grows, when
-// no getDifference of it runs: a continuation during a getDifference makes another one after it (the limit of I6), so
-// the getDifference, which brings M170, has the two causes of a continued session, which the server forgot: the
+// no getDifference of it runs, so the getDifference, which brings M170, has only the two causes of a continued session,
+// which the server forgot: the
 // updatesTooLong of new_session_created (vanilla TDLib) and the one forced after the continuation of a session of a
 // closed instance (td-patch 0008); TM50 removes both, TM50a only the first
 void w17(Run &run, Context &context) {
@@ -1964,11 +1995,8 @@ void w17(Run &run, Context &context) {
   }
   auto &driver = run.driver;
   auto m170 = bot.server->new_message(170, false);
-  auto runs = [&] {
-    return lines_since(bot.log_start, bot.b->client, {"Run getDifference #"}).size() ==
-           lines_since(bot.log_start, bot.b->client, {"Receive the result of getDifference #"}).size();
-  };
-  if (!run.check(driver.wait(runs, 15), "a getDifference of B didn't end")) {
+  if (!run.check(driver.wait([&] { return bot.runs_no_get_difference(*bot.b); }, 15),
+                 "a getDifference of B didn't end")) {
     return;
   }
   td::test_hold_arm("H8", 1, "main#1");
@@ -2562,6 +2590,183 @@ void w28(Run &run, Context &context) {
   once_other(run, bot, "ir280");
 }
 
+// ---------------------------------------------------------------- W31: a session of B, which continues nothing
+// W31: the server forgot the key of S_1, so B's #1, which continues S_1, creates a new key and a new session S', which
+// continues nothing; when no getDifference runs, B continues S_2, which forces one. W31b: the closed A didn't hand over
+// S_1 (its record is erased), so B's #1 opens a new session S', whose new_session_created forces a getDifference; the
+// limit of I6 was known before. The fake DC holds this getDifference; the callback query Q1310 is sent to S' in a
+// container with seq 2, and the chosen inline result I311, which has no identity, to S' and to a continued session in a
+// container with seq 3 (R4), before or after the answer, which has the seq of the containers created before it. It
+// doesn't return them, so a container, which it passed, is processed once, whatever session it came from (I6, review
+// finding F4: TM5, TM57, W31b: TM58), and the second copy of I311 is dropped (TM6, TM56)
+void w31(Run &run, Context &context, bool is_refused) {
+  Bot bot(run.driver, context, is_refused ? "w31" : "w31b");
+  if (!run.check(bot.handover_until_b() && bot.close_a(), "the handover until A's close failed")) {
+    return;
+  }
+  auto &driver = run.driver;
+  auto &b = *bot.b;
+  // the limit of I6 is known after a getDifference, which updatesTooLong starts, when none runs
+  auto wait_limit = [&] {
+    return bot.run_get_difference(b, 0) && driver.wait(
+                                               [&] {
+                                                 return !lines_since(bot.log_start, b.client,
+                                                                     {"Drop the containers with an old seq above 1 "})
+                                                             .empty();
+                                               },
+                                               15);
+  };
+  driver.call(b.client, set_option({"xrelay_updates", 'e'}));  // the server stops the relay
+  if (!run.check(wait_limit(), "the limit isn't known")) {
+    return;
+  }
+  uint64 new_key = bot.K[1];
+  uint64 new_session = 0;
+  auto is_opened = [&] {
+    if (is_refused) {
+      auto keys = bot.dc->created_keys();
+      new_key = keys.empty() ? 0 : keys.back().id;
+      new_session = bot.S[1];
+    } else {
+      new_session = first_of(generated_sessions(bot.K[1], b.start));
+    }
+    return new_key != 0 && new_session != 0 &&
+           !bot.server->events("new_session", new_session, b.start).empty();
+  };
+  driver.call(b.client, set_integer_option("xtest_session_count", 3));  // test-only 0006: 2 main sessions
+  if (is_refused) {
+    bot.dc->forget_key(bot.K[1]);
+    bot.grow(b);
+    bool ok = driver.wait(
+        [&] {
+          return is_opened() && !lines_since(bot.log_start, b.client,
+                                             {"session_id " + str(bot.S[1]) + " was created anew"}).empty();
+        },
+        30);
+    if (!run.check(ok && wait_limit(), "B didn't replace S_1 by a session with a new key")) {
+      return;
+    }
+    bot.hold_queries("updates.getDifference");
+    driver.call(b.client, set_integer_option("xtest_session_count", 4));  // 3 main sessions: B continues S_2
+  } else {
+    // the temporary keys expire in at most 24 hours
+    td::test_shift_handed_over_clock(26 * 3600.0);
+    td::test_shift_handed_over_clock(0.0);
+    bot.hold_queries("updates.getDifference");
+    bot.grow(b);
+    if (!run.check(driver.wait(is_opened, 15), "B didn't open a new session in place of S_1")) {
+      return;
+    }
+  }
+  auto other = is_refused ? 2 : 0;  // the continued session, which gets the other copy of I311
+  if (!run.check(driver.wait(
+                     [&] {
+                       return bot.held_query_count() == 1 &&
+                              !lines_since(bot.log_start, b.client,
+                                           {"Continue session_id " + str(bot.S[other])}).empty();
+                     },
+                     15),
+                 "the getDifference wasn't held")) {
+    return;
+  }
+  vector<Step> steps;
+  steps.push_back(action_step("Q1310 to S'", {}, [&] {
+    bot.set_state_seq(2);
+    bot.dc->push_to_session(new_key, new_session, bot.server->callback_query(1310, 2));
+  }));
+  steps.push_back(action_step("I311 to S' and a continued session", {"Q1310 to S'"}, [&] {
+    bot.set_state_seq(3);
+    auto i311 = inline_result(*bot.server, 311, 3);
+    bot.dc->push_to_session(new_key, new_session, i311);
+    bot.dc->push_to_session(bot.K[other], bot.S[other], i311);
+  }));
+  steps.push_back(bot.get_difference_step("the answer of getDifference", {}, bot.b, false));
+  if (!run.play(steps)) {
+    return;
+  }
+  bot.release_queries(true);
+  // the next containers of both sessions are the fact, that B handled both copies of I311
+  bot.set_state_seq(5);
+  bot.dc->push_to_session(new_key, new_session, bot.server->callback_query(1312, 4));
+  bot.dc->push_to_session(bot.K[other], bot.S[other], bot.server->callback_query(1313, 5));
+  bot.wait_delivered({{'q', 1312}, {'q', 1313}});
+  run.check(lines_since(bot.log_start, b.client, {"Continue session_id " + str(bot.S[1])}).empty() != is_refused,
+            "S_1 wasn't refused or not handed over");
+  run.check(bot.close_all(), "an instance didn't close");
+  for (int64 id : {1310, 1312, 1313}) {
+    bot.once(run, 'q', id);
+  }
+  once_other(run, bot, "ir311");
+}
+
+// ---------------------------------------------------------------- W32: a getDifference of the overlap
+// B, whose S_0 continues A's (W32), or A, which is then cancelled (W32b), has a gap of two PTS during the relay, and
+// the fake DC holds the getDifference, which fills it; the callback query in a container with seq 2 is created before
+// the answer, but still on its way: the Session of S_0 (A: S_1) parses it (H1a) before or after the answer with seq 2;
+// W32b: and before or after the cancel, which stops the relay; W32c: the relay of A starts before or after the answer,
+// and the container is parsed after it. The container is processed once in every order (I6: a getDifference passed it,
+// and it came in the switch; TM5, TM59, TM60)
+enum class Overlap { NextInstance, Cancel, StartOfRelay };
+void w32(Run &run, Context &context, Overlap overlap) {
+  bool is_cancel = overlap == Overlap::Cancel;
+  bool is_next = overlap == Overlap::NextInstance;
+  Bot bot(run.driver, context, is_next ? "w32" : is_cancel ? "w32b" : "w32c");
+  bool is_started = is_next ? bot.handover_until_b() : bot.start_a() && (!is_cancel || bot.relay_on());
+  if (!run.check(is_started, "the start of the relay failed")) {
+    return;
+  }
+  auto &driver = run.driver;
+  auto &instance = is_next ? bot.b : bot.a;
+  auto session = is_next ? 0 : 1;
+  // a getDifference of the overlap ends before, which doesn't end the scope of I6, because the relay is on (TM59)
+  if (!run.check(bot.run_get_difference(*instance, session), "a getDifference didn't end")) {
+    return;
+  }
+  bot.hold_queries("updates.getDifference");
+  bot.server->new_message(320, false);
+  bot.server->new_message(321, false);
+  bot.dc->push_to_session(bot.K[session], bot.S[session], bot.server->new_message(322, false));
+  if (!run.check(driver.wait([&] { return bot.held_query_count() == 1; }, 15), "the getDifference wasn't held")) {
+    return;
+  }
+  auto parsed = "session_id " + str(bot.S[session]);
+  td::test_hold_arm("H1a", 1, parsed);
+  bot.set_state_seq(2);
+  bot.dc->push_to_session(bot.K[session], bot.S[session], bot.server->callback_query(1323, 2));
+  vector<Step> steps;
+  if (overlap == Overlap::StartOfRelay) {
+    steps.push_back(action_step(
+        "the relay starts", {}, [&] { driver.send(instance->client, set_option({"xrelay_updates", 'b'})); },
+        [&] { return !lines_since(bot.log_start, instance->client, {"Relay updates of the bot; wait for"}).empty(); }));
+  }
+  steps.push_back(hold_step(driver, "Q1323 parsed (H1a)", {}, "H1a", parsed, bot.taken));
+  if (overlap == Overlap::StartOfRelay) {
+    steps.back().after.push_back("the relay starts");
+  }
+  steps.push_back(bot.get_difference_step("the answer of getDifference", {}, instance, false));
+  if (is_cancel) {
+    steps.push_back(action_step(
+        "cancel", {}, [&] { driver.send(instance->client, set_option({"xrelay_updates", 'e'})); },
+        [&] {
+          return !lines_since(bot.log_start, instance->client, {"Stop the relay of updates of the bot"}).empty();
+        }));
+  }
+  if (!run.play(steps)) {
+    return;
+  }
+  bot.release_queries(true);
+  // the next container of the session is the fact, that the instance handled Q1323
+  bot.set_state_seq(3);
+  bot.dc->push_to_session(bot.K[session], bot.S[session], bot.server->callback_query(1324, 3));
+  bot.wait_delivered({{'q', 1324}, {'m', 320}, {'m', 321}, {'m', 322}});
+  run.check(bot.close_all(), "an instance didn't close");
+  bot.once(run, 'q', 1323);
+  bot.once(run, 'q', 1324);
+  for (int64 id : {320, 321, 322}) {
+    bot.once(run, 'm', id);
+  }
+}
+
 }  // namespace
 
 // the scenarios of the all-orders driver; only: the names to run ("orders" or empty: all)
@@ -2723,6 +2928,26 @@ void run_all_orders(const TestRsaKey &rsa, int64 fingerprint, const string &work
       {"W28", "an old seq in normal work",
        [&](Run &run) {
          w28(run, context);
+       }},
+      {"W31", "a callback query on a session of B in place of one, whose key the server forgot",
+       [&](Run &run) {
+         w31(run, context, true);
+       }},
+      {"W31b", "a callback query on a new session of B in place of one, which A didn't hand over",
+       [&](Run &run) {
+         w31(run, context, false);
+       }},
+      {"W32", "a getDifference of B in the overlap passes a callback query",
+       [&](Run &run) {
+         w32(run, context, Overlap::NextInstance);
+       }},
+      {"W32b", "a getDifference of A in the pause passes a callback query, and a cancel",
+       [&](Run &run) {
+         w32(run, context, Overlap::Cancel);
+       }},
+      {"W32c", "a getDifference of A passes a callback query, before or after the relay starts",
+       [&](Run &run) {
+         w32(run, context, Overlap::StartOfRelay);
        }},
   };
   for (auto &scenario : scenarios) {

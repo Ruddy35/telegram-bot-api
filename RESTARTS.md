@@ -600,23 +600,23 @@ message"):
   deduplication skips the copy of the other instance once, and a repeat of the same content can't be told from a new
   update. The same happens without hot handovers, when the server routes such an update in a pack without a seq to two
   sessions of one instance (report RC2, 5.3 and K3 of the exhaustive model; the owner kept this behaviour). In a
-  container with a seq the second copy is dropped by its old seq as by vanilla TDLib, also in a session, which continues
-  a session of a closed instance, as soon as a `getDifference`, which started after the continuation, told the seq, up
-  to which the server can have kept containers for the session (`Drop the containers with an old seq above <seq> from
-  the continued sessions as usual`; P8); before that such a container is processed. Every session, which the new
-  instance continues, forces such a `getDifference`, and one, during which a session was continued, is followed by one
-  more, so the new instance knows the seq before it is normal, also when it continues many sessions at its resize. The
-  old instance, which released its main session `#0`, runs no such extra `getDifference` (`Process the containers with
-  an old seq from the continued sessions until the next getDifference: the old instance runs no extra one`): one more
-  `getDifference` than vanilla TDLib runs would make a container with a seq, which is in flight on a session of its own,
-  old, and its update without an identifier would be lost. So after a cancel, when it takes back `#0`, it knows the seq
-  after its next `getDifference`, and until then such a repeat can be delivered twice. Updates with an identifier are
-  delivered once. The new instance runs its extra `getDifference`, because it must learn that seq for the sessions,
-  which it continues; on a main session of its own, which continues nothing (a session of the old instance wasn't
-  handed over, for example because it failed at the close, or the server refused the continued one, C9b), it can make
-  a container with a seq, which is in flight, old, so that its update without an identifier is lost, as in the race of
-  vanilla TDLib below, which any `getDifference` can start (review of round 3, F4: not modeled, no test, est. rare: it
-  needs a continuation during a `getDifference` and such a container in flight on that session at its answer).
+  container with a seq the seq tells the copy: every instance handles a container once, whatever session it comes from
+  (I6, P8), so such an update can be delivered twice only if the old instance received one of its copies before the
+  handover began. Updates with an identifier are delivered once.
+* The answer of `getDifference` has the seq of the server, but not the updates without a sequence, for example callback
+  queries, so it passes a container with a seq, which is on its way in another session: the container comes with an old
+  seq, and vanilla TDLib drops it. In a hot handover it is processed once, because TDLib remembers, which seqs a
+  `getDifference` passed without their containers (td-patch 0008, `td/telegram/PassedSeqRanges.h`; `Process <n>
+  updates without a sequence of a container with seq <a>-<b>, which a getDifference passed, but current seq <c>, from
+  <source>`): in the old instance from the start of the pause, in the new one from its start, on every session, also on
+  one, which continues nothing, because the session of the old instance failed at its close or the server refused the
+  continued one (review of round 3, F4), until a `getDifference`, which started after the last session was continued or
+  replaced and the relay was stopped, ended (`Drop the containers with an old seq above <seq> as usual`). In normal work
+  TDLib isn't changed, so there a callback query in such a container can still be lost, as by vanilla TDLib (the losses
+  `@gap` of the exhaustive model). It is rare: at least 97 of 100 callback queries of a production bot came without a
+  seq, and a `getDifference` can't pass those (its seq grew by 2 095, while it received 93 328 callback queries, logs of
+  10.5 hours of 2026-12-19; est.: one query in a container). The same rule in normal work is a deferred option
+  ([test/handover/model/README.md](test/handover/model/README.md), "The race in normal work").
 * During the overlap the new instance can deliver the `edited_message` of a message, before the old instance delivers
   the message itself as `message`, if the edit reaches the new instance first (K1 of the exhaustive model; v10.3.5
   behaves the same, and delivering only through the new instance after the commit doesn't remove it, test/handover/model).
@@ -639,12 +639,10 @@ message"):
 * Both instances use the files directory of the bot during the drain.
 * The table of the handed over sessions (td-patch 0008) is one for the process: it holds about one record for every main
   session of every bot with session continuation, until the session, which continued it, is closed, or its temporary
-  key expires (23-24 hours), and every close of such a main session and every sync of the keys of a bot scans it whole
-  under one mutex. With R such sessions in the process a close or a sync costs O(R) and the closes of all sessions at a
-  shutdown cost O(R²) in total, about three times as much as v10.3.5, whose records lived 10 seconds (est.: about 1 ms
-  per scan of 190 000 records, so minutes of work at the shutdown of such a server); no update is lost or delayed by it
-  beyond this work (review of round 3, C1: not changed; a fix needs an index of the records by their bot and expiry in
-  td-patch 0008 and the test hook of handover/0090).
+  key expires (23-24 hours). A close of a main session, a continuation and a sync of the keys of a bot use only the
+  records of this bot and the expired ones (td/telegram/net/HandedOverSessions.h), so their time under the mutex of the
+  table doesn't depend on the number of the other bots (review of round 3, C1; checked by `relay-test` with 99 980
+  records of other bots).
 * The metrics of restarts count a hot handover as a restart when its new instance is authorized (see
   [Memory and metrics](#memory-and-metrics)); updates, which the old instance doesn't deliver, aren't counted, because
   the new instance delivers them; messages of private chats and basic groups, which no instance delivered, are counted

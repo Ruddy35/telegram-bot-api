@@ -226,27 +226,23 @@ return them. With the patch:
   so it drops a message, which the server sends again, because the closed Session received it, but didn't acknowledge
   it, as the closed Session would drop it on a new connection, and processes the messages, which the closed Session
   didn't receive: `Continue session_id <id> of temp auth key <id> for main DC<n> handed over <t> seconds ago with seq_no
-  <n>`. The updates without a sequence of a container with an old `seq`, which the server sends again in a continued
-  session, are processed without changing the `seq` (`UpdatesManager::process_old_seq_updates`, the warning `Process <n>
-  updates without a sequence of a container with seq <a>-<b>, but current seq <c>, from a continued session from
-  <source>`); TDLib drops them for other sessions, where such a container is a repeat, and also for a continued session
-  above the seq of the state, which a `getDifference` started after the last continuation returned: every container,
-  which the server kept for a continued session, was created before, and a later one with an old `seq` is a repeat sent
-  to another session too (P8; `Drop the containers with an old seq above <seq> from the continued sessions as usual`);
-  until such a `getDifference`, every one is processed. Such a `getDifference` follows every continuation by facts:
-  every continued session of a closed instance forces one, and a `getDifference`, during which a session was continued,
-  is followed by one more (`Run getDifference #<n> from on a continuation during getDifference`), as when the sessions
-  of a resize are continued, while the `getDifference` forced by the first one runs; the session `#0`, which the old
-  instance released at the cut, is limited by the first `getDifference` of the next instance or the one after it, and
-  after a cancel, when the old instance takes it back, by its next `getDifference`. The repetition runs only in an
-  instance, which never released its `#0`: the old instance, which did (`xrelease_first_main_session`,
-  `UpdatesManager::on_release_first_main_session`), runs no `getDifference` for the limit, which vanilla TDLib wouldn't
-  run (`Process the containers with an old seq from the continued sessions until the next getDifference: the old
-  instance runs no extra one`), neither after it takes back its `#0` after a cancel nor after it continues the `#0` of a
-  next instance, which failed twice (that continuation forces a `getDifference`, as vanilla TDLib does for a new
-  session, and Td ignores it while one runs), because one more `getDifference` would make a container with a seq, which
-  is in flight on a session of its own, which continues nothing, old, and its update would be dropped (N1 of the final
-  verification; continuation-test R13, the model mutation `old_instance_repeats_getdifference`). The Session tells Td
+  <n>`. The updates without a sequence (for example callback queries) of a container with an old `seq` are processed
+  without changing the `seq`, if the instance never received the container (I6, `UpdatesManager::process_old_seq_updates`,
+  the warning `Process <n> updates without a sequence of a container with seq <a>-<b>, which a getDifference passed, but
+  current seq <c>, from <source>`); vanilla TDLib drops them. Only a `getDifference` moves the `seq` past containers,
+  which weren't received, and it doesn't return their updates without a sequence, so `UpdatesManager` keeps the ranges of
+  the `seq`, which a `getDifference` passed (`td/telegram/PassedSeqRanges.h`), and a container takes its `seq` out of
+  them: what the server kept for a continued session, a copy of the relay and a container, which was on
+  its way in any session, are processed once, and a repeat of a received container, for example one routed to two
+  sessions (R4, P8), is dropped, whatever session it comes from. The ranges are always kept (at most 1000; then the two
+  oldest ones are joined, so that no update can be lost), but used only in a hot handover: from the start of the relay
+  (in the next instance from its start), a continuation of a session or a new main session in place of one, which isn't
+  continued (`Td::on_new_main_session`, sent by a Session, whose first answer of the server is `new_session_created`),
+  until a `getDifference`, which started after the last of these events, ends without the relay; its `seq` is the limit
+  (`Drop the containers with an old seq above <seq> as usual`), up to which such containers are still processed. In
+  normal work, above the limit, they are dropped as by vanilla TDLib. So no `getDifference` is needed for the limit:
+  none is repeated after a continuation during it (the rounds 2 and 3 of the final verification repeated it, B1 and N1,
+  which made containers on a session, which continues nothing, old: F4 of the review of round 3). The Session tells Td
   the auth key of the continued session before its updates (`Td::on_continued_session`), through the same queue. A
   session lives in the table by events, not by time: until a Session continues it, and then until that Session is
   closed, or until another Session hands over a session with its name; one, which nothing continues, for example, of a
@@ -255,9 +251,10 @@ return them. With the patch:
   session_id ..., because the key expires`). So the next instance continues the sessions also when it is created long
   after the hand-over, and a second attempt to create it, after the first one failed, continues the sessions, which the
   failed one handed back at its close. Every continued session of a closed instance starts `getDifference`, as a new
-  session does after `new_session_created` (Td ignores the request, while a `getDifference` runs, which the next
-  instance repeats then for I6, see above); the session released by a running instance doesn't count, because the next
-  instance starts with `getDifference` anyway. An answer to a query of the closed session, which the server sends again,
+  session does after `new_session_created` (Td ignores the request, while a `getDifference` runs); the session released
+  by a running instance doesn't count, because the next instance starts with `getDifference` anyway. The table is one for
+  the process, but every operation uses only the records of its bot and the expired ones
+  (`td/telegram/net/HandedOverSessions.h`, C1 of the review of round 3). An answer to a query of the closed session, which the server sends again,
   is acknowledged at once and dropped without counting it as a dropped packet: `Session::on_message_result_ok` closes
   the connection after 256 KiB of answers to unknown queries, before their acknowledgement goes out, so the server would
   send them again on every connection, until the session is given up. A `new_session_created` of the closed session,

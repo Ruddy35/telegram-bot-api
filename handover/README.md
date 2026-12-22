@@ -193,7 +193,8 @@ without it, `[continue]` checks with it.
   C9, a strict server answers every message of S_2 with `bad_msg_notification` 32: "Give up" after 3 connection
   errors, then a new `session_id`, which works.
 * C9b, a strict server answers the continued S_2 at once with `bad_msg_notification` 17: the session fails, and its
-  replacement opens a new `session_id`, because the table gives a session to one Session only.
+  replacement opens a new `session_id`, because the table gives a session to one Session only; the record of S_2 is
+  erased from the table with the failed session (TM63), the other records stay.
 * C13, the fake DC answers queries of A, which it held, after A's close with 300 KiB each, queued for S_1 and S_2: B
   continues them, acknowledges the answers and keeps the sessions, without `Too many dropped packets` and "Give up".
 * W23 (report RC2, P6 and 4.12 p. 3): A releases S_0 at the cut and closes; the test moves the clock of the table by
@@ -236,26 +237,23 @@ without it, `[continue]` checks with it.
 * R10 (hold point H2, I4 (a), 4.12 p. 2): M80, which A parsed before the relay, is held between Td and UpdatesManager,
   and the relay markers behind it, so `xrelay_updates` isn't answered until it is passed on and handled; a check of the
   clean point isn't answered, while a `getDifference` after `updatesTooLong` runs (the strict clean point).
-* R11 (I6, P8): B continues S_0; after the result of B's first `getDifference` (it starts before S_0 is continued, so
-  it doesn't give the limit) a PTS gap makes a `getDifference` after the continuation, which gives the limit seq 1; a
-  container in sequence (Q92) and one with the old seq 1 (Q94) are processed, one with the old seq 2 above the limit
-  (Q93) is dropped.
-* R12 (I6, P8, B1 of the final verification): A closes, and B grows from one main session to three at once: S_1 and S_2
-  are continued, and the limit comes from a `getDifference`, which started after both continuations (by the order of
-  the log lines; the order of the continuations and the `getDifference` forced by S_1 varies and is printed); Q1200,
-  routed in a container with the next seq to S_1 and to S_2, reaches the bot once. R12b, the order of B1 by facts: B
-  grows to two main sessions (the test-only `xtest_session_count`), the fake DC holds the `getDifference` forced by
-  S_1, B grows to three and continues S_2, and only then the `getDifference` is answered: B runs one more (`Run
-  getDifference #<n> from on a continuation during getDifference`), whose result sets the limit. R12c: S_2 is continued
-  after the `getDifference` forced by S_1 ended and forces one of its own. In both a callback query routed in the same
-  way reaches the bot once.
+* R11 (I6, P8): B continues S_0 and stops the relay; then a PTS gap makes a `getDifference`, which gives the limit seq 1.
+  Q94 in a container with the seq 1, which a `getDifference` passed, is processed, and so is Q92 in sequence; Q93 and
+  Q95, whose containers have a seq received before, are dropped. Then B is in normal work: Q97, whose seq 4 the next
+  `getDifference` passed, is above the limit and is dropped as by vanilla TDLib.
+* R12 (I6, P8, B1 of the final verification, F4 of the review of round 3): A closes, and B grows from one main session to
+  three at once: S_1 and S_2 are continued, and every `getDifference` of B is forced by one of the continuations, none is
+  repeated (the order of the continuations and the `getDifference` forced by S_1 varies and is printed); Q1200, routed in
+  a container with the next seq to S_1 and to S_2, reaches the bot once. R12b, the order of B1 by facts: B grows to two
+  main sessions (the test-only `xtest_session_count`), the fake DC holds the `getDifference` forced by S_1, B grows to
+  three and continues S_2, and only then the `getDifference` is answered: it can't give the limit, and B runs no other
+  one, so only the identity of the container, its seq, drops the second copy of the query (TM56). R12c: S_2 is continued
+  after the `getDifference` forced by S_1 ended and forces one of its own.
 * R13 (N1 of the final verification): A excludes and releases S_0; `updatesTooLong` on S_1 starts a `getDifference` of
-  A, which the fake DC holds; the cancel: A's new `#0` takes back S_0, while it runs. After the answer A, which released
-  its `#0`, runs no extra `getDifference` (`Process the containers with an old seq from the continued sessions until
-  the next getDifference: the old instance runs no extra one`), and Q1300, sent in a container with the next seq to A's
-  own S_1 after the answer, reaches the bot once; Q1301 with the seq after it is the fact, that A handled S_1 so far.
-  With the repetition in the old instance (the TDLib mutation TM39, the code of round 2) the fake DC holds the extra
-  `getDifference`, Q1300 comes during it, and its answer, which has the seq of Q1300, makes it old: dropped.
+  A, which the fake DC holds; the cancel: A's new `#0` takes back S_0, while it runs. After the answer A runs no extra
+  `getDifference`, and Q1300, sent in a container with the next seq to A's own S_1, reaches the bot once; Q1301 with the
+  seq after it is the fact, that A handled S_1 so far. Then A's next `getDifference` is held, Q1302 is sent to S_1
+  meanwhile, and the answer has its seq: the query reaches the bot once too, although S_1 continues nothing (TM57).
 * C10, B grows while A is alive and offline: A hands over nothing, and A reconnects its sessions; C10b, A closes with
   its network on, and B grows as soon as A handed over S_1. In every scenario no session has two live connections at
   once.
@@ -265,8 +263,8 @@ without it, `[continue]` checks with it.
   sessions only.
 
 The wire level of report RC2, 6.6 (`handover/all_orders.h`, run by `continuation-test` with the other scenarios, or
-alone with `--only=orders` or `--only=W1,W12,...`): the scenarios W1-W30 (and W1b, W1c, W3b, W11b, W18b, W23b, W26b), each played in every
-order of its held events. The hold points of `0090-test-only-hold-hooks.patch` keep an event of TDLib, as if it were
+alone with `--only=orders` or `--only=W1,W12,...`): the scenarios W1-W32 (and W1b, W1c, W3b, W11b, W18b, W23b, W26b, W31b, W32b, W32c), each
+played in every order of its held events. The hold points of `0090-test-only-hold-hooks.patch` keep an event of TDLib, as if it were
 still in flight, until the test releases it: H1a and H1b, a push in a Session before and after its publication in the
 relay; H2, the path from Td to UpdatesManager (an option); H3s and H3r, the send of a relay marker by the proxy of the
 main sessions and its arrival in Td; H4, the release of `#0` (an option); H5, the subscription of the next instance;
@@ -288,12 +286,12 @@ a close request; the next instance is authorized (`xsuccessor_authorized`) after
 and in W26b at every point of its steps (the server authorizes it, when its Client is ready, which can come before or
 after any of them). The orders explored (2026-12-22): W1 8, W1b 8, W1c 3, W2 12, W3 4, W3b 3, W4 10, W5 4, W6 2, W7 15,
 W8 3, W9 7, W10 12, W11 3, W11b 2, W12 12, W13 10, W14 10, W15 40, W16 5, W17 8, W18 12, W18b 18, W19 6, W20 3, W21 12,
-W22 12, W23 8, W23b 6, W24 15, W25 6, W26 3, W26b 5, W27 2, W28 2, W29 1, W30 2: 294 runs (the whole `continuation-test` with
-them in 8.8 minutes; an order, in which a closing Session acknowledges a push only after `ACK_DELAY`, waits for it). The pushes, which only the relay brings to
+W22 12, W23 8, W23b 6, W24 15, W25 6, W26 3, W26b 5, W27 2, W28 2, W29 1, W30 2, W31 3, W31b 3, W32 2, W32b 6, W32c 3: 311
+runs (the whole `continuation-test` with them in about 9 minutes; an order, in which a closing Session acknowledges a push only after `ACK_DELAY`, waits for it). The pushes, which only the relay brings to
 the next instance, are omitted by the `getDifference` of the fake DC, so the relay is needed for them. Every scenario has a
 mutation of TDLib, which it kills (VERIFICATION.md, "The wire level of hot handovers: a killing mutation per scenario",
 lists which scenario kills which and in how many orders): TM1, TM4-TM8, TM10-TM24, TM34, TM40-TM49, TM50,
-TM51, TM52c, TM53, TM54, TM54b and TM55. Under ThreadSanitizer every scenario passes; its reports (4 to 8 in a run of all scenarios) are two data races
+TM51, TM52c, TM53, TM54, TM54b, TM55 and TM56-TM60. Under ThreadSanitizer every scenario passes; its reports (4 to 8 in a run of all scenarios) are two data races
 of vanilla TDLib at the close of an instance, which neither td-patches nor hooks touch, and which are harmless by
 the code (round 3 of the final verification; `handover-test` checks these facts of the sources, so that an update of
 TDLib, which changes one of them, fails it, and the source mutations SM1-SM6 are killed):

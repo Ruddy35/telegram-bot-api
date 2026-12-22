@@ -66,16 +66,19 @@ handed over in the process (without it the patch only adds the sensor below):
 A session never has two connections at once, because the closed Session hands it over after it closed its connections
 and is destroyed right after it (close() ends with stop()), and the table gives the session to one Session only.
 
-The unsequenced updates of a container with a seq, which the instance already has, are processed for a continued
-session (UpdatesManager::process_old_seq_updates) and dropped as old for others; for a continued session up to the seq
-of a getDifference, which started after the continuation, and dropped above it (I6, P8). A getDifference, during which
-a session was continued, is followed by one more in an instance, which never released its #0 (the next instance of a
-hot handover), so such a getDifference follows every continuation there. The old instance, which released its #0
-(xrelease_first_main_session), runs no getDifference for the limit: after it took back its own #0 after a cancel, or
-continued the #0 of a next instance, which failed twice, the limit is the seq of its next getDifference ("Process the
-containers with an old seq from the continued sessions until the next getDifference: the old instance runs no extra
-one"), because one more would make a container with a seq, which is in flight on a session of its own, which continues
-nothing, old, and it would be dropped.
+The seq of an instance passes a container, which it never received, only by a getDifference, which returns the seq, but
+not the unsequenced updates of the container, for example callback queries. UpdatesManager keeps the passed ranges of the
+seq, and in a hot handover the unsequenced updates of a container with an old seq from them are processed once, whatever
+session or relay copy it comes from ("Process <n> updates without a sequence of a container with seq <a>-<b>, which a
+getDifference passed, but current seq <c>, from <source>"; I6): what the server kept for a continued session, and what
+was on its way in a session, which continues nothing, when a getDifference passed it. A repeat of a received container is
+dropped as before (P8). The scope is from the start of the relay, a continuation of a session or a new main session in
+place of one, which isn't continued (Td::on_new_main_session), until a getDifference, which started after the last of
+these events, ends without the relay ("Drop the containers with an old seq above <seq> as usual"); in normal work TDLib
+isn't changed. No getDifference is run for it.
+
+The table of the handed over sessions is one for the process; every operation uses only the records of its bot and the
+expired ones (td/telegram/net/HandedOverSessions.h).
 
 The relay of pushes (td/telegram/net/UpdateRelay.h, report RC2, 4.6), keyed by the option xupdate_relay_id, which the
 server sets to the same value in every instance of a bot:
@@ -96,8 +99,8 @@ server sets to the same value in every instance of a bot:
   pushes of its own sessions too, until it is normal, so that a second attempt after its failure gets what it received
   (K2); it subscribes, when its update state is loaded: it takes the copies of the other instances from the journal and
   becomes the consumer under one mutex, so that no copy is lost or reordered (P13), and gets every later copy at once.
-  A copy is parsed and handled as a push of a continued session (the unsequenced updates of a container with an old seq
-  are processed), but doesn't change the statistics of the sessions. The request xrelay_updates with another value
+  A copy is parsed and handled as a push of a session of the instance, but doesn't change the statistics of the
+  sessions. The request xrelay_updates with another value
   stops the relay at its end and erases the journal ("Subscribe to the relay of updates of the bot: take <n> copies",
   "Stop the relay of updates of the bot: <n> copies published, <n> sent to the next instance at once, <n> taken from the
   journal, <n> not kept in the full journal, at most <n> in the journal").
@@ -345,10 +348,10 @@ index 6350d28..4ede962 100644
    FlatHashSet<DialogId, DialogIdHash> postponed_chat_read_inbox_updates_;
  
 diff --git a/td/telegram/OptionManager.cpp b/td/telegram/OptionManager.cpp
-index 9d1125b..4879569 100644
+index 9d1125b..005a5e9 100644
 --- a/td/telegram/OptionManager.cpp
 +++ b/td/telegram/OptionManager.cpp
-@@ -1104,6 +1104,57 @@ void OptionManager::set_option(const string &name, td_api::object_ptr<td_api::Op
+@@ -1104,6 +1104,56 @@ void OptionManager::set_option(const string &name, td_api::object_ptr<td_api::Op
        if (name.size() > 255) {
          return promise.set_error(400, "Option name is too long");
        }
@@ -359,7 +362,6 @@ index 9d1125b..4879569 100644
 +          if (td_->updates_manager_->is_update_relay_journal_full()) {
 +            return promise.set_error(400, "The journal of the relay of updates is full");
 +          }
-+          td_->updates_manager_->on_release_first_main_session();
 +        }
 +        return G()->net_query_dispatcher().release_first_main_session(std::move(promise));
 +      }
@@ -406,8 +408,91 @@ index 9d1125b..4879569 100644
        switch (value_constructor_id) {
          case td_api::optionValueBoolean::ID:
            set_option_boolean(name, static_cast<const td_api::optionValueBoolean *>(value.get())->value_);
+diff --git a/td/telegram/PassedSeqRanges.h b/td/telegram/PassedSeqRanges.h
+new file mode 100644
+index 0000000..8d94e63
+--- /dev/null
++++ b/td/telegram/PassedSeqRanges.h
+@@ -0,0 +1,77 @@
++//
++// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
++//
++// Distributed under the Boost Software License, Version 1.0. (See accompanying
++// file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
++//
++#pragma once
++
++// td-patch 0008 (I6): the seqs, which updates.getDifference passed, although the instance didn't receive the containers
++// with them. The seq of an instance grows only by a received container or by a getDifference, which returns the seq, but
++// not the updates without a sequence, for example callback queries. So a container with an old seq from the ranges was
++// never received, whatever session it comes from; any other one is a repeat of a received container, for example routed
++// to two sessions
++#include "td/utils/common.h"
++
++#include <iterator>
++#include <map>
++
++namespace td {
++
++class PassedSeqRanges {
++ public:
++  // a getDifference changes the seq of the instance
++  void on_get_difference(int32 old_seq, int32 new_seq) {
++    if (new_seq <= old_seq) {
++      extract(new_seq + 1, old_seq);  // the seq went back, so the seqs after it aren't passed anymore
++      return;
++    }
++    if (!ranges_.empty() && ranges_.rbegin()->second == old_seq) {
++      ranges_.rbegin()->second = new_seq;
++    } else {
++      ranges_.emplace(old_seq + 1, new_seq);
++    }
++    if (ranges_.size() > MAX_RANGES) {
++      // the oldest containers are forgotten first: the two oldest ranges are joined, as if the containers between them
++      // were never received, so that no update can be lost
++      auto oldest = ranges_.begin();
++      oldest->second = std::next(oldest)->second;
++      ranges_.erase(std::next(oldest));
++    }
++  }
++
++  // a container with the seqs is received: returns whether a getDifference passed one of them, before it was received;
++  // they aren't passed anymore
++  bool extract(int32 seq_begin, int32 seq_end) {
++    bool is_passed = false;
++    auto it = ranges_.upper_bound(seq_end);
++    while (it != ranges_.begin()) {
++      --it;
++      auto range = *it;
++      if (range.second < seq_begin) {
++        break;
++      }
++      is_passed = true;
++      it = ranges_.erase(it);
++      if (range.second > seq_end) {
++        it = ranges_.emplace(seq_end + 1, range.second).first;
++      }
++      if (range.first < seq_begin) {
++        ranges_.emplace(range.first, seq_begin - 1);
++        break;
++      }
++    }
++    return is_passed;
++  }
++
++  size_t size() const {
++    return ranges_.size();
++  }
++
++  static constexpr size_t MAX_RANGES = 1000;
++
++ private:
++  std::map<int32, int32> ranges_;  // the first seq -> the last seq
++};
++
++}  // namespace td
 diff --git a/td/telegram/Td.cpp b/td/telegram/Td.cpp
-index b139c14..8b9e6ba 100644
+index b139c14..9ce5235 100644
 --- a/td/telegram/Td.cpp
 +++ b/td/telegram/Td.cpp
 @@ -64,6 +64,7 @@
@@ -418,7 +503,7 @@ index b139c14..8b9e6ba 100644
  #include "td/telegram/NotificationManager.h"
  #include "td/telegram/NotificationSettingsManager.h"
  #include "td/telegram/OnlineManager.h"
-@@ -585,6 +586,13 @@ void Td::on_update(telegram_api::object_ptr<telegram_api::Updates> updates, uint
+@@ -585,6 +586,20 @@ void Td::on_update(telegram_api::object_ptr<telegram_api::Updates> updates, uint
    }
  }
  
@@ -429,10 +514,17 @@ index b139c14..8b9e6ba 100644
 +  updates_manager_->on_continued_session(auth_key_id);
 +}
 +
++void Td::on_new_main_session() {
++  if (close_flag_ > 1) {
++    return;
++  }
++  updates_manager_->on_new_main_session();
++}
++
  void Td::on_result(NetQueryPtr query) {
    query->debug("Td: received from DcManager");
    VLOG(net_query) << "Receive result of " << query;
-@@ -779,6 +787,25 @@ void Td::dec_actor_refcnt() {
+@@ -779,6 +794,25 @@ void Td::dec_actor_refcnt() {
  
  void Td::on_closed() {
    close_flag_ = 5;
@@ -458,7 +550,7 @@ index b139c14..8b9e6ba 100644
    send_update(
        td_api::make_object<td_api::updateAuthorizationState>(td_api::make_object<td_api::authorizationStateClosed>()));
    dec_stop_cnt();
-@@ -977,6 +1004,11 @@ void Td::close_impl(bool destroy_flag) {
+@@ -977,6 +1011,11 @@ void Td::close_impl(bool destroy_flag) {
    state_ = State::Close;
    close_flag_ = 1;
    G()->set_close_flag();
@@ -471,21 +563,22 @@ index b139c14..8b9e6ba 100644
    updates_manager_->timeout_expired();  // save PTS and QTS
  
 diff --git a/td/telegram/Td.h b/td/telegram/Td.h
-index 5272a52..35dccdf 100644
+index 5272a52..7313104 100644
 --- a/td/telegram/Td.h
 +++ b/td/telegram/Td.h
-@@ -151,6 +151,9 @@ class Td final : public Actor {
+@@ -151,6 +151,10 @@ class Td final : public Actor {
  
    void on_update(telegram_api::object_ptr<telegram_api::Updates> updates, uint64 auth_key_id);
  
 +  // td-patch 0008: a main session with the auth key continues a session of a closed instance of the bot
 +  void on_continued_session(uint64 auth_key_id);
++  void on_new_main_session();
 +
    void on_result(NetQueryPtr query);
  
    bool can_ignore_background_updates() const {
 diff --git a/td/telegram/UpdatesManager.cpp b/td/telegram/UpdatesManager.cpp
-index 469dd6c..6c569df 100644
+index 469dd6c..b161106 100644
 --- a/td/telegram/UpdatesManager.cpp
 +++ b/td/telegram/UpdatesManager.cpp
 @@ -50,6 +50,8 @@
@@ -550,46 +643,17 @@ index 469dd6c..6c569df 100644
        G()->td_db()->get_binlog_pmc()->set("updates.date", to_string(date));
      }
    } else if (date < date_) {
-@@ -1330,11 +1341,18 @@ bool UpdatesManager::is_acceptable_update(const telegram_api::Update *update) co
- }
- 
- void UpdatesManager::on_get_updates(tl_object_ptr<telegram_api::Updates> &&updates_ptr, Promise<Unit> &&promise) {
--  send_closure_later(actor_id(this), &UpdatesManager::on_get_updates_impl, std::move(updates_ptr), std::move(promise));
-+  // td-patch 0008: Td::on_update calls on_update_from_auth_key_id right before
-+  auto old_seq_source = next_update_continued_auth_key_id_;
-+  next_update_continued_auth_key_id_ = 0;
-+  send_closure_later(actor_id(this), &UpdatesManager::on_get_updates_impl, std::move(updates_ptr), std::move(promise),
-+                     old_seq_source);
- }
+@@ -1335,6 +1346,9 @@ void UpdatesManager::on_get_updates(tl_object_ptr<telegram_api::Updates> &&updat
  
  void UpdatesManager::on_get_updates_impl(telegram_api::object_ptr<telegram_api::Updates> updates_ptr,
--                                         Promise<Unit> promise) {
-+                                         Promise<Unit> promise, uint64 old_seq_source) {
+                                          Promise<Unit> promise) {
 +  SCOPE_EXIT {
 +    check_update_relay_clean();  // td-patch 0008 (relay)
 +  };
    CHECK(updates_ptr != nullptr);
    promise = PromiseCreator::lambda(
        [promise = std::move(promise), update_ids = get_update_ids(updates_ptr.get())](Result<Unit> result) mutable {
-@@ -1433,7 +1451,7 @@ void UpdatesManager::on_get_updates_impl(telegram_api::object_ptr<telegram_api::
-       td_->user_manager_->on_get_users(std::move(updates->users_), "updatesCombined");
-       td_->chat_manager_->on_get_chats(std::move(updates->chats_), "updatesCombined");
-       on_pending_updates(std::move(updates->updates_), updates->seq_start_, updates->seq_, updates->date_, Time::now(),
--                         std::move(promise), "telegram_api::updatesCombined");
-+                         std::move(promise), "telegram_api::updatesCombined", old_seq_source);
-       break;
-     }
-     case telegram_api::updates::ID: {
-@@ -1447,7 +1465,7 @@ void UpdatesManager::on_get_updates_impl(telegram_api::object_ptr<telegram_api::
-       td_->user_manager_->on_get_users(std::move(updates->users_), source);
-       td_->chat_manager_->on_get_chats(std::move(updates->chats_), source);
-       on_pending_updates(std::move(updates->updates_), updates->seq_, updates->seq_, updates->date_, Time::now(),
--                         std::move(promise), "telegram_api::updates");
-+                         std::move(promise), "telegram_api::updates", old_seq_source);
-       break;
-     }
-     case telegram_api::updateShortSentMessage::ID:
-@@ -1461,6 +1479,9 @@ void UpdatesManager::on_get_updates_impl(telegram_api::object_ptr<telegram_api::
+@@ -1461,6 +1475,9 @@ void UpdatesManager::on_get_updates_impl(telegram_api::object_ptr<telegram_api::
  }
  
  void UpdatesManager::on_failed_get_updates_state(Status &&error) {
@@ -599,7 +663,7 @@ index 469dd6c..6c569df 100644
    if (G()->close_flag() || !td_->auth_manager_->is_authorized()) {
      return;
    }
-@@ -1473,6 +1494,9 @@ void UpdatesManager::on_failed_get_updates_state(Status &&error) {
+@@ -1473,6 +1490,9 @@ void UpdatesManager::on_failed_get_updates_state(Status &&error) {
  }
  
  void UpdatesManager::on_failed_get_difference(Status &&error) {
@@ -609,7 +673,7 @@ index 469dd6c..6c569df 100644
    if (G()->close_flag() || !td_->auth_manager_->is_authorized()) {
      return;
    }
-@@ -1508,9 +1532,15 @@ void UpdatesManager::schedule_get_difference(const char *source) {
+@@ -1508,9 +1528,15 @@ void UpdatesManager::schedule_get_difference(const char *source) {
  }
  
  void UpdatesManager::on_get_updates_state(tl_object_ptr<telegram_api::updates_state> &&state, const char *source) {
@@ -625,7 +689,15 @@ index 469dd6c..6c569df 100644
    // TODO use state->unread_count;
  
    if (get_pts() == std::numeric_limits<int32>::max()) {
-@@ -2028,6 +2058,8 @@ void UpdatesManager::init_state() {
+@@ -1530,6 +1556,7 @@ void UpdatesManager::on_get_updates_state(tl_object_ptr<telegram_api::updates_st
+     set_pts(state->pts_, full_source.c_str()).set_value(Unit());
+     set_date(state->date_, false, std::move(full_source));
+     add_qts(state->qts_).set_value(Unit());
++    passed_seqs_.on_get_difference(seq_, state->seq_);  // td-patch 0008
+ 
+     seq_ = state->seq_;
+   }
+@@ -2028,6 +2055,8 @@ void UpdatesManager::init_state() {
        running_get_difference_ = true;
  
        before_get_difference(true);
@@ -634,7 +706,7 @@ index 469dd6c..6c569df 100644
  
        auto promise = PromiseCreator::lambda([](Result<tl_object_ptr<telegram_api::updates_state>> result) {
          if (result.is_ok()) {
-@@ -2048,10 +2080,23 @@ void UpdatesManager::init_state() {
+@@ -2048,10 +2077,23 @@ void UpdatesManager::init_state() {
    last_confirmed_pts_ = get_pts();
    qts_manager_.init(to_integer<int32>(pmc->get("updates.qts")));
    last_confirmed_qts_ = get_qts();
@@ -658,7 +730,7 @@ index 469dd6c..6c569df 100644
    get_difference("init_state");
  }
  
-@@ -2067,7 +2112,337 @@ uint64 UpdatesManager::get_most_unused_auth_key_id() {
+@@ -2067,6 +2109,334 @@ uint64 UpdatesManager::get_most_unused_auth_key_id() {
    return min_auth_key_id;
  }
  
@@ -668,17 +740,28 @@ index 469dd6c..6c569df 100644
 +    // counted after them, because they are queued in the same order
 +    return send_closure_later(actor_id(this), &UpdatesManager::on_update_relay_marker);
 +  }
-+  continued_session_auth_key_ids_.insert(auth_key_id);
-+  // the limit of the seq of the containers, which the server kept for the session, is the seq of a getDifference,
-+  // which starts after the continuation: the one forced by the continued session (Session::continue_session), or, if
-+  // a getDifference runs, which started before, the next one after it (after_get_difference), as when the sessions of
-+  // a resize are continued while the getDifference forced by the first one runs; for the session released at the cut
-+  // the first getDifference of the next instance or the next one after it, and after a cancel the next getDifference
-+  // of the old instance, which runs none for it (after_get_difference); until then every container with an old seq
-+  // from a continued session is processed
-+  old_seq_limit_ = -1;
++  // the server kept containers for the session, whose seq a getDifference may have passed
++  start_processing_old_seq_updates();
++}
++
++void UpdatesManager::on_new_main_session() {
++  // a getDifference, for example the one forced by the new session, can pass the seq of a container, which is on its
++  // way in the session; an instance, which never took part in a hot handover, drops it as vanilla TDLib
++  if (old_seq_limit_generation_ > 0) {
++    start_processing_old_seq_updates();
++  }
++}
++
++// td-patch 0008 (I6): the limit is the seq of a getDifference, which starts after this event: every container, which
++// the server created before it, has a seq up to this one
++void UpdatesManager::start_processing_old_seq_updates() {
 +  need_old_seq_limit_ = true;
 +  old_seq_limit_generation_ = get_difference_generation_ + 1;
++}
++
++// td-patch 0008 (I6): whether the updates without a sequence of a container with an old seq are processed
++bool UpdatesManager::need_process_old_seq_updates(int32 seq_begin, int32 seq_end) {
++  return (need_old_seq_limit_ || seq_end <= old_seq_limit_) && passed_seqs_.extract(seq_begin, seq_end);
 +}
 +
 +void UpdatesManager::start_update_relay(Promise<Unit> &&promise) {
@@ -698,6 +781,7 @@ index 469dd6c..6c569df 100644
 +      producer_relay_->erase();
 +    }
 +    producer_relay_->add_producer(get_relay_instance_id());
++    start_processing_old_seq_updates();
 +    UpdateRelays::set_instance_relay(G(), producer_relay_, get_relay_instance_id());
 +    // from now on every push, which a Session parses, is copied
 +    UpdateRelays::set_producer_relay(G(), producer_relay_, get_relay_instance_id());
@@ -754,6 +838,7 @@ index 469dd6c..6c569df 100644
 +  is_successor_update_relay_started_ = true;
 +  successor_relay_ = UpdateRelays::get(relay_id);
 +  successor_relay_->add_producer(get_relay_instance_id());
++  start_processing_old_seq_updates();
 +  if (G()->get_option_boolean("xsuccessor_last_attempt")) {
 +    on_successor_last_attempt();
 +  }
@@ -840,18 +925,6 @@ index 469dd6c..6c569df 100644
 +  return producer_relay_ != nullptr && producer_relay_->is_journal_full();
 +}
 +
-+void UpdatesManager::on_release_first_main_session() {
-+  has_released_first_main_session_ = true;
-+}
-+
-+// td-patch 0008: the updates without a sequence of a container with an old seq are processed for a relay copy, and for
-+// a continued session, if the container can be one, which the server kept for the session at its continuation (I6); a
-+// later one is dropped as by vanilla TDLib (P8)
-+bool UpdatesManager::can_process_old_seq_updates(uint64 old_seq_source, int32 seq_end) const {
-+  return old_seq_source == RELAYED_UPDATES ||
-+         (old_seq_source != 0 && (old_seq_limit_ < 0 || seq_end <= old_seq_limit_));
-+}
-+
 +void UpdatesManager::subscribe_to_update_relay() {
 +  start_successor_update_relay();
 +  if (successor_relay_ == nullptr || is_update_relay_subscribed_) {
@@ -885,9 +958,8 @@ index 469dd6c..6c569df 100644
 +               << auth_key_id << ": " << parser.get_error();
 +    return;
 +  }
-+  // a copy doesn't change the statistics of the sessions (session_infos_), whose keys belong to the old instance; the
-+  // updates without a sequence of a container with an old seq are processed, as for continued sessions (I6)
-+  on_get_updates_impl(std::move(updates), Promise<Unit>(), RELAYED_UPDATES);
++  // a copy doesn't change the statistics of the sessions (session_infos_), whose keys belong to the old instance
++  on_get_updates_impl(std::move(updates), Promise<Unit>());
 +}
 +
 +void UpdatesManager::on_update_relay_marker() {
@@ -991,12 +1063,9 @@ index 469dd6c..6c569df 100644
 +}
 +
  void UpdatesManager::on_update_from_auth_key_id(uint64 auth_key_id) {
-+  next_update_continued_auth_key_id_ =
-+      auth_key_id != 0 && continued_session_auth_key_ids_.count(auth_key_id) != 0 ? auth_key_id : 0;  // td-patch 0008
    if (auth_key_id == 0) {
      return;
-   }
-@@ -2197,16 +2572,84 @@ void UpdatesManager::process_get_difference_updates(
+@@ -2197,16 +2567,84 @@ void UpdatesManager::process_get_difference_updates(
                   Promise<Unit>());
    }
  
@@ -1081,7 +1150,15 @@ index 469dd6c..6c569df 100644
  
    LOG(DEBUG) << "Result of get difference: " << to_string(difference_ptr);
  
-@@ -2353,15 +2796,23 @@ void UpdatesManager::on_get_difference(tl_object_ptr<telegram_api::updates_Diffe
+@@ -2215,6 +2653,7 @@ void UpdatesManager::on_get_difference(tl_object_ptr<telegram_api::updates_Diffe
+     case telegram_api::updates_differenceEmpty::ID: {
+       auto difference = move_tl_object_as<telegram_api::updates_differenceEmpty>(difference_ptr);
+       set_date(difference->date_, false, "on_get_difference_empty");
++      passed_seqs_.on_get_difference(seq_, difference->seq_);  // td-patch 0008
+       seq_ = difference->seq_;
+ 
+       process_pending_qts_updates();
+@@ -2353,15 +2792,23 @@ void UpdatesManager::on_get_difference(tl_object_ptr<telegram_api::updates_Diffe
    }
  }
  
@@ -1109,101 +1186,38 @@ index 469dd6c..6c569df 100644
      return;
    }
  
-@@ -2478,6 +2929,15 @@ void UpdatesManager::confirm_pts_qts(int32 qts) {
+@@ -2478,6 +2925,15 @@ void UpdatesManager::confirm_pts_qts(int32 qts) {
  void UpdatesManager::after_get_difference() {
    CHECK(!running_get_difference_);
  
 +  was_synchronized_ = true;  // td-patch 0008 (relay)
 +
-+  if (need_old_seq_limit_ && get_difference_generation_ >= old_seq_limit_generation_) {  // td-patch 0008
++  if (need_old_seq_limit_ && get_difference_generation_ >= old_seq_limit_generation_ && producer_relay_ == nullptr &&
++      successor_relay_ == nullptr) {  // td-patch 0008
 +    need_old_seq_limit_ = false;
 +    old_seq_limit_ = seq_;
-+    LOG(WARNING) << "Drop the containers with an old seq above " << old_seq_limit_
-+                 << " from the continued sessions as usual";
++    LOG(WARNING) << "Drop the containers with an old seq above " << old_seq_limit_ << " as usual";
 +  }
 +
    retry_timeout_.cancel_timeout();
    retry_time_ = 1;
  
-@@ -2508,11 +2968,12 @@ void UpdatesManager::after_get_difference() {
-       auto updates_seq_end = it->seq_end;
-       auto receive_time = it->receive_time;
-       auto promise = std::move(it->promise);
-+      auto old_seq_source = it->old_seq_source;
-       // ignore it->date, because it may be too old
-       postponed_updates_.erase(it);
-       auto update_count = updates.size();
-       on_pending_updates(std::move(updates), updates_seq_begin, updates_seq_end, 0, receive_time, std::move(promise),
--                         "postponed updates");
-+                         "postponed updates", old_seq_source);
-       if (running_get_difference_) {
-         VLOG(get_difference) << "Finish to apply postponed updates with " << postponed_updates_.size()
-                              << " updates left after applied " << total_update_count
-@@ -2564,6 +3025,16 @@ void UpdatesManager::after_get_difference() {
- 
-   try_reload_data();
-   try_reload_often_data();
-+
-+  if (need_old_seq_limit_ && get_difference_generation_ < old_seq_limit_generation_) {  // td-patch 0008
-+    // a session was continued, while this getDifference ran, so its result can't tell the limit of I6; the next one can
-+    if (has_released_first_main_session_) {
-+      LOG(WARNING) << "Process the containers with an old seq from the continued sessions until the next "
-+                      "getDifference: the old instance runs no extra one";
-+    } else {
-+      get_difference("on a continuation during getDifference");
-+    }
-+  }
- }
- 
- void UpdatesManager::schedule_data_reload() {
-@@ -2729,7 +3200,7 @@ void UpdatesManager::on_often_data_reloaded() {
- 
- void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Update>> &&updates, int32 seq_begin,
-                                         int32 seq_end, int32 date, double receive_time, Promise<Unit> &&promise,
--                                        const char *source) {
-+                                        const char *source, uint64 old_seq_source) {
-   if (get_pts() == -1) {
-     init_state();
-   }
-@@ -2986,7 +3457,8 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
-       LOG(ERROR) << "Run get difference while applying updates from " << source;
-     }
-     if (can_postpone) {
--      postponed_updates_.emplace(seq_begin, seq_end, date, receive_time, std::move(updates), std::move(lock));
-+      postponed_updates_.emplace(seq_begin, seq_end, date, receive_time, std::move(updates), std::move(lock),
-+                                 old_seq_source);
-     } else {
-       lock.set_value(Unit());
-     }
-@@ -3012,6 +3484,9 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
+@@ -3012,6 +3468,9 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
        LOG(INFO) << "Receive old updates with seq_begin = " << seq_begin << ", seq_end = " << seq_end
                  << ", but seq = " << seq_ << " from " << source;
      }
-+    if (can_process_old_seq_updates(old_seq_source, seq_end)) {
++    if (need_process_old_seq_updates(seq_begin, seq_end)) {  // td-patch 0008
 +      return process_old_seq_updates(std::move(updates), seq_begin, seq_end, std::move(lock), source);
 +    }
      return lock.set_value(Unit());
    }
  
-@@ -3019,7 +3494,8 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
-             << "] from " << source << ", but seq = " << seq_;
- 
-   if (can_postpone_updates()) {
--    pending_seq_updates_.emplace(seq_begin, seq_end, date, receive_time, std::move(updates), std::move(lock));
-+    pending_seq_updates_.emplace(seq_begin, seq_end, date, receive_time, std::move(updates), std::move(lock),
-+                                 old_seq_source);
-   } else {
-     lock.set_value(Unit());
-   }
-@@ -3027,6 +3503,27 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
+@@ -3027,6 +3486,24 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
    set_seq_gap_timeout(receive_time + MAX_UNFILLED_GAP_TIME - Time::now());
  }
  
-+// td-patch 0008: the updates without a sequence of a container with an old seq from a session, which continues a session
-+// of a closed instance, are processed without changing the seq: the server sends again in the session what the closed
-+// instance didn't acknowledge or didn't receive, with the seq of that time; repeats of what the closed instance received
-+// are dropped by msg_id before, and the Bot API removes repeated queries by their identifiers; the same for relay copies
-+// of the pushes of the old instance of a hot handover
++// td-patch 0008 (I6): the updates without a sequence of a container with an old seq, which the instance never received,
++// are processed without changing the seq
 +void UpdatesManager::process_old_seq_updates(vector<tl_object_ptr<telegram_api::Update>> &&updates, int32 seq_begin,
 +                                             int32 seq_end, Promise<Unit> &&promise, const char *source) {
 +  size_t update_count = 0;
@@ -1216,14 +1230,14 @@ index 469dd6c..6c569df 100644
 +    return promise.set_value(Unit());
 +  }
 +  LOG(WARNING) << "Process " << update_count << " updates without a sequence of a container with seq " << seq_begin
-+               << '-' << seq_end << ", but current seq " << seq_ << ", from a continued session from " << source;
++               << '-' << seq_end << ", which a getDifference passed, but current seq " << seq_ << ", from " << source;
 +  process_updates(std::move(updates), false, std::move(promise));
 +}
 +
  void UpdatesManager::on_pending_updates_processed(Result<Unit> result, Promise<Unit> promise) {
    being_processed_updates_--;
    promise.set_result(std::move(result));
-@@ -3704,6 +4201,8 @@ void UpdatesManager::process_all_pending_pts_updates() {
+@@ -3704,6 +4181,8 @@ void UpdatesManager::process_all_pending_pts_updates() {
    set_pts(accumulated_pts_, "process_all_pending_pts_updates")
        .set_value(Unit());  // TODO can't set until updates are stored on persistent storage
    drop_all_pending_pts_updates();
@@ -1232,7 +1246,7 @@ index 469dd6c..6c569df 100644
  }
  
  void UpdatesManager::drop_all_pending_pts_updates() {
-@@ -3804,6 +4303,9 @@ void UpdatesManager::process_postponed_pts_updates() {
+@@ -3804,6 +4283,9 @@ void UpdatesManager::process_postponed_pts_updates() {
  }
  
  void UpdatesManager::process_pending_pts_updates() {
@@ -1242,7 +1256,7 @@ index 469dd6c..6c569df 100644
    if (pending_pts_updates_.empty()) {
      return;
    }
-@@ -3862,6 +4364,9 @@ void UpdatesManager::process_pending_pts_updates() {
+@@ -3862,6 +4344,9 @@ void UpdatesManager::process_pending_pts_updates() {
  }
  
  void UpdatesManager::process_pending_seq_updates() {
@@ -1252,12 +1266,12 @@ index 469dd6c..6c569df 100644
    if (!pending_seq_updates_.empty()) {
      LOG(DEBUG) << "Trying to process " << pending_seq_updates_.size() << " pending seq updates";
      // must not return, because in case of seq overflow there are no pending seq updates
-@@ -3890,7 +4395,12 @@ void UpdatesManager::process_pending_seq_updates() {
+@@ -3890,7 +4375,12 @@ void UpdatesManager::process_pending_seq_updates() {
          LOG(ERROR) << "Receive updates with seq_begin = " << seq_begin << ", seq_end = " << seq_end
                     << ", but seq = " << seq_;
        }
 -      update.promise.set_value(Unit());
-+      if (can_process_old_seq_updates(update.old_seq_source, seq_end)) {
++      if (need_process_old_seq_updates(seq_begin, seq_end)) {  // td-patch 0008
 +        process_old_seq_updates(std::move(update.updates), seq_begin, seq_end, std::move(update.promise),
 +                                "pending seq updates");
 +      } else {
@@ -1266,7 +1280,7 @@ index 469dd6c..6c569df 100644
      }
      pending_seq_updates_.erase(update_it);
    }
-@@ -3919,6 +4429,9 @@ void UpdatesManager::process_pending_seq_updates() {
+@@ -3919,6 +4409,9 @@ void UpdatesManager::process_pending_seq_updates() {
  }
  
  void UpdatesManager::process_pending_qts_updates() {
@@ -1277,10 +1291,18 @@ index 469dd6c..6c569df 100644
      return;
    }
 diff --git a/td/telegram/UpdatesManager.h b/td/telegram/UpdatesManager.h
-index dad80cb..95c7ee7 100644
+index dad80cb..e0897c0 100644
 --- a/td/telegram/UpdatesManager.h
 +++ b/td/telegram/UpdatesManager.h
-@@ -20,6 +20,7 @@
+@@ -13,6 +13,7 @@
+ #include "td/telegram/InputGroupCallId.h"
+ #include "td/telegram/MessageFullId.h"
+ #include "td/telegram/MessageId.h"
++#include "td/telegram/PassedSeqRanges.h"
+ #include "td/telegram/PtsManager.h"
+ #include "td/telegram/telegram_api.h"
+ #include "td/telegram/UserId.h"
+@@ -20,6 +21,7 @@
  #include "td/actor/actor.h"
  #include "td/actor/Timeout.h"
  
@@ -1288,7 +1310,7 @@ index dad80cb..95c7ee7 100644
  #include "td/utils/common.h"
  #include "td/utils/FlatHashMap.h"
  #include "td/utils/FlatHashSet.h"
-@@ -38,6 +39,7 @@ namespace td {
+@@ -38,6 +40,7 @@ namespace td {
  extern int VERBOSITY_NAME(get_difference);
  
  class Td;
@@ -1296,13 +1318,17 @@ index dad80cb..95c7ee7 100644
  
  class dummyUpdate final : public telegram_api::Update {
   public:
-@@ -100,6 +102,38 @@ class UpdatesManager final : public Actor {
+@@ -100,6 +103,39 @@ class UpdatesManager final : public Actor {
  
    void on_get_updates(tl_object_ptr<telegram_api::Updates> &&updates_ptr, Promise<Unit> &&promise);
  
 +  // td-patch 0008: a main session with the auth key continues a session of a closed instance of the bot; the server
-+  // sends its updates again, also in containers with an old seq, whose updates without a sequence are processed then
++  // sends its updates again, also in containers with an old seq, whose updates without a sequence are processed then,
++  // if the instance never received them (I6); 0 is a relay marker
 +  void on_continued_session(uint64 auth_key_id);
++  // the server created a new session for a new main session of the instance or instead of a continued one, which it
++  // refused: after a hot handover it replaces a session of the closed instance
++  void on_new_main_session();
 +
 +  // td-patch 0008 (relay): the relay of pushes of a hot handover (td/telegram/net/UpdateRelay.h); the old instance
 +  // copies its pushes from the pause (xrelay_updates), and the promise is fulfilled at the clean point: after the
@@ -1326,55 +1352,24 @@ index dad80cb..95c7ee7 100644
 +  void on_successor_last_attempt();
 +  // whether the journal of the relay, to which the instance publishes, didn't keep a copy (report RC2, 4.8 row 8)
 +  bool is_update_relay_journal_full() const;
-+  // the instance releases its main session #0 to the next instance of a hot handover (xrelease_first_main_session): it
-+  // is the old instance from now on
-+  void on_release_first_main_session();
 +  // a change of what UpdatesManager or MessagesManager hold: the clean point is checked again
 +  void check_update_relay_clean();
 +
    void add_pending_pts_update(tl_object_ptr<telegram_api::Update> &&update, int32 new_pts, int32 pts_count,
                                double receive_time, Promise<Unit> &&promise, const char *source);
  
-@@ -242,15 +276,18 @@ class UpdatesManager final : public Actor {
-     double receive_time;
-     mutable vector<tl_object_ptr<telegram_api::Update>> updates;
-     mutable Promise<Unit> promise;
-+    uint64 old_seq_source = 0;  // td-patch 0008
- 
-     PendingSeqUpdates(int32 seq_begin, int32 seq_end, int32 date, double receive_time,
--                      vector<tl_object_ptr<telegram_api::Update>> &&updates, Promise<Unit> &&promise)
-+                      vector<tl_object_ptr<telegram_api::Update>> &&updates, Promise<Unit> &&promise,
-+                      uint64 old_seq_source = 0)
-         : seq_begin(seq_begin)
-         , seq_end(seq_end)
-         , date(date)
-         , receive_time(receive_time)
-         , updates(std::move(updates))
--        , promise(std::move(promise)) {
-+        , promise(std::move(promise))
-+        , old_seq_source(old_seq_source) {
-     }
- 
-     bool operator<(const PendingSeqUpdates &other) const {
-@@ -348,6 +385,64 @@ class UpdatesManager final : public Actor {
+@@ -348,6 +384,55 @@ class UpdatesManager final : public Actor {
    };
    FlatHashMap<uint64, SessionInfo> session_infos_;
  
-+  // td-patch 0008: the auth keys of the main sessions, which continue sessions of a closed instance, and the source of
-+  // the updates, which Td::on_update passes next: the key of such a session or 0
-+  FlatHashSet<uint64> continued_session_auth_key_ids_;
-+  uint64 next_update_continued_auth_key_id_ = 0;
-+  // the seq of the state, which a getDifference started after the last continuation returned, or -1 until it is known:
-+  // every container, which the server kept for a continued session, was created before, so it has a seq up to this one;
-+  // a later container with an old seq is the same updates sent to another session too, and is dropped (R4, P8)
-+  int32 old_seq_limit_ = -1;
-+  uint64 old_seq_limit_generation_ = 0;  // the first getDifference, whose result sets old_seq_limit_
++  // td-patch 0008 (I6): the containers with a seq, which a getDifference passed and the instance never received; during
++  // a hot handover their updates without a sequence are processed: from the start of the relay, a continuation of a
++  // session or a replacement of a main session, until a getDifference, which started after the last of them and ended
++  // without the relay, returned the seq, the limit; a container above the limit is dropped as by vanilla TDLib
++  PassedSeqRanges passed_seqs_;
 +  bool need_old_seq_limit_ = false;
-+  // the old instance of a hot handover, which released its #0, runs no getDifference for the limit, which vanilla TDLib
-+  // wouldn't run: after its own #0, which it takes back after a cancel, or the #0 of a next instance, which failed
-+  // twice, the limit is the seq of its next getDifference (K3); one more would make a container with a seq, which is
-+  // in flight on its own session, old, so that it would be dropped
-+  bool has_released_first_main_session_ = false;
++  uint64 old_seq_limit_generation_ = 0;  // the first getDifference, whose result can set old_seq_limit_
++  int32 old_seq_limit_ = 0;
 +
 +  // td-patch 0008: the next instance of a hot handover keeps retired_qts_ at the QTS of the cut state, so that it
 +  // neither saves its update state nor confirms QTS beyond the cut state, until its Client is authorized
@@ -1382,9 +1377,6 @@ index dad80cb..95c7ee7 100644
 +  // the QTS, from which the running getDifference was requested: below the QTS of the instance, if it requests from the
 +  // QTS of the cut state (retired_qts_)
 +  int32 get_difference_request_qts_ = 0;
-+  // the source of a container with an old seq, whose updates without a sequence are processed (I6): a relay copy, or a
-+  // session with the auth key, which continues a session of a closed instance; 0 for every other source
-+  static constexpr uint64 RELAYED_UPDATES = 1;
 +
 +  // td-patch 0008 (relay): the relay, to which this instance publishes from the pause, the relay of the next instance,
 +  // which it consumes and publishes to until it is normal, the markers, which haven't come yet, and the requests of
@@ -1410,7 +1402,8 @@ index dad80cb..95c7ee7 100644
 +  void subscribe_to_update_relay();
 +  void finish_take_over_update_relay(Promise<Unit> &&promise);
 +  uint64 get_relay_instance_id();
-+  bool can_process_old_seq_updates(uint64 old_seq_source, int32 seq_end) const;
++  void start_processing_old_seq_updates();
++  bool need_process_old_seq_updates(int32 seq_begin, int32 seq_end);
 +  void on_relayed_update(BufferSlice update, uint64 auth_key_id);
 +  void on_update_relay_marker();
 +  void on_update_relay_check();
@@ -1421,15 +1414,7 @@ index dad80cb..95c7ee7 100644
    double next_notify_speed_limited_[2] = {0.0, 0.0};
  
    void start_up() final;
-@@ -395,12 +490,15 @@ class UpdatesManager final : public Actor {
- 
-   void on_get_updates_state(tl_object_ptr<telegram_api::updates_state> &&state, const char *source);
- 
--  void on_get_updates_impl(tl_object_ptr<telegram_api::Updates> updates_ptr, Promise<Unit> promise);
-+  void on_get_updates_impl(tl_object_ptr<telegram_api::Updates> updates_ptr, Promise<Unit> promise,
-+                           uint64 old_seq_source);
- 
-   void on_server_pong(tl_object_ptr<telegram_api::updates_state> &&state);
+@@ -401,6 +486,8 @@ class UpdatesManager final : public Actor {
  
    void on_get_difference(tl_object_ptr<telegram_api::updates_Difference> &&difference_ptr);
  
@@ -1438,13 +1423,7 @@ index dad80cb..95c7ee7 100644
    void process_get_difference_updates(vector<tl_object_ptr<telegram_api::Message>> &&new_messages,
                                        vector<tl_object_ptr<telegram_api::EncryptedMessage>> &&new_encrypted_messages,
                                        vector<tl_object_ptr<telegram_api::Update>> &&other_updates);
-@@ -411,10 +509,14 @@ class UpdatesManager final : public Actor {
-   void add_pending_qts_update(tl_object_ptr<telegram_api::Update> &&update, int32 qts, Promise<Unit> &&promise);
- 
-   void on_pending_updates(vector<tl_object_ptr<telegram_api::Update>> &&updates, int32 seq_begin, int32 seq_end,
--                          int32 date, double receive_time, Promise<Unit> &&promise, const char *source);
-+                          int32 date, double receive_time, Promise<Unit> &&promise, const char *source,
-+                          uint64 old_seq_source = 0);
+@@ -415,6 +502,9 @@ class UpdatesManager final : public Actor {
  
    void on_pending_updates_processed(Result<Unit> result, Promise<Unit> promise);
  
@@ -1454,7 +1433,7 @@ index dad80cb..95c7ee7 100644
    void process_updates(vector<tl_object_ptr<telegram_api::Update>> &&updates, bool force_apply,
                         Promise<Unit> &&promise);
  
-@@ -454,7 +556,8 @@ class UpdatesManager final : public Actor {
+@@ -454,7 +544,8 @@ class UpdatesManager final : public Actor {
  
    void repair_pts_gap();
  
@@ -1464,6 +1443,88 @@ index dad80cb..95c7ee7 100644
  
    void set_pts_gap_timeout(double timeout);
  
+diff --git a/td/telegram/net/HandedOverSessions.h b/td/telegram/net/HandedOverSessions.h
+new file mode 100644
+index 0000000..b8f1e84
+--- /dev/null
++++ b/td/telegram/net/HandedOverSessions.h
+@@ -0,0 +1,76 @@
++//
++// Copyright Aliaksei Levin (levlam@telegram.org), Arseny Smirnov (arseny30@gmail.com) 2014-2026
++//
++// Distributed under the Boost Software License, Version 1.0. (See accompanying
++// file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
++//
++#pragma once
++
++// td-patch 0008: the records of the main sessions, which closed Sessions handed over, of all bots in the process, by the
++// permanent key of the bot and the name of the session. Every operation touches only the records of one bot or the
++// expired ones, because the table is locked for all bots, and a process can have hundreds of thousands of records
++#include "td/utils/common.h"
++
++#include <map>
++#include <set>
++#include <utility>
++
++namespace td {
++
++// SessionT has the field tmp_auth_key_expires_at, which is never changed in the table; the component test counts the
++// uses of the types
++template <class SessionT, class AuthKeyIdT = uint64>
++class HandedOverSessionTable {
++ public:
++  using Key = std::pair<AuthKeyIdT, string>;
++
++  // the record can be changed until it is set again or erased; returns nullptr, if there is none
++  SessionT *get(const Key &key) {
++    auto it = sessions_.find(key);
++    return it == sessions_.end() ? nullptr : &it->second;
++  }
++
++  void set(const Key &key, SessionT &&session) {
++    erase(key);
++    auto it = sessions_.emplace(key, std::move(session)).first;
++    expirations_.emplace(static_cast<double>(it->second.tmp_auth_key_expires_at), &it->first);
++  }
++
++  void erase(const Key &key) {
++    auto it = sessions_.find(key);
++    if (it != sessions_.end()) {
++      expirations_.erase({static_cast<double>(it->second.tmp_auth_key_expires_at), &it->first});
++      sessions_.erase(it);
++    }
++  }
++
++  // calls func(name, session) for every record of the bot in the order of the names
++  template <class F>
++  void for_each(AuthKeyIdT main_auth_key_id, F &&func) {
++    for (auto it = sessions_.lower_bound({main_auth_key_id, string()});
++         it != sessions_.end() && it->first.first == main_auth_key_id; ++it) {
++      func(it->first.second, it->second);
++    }
++  }
++
++  // calls func(session) for every record, whose temporary key expired, in the order of the expirations and erases it
++  template <class F>
++  void erase_expired(double now, F &&func) {
++    while (!expirations_.empty() && expirations_.begin()->first <= now) {
++      auto it = sessions_.find(*expirations_.begin()->second);
++      expirations_.erase(expirations_.begin());
++      func(it->second);
++      sessions_.erase(it);
++    }
++  }
++
++  size_t size() const {
++    return sessions_.size();
++  }
++
++ private:
++  std::map<Key, SessionT> sessions_;
++  std::set<std::pair<double, const Key *>> expirations_;  // the keys of sessions_, which don't move
++};
++
++}  // namespace td
 diff --git a/td/telegram/net/NetQueryDispatcher.cpp b/td/telegram/net/NetQueryDispatcher.cpp
 index edfc891..0099fd2 100644
 --- a/td/telegram/net/NetQueryDispatcher.cpp
@@ -1528,10 +1589,15 @@ index fee9548..c8aa89c 100644
    void update_session_count();
    void destroy_auth_keys(Promise<> promise);
 diff --git a/td/telegram/net/Session.cpp b/td/telegram/net/Session.cpp
-index 49a7bed..ea7f6eb 100644
+index 49a7bed..8ffe54d 100644
 --- a/td/telegram/net/Session.cpp
 +++ b/td/telegram/net/Session.cpp
-@@ -14,6 +14,7 @@
+@@ -10,10 +10,12 @@
+ #include "td/telegram/Global.h"
+ #include "td/telegram/net/DcAuthManager.h"
+ #include "td/telegram/net/DcId.h"
++#include "td/telegram/net/HandedOverSessions.h"
+ #include "td/telegram/net/MtprotoHeader.h"
  #include "td/telegram/net/NetQuery.h"
  #include "td/telegram/net/NetQueryDispatcher.h"
  #include "td/telegram/net/NetType.h"
@@ -1539,7 +1605,7 @@ index 49a7bed..ea7f6eb 100644
  #include "td/telegram/StateManager.h"
  #include "td/telegram/telegram_api.h"
  #include "td/telegram/UniqueId.h"
-@@ -46,12 +47,111 @@
+@@ -46,12 +48,106 @@
  #include "td/utils/VectorQueue.h"
  
  #include <atomic>
@@ -1583,24 +1649,19 @@ index 49a7bed..ea7f6eb 100644
 +struct HandedOverSessions {
 +  std::mutex mutex;
 +  // by the permanent key of the bot and the name of the session, e.g. "Session:2:main#3"
-+  std::map<std::pair<uint64, string>, HandedOverSession> sessions;
++  HandedOverSessionTable<HandedOverSession> sessions;
 +  // the main Sessions with the option by the same keys: a closed session isn't handed over while another Session with
 +  // its name runs, e.g. the main session #0 of the next instance of a hot handover, because nothing would continue it
 +  std::map<std::pair<uint64, string>, int32> live_session_counts;
 +  uint64 last_claim_id = 0;
 +
 +  void erase_expired(double now) {
-+    for (auto it = sessions.begin(); it != sessions.end();) {
-+      if (it->second.tmp_auth_key_expires_at <= now) {
-+        if (!it->second.is_continued) {
-+          LOG(WARNING) << "Drop handed over session_id " << it->second.session_id << " of temp auth key "
-+                       << it->second.tmp_auth_key_id << ", which expired before the session was continued";
-+        }
-+        it = sessions.erase(it);
-+      } else {
-+        ++it;
++    sessions.erase_expired(now, [](const HandedOverSession &session) {
++      if (!session.is_continued) {
++        LOG(WARNING) << "Drop handed over session_id " << session.session_id << " of temp auth key "
++                     << session.tmp_auth_key_id << ", which expired before the session was continued";
 +      }
-+    }
++    });
 +  }
 +};
 +
@@ -1640,18 +1701,18 @@ index 49a7bed..ea7f6eb 100644
 +  auto &handed_over = get_handed_over_sessions();
 +  std::lock_guard<std::mutex> guard(handed_over.mutex);
 +  handed_over.erase_expired(Time::now());
-+  for (auto &it : handed_over.sessions) {
-+    auto auth_key_id = static_cast<int64>(it.second.tmp_auth_key_id);
-+    if (it.first.first == main_auth_key_id && !td::contains(auth_key_ids, auth_key_id)) {
++  handed_over.sessions.for_each(main_auth_key_id, [&](const string &name, const HandedOverSession &session) {
++    auto auth_key_id = static_cast<int64>(session.tmp_auth_key_id);
++    if (!td::contains(auth_key_ids, auth_key_id)) {
 +      auth_key_ids.push_back(auth_key_id);
 +    }
-+  }
++  });
 +}
 +
  namespace detail {
  
  class SemaphoreActor final : public Actor {
-@@ -231,7 +331,7 @@ bool Session::PendingQueries::empty() const {
+@@ -231,7 +327,7 @@ bool Session::PendingQueries::empty() const {
  Session::Session(unique_ptr<Callback> callback, std::shared_ptr<AuthDataShared> shared_auth_data, int32 raw_dc_id,
                   int32 dc_id, bool is_primary, bool is_main, bool use_pfs, bool persist_tmp_auth_key, bool is_cdn,
                   bool need_destroy_auth_key, const mtproto::AuthKey &tmp_auth_key,
@@ -1660,7 +1721,7 @@ index 49a7bed..ea7f6eb 100644
      : raw_dc_id_(raw_dc_id)
      , dc_id_(dc_id)
      , is_primary_(is_primary)
-@@ -259,17 +359,18 @@ Session::Session(unique_ptr<Callback> callback, std::shared_ptr<AuthDataShared>
+@@ -259,17 +355,18 @@ Session::Session(unique_ptr<Callback> callback, std::shared_ptr<AuthDataShared>
      }
      auth_data_.set_future_salts(server_salts, now);
    }
@@ -1688,7 +1749,7 @@ index 49a7bed..ea7f6eb 100644
  
    main_connection_.connection_id_ = 0;
    long_poll_connection_.connection_id_ = 1;
-@@ -284,6 +385,196 @@ Session::Session(unique_ptr<Callback> callback, std::shared_ptr<AuthDataShared>
+@@ -284,6 +381,197 @@ Session::Session(unique_ptr<Callback> callback, std::shared_ptr<AuthDataShared>
    last_bind_success_timestamp_ = now - 366 * 86400;
  }
  
@@ -1721,34 +1782,36 @@ index 49a7bed..ea7f6eb 100644
 +      return false;  // it prepares a new key, and its session is only handed over
 +    }
 +
-+    auto it = handed_over.sessions.find({main_auth_key_id, claimed_name_});
-+    if (it == handed_over.sessions.end() && loaded_auth_key_id != 0) {
++    auto session_name = claimed_name_;
++    auto *handed_over_session = handed_over.sessions.get({main_auth_key_id, session_name});
++    if (handed_over_session == nullptr && loaded_auth_key_id != 0) {
 +      // the main session of the next instance has the key, which the session of td-patch 0004 prepared for it
-+      for (auto jt = handed_over.sessions.begin(); jt != handed_over.sessions.end(); ++jt) {
-+        if (jt->first.first == main_auth_key_id && jt->second.tmp_auth_key_id == loaded_auth_key_id &&
-+            is_successor_key_session(jt->first.second)) {
-+          it = jt;
++      handed_over.sessions.for_each(main_auth_key_id, [&](const string &other_name, HandedOverSession &other_session) {
++        if (other_session.tmp_auth_key_id == loaded_auth_key_id && is_successor_key_session(other_name)) {
++          session_name = other_name;
++          handed_over_session = &other_session;
 +        }
-+      }
++      });
 +    }
-+    if (it == handed_over.sessions.end() || it->second.is_continued) {
++    if (handed_over_session == nullptr || handed_over_session->is_continued) {
 +      return false;
 +    }
-+    session = it->second;
++    session = *handed_over_session;
 +    if (session.tmp_auth_key.expires_at() >= now + 60) {
 +      // a forced getDifference after every continued session of a closed instance, as after new_session_created of
 +      // the sessions, which the next instance opened before, so that a getDifference starts after the continuation and
 +      // tells the limit of the seq of the containers kept for the session (UpdatesManager::on_continued_session); Td
 +      // ignores it, while a getDifference runs; the session released at the cut by the running instance doesn't count,
 +      // because the next instance starts with getDifference anyway
-+      need_get_difference = !session.is_released && !is_successor_key_session(it->first.second);
-+      it->second.is_continued = true;
-+      it->second.continued_by = claim_id_;
-+      it->second.tmp_auth_key = mtproto::AuthKey();
-+      it->second.server_salts.clear();
-+      it->second.duplicate_checkers = nullptr;
++      need_get_difference = !session.is_released && !is_successor_key_session(session_name);
++      handed_over_session->is_continued = true;
++      handed_over_session->continued_by = claim_id_;
++      handed_over_session->tmp_auth_key = mtproto::AuthKey();
++      handed_over_session->server_salts.clear();
++      handed_over_session->duplicate_checkers = nullptr;
++      continued_name_ = session_name;
 +    } else {
-+      handed_over.sessions.erase(it);
++      handed_over.sessions.erase({main_auth_key_id, session_name});
 +    }
 +  }
 +  auto age = now - session.handed_over_at;
@@ -1806,12 +1869,11 @@ index 49a7bed..ea7f6eb 100644
 +    }
 +    has_claim_ = false;
 +    // the session, which this Session continued, isn't needed anymore: the Session registered its key
-+    for (auto jt = handed_over.sessions.begin(); jt != handed_over.sessions.end();) {
-+      if (jt->second.is_continued && jt->second.continued_by == claim_id_) {
-+        jt = handed_over.sessions.erase(jt);
-+      } else {
-+        ++jt;
-+      }
++    std::pair<uint64, string> continued_key{claimed_main_auth_key_id_, continued_name_};
++    auto *continued_session = handed_over.sessions.get(continued_key);
++    if (continued_session != nullptr && continued_session->is_continued &&
++        continued_session->continued_by == claim_id_) {
++      handed_over.sessions.erase(continued_key);
 +    }
 +    // only a session closed with its instance, the session released by its running instance or the session, which
 +    // prepared the key of the next instance, after its queries; never a failed session or one the server doesn't know;
@@ -1850,7 +1912,7 @@ index 49a7bed..ea7f6eb 100644
 +    session.handed_over_at = now;
 +    session.is_released = is_released_ && !G()->close_flag();
 +    handed_over.erase_expired(now);
-+    handed_over.sessions[{claimed_main_auth_key_id_, name}] = session;
++    handed_over.sessions.set({claimed_main_auth_key_id_, name}, HandedOverSession(session));
 +  }
 +  LOG(WARNING) << "Hand over session_id " << session.session_id << " of temp auth key " << session.tmp_auth_key_id
 +               << " for main DC" << dc_id_ << " with seq_no " << session.seq_no
@@ -1885,7 +1947,7 @@ index 49a7bed..ea7f6eb 100644
  bool Session::is_high_loaded() {
    return detail::GenAuthKeyActor::is_high_loaded();
  }
-@@ -511,11 +802,41 @@ void Session::flush_pending_invoke_after_queries() {
+@@ -511,11 +799,41 @@ void Session::flush_pending_invoke_after_queries() {
    }
  }
  
@@ -1927,7 +1989,15 @@ index 49a7bed..ea7f6eb 100644
  
    for (auto &it : sent_queries_) {
      auto &query = it.second.net_query_;
-@@ -633,6 +954,7 @@ void Session::on_closed(Status status) {
+@@ -575,6 +893,7 @@ void Session::on_connected() {
+ }
+ 
+ Status Session::on_pong(double ping_time, double pong_time, double current_time) {
++  has_pong_ = true;  // td-patch 0008
+   constexpr int MIN_CONNECTION_ACTIVE = 60;
+   if (current_info_ == &main_connection_ &&
+       Timestamp::at(current_info_->created_at_ + MIN_CONNECTION_ACTIVE).is_in_past()) {
+@@ -633,6 +952,7 @@ void Session::on_closed(Status status) {
    if (!close_flag_ && is_main_) {
      connection_token_.reset();
    }
@@ -1935,7 +2005,7 @@ index 49a7bed..ea7f6eb 100644
    auto raw_connection = current_info_->connection_->move_as_raw_connection();
    Scheduler::unsubscribe_before_close(raw_connection->get_poll_info().get_pollable_fd_ref());
    raw_connection->close();
-@@ -674,6 +996,13 @@ void Session::on_closed(Status status) {
+@@ -674,6 +994,13 @@ void Session::on_closed(Status status) {
        yield();
      }
    } else {
@@ -1949,7 +2019,7 @@ index 49a7bed..ea7f6eb 100644
      if (status.is_error()) {
        LOG(WARNING) << "Session connection with " << sent_queries_.size() << " pending requests was closed: " << status
                     << ' ' << current_info_->connection_->get_name();
-@@ -713,6 +1042,20 @@ void Session::on_closed(Status status) {
+@@ -713,9 +1040,26 @@ void Session::on_closed(Status status) {
  
  void Session::on_new_session_created(uint64 unique_id, mtproto::MessageId first_message_id) {
    LOG(INFO) << "New session " << unique_id << " created with first " << first_message_id;
@@ -1970,7 +2040,13 @@ index 49a7bed..ea7f6eb 100644
    if (!use_pfs_ && !auth_data_.use_pfs()) {
      last_success_timestamp_ = Time::now();
    }
-@@ -876,6 +1219,12 @@ Status Session::on_update(BufferSlice packet) {
++  if (is_main_ && !has_pong_ && can_continue()) {
++    callback_->on_new_main_session();  // td-patch 0008: before the getDifference, which updatesTooLong forces
++  }
+   if (is_main_) {
+     LOG(DEBUG) << "Sending updatesTooLong to force getDifference";
+     BufferSlice packet(4);
+@@ -876,6 +1220,12 @@ Status Session::on_update(BufferSlice packet) {
      last_success_timestamp_ = Time::now();
    }
    last_activity_timestamp_ = Time::now();
@@ -1983,7 +2059,7 @@ index 49a7bed..ea7f6eb 100644
    callback_->on_update(std::move(packet), auth_data_.get_auth_key().id());
    return Status::OK();
  }
-@@ -891,6 +1240,12 @@ Status Session::on_message_result_ok(mtproto::MessageId message_id, BufferSlice
+@@ -891,6 +1241,12 @@ Status Session::on_message_result_ok(mtproto::MessageId message_id, BufferSlice
      LOG(DEBUG) << "Drop result to " << message_id << tag("original_size", original_size)
                 << tag("response_tl", format::as_hex(response_tl_id));
  
@@ -1997,10 +2073,10 @@ index 49a7bed..ea7f6eb 100644
        dropped_size_ += original_size;
        if (dropped_size_ > (256 * 1024)) {
 diff --git a/td/telegram/net/Session.h b/td/telegram/net/Session.h
-index 9b49fa9..94dc60b 100644
+index 9b49fa9..2d186cd 100644
 --- a/td/telegram/net/Session.h
 +++ b/td/telegram/net/Session.h
-@@ -64,12 +64,23 @@ class Session final
+@@ -64,12 +64,26 @@ class Session final
      virtual void on_server_salt_updated(vector<mtproto::ServerSalt> server_salts) = 0;
      virtual void on_update(BufferSlice &&update, uint64 auth_key_id) = 0;
      virtual void on_result(NetQueryPtr net_query) = 0;
@@ -2010,6 +2086,9 @@ index 9b49fa9..94dc60b 100644
 +    }
 +    // td-patch 0008: the Session continues a session of a closed instance; its updates come with the auth key
 +    virtual void on_continued(uint64 auth_key_id) {
++    }
++    // td-patch 0008: the server created a new session, before it answered anything in the Session
++    virtual void on_new_main_session() {
 +    }
    };
  
@@ -2025,7 +2104,7 @@ index 9b49fa9..94dc60b 100644
  
    void send(NetQueryPtr &&query);
  
-@@ -179,6 +190,21 @@ class Session final
+@@ -179,6 +193,23 @@ class Session final
    std::shared_ptr<AuthDataShared> shared_auth_data_;
    bool close_flag_ = false;
  
@@ -2034,10 +2113,12 @@ index 9b49fa9..94dc60b 100644
 +  string claimed_name_;
 +  bool has_claim_ = false;
 +  uint64 claim_id_ = 0;        // the identifier of the claim, unique in the process
++  string continued_name_;      // the name of the record of the session, which the claim continued
 +  bool is_released_ = false;   // released by xrelease_first_main_session while the instance runs
 +  Promise<Unit> release_promise_;
 +  bool is_continued_ = false;  // the session continues a session of a closed Session
 +  bool was_created_anew_ = false;
++  bool has_pong_ = false;  // the server answered in the Session
 +  double continued_at_ = 0;
 +  mtproto::MessageId continued_message_id_;  // the last message of the closed Session
 +  int32 continued_error_count_ = 0;
@@ -2047,7 +2128,7 @@ index 9b49fa9..94dc60b 100644
    static constexpr double ACTIVITY_TIMEOUT = 60 * 5;
    static constexpr size_t MAX_INFLIGHT_QUERIES = 1024;
  
-@@ -225,6 +251,11 @@ class Session final
+@@ -225,6 +256,11 @@ class Session final
    void on_new_session_created(uint64 unique_id, mtproto::MessageId first_message_id) final;
    void on_session_failed(Status status) final;
  
@@ -2142,7 +2223,7 @@ index 36a9519..be769a8 100644
  
  }  // namespace td
 diff --git a/td/telegram/net/SessionProxy.cpp b/td/telegram/net/SessionProxy.cpp
-index 7b83a7a..0d15f1d 100644
+index 7b83a7a..24f791f 100644
 --- a/td/telegram/net/SessionProxy.cpp
 +++ b/td/telegram/net/SessionProxy.cpp
 @@ -84,6 +84,9 @@ class SessionCallback final : public Session::Callback {
@@ -2155,7 +2236,7 @@ index 7b83a7a..0d15f1d 100644
    }
  
    void on_result(NetQueryPtr query) final {
-@@ -93,12 +96,22 @@ class SessionCallback final : public Session::Callback {
+@@ -93,12 +96,26 @@ class SessionCallback final : public Session::Callback {
      G()->net_query_dispatcher().dispatch(std::move(query));
    }
  
@@ -2168,6 +2249,10 @@ index 7b83a7a..0d15f1d 100644
 +    send_closure_later(G()->td(), &Td::on_continued_session, auth_key_id);
 +  }
 +
++  void on_new_main_session() final {
++    send_closure_later(G()->td(), &Td::on_new_main_session);
++  }
++
   private:
    ActorShared<SessionProxy> parent_;
    DcId dc_id_;
@@ -2178,7 +2263,7 @@ index 7b83a7a..0d15f1d 100644
  };
  
  SessionProxy::SessionProxy(unique_ptr<Callback> callback, std::shared_ptr<AuthDataShared> shared_auth_data,
-@@ -260,6 +273,16 @@ void SessionProxy::update_mtproto_header() {
+@@ -260,6 +277,16 @@ void SessionProxy::update_mtproto_header() {
  void SessionProxy::on_closed() {
  }
  
@@ -2195,7 +2280,7 @@ index 7b83a7a..0d15f1d 100644
  void SessionProxy::close_session(const char *source) {
    LOG(INFO) << "Close session from " << source;
    send_closure(std::move(session_), &Session::close);
-@@ -314,7 +337,7 @@ void SessionProxy::open_session(bool force) {
+@@ -314,7 +341,7 @@ void SessionProxy::open_session(bool force) {
        name,
        make_unique<SessionCallback>(actor_shared(this, session_generation_), dc_id, allow_media_only_, is_media_, hash),
        auth_data_, raw_dc_id, int_dc_id, is_primary_, is_main_, use_pfs_, persist_tmp_auth_key_, is_cdn_,
