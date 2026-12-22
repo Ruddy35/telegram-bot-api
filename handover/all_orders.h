@@ -1,4 +1,4 @@
-// The wire level of report RC2, 6.6: the scenarios W1-W32 (and the variants W1b, W1c, W3b, W11b, W18b, W23b, W26b,
+// The wire level of report RC2, 6.6: the scenarios W1-W34 (and the variants W1b, W1c, W3b, W11b, W18b, W23b, W26b,
 // W31b, W32b, W32c),
 // each played in every order of its held events, with the real TDLib against the fake DC (included by
 // continuation_test.cpp, --only=orders or --only=W1,...); each one fails under a mutation of the mechanism, which it
@@ -1750,11 +1750,17 @@ string new_reply(Server &server, int32 message_id, int32 reply_to) {
   return tl_updates({tl_update_new_message(message, server.state_pts)}, server.date, {tl_user(USER_ID)});
 }
 
+// replaces the extra answers of the fake DC, whose threads read them under the mutex
+void set_extra(Server &server, std::function<bool(FakeDc &, const WireMessage &)> extra) {
+  std::lock_guard<std::mutex> guard(server.mutex);
+  server.extra = std::move(extra);
+}
+
 // the extra answers of the fake DC of the bot
 std::shared_ptr<Extra> add_extra(Server &server) {
   auto extra = std::make_shared<Extra>();
   auto *raw = &server;
-  server.extra = [raw, extra](FakeDc &dc, const WireMessage &m) {
+  set_extra(server, [raw, extra](FakeDc &dc, const WireMessage &m) {
     auto &s = *raw;
     if (m.name == "updates.getChannelDifference") {
       if (extra->channel_private) {
@@ -1816,7 +1822,7 @@ std::shared_ptr<Extra> add_extra(Server &server) {
       return true;
     }
     return false;
-  };
+  });
   return extra;
 }
 
@@ -1891,13 +1897,13 @@ void w12(Run &run, Context &context) {
   // the fake DC holds getChannelDifference in its own list
   auto channel_held = std::make_shared<vector<WireMessage>>();
   auto previous = bot.server->extra;
-  bot.server->extra = [previous, channel_held](FakeDc &dc, const WireMessage &m) {
+  set_extra(*bot.server, [previous, channel_held](FakeDc &dc, const WireMessage &m) {
     if (m.name == "updates.getChannelDifference" && channel_held->empty()) {
       channel_held->push_back(m);
       return true;
     }
     return previous(dc, m);
-  };
+  });
   bot.dc->push_to_session(bot.K[2], bot.S[2], new_post(*bot.server, *extra, 1202));
   auto channel_count = [&] {
     std::lock_guard<std::mutex> guard(bot.server->mutex);
@@ -2162,13 +2168,13 @@ void w20(Run &run, Context &context) {
   }
   auto channel_held = std::make_shared<vector<WireMessage>>();
   auto previous = bot.server->extra;
-  bot.server->extra = [previous, channel_held](FakeDc &dc, const WireMessage &m) {
+  set_extra(*bot.server, [previous, channel_held](FakeDc &dc, const WireMessage &m) {
     if (m.name == "updates.getChannelDifference" && channel_held->empty()) {
       channel_held->push_back(m);
       return true;
     }
     return previous(dc, m);
-  };
+  });
   {
     std::lock_guard<std::mutex> guard(bot.server->mutex);
     extra->channel_log.push_back({2001, ++extra->channel_pts});
@@ -2403,7 +2409,10 @@ void w26b(Run &run, Context &context) {
 // getChannelDifference, because B saves PTS of a channel beyond the cut state only when it is authorized, as the common
 // PTS and QTS (review of round 3, L1; TM54 saves it, as before: C3001 reaches no instance). So does the date: B's first
 // getDifference receives a later one, and B' requests its first getDifference with the date of the cut state (TM54b
-// saves it). The server authorizes B' before or after B' handled the copy
+// saves it). The server authorizes B' before or after the answer of this getChannelDifference, which the fake DC holds.
+// The authorization saves, what B' kept until then: a cold start C on the database of B', after every instance was
+// closed, delivers neither post again (TM67: the kept PTS of the channel isn't saved; killed, when B' got the answer
+// before), and its first getDifference has the date, which B' received (TM68: the kept date isn't saved)
 void w30(Run &run, Context &context) {
   Bot bot(run.driver, context, "w30");
   auto extra = add_extra(*bot.server);
@@ -2427,13 +2436,21 @@ void w30(Run &run, Context &context) {
   // the dates of the getDifferences of B and B' in their order: only they use the key of #0 after the cut
   auto dates = std::make_shared<vector<int32>>();
   size_t b2_first = 0;
+  // the first getChannelDifference of B' is held in its own list
+  auto need_hold = std::make_shared<bool>(false);
+  auto channel_held = std::make_shared<vector<WireMessage>>();
   auto previous = bot.server->extra;
-  bot.server->extra = [previous, dates, k0 = bot.K[0]](FakeDc &dc, const WireMessage &m) {
+  set_extra(*bot.server, [previous, dates, need_hold, channel_held, k0 = bot.K[0]](FakeDc &dc, const WireMessage &m) {
     if (m.name == "updates.getDifference" && m.key_id == k0 && m.int_args.size() >= 2) {
       dates->push_back(m.int_args[1]);
     }
+    if (m.name == "updates.getChannelDifference" && *need_hold) {
+      *need_hold = false;
+      channel_held->push_back(m);
+      return true;
+    }
     return previous(dc, m);
-  };
+  });
   vector<Step> steps;
   steps.push_back(action_step(
       "B starts", {}, [&] { bot.start_b_async(bot.b, bot.dir + "-b"); },
@@ -2453,13 +2470,34 @@ void w30(Run &run, Context &context) {
         {
           std::lock_guard<std::mutex> guard(bot.server->mutex);
           b2_first = dates->size();
+          *need_hold = true;
         }
         bot.start_b_async(bot.b2, bot.dir + "-b");
       },
-      [&] { return bot.is_ready(bot.b2) && bot.subscribed(bot.b2); }));
-  steps.push_back(action_step("B' handled the copy", {"B' starts"}, [] {}, [&] {
-    return driver.new_message_count(bot.b2->client, 3002) == 1;
-  }));
+      [&] {  // the first getDifference brought the date
+        return bot.is_ready(bot.b2) && bot.subscribed(bot.b2) &&
+               !lines_since(bot.log_start, bot.b2->client, {"Receive the result of getDifference #"}).empty();
+      }));
+  steps.push_back(action_step(
+      "getChannelDifference of B' answered", {"B' starts"},
+      [&] {
+        vector<WireMessage> held;
+        {
+          std::lock_guard<std::mutex> guard(bot.server->mutex);
+          held = *channel_held;
+        }
+        for (auto &m : held) {
+          bot.server->handle(*bot.dc, m);
+        }
+      },
+      [&] { return driver.new_message_count(bot.b2->client, 3002) == 1; }));
+  steps.back().reached = [&] {
+    if (driver.new_message_count(bot.b2->client, 3002) == 1) {
+      return true;  // without a gap, so there is nothing to answer (TM54)
+    }
+    std::lock_guard<std::mutex> guard(bot.server->mutex);
+    return !channel_held->empty();
+  };
   steps.push_back(bot.authorize_step("B' authorized", {"B' starts"}, bot.b2));
   if (!run.play(steps)) {
     return;
@@ -2482,6 +2520,41 @@ void w30(Run &run, Context &context) {
   run.check(bot.close_all(), "an instance didn't close");
   for (int32 id : {3001, 3002}) {
     bot.once(run, 'm', id);
+  }
+  // a cold start on the state, which B' saved at its authorization; only C sends queries now
+  auto c_dates = std::make_shared<vector<int32>>();
+  int32 last_date = 0;
+  {
+    std::lock_guard<std::mutex> guard(bot.server->mutex);
+    last_date = bot.server->date;
+  }
+  set_extra(*bot.server, [previous, c_dates](FakeDc &dc, const WireMessage &m) {
+    if (m.name == "updates.getDifference" && m.int_args.size() >= 2) {
+      c_dates->push_back(m.int_args[1]);
+    }
+    return previous(dc, m);
+  });
+  auto c = open_instance(driver, *bot.server, bot.dir + "-b", false, start_options(false, true), bot.bot);
+  auto c_date = [&] {
+    std::lock_guard<std::mutex> guard(bot.server->mutex);
+    return c_dates->empty() ? 0 : c_dates->front();
+  };
+  if (run.check(c->ready && driver.wait([&] { return !opened_sessions(bot.K[1], c->start).empty(); }, 15),
+                "C didn't start") &&
+      run.check(driver.wait([&] { return c_date() != 0; }, 15), "C didn't request a getDifference")) {
+    // C3003 has the next PTS, so that it reaches C without a gap, if C knows PTS of B'
+    bot.dc->push_to_session(bot.K[1], first_of(opened_sessions(bot.K[1], c->start)),
+                            new_post(*bot.server, *extra, 3003));
+    run.check(driver.wait([&] { return driver.new_message_count(c->client, 3003) == 1; }, 15),
+              "C didn't deliver C3003");
+    run.check(c_date() == last_date, "C requested its first getDifference with the date " + td::to_string(c_date()) +
+                                         " instead of the date " + td::to_string(last_date) +
+                                         ", which B' received before its authorization (TM68)");
+  }
+  run.check(close_instance(driver, *c), "C didn't close");
+  for (int32 id : {3001, 3002}) {
+    run.check(driver.new_message_count(c->client, id) == 0,
+              "C delivered C" + td::to_string(id) + " again: PTS of the channel wasn't saved (TM67)");
   }
 }
 
@@ -2767,6 +2840,123 @@ void w32(Run &run, Context &context, Overlap overlap) {
   }
 }
 
+// ---------------------------------------------------------------- W33: a container held in a gap of seq
+// the server creates the containers with seq 2 (the callback query Q1332) and 3 (Q1333) in the overlap; Q1333 comes to
+// B's S_0 first, so that B holds it in a gap of seq (pending_seq_updates_) and requests getDifference, which the fake DC
+// holds. The answer has seq 3 and doesn't return the queries: it passes the held container too, which B must process
+// then as one, whose seq was passed (I6 in process_pending_seq_updates; TM66 drops it, as vanilla TDLib does). Q1332 is
+// sent to B's S_0 and to A's S_1, whose Sessions parse it (H1a) before or after the answer: the first copy, which B
+// handles, is processed, the second one is dropped
+void w33(Run &run, Context &context) {
+  Bot bot(run.driver, context, "w33");
+  if (!run.check(bot.handover_until_b(), "the handover until B failed")) {
+    return;
+  }
+  // the getDifferences of A, which its sessions S_1 and S_2 force after the cut, end before the fake DC holds B's; one
+  // of B in the overlap ends too, which doesn't end the scope of I6, because the relay is on (TM59)
+  if (!run.check(
+          bot.run_get_difference(*bot.a, 1) && bot.run_get_difference(*bot.a, 2) && bot.run_get_difference(*bot.b, 0),
+          "a getDifference didn't end")) {
+    return;
+  }
+  auto &driver = run.driver;
+  auto &b = *bot.b;
+  bot.hold_queries("updates.getDifference");
+  bot.set_state_seq(3);
+  bot.dc->push_to_session(bot.K[0], bot.S[0], bot.server->callback_query(1333, 3));
+  if (!run.check(driver.wait([&] { return bot.held_query_count() == 1; }, 15), "the getDifference wasn't held")) {
+    return;
+  }
+  td::test_hold_arm("H1a", 2, "session_id ");
+  auto q1332 = bot.server->callback_query(1332, 2);
+  bot.dc->push_to_session(bot.K[0], bot.S[0], q1332);
+  bot.dc->push_to_session(bot.K[1], bot.S[1], q1332);
+  vector<Step> steps;
+  steps.push_back(bot.get_difference_step("the answer of getDifference", {}, bot.b, false));
+  steps.push_back(hold_step(driver, "Q1332 parsed by B (H1a)", {}, "H1a", "session_id " + str(bot.S[0]), bot.taken));
+  steps.push_back(hold_step(driver, "Q1332 parsed by A (H1a)", {}, "H1a", "session_id " + str(bot.S[1]), bot.taken));
+  if (!run.play(steps)) {
+    return;
+  }
+  bot.release_queries(true);
+  // the next containers of both sessions are the fact, that B handled both copies of Q1332
+  bot.set_state_seq(5);
+  bot.dc->push_to_session(bot.K[0], bot.S[0], bot.server->callback_query(1334, 4));
+  bot.dc->push_to_session(bot.K[1], bot.S[1], bot.server->callback_query(1335, 5));
+  driver.wait([&] { return bot.count(&b, 'q', 1334) >= 1 && bot.count(&b, 'q', 1335) >= 1; }, 20);
+  run.check(bot.close_all(), "an instance didn't close");
+  for (int64 id : {1332, 1333, 1334, 1335}) {
+    bot.once(run, 'q', id);
+    run.check(bot.count(&b, 'q', id) == 1, "B didn't deliver Q" + td::to_string(id));
+  }
+}
+
+// ---------------------------------------------------------------- W34: the session #0 of B, which continues nothing
+// the record of S_0 expired, before B was created, so B's #0 creates a new key and a new session S' and continues
+// nothing: the scope of I6 is open only since the start of B's relay (start_successor_update_relay; TM69). The fake DC
+// holds B's first getDifference, and the server sends the callback query Q1340 to S' in a container with seq 2: B's Session parses it
+// (H1a) before or after the answer, which has seq 2 and doesn't return it, and before or after A is closed and the
+// server stops the relay. No other instance gets Q1340, so B must deliver it in every order
+void w34(Run &run, Context &context) {
+  Bot bot(run.driver, context, "w34");
+  auto &driver = run.driver;
+  bool is_idle = false;
+  bool is_started = bot.handover_until_b(true, [&] {
+    // the getDifferences of A, which its sessions S_1 and S_2 force after the cut, end before
+    is_idle = bot.run_get_difference(*bot.a, 1) && bot.run_get_difference(*bot.a, 2);
+    // the temporary keys expire in at most 24 hours
+    td::test_shift_handed_over_clock(26 * 3600.0);
+    td::test_shift_handed_over_clock(0.0);
+    bot.hold_queries("updates.getDifference");
+  });
+  if (!run.check(is_started && is_idle, "the handover until B failed")) {
+    return;
+  }
+  auto &b = *bot.b;
+  uint64 new_key = 0;
+  uint64 new_session = 0;
+  if (!run.check(driver.wait(
+                     [&] {
+                       auto keys = bot.dc->created_keys();
+                       new_key = keys.empty() ? 0 : keys.back().id;
+                       new_session = first_of(generated_sessions(0, b.start));
+                       return new_key != 0 && new_session != 0 &&
+                              !bot.server->events("new_session", new_session, b.start).empty() &&
+                              bot.held_query_count() == 1;
+                     },
+                     15),
+                 "B's #0 didn't open a new session or its getDifference wasn't held")) {
+    return;
+  }
+  auto parsed = "session_id " + str(new_session);
+  td::test_hold_arm("H1a", 1, parsed);
+  bot.set_state_seq(2);
+  bot.dc->push_to_session(new_key, new_session, bot.server->callback_query(1340, 2));
+  vector<Step> steps;
+  steps.push_back(bot.get_difference_step("the answer of getDifference", {}, bot.b, false));
+  steps.push_back(hold_step(driver, "Q1340 parsed (H1a)", {}, "H1a", parsed, bot.taken));
+  steps.push_back(action_step(
+      "A is closed and the relay stops", {},
+      [&] {
+        bot.close_async(*bot.a);
+        driver.wait([&] { return bot.is_closed(bot.a); }, 15);
+        driver.send(b.client, set_option({"xrelay_updates", 'e'}));
+      },
+      [&] { return !lines_since(bot.log_start, b.client, {"Stop the relay of updates of the bot"}).empty(); }));
+  if (!run.play(steps)) {
+    return;
+  }
+  bot.release_queries(true);
+  // the next container of the session is the fact, that B handled Q1340
+  bot.set_state_seq(3);
+  bot.dc->push_to_session(new_key, new_session, bot.server->callback_query(1341, 3));
+  bot.wait_delivered({{'q', 1341}});
+  run.check(lines_since(bot.log_start, b.client, {"Continue session_id "}).empty(), "B continued a session");
+  run.check(bot.close_all(), "an instance didn't close");
+  bot.once(run, 'q', 1340);
+  bot.once(run, 'q', 1341);
+}
+
 }  // namespace
 
 // the scenarios of the all-orders driver; only: the names to run ("orders" or empty: all)
@@ -2948,6 +3138,14 @@ void run_all_orders(const TestRsaKey &rsa, int64 fingerprint, const string &work
       {"W32c", "a getDifference of A passes a callback query, before or after the relay starts",
        [&](Run &run) {
          w32(run, context, Overlap::StartOfRelay);
+       }},
+      {"W33", "a getDifference of B in the overlap passes a container held in a gap of seq",
+       [&](Run &run) {
+         w33(run, context);
+       }},
+      {"W34", "a callback query on the new session of B's #0, which continues nothing",
+       [&](Run &run) {
+         w34(run, context);
        }},
   };
   for (auto &scenario : scenarios) {

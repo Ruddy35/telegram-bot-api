@@ -263,7 +263,7 @@ without it, `[continue]` checks with it.
   sessions only.
 
 The wire level of report RC2, 6.6 (`handover/all_orders.h`, run by `continuation-test` with the other scenarios, or
-alone with `--only=orders` or `--only=W1,W12,...`): the scenarios W1-W32 (and W1b, W1c, W3b, W11b, W18b, W23b, W26b, W31b, W32b, W32c), each
+alone with `--only=orders` or `--only=W1,W12,...`): the scenarios W1-W34 (and W1b, W1c, W3b, W11b, W18b, W23b, W26b, W31b, W32b, W32c), each
 played in every order of its held events. The hold points of `0090-test-only-hold-hooks.patch` keep an event of TDLib, as if it were
 still in flight, until the test releases it: H1a and H1b, a push in a Session before and after its publication in the
 relay; H2, the path from Td to UpdatesManager (an option); H3s and H3r, the send of a relay marker by the proxy of the
@@ -286,12 +286,12 @@ a close request; the next instance is authorized (`xsuccessor_authorized`) after
 and in W26b at every point of its steps (the server authorizes it, when its Client is ready, which can come before or
 after any of them). The orders explored (2026-12-22): W1 8, W1b 8, W1c 3, W2 12, W3 4, W3b 3, W4 10, W5 4, W6 2, W7 15,
 W8 3, W9 7, W10 12, W11 3, W11b 2, W12 12, W13 10, W14 10, W15 40, W16 5, W17 8, W18 12, W18b 18, W19 6, W20 3, W21 12,
-W22 12, W23 8, W23b 6, W24 15, W25 6, W26 3, W26b 5, W27 2, W28 2, W29 1, W30 2, W31 3, W31b 3, W32 2, W32b 6, W32c 3: 311
+W22 12, W23 8, W23b 6, W24 15, W25 6, W26 3, W26b 5, W27 2, W28 2, W29 1, W30 2, W31 3, W31b 3, W32 2, W32b 6, W32c 3, W33 6, W34 6: 323
 runs (the whole `continuation-test` with them in about 9 minutes; an order, in which a closing Session acknowledges a push only after `ACK_DELAY`, waits for it). The pushes, which only the relay brings to
 the next instance, are omitted by the `getDifference` of the fake DC, so the relay is needed for them. Every scenario has a
 mutation of TDLib, which it kills (VERIFICATION.md, "The wire level of hot handovers: a killing mutation per scenario",
 lists which scenario kills which and in how many orders): TM1, TM4-TM8, TM10-TM24, TM34, TM40-TM49, TM50,
-TM51, TM52c, TM53, TM54, TM54b, TM55 and TM56-TM60. Under ThreadSanitizer every scenario passes; its reports (4 to 8 in a run of all scenarios) are two data races
+TM51, TM52c, TM53, TM54, TM54b, TM55, TM56-TM60 and TM66-TM69. Under ThreadSanitizer every scenario passes; its reports (4 to 8 in a run of all scenarios) are two data races
 of vanilla TDLib at the close of an instance, which neither td-patches nor hooks touch, and which are harmless by
 the code (round 3 of the final verification; `handover-test` checks these facts of the sources, so that an update of
 TDLib, which changes one of them, fails it, and the source mutations SM1-SM6 are killed):
@@ -336,7 +336,22 @@ to B's `S_0` in a channel gap, so that B gets both by its `getChannelDifference`
 attempt B' opens the same database, as the server creates it, takes B's copy of C3002 from the journal and gets C3001
 by its own `getChannelDifference`, because B kept PTS of the channel and the date at the cut state (td-patch 0008);
 B' requests its first `getDifference` with the date of the cut state. `TM54-successor_saves_channel_pts` (B saves PTS
-of the channel, the code before: C3001 is lost) and `TM54b-successor_saves_date` are killed in 2 of 2 orders.
+of the channel, the code before: C3001 is lost) and `TM54b-successor_saves_date` are killed in 2 of 2 orders. The
+fake DC holds the `getChannelDifference` of B', and the server authorizes B' before or after its answer. What B' kept
+until then is saved by the authorization, which a cold start C on the database of B' shows after every instance was
+closed: it delivers neither C3001 nor C3002 again (`TM67-kept_channel_pts_not_saved`: C gets both again, when the
+answer came before the authorization, 1 of 2; after it B' saves PTS at once), and its first `getDifference` has the
+date, which B' received (`TM68-kept_date_not_saved`, 2 of 2).
+W33 and W34 cover two lines of I6 (td-patch 0008), which no scenario needed before (the final verification of
+2026-12-22). W33: in the overlap Q1333, a callback query in the container with seq 3, comes to B's `S_0` before the
+container with seq 2, so B holds it in a gap of seq and requests `getDifference`, whose answer has seq 3 and returns no
+callback query: B processes the held container, whose seq the answer passed, and the first copy of Q1332, the container
+with seq 2, which A's `S_1` and B's `S_0` parse before or after the answer (6 orders). `TM66-pending_container_dropped`
+(the branch of I6 in `process_pending_seq_updates` is removed, as in vanilla TDLib) loses Q1333 in 6 of 6. W34: the
+record of `S_0` expired before B was created, so B's `#0` continues nothing and creates a new key and a new session;
+Q1340 is sent only to it in a container with seq 2, which its Session parses before or after the answer of B's first
+`getDifference`, which passed this seq, and before or after A is closed and the relay stops (6 orders).
+`TM69-successor_start_no_scope` (`start_successor_update_relay` doesn't open the scope of I6) loses Q1340 in 6 of 6.
 W20 asserts the removal of the pending update of the channel after `CHANNEL_PRIVATE` by the warning of td-patch 0008
 (`Drop postponed update <id> with PTS 13 of server message 2002 in chat <chat>, which the bot can't access`), which the
 log has at the default verbosity; vanilla TDLib removes it too, but logs it only at verbosity 3

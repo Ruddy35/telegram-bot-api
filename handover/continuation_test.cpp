@@ -80,7 +80,7 @@
 //   no extra getDifference after the answer, so a callback query in a container with the next seq on A's own S_1
 //   reaches the bot once, and so does one, whose container A's next getDifference passes.
 //
-// The scenarios W1-W32 of report RC2, 6.6, each in every order of its held events (all_orders.h; "orders" runs all).
+// The scenarios W1-W34 of report RC2, 6.6, each in every order of its held events (all_orders.h; "orders" runs all).
 //
 // Usage: continuation_test <work dir> <telegram_api.tl> <mtproto_api.tl>
 //     [--only=C0,C1,C7,C5,C9b,C13,W23,C10,C11,C12,R0,R8,R3,R9,R9b,R9c,R9d,R10,R11,R12,R12b,R12c,R13,orders,W1,...]
@@ -3380,7 +3380,7 @@ int main(int argc, char **argv) {
     run_take_back_get_difference(actor_driver, rsa, fingerprint, work_dir);
   }
 
-  // report RC2, 6.6: the scenarios W1-W30 in every order of their held events (all_orders.h)
+  // report RC2, 6.6: the scenarios W1-W34 in every order of their held events (all_orders.h)
   run_all_orders(rsa, fingerprint, work_dir, only);
 
   std::printf("baseline: %d passed, %d failed; today: %d passed, %d failed; continuation: %d passed, %d failed\n",
