@@ -47,6 +47,8 @@ import sys
 from itertools import combinations, product
 
 DESIGNS = ('old', 'old_events', 'rc2')
+# the phases of A in the order, in which it passes them; C (cancelled) can follow A1, A2 and A3
+PHASES_A = ('A0', 'A1', 'A2', 'A3', 'C', 'A4', 'A5', 'A5off', 'A6', 'A7')
 
 MUTATIONS = {
     # mutation: what it breaks (report 6.3)
@@ -115,8 +117,8 @@ VARIANTS = {
                               '(the fix of B1, which the identity of a container replaced)',
 }
 
-# fields of a state tuple
-(F_PA, F_PB, F_CREATED, F_SESS, F_A, F_B, F_RELAY, F_GUARD, F_BOT, F_FL, F_DUAL, F_S) = range(12)
+# fields of a state tuple; F_KEY: the packed state, from which unpack() made the tuple (None in the initial state)
+(F_PA, F_PB, F_CREATED, F_SESS, F_A, F_B, F_RELAY, F_GUARD, F_BOT, F_FL, F_DUAL, F_S, F_KEY) = range(13)
 # fields of an instance tuple
 (I_ALIVE, I_ONLINE, I_CLOSED, I_PTS, I_HELD, I_QTS, I_QHELD, I_SEQ, I_SHELD, I_CHPTS, I_CHHELD, I_GD, I_GDDONE,
  I_GDSTART, I_GDFIRST, I_FORCED, I_POST, I_SENT, I_LOADED, I_VER, I_MBOX, I_RETIRED, I_QBUF, I_ID, I_SUCC,
@@ -141,35 +143,71 @@ def new_instance(iid):
             False, (), frozenset(), frozenset(), 0, (), False, (), iid, False, 0, True, (), 0, False, False, frozenset())
 
 
-# equal parts of states are kept once: most steps change one part of a state, so the parts are shared between states
-_PARTS = {}
+# The explorer keeps a state as one packed int: the indexes of its parts, PART_BITS bits each. A part (the sessions, A, B,
+# the relay, the guard, the bot, the rest) is kept once in _PARTS, _INDEX is its index: most steps change one part of a
+# state, so the states share the parts. The encoding is exact: equal states have equal ints and different states have
+# different ints (no hash of a state is compared without the state, so there are no collisions).
+PART_BITS = 24
+PART_MASK = (1 << PART_BITS) - 1
+(P_SESS, P_A, P_B, P_RELAY, P_GUARD, P_BOT, P_REST) = [k * PART_BITS for k in range(7)]
+_PARTS = []
+_INDEX = {}
 
 
-def intern(part):
-    return _PARTS.setdefault(part, part)
+def part_index(part):
+    index = _INDEX.get(part)
+    if index is None:
+        index = _INDEX[part] = len(_PARTS)
+        assert index <= PART_MASK
+        _PARTS.append(part)
+    return index
+
+
+def unpack(key):
+    """The state tuple of a packed state."""
+    pa, pb, created, fl, dual, start = _PARTS[key >> P_REST]
+    return (pa, pb, created, _PARTS[key & PART_MASK], _PARTS[(key >> P_A) & PART_MASK],
+            _PARTS[(key >> P_B) & PART_MASK], _PARTS[(key >> P_RELAY) & PART_MASK],
+            _PARTS[(key >> P_GUARD) & PART_MASK], _PARTS[(key >> P_BOT) & PART_MASK], fl, dual, start, key)
+
+
+# the parts of a state in a W: (name, the field of the state tuple, the shift in the packed state)
+W_PARTS = (('sess', F_SESS, P_SESS), ('A', F_A, P_A), ('B', F_B, P_B), ('relay', F_RELAY, P_RELAY),
+           ('guard', F_GUARD, P_GUARD), ('bot', F_BOT, P_BOT))
+W_FIELDS = {name: field for name, field, _ in W_PARTS}
 
 
 class W:
-    """A mutable working copy of a state for one step."""
-    __slots__ = ('pa', 'pb', 'created', 'sess', 'A', 'B', 'relay', 'guard', 'bot', 'fl', 'dual', 'S', 'notes')
+    """A mutable working copy of a state for one step; a part (sess, A, B, relay, guard, bot) is a list, which is copied
+    from the state at its first use in the step."""
 
     def __init__(self, st):
-        self.pa, self.pb, self.created = st[F_PA], st[F_PB], st[F_CREATED]
-        self.sess = [list(s) for s in st[F_SESS]]
-        self.A = list(st[F_A])
-        self.B = list(st[F_B])
-        self.relay = list(st[F_RELAY])
-        self.guard = list(st[F_GUARD])
-        self.bot = list(st[F_BOT])
-        self.fl = st[F_FL]
-        self.dual = st[F_DUAL]
-        self.S = st[F_S]
-        self.notes = []
+        self.st = st
+        self.pa, self.pb, self.created, _, _, _, _, _, _, self.fl, self.dual, self.S, _ = st
+
+    def __getattr__(self, name):
+        part = self.st[W_FIELDS[name]]
+        copy = [list(s) for s in part] if name == 'sess' else list(part)
+        setattr(self, name, copy)
+        return copy
 
     def freeze(self):
-        return (self.pa, self.pb, self.created, intern(tuple(intern(tuple(s)) for s in self.sess)),
-                intern(tuple(self.A)), intern(tuple(self.B)), intern(tuple(self.relay)), intern(tuple(self.guard)),
-                intern(tuple(self.bot)), intern(self.fl), self.dual, self.S)
+        """The packed state (see _PARTS); a part, which the step didn't change, keeps its index."""
+        st = self.st
+        old = st[F_KEY]
+        used = self.__dict__
+        key = part_index((self.pa, self.pb, self.created, self.fl, self.dual, self.S)) << P_REST
+        for name, field, shift in W_PARTS:
+            part = used.get(name)
+            if part is None:
+                part = st[field]
+            else:
+                part = tuple([tuple(s) for s in part]) if name == 'sess' else tuple(part)
+            if old is not None and part == st[field]:
+                key |= old & (PART_MASK << shift)
+            else:
+                key |= part_index(part) << shift
+        return key
 
     def inst(self, who):
         return self.A if who == 'A' else self.B
@@ -235,6 +273,9 @@ class Model:
             self.kind.append(k)
             self.seqt.append(t)
             self.num.append(counters[t])
+        # the newest number of every sequence by the number of created items
+        self.tops = {t: [max([self.num[x] for x in range(n) if self.seqt[x] == t], default=0)
+                         for n in range(len(self.items) + 1)] for t in 'pqshz'}
         ms = [i for i, k in enumerate(self.kind) if k == 'm']
         self.m1 = ms[0] if ms else None
         # the message, which an item loads when it is handled: the second message replies to the first one, a callback
@@ -247,11 +288,19 @@ class Model:
                 self.target[i] = self.m1
         if any(k == 'e' for k in self.kind):
             assert self.m1 is not None and self.m1 < self.kind.index('e'), 'an edit needs its message before it'
-        self.cov = {}
+        self.visited = set()
 
     # ------------------------------------------------------------------ helpers
     def cell(self, w, machine, state, event, effect):
-        self.cov.setdefault((machine, state, event), set()).add(effect)
+        self.visited.add((machine, state, event, effect))
+
+    @property
+    def cov(self):
+        """The visited cells of the matrix: (machine, state, event) -> effects."""
+        cov = {}
+        for machine, state, event, effect in self.visited:
+            cov.setdefault((machine, state, event), set()).add(effect)
+        return cov
 
     def sigma(self, s, k):
         owner, conn = s[S_OWNER], s[S_CONN]
@@ -271,11 +320,7 @@ class Model:
         self.cell(w, 'sigma0' if k == 0 else 'sigmak', self.sigma(w.sess[k], k), event, effect)
 
     def server_top(self, w, t):
-        top = 0
-        for x in range(w.created):
-            if self.seqt[x] == t:
-                top = self.num[x]
-        return top
+        return self.tops[t][w.created]
 
     def deliverable_items(self, w):
         return w.created
@@ -771,7 +816,7 @@ class Model:
         # delivery counts, the newest version of the first message delivered, a rollback by the same instance, the
         # instance, which delivered the newest version, a rollback by the other instance
         bot = (tuple([0] * len(self.items)), 0, False, None, False)
-        return ('A0', 'B0', 0, tuple(sess), tuple(a), b, relay, guard, bot, frozenset(), (), None)
+        return ('A0', 'B0', 0, tuple(sess), tuple(a), b, relay, guard, bot, frozenset(), (), None, None)
 
     def successors(self, st):
         out = []
@@ -1517,40 +1562,71 @@ class Model:
             if not progress:
                 return
 
-    def run(self, max_examples=1, limit=None):
-        """Explores every reachable state; returns the counts and the final states, which violate the oracle."""
+    @staticmethod
+    def progress(key):
+        """The progress of a packed state: no step decreases it (run() asserts that on every step), so that the explorer
+        may forget the states of a smaller progress, which it handled: no step can reach them again. In this order: a
+        failure of B (which starts B again), the phases of A and B, the created items, the length of the journal of the
+        relay and the read copies."""
+        pa, pb, created, fl, _, _ = _PARTS[key >> P_REST]
+        journal, read = _PARTS[(key >> P_RELAY) & PART_MASK][1:3]
+        return ('bfail1' in fl, PHASES_A.index(pa), pb, created, len(journal),
+                read if isinstance(read, int) else len(read))
+
+    def run(self, max_examples=1, limit=None, paths=False):
+        """Explores every reachable state; returns the counts and the final states, which violate the oracle, with an
+        example interleaving of each, if paths is set (a path costs memory). The states are handled in the order of
+        their progress: found maps every progress, which isn't finished, to its found packed states and their paths, and
+        a finished progress is forgotten."""
         _PARTS.clear()
-        init = [self.initial()]
-        seen = set()
-        stack = [(s, None) for s in init]
+        _INDEX.clear()
+        self.visited.clear()
+        first = W(self.initial()).freeze()
+        found = {self.progress(first): {first: None}}
+        progress_of = {}  # the parts, which decide the progress -> the progress
+        fields = PART_MASK << P_REST | PART_MASK << P_RELAY
         res = dict(states=0, terminals=0, emergency=0, deadlocks=[], lost={}, dup={}, residue={}, rollback=[],
                    rollback_cross=[],
                    guard_removed=0, max_count={})
-        while stack:
-            st, path = stack.pop()
-            if st in seen:
-                continue
-            seen.add(st)
-            if limit is not None and len(seen) > limit:
-                res['limit'] = True
-                break
-            succ = self.successors(st)
-            if not succ:
-                fl = st[F_FL]
-                if 'emergency' in fl:
-                    res['emergency'] += 1
+        while found:
+            current = min(found)
+            states = found[current]
+            stack = list(states)
+            while stack:
+                key = stack.pop()
+                st = unpack(key)
+                path = states[key]
+                res['states'] += 1
+                if limit is not None and res['states'] > limit:
+                    res['limit'] = True
+                    return res
+                succ = self.successors(st)
+                if not succ:
+                    fl = st[F_FL]
+                    if 'emergency' in fl:
+                        res['emergency'] += 1
+                        continue
+                    if 'end' not in fl:
+                        if len(res['deadlocks']) < max_examples:
+                            res['deadlocks'].append(self.path(path))
+                        continue
+                    res['terminals'] += 1
+                    self.judge(st, path, res, max_examples)
                     continue
-                if 'end' not in fl:
-                    if len(res['deadlocks']) < max_examples:
-                        res['deadlocks'].append(self.path(path))
-                    continue
-                res['terminals'] += 1
-                self.judge(st, path, res, max_examples)
-                continue
-            for label, n in succ:
-                if n not in seen:
-                    stack.append((n, (label, path)))
-        res['states'] = len(seen)
+                for label, n in succ:
+                    progress = progress_of.get(n & fields)
+                    if progress is None:
+                        progress = progress_of[n & fields] = self.progress(n)
+                    if progress == current:
+                        if n not in states:
+                            states[n] = (label, path) if paths else None
+                            stack.append(n)
+                        continue
+                    assert progress > current, (current, label, progress)
+                    states_of = found.setdefault(progress, {})
+                    if n not in states_of:
+                        states_of[n] = (label, path) if paths else None
+            del found[current]
         return res
 
     def loss_cause(self, st, x):
@@ -1734,7 +1810,7 @@ if __name__ == '__main__':
     args = p.parse_args()
     model = Model(args.items.split(','), args.design, args.mutation, args.variant, not args.nonatomic, args.sessions,
                   args.duprouting, args.bfail, args.toolong, not args.nolifetime, args.attribute, args.replaced)
-    r = model.run()
+    r = model.run(paths=args.examples)
     for line in describe(r):
         print(line)
     if args.examples:

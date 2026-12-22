@@ -7,7 +7,8 @@ needs Python 3 and its standard library only.
 
 ```
 python3 test/handover/model/model_check.py            # the bounded configurations, about 15 minutes; in test/run_all.sh
-python3 test/handover/model/model_check.py --full     # also three updates and three sessions of A; hours, see stage 7
+python3 test/handover/model/model_check.py --full --results full.jsonl   # also three updates and three sessions of A;
+                                                      # hours; run it again to continue after an interruption
 python3 test/handover/model/model_check.py --examples # with an interleaving of each finding
 python3 test/handover/model/handover_model.py m1,u1 --nonatomic --mutation no_seed --examples   # one configuration
 python3 test/handover/model/handover_model.py m1,m2,cs1 --nonatomic --attribute   # a lost item as <item>@gap or @rc2
@@ -108,6 +109,126 @@ The model shows six refinements of 6.4:
 5. σ0 A_CONN × release of `#0`: possible. The answer to network-off comes before the connections close, and the
    release closes `#0` itself.
 6. σ0 A_DISC × network on: a cancel after the connections closed.
+
+## Acceptance 6.8.1 (round 3, 2026-12-22): the complete `--full` on the current model
+
+`model_check.py --full` judged every configuration on the current model (after the residue of round 3): 1 247
+configurations, 1 574 812 163 states, `MODEL CHECK PASSED`. The gaps of stage 7 are closed: `no_seed` on its three largest
+sets, the 12 mutations, which hadn't run on the sets of `--full`, and the sets added in round 3. The configurations are
+
+- RC2 as specified on the 27 sets of `--full`, the four sets with a replaced session (`REPLACED_SETS`) and the two sets
+  with a gap and a container with a seq (`GAP_SEQ_SETS`), each with an atomic and a non-atomic getDifference;
+- the three sets with updatesTooLong in the pause, with the strict and the relaxed clean point;
+- v10.3.5 and `old_events` on the 18 sets without a failure of B and results of requests, atomic and non-atomic: both
+  lose updates on every set;
+- the 31 mutations on the 27 sets, those of I6 also on five of the sets added in round 3;
+- the eight variants of `VARIANT_RUNS` on the 27 sets, those of I6 also on the five sets.
+
+No configuration was left out, limited or split, and no state is told by a hash: the encoding of a state is exact.
+
+**Memory.** The former explorer needed about 250 bytes for a state, and stage 7 ran out of memory with `no_seed`, whose
+three largest sets have 85 808 974, 89 677 498 and 273 535 246 states. The explorer now
+
+- packs a state into one int of seven indexes of its parts (24 bits each; an assertion checks the limit): equal states
+  have equal ints and different states have different ones, so there are no collisions;
+- handles the states in the order of their progress (a failure of B, the phases of A and B, the created items, the
+  length of the journal, the read copies) and forgets the states of a finished progress. No step decreases the progress,
+  which `run()` asserts on every step, so no step reaches a forgotten state, and each state is handled and counted once.
+
+`m1,e1,m2` (1 264 631 states) takes 45 MB instead of 320 MB, and the largest configuration took 3.5 GB. The new explorer
+gives the same result as the former one in all 766 configurations of the bounded run of the residue of round 3: states,
+final and emergency final states, losses, duplicates, rollbacks, deadlocks, the residue of dual routing, visited cells
+and violations. An interleaving of a finding is kept only with `--examples`, because the paths cost memory.
+
+**A run of hours.** `--results FILE` appends every finished configuration with the hash of the model and takes the
+finished ones of the same model from the file, so a restart loses only the running ones. The run took 18 hours of
+processor time, 4.5 hours with 4 to 6 processes at a time; 4 jobs need about 7 GB, if the three largest configurations
+meet (an estimate from their own maxima: 3.5, 1.3 and 1.2 GB).
+
+**RC2** (states / final states):
+
+| RC2, set | atomic | non-atomic | Result (final states: atomic / non-atomic) |
+|---|---|---|---|
+| `m1,c1` | 9 210 / 141 | 17 219 / 229 | exactly once |
+| `m1,u1` | 10 022 / 138 | 18 624 / 223 | exactly once |
+| `m1,m2` | 18 445 / 265 | 40 637 / 517 | exactly once |
+| `m1,e1` | 23 653 / 357 | 50 018 / 666 | rollback across the instances in 39 / 77 (K1) |
+| `m1,q1` | 12 211 / 172 | 22 412 / 272 | exactly once |
+| `ch1,m1` | 12 142 / 187 | 20 865 / 296 | exactly once |
+| `m1,cs1` | 12 413 / 222 | 22 614 / 322 | exactly once |
+| `u1,m1`, dual routing | 83 044 / 827 | 180 038 / 1 426 | `u1` delivered up to 3 times (K3) |
+| `m1,us1`, dual routing | 82 351 / 1 205 | 194 765 / 2 111 | `us1` delivered up to 2 times (K3) |
+| `us1`, dual routing, three sessions of A | 16 790 / 317 | 38 865 / 470 | `us1` delivered up to 2 times (K3) |
+| `ch1,ch2,m1` | 155 381 / 1 355 | 280 881 / 2 427 | exactly once |
+| `m1,c1`, a failure of B | 42 331 / 276 | 84 129 / 485 | exactly once; 9 395 / 17 461 emergency final states, not judged |
+| `m1,q1`, a failure of B | 57 899 / 324 | 111 174 / 559 | exactly once; 13 132 / 23 324 emergency final states, not judged |
+| `m1,r1` | 7 528 / 203 | 18 290 / 450 | loss of `r1` in 15 / 76, only through the lifetime of A (K5) |
+| `m1,r1`, without the lifetime | 5 978 / 173 | 13 102 / 298 | exactly once |
+| `r1,m1` | 3 734 / 117 | 6 934 / 185 | exactly once |
+| `m1,m2,c1` | 132 112 / 1 160 | 354 462 / 2 713 | exactly once |
+| `m1,m2,m3` | 356 287 / 2 903 | 942 685 / 6 884 | exactly once |
+| `m1,m2,c1`, three sessions of A | 471 346 / 2 585 | 1 375 521 / 6 562 | exactly once |
+| `m1,e1,c1` | 180 038 / 1 840 | 447 958 / 3 899 | rollback across the instances in 246 / 497 (K1) |
+| `m1,e1,m2` | 522 520 / 4 767 | 1 264 631 / 10 126 | rollback across the instances in 880 / 1 745 (K1) |
+| `m1,q1,q2` | 123 732 / 1 009 | 322 929 / 2 275 | exactly once |
+| `m1,m2,u1`, dual routing | 837 003 / 7 965 | 3 027 196 / 19 787 | `u1` delivered up to 3 times (K3) |
+| `m1,m2,c1`, a failure of B | 825 595 / 2 889 | 2 170 373 / 6 880 | exactly once; 195 332 / 456 831 emergency final states, not judged |
+| `m1,r1,m2` | 144 921 / 2 042 | 378 865 / 4 730 | loss of `r1` in 97 / 586, only through the lifetime of A (K5) |
+| `m1,r1,m2`, without the lifetime | 123 184 / 1 848 | 297 277 / 3 558 | exactly once |
+| `m1,e1,m2`, a failure of B | 2 867 637 / 12 136 | 7 014 608 / 25 493 | rollback across the instances in 2 415 / 4 621 (K1); 596 476 / 1 356 242 emergency final states, not judged |
+| `cs1`, one replaced session, three sessions of A | 3 731 / 124 | 7 711 / 196 | exactly once |
+| `us1`, dual routing, one replaced session, three sessions of A | 40 793 / 886 | 107 692 / 1 728 | `us1` delivered up to 2 times (K3) |
+| `m1,cs1`, one replaced session | 31 136 / 695 | 62 933 / 1 075 | exactly once |
+| `m1,us1`, dual routing, one replaced session | 168 947 / 3 432 | 418 058 / 5 942 | `us1` delivered up to 2 times (K3) |
+| `m1,m2,cs1` | 255 461 / 3 422 | 635 686 / 6 185 | `cs1@gap` in 44 / 67 (the race of vanilla TDLib) |
+| `m1,m2,us1`, dual routing | 1 432 049 / 18 702 | 4 600 606 / 37 400 | `us1@gap` in 74 / 101 (the race of vanilla TDLib); `us1` delivered up to 2 times (K3) |
+
+The matrix over these configurations: 103 of the 104 expected cells visited (the other one requires no effect), no
+impossible cell or effect, no required effect missing.
+
+**The mutations** (non-atomic getDifference). "Killed on" counts the sets, on which the mutation shows a fault, which RC2
+doesn't show there:
+
+| Mutation | States | Killed on | By |
+|---|---|---|---|
+| `bfail_seeded_no_relay` | 11 944 173 | 4 of 27 | a loss |
+| `cancel_without_reset` | 18 708 905 | 27 of 27 | a loss |
+| `gate_ignores_held` | 18 778 033 | 2 of 27 | a loss |
+| `guard_forgets_other_instance` | 21 594 822 | 5 of 27 | a duplicate, more deliveries of a dual-routed update on 2 |
+| `guard_from_commit` | 21 183 000 | 5 of 27 | a duplicate, more deliveries of a dual-routed update on 2 |
+| `i6_ends_during_relay` | 20 170 209 | 1 of 32 | a loss |
+| `i6_limit_at_continuation` | 13 901 884 | 8 of 32 | a loss |
+| `i6_new_session_ignored` | 19 949 797 | 4 of 32 | a loss |
+| `i6_only_continued_sessions` | 19 964 513 | 5 of 32 | a loss |
+| `i6_passed_in_scope_only` | 20 053 718 | 8 of 32 | a loss |
+| `i6_received_again` | 20 023 927 | 4 of 32 | more deliveries of a dual-routed update |
+| `identity_ignores_edit_date` | 21 417 911 | 4 of 27 | a loss |
+| `identity_uses_have_message` | 20 030 928 | 14 of 27 | a loss |
+| `journal_erased_at_close` | 19 891 018 | 25 of 27 | a loss |
+| `markers_ignored` | 30 437 359 | 27 of 27 | an impossible cell, a loss on 14 |
+| `no_clean` | 35 480 290 | 27 of 27 | an impossible cell, a loss on 14 |
+| `no_relay` | 5 914 236 | 27 of 27 | a loss, an impossible cell |
+| `no_seed` | 544 799 049 | 5 of 27 | a duplicate |
+| `old_rule` | 19 747 797 | 26 of 27 | a loss |
+| `oldseq_dropped` | 20 076 956 | 8 of 32 | a loss |
+| `oldseq_unrestricted` | 20 015 844 | 4 of 32 | more deliveries of a dual-routed update |
+| `orphan0` | 41 878 769 | 27 of 27 | a loss, an impossible cell |
+| `queued_bit_common_only` | 18 722 019 | 3 of 27 | a duplicate |
+| `record_ttl_expires` | 56 948 200 | 27 of 27 | a loss, an impossible cell |
+| `relay_after_enqueue` | 17 635 781 | 27 of 27 | a loss, an impossible cell |
+| `relay_not_fifo` | 33 095 981 | 0 of 27 | survives, harmless (`SURVIVORS`) |
+| `release_not_awaited` | 96 506 266 | 27 of 27 | a loss, an impossible cell |
+| `s_rule_successor` | 18 405 913 | 26 of 27 | an impossible cell, a loss on 15 |
+| `subscribe_not_atomic` | 67 662 795 | 27 of 27 | a loss |
+| `successor_drops_postponed` | 26 515 739 | 27 of 27 | a loss |
+| `successor_saves_state` | 22 630 396 | 1 of 27 | a loss |
+
+30 of 31 are killed, each of `MUST_KILL_BY_DELIVERY` by the wrong delivery named there. `relay_not_fifo` survives on every
+set, also with three updates and three sessions of A, for the documented reason: B orders the copies by PTS, QTS and seq
+and decides a skipped one by its identity (I5). `no_seed` is killed only by the sets with an update without an identifier
+(`u`, `us`): the other kinds have an identity, by which TDLib or the server drops the repeat, whatever the size of the
+set. `successor_saves_state` is killed only by `m1,q1` with a failure of B: an update with a PTS comes again as a
+copy of the relay and is delivered by I5, one with a QTS doesn't (its old copy is dropped).
 
 ## Residue of round 3 (2026-12-22): F4, a session of B, which continues nothing
 
@@ -358,11 +479,11 @@ passed: RC2 on all 26 sets, the matrix (103 of the 104 expected cells visited, n
 `cancel_without_reset`, `gate_ignores_held`, `guard_forgets_other_instance`, `guard_from_commit`,
 `i6_limit_at_continuation`, `identity_ignores_edit_date`, `identity_uses_have_message`, `journal_erased_at_close`,
 `markers_ignored`, `no_clean` and `no_relay` on all 26 sets (each killed). Not judged on the sets of `--full`: `no_seed`
-on `m1,m2,u1` with dual routing and on `m1,m2,c1` and `m1,e1,m2` with a failure of B (killed for lack of memory; on the
-other 23 sets it is killed), and `old_rule`, `oldseq_dropped`, `oldseq_unrestricted`, `orphan0`,
+on `m1,m2,u1` with dual routing and on `m1,m2,c1` and `m1,e1,m2` with a failure of B (stopped for lack of memory; `u1`
+and `us1` with dual routing and `m1,u1` kill it), and `old_rule`, `oldseq_dropped`, `oldseq_unrestricted`, `orphan0`,
 `queued_bit_common_only`, `record_ttl_expires`, `relay_after_enqueue`, `release_not_awaited`, `s_rule_successor`,
 `subscribe_not_atomic`, `successor_drops_postponed` and `successor_saves_state`, which the bounded run kills: more sets
-only add kills to a mutation.
+only add kills to a mutation. Acceptance 6.8.1 of round 3 (above) judged all of them.
 
 ## Results of step 3 (2026-12-20)
 

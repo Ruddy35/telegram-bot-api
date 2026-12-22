@@ -21,13 +21,16 @@ no time. Exits with a non-zero code if a criterion fails:
      mutation, which the model shows harmless, is in SURVIVORS with the reason;
   5. the variants are reported against their expectations.
 
-The default bounded configuration runs in about 15 minutes; --full adds the sets of three updates and three sessions of A.
-No check depends on time: the model has no clock.
+The default bounded configuration runs in about 15 minutes; --full adds the sets of three updates and three sessions of A
+and needs about 18 hours of processor time and 7 GB with 4 jobs: with --results every finished configuration is appended
+to a file, and a run, which was interrupted or killed, continues with the missing ones. No check depends on time: the
+model has no clock.
 
-Usage: python3 test/handover/model/model_check.py [--full] [--jobs N] [--json FILE] [--examples]
+Usage: python3 test/handover/model/model_check.py [--full] [--jobs N] [--results FILE] [--json FILE] [--examples]
 """
 import argparse
 import concurrent.futures
+import hashlib
 import json
 import os
 import sys
@@ -189,14 +192,14 @@ def with_i6_sets(name, sets):
     return sets + (I6_SETS if name in I6_MUTATIONS + I6_VARIANTS else [])
 
 
-def run_job(job):
+def run_job(job, paths=False):
     design, items, muts, variants, atomic, opts = job
     opts = dict(opts)
     model = hm.Model(items.split(','), design, muts, variants, atomic, opts.get('sessions', 2),
                      opts.get('duprouting', False), opts.get('bfail', False), opts.get('toolong', False),
                      not opts.get('nolifetime', False), opts.get('attribute', False), opts.get('replaced', False))
     started = time.time()
-    r = model.run()
+    r = model.run(paths=paths)
     residue = {}
     for (item, cls, count), (finals, _) in r['residue'].items():
         kind = item.rstrip('0123456789')
@@ -206,10 +209,10 @@ def run_job(job):
     first = None
     for name in ('lost', 'dup'):
         for k, v in sorted(r[name].items()):
-            if first is None and v[1]:
+            if paths and first is None and v[1]:
                 first = '%s %s: %s' % (name, '+'.join(k), ' | '.join(v[1][0]))
     for name in ('rollback', 'rollback_cross', 'deadlocks'):
-        if first is None and r[name]:
+        if paths and first is None and r[name]:
             first = '%s: %s' % (name, ' | '.join(r[name][0]))
     violations, _ = hm.check_cells(model.cov, need_required=False)
     return dict(
@@ -219,6 +222,47 @@ def run_job(job):
         rollback_self=r.get('rollbacks', 0), rollback_cross=r.get('rollbacks_cross', 0), residue=residue,
         cells={'|'.join(k): sorted(v) for k, v in model.cov.items()}, violations=violations if design == 'rc2' else [],
         example=first)
+
+
+def model_hash():
+    """The model, which gave a result: results of another model are never reused."""
+    with open(hm.__file__, 'rb') as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def load_results(path, version, paths):
+    """The results of the finished configurations in the file of --results, by the label of the configuration."""
+    results = {}
+    if path and os.path.exists(path):
+        with open(path) as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue  # an empty line, or a part of a line of a killed run
+                if r['model'] == version and (r['paths'] or not paths):
+                    results[r['label']] = r['result']
+    return results
+
+
+def run_jobs(jobs, args):
+    """The results of the jobs in their order. A worker killed, for example for lack of memory, breaks the pool and fails
+    the check instead of hanging it; the results in the file of --results stay."""
+    version = model_hash()
+    results = load_results(args.results, version, args.examples)
+    missing = [job for job in jobs if label(job) not in results]
+    if args.results:
+        print('%d configurations, %d of them finished before' % (len(jobs), len(jobs) - len(missing)), flush=True)
+    with concurrent.futures.ProcessPoolExecutor(max_workers=args.jobs) as executor:
+        for future in concurrent.futures.as_completed([executor.submit(run_job, job, args.examples) for job in missing]):
+            res = future.result()
+            results[label(res['job'])] = res
+            if args.results:
+                with open(args.results, 'a') as f:
+                    # a new line first: a killed run may have left a part of a line
+                    f.write('\n' + json.dumps(dict(model=version, paths=args.examples, label=label(res['job']),
+                                                   result=res)))
+    return [dict(results[label(job)], job=job) for job in jobs]
 
 
 def label(job):
@@ -259,6 +303,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     p.add_argument('--full', action='store_true', help='also the large configurations (long)')
     p.add_argument('--jobs', type=int, default=min(4, os.cpu_count() or 1))
+    p.add_argument('--results', help='append every finished configuration to this file and take the finished ones from it')
     p.add_argument('--json', help='write every result into this file')
     p.add_argument('--examples', action='store_true', help='print an example interleaving of each finding')
     args = p.parse_args()
@@ -288,9 +333,7 @@ def main():
             jobs.append(('rc2', items, (), (var,), False, T(opts)))
 
     started = time.time()
-    # a worker killed, for example for lack of memory, breaks the pool and fails the check instead of hanging it
-    with concurrent.futures.ProcessPoolExecutor(max_workers=args.jobs) as executor:
-        results = list(executor.map(run_job, jobs))
+    results = run_jobs(jobs, args)
     by_job = {r['job']: r for r in results}
     failures = []
 
