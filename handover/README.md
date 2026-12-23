@@ -425,6 +425,20 @@ second delivery whichever instance delivers first (`handover-test`, `test_dedup`
 `getDifference` is held, the order, in which only the copy covers the message; the other order (the gap filled before
 the lifetime) is the normal close of `kinds`.
 
+**The day run** (`handover/day_run.h`, 2026-12-23): `continuation-test <work dir> <telegram_api.tl> <mtproto_api.tl>
+--day-seeds=<seed>[,<seed>...] [--day-hours=26]` runs a bot for more than a day of the clock of TDLib, so that every main
+session renews its temporary key, with random updates, messages of the bot, lost connections, forgotten sessions and six
+hot handovers. The other scenarios of `continuation-test` aren't run then, because the day run moves the clock of the
+process (`td::Time::jump_in_future`, and the system clock by the `clock_gettime` of the program). A seed takes about 75
+seconds, mostly waiting, and 120 MB, so a dozen of them can run at the same time on 4 cores. The seed decides everything,
+which the test does, but not the interleaving of the threads of TDLib and of the fake DC. Every violation is printed with
+its time; `<work dir>/day-<seed>.trace` has every event of the run (the updates with the key, to which the server assigned
+them, what TDLib delivered, the keys, the requests, the phases of the handovers) with the time of the lines of
+`<work dir>/tdlib.log`. The losses, which vanilla TDLib has too, are in the trace as `RESIDUE` and in the summary of the
+seed. `test/run_all.sh` runs the seeds 1-4 at the same time. The rules of the server, the oracle, the results and the
+deviations, which were found, are in [VERIFICATION.md](../VERIFICATION.md#a-day-of-a-bot). `xtest_log_sizes` of `0090` logs
+the sizes of what the td-patches keep (`Test sizes: ...`).
+
 Every check of the run must pass (`ALL OK`). `CONTINUATION_TEST_VERBOSITY=<n>` raises the verbosity of `tdlib.log` in
 the work directory for debugging.
 

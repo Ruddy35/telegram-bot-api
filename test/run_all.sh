@@ -77,6 +77,16 @@ if [ -n "$harness" ]; then
   "$harness/wire-test" "$work/wire" "$scheme/telegram_api.tl" "$scheme/mtproto_api.tl"
   "$harness/continuation-test" "$work/continuation" "$scheme/telegram_api.tl" "$scheme/mtproto_api.tl"
   "$harness/successor-key-test" "$work/successor-key" "$scheme/telegram_api.tl" "$scheme/mtproto_api.tl"
+  echo "=== a day of a bot with random updates, renewals of every temporary key and hot handovers (handover/day_run.h)"
+  day_pids=()
+  for seed in 1 2 3 4; do
+    "$harness/continuation-test" "$work/day-$seed" "$scheme/telegram_api.tl" "$scheme/mtproto_api.tl" \
+      "--day-seeds=$seed" &
+    day_pids+=($!)
+  done
+  for pid in "${day_pids[@]}"; do
+    wait "$pid"
+  done
   rm -rf "$work"
   echo "=== hot handovers end to end: the real server and both TDLib instances against the fake DC, every kind of update"
   echo "=== at every boundary of the phases, the lifetime, cancel and failure paths and a cold start (report RC2, 6.7)"

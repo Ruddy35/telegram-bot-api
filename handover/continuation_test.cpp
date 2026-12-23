@@ -114,7 +114,12 @@
 #include <openssl/pem.h>
 #include <openssl/rsa.h>
 
+#include <sys/syscall.h>
+#include <time.h>
+#include <unistd.h>
+
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -125,6 +130,20 @@
 #include <set>
 #include <thread>
 #include <utility>
+
+// the nanoseconds, by which the day run (day_run.h) moved the system clock of the process, which td::Clocks::system() reads
+// with this clock_gettime; 0 in every other scenario
+std::atomic<td::int64> system_clock_shift{0};
+
+extern "C" int clock_gettime(clockid_t clock_id, timespec *time) noexcept {
+  auto result = static_cast<int>(syscall(SYS_clock_gettime, clock_id, time));
+  if (result == 0 && clock_id == CLOCK_REALTIME) {
+    auto value = static_cast<td::int64>(time->tv_nsec) + system_clock_shift.load(std::memory_order_relaxed);
+    time->tv_sec += value / 1000000000;
+    time->tv_nsec = value % 1000000000;
+  }
+  return result;
+}
 
 namespace {
 
@@ -319,7 +338,7 @@ class Driver {
   Driver() = default;
   explicit Driver(bool use_actors) : use_actors_(use_actors) {
     if (use_actors_) {
-      scheduler_ = td::make_unique<td::ConcurrentScheduler>(4, 0);
+      scheduler_ = td::make_unique<td::ConcurrentScheduler>(SCHEDULER_COUNT - 1, 0);
       scheduler_->start();
       net_query_stats_ = std::make_shared<td::NetQueryStats>();
     }
@@ -331,6 +350,7 @@ class Driver {
       {
         auto guard = scheduler_->get_main_guard();
         actors_.clear();
+        wakers_.clear();
       }
       auto end = now() + 5;
       while (now() < end && scheduler_->run_main(0.01)) {
@@ -419,6 +439,9 @@ class Driver {
 
   void handle(int client, uint64 request_id, td_api::object_ptr<td_api::Object> object) {
     auto id = object->get_id();
+    if (request_id == 0 && on_update) {
+      on_update(client, *object);
+    }
     if (request_id != 0) {
       response_log_indexes_[request_id] = log_size();
       responses_[request_id] = std::move(object);
@@ -527,6 +550,31 @@ class Driver {
     return result;
   }
 
+  // called for every update of the instances before it is handled (day_run.h)
+  std::function<void(int, const td_api::Object &)> on_update;
+
+  // the actor mode: every scheduler wakes up and handles its events and timeouts, which are due by its clock, and then
+  // the main scheduler its own; the clock of the test can move only between two calls (day_run.h)
+  void run_all_schedulers() {
+    CHECK(use_actors_);
+    if (wakers_.empty()) {
+      auto guard = scheduler_->get_main_guard();
+      for (int i = 0; i < SCHEDULER_COUNT; i++) {
+        wakers_.push_back(td::create_actor_on_scheduler<Waker>("Waker", i, &awake_count_));
+      }
+    }
+    awake_count_ = 0;
+    {
+      auto guard = scheduler_->get_main_guard();
+      for (auto &waker : wakers_) {
+        td::send_closure(waker, &Waker::wake, wakers_[0].get());
+      }
+    }
+    while (awake_count_ < SCHEDULER_COUNT) {
+      scheduler_->run_main(0.01);
+    }
+  }
+
   // waits until the predicate holds
   bool wait(const std::function<bool()> &predicate, double timeout) {
     auto end = now() + timeout;
@@ -561,6 +609,22 @@ class Driver {
     }
   };
 
+  // answers from its scheduler to the main one
+  class Waker final : public td::Actor {
+   public:
+    explicit Waker(int *awake_count) : awake_count_(awake_count) {
+    }
+    void wake(td::ActorId<Waker> main_waker) {
+      td::send_closure(main_waker, &Waker::on_awake);
+    }
+    void on_awake() {
+      ++*awake_count_;
+    }
+
+   private:
+    int *awake_count_;  // used only in the main scheduler
+  };
+
   class ActorCallback final : public td::TdCallback {
    public:
     ActorCallback(Driver *driver, int client) : driver_(driver), client_(client) {
@@ -577,8 +641,11 @@ class Driver {
     int client_;
   };
 
+  static constexpr int SCHEDULER_COUNT = 5;  // the main one and 4 threads
   bool use_actors_ = false;
   td::unique_ptr<td::ConcurrentScheduler> scheduler_;
+  vector<td::ActorOwn<Waker>> wakers_;
+  int awake_count_ = 0;
   std::shared_ptr<td::NetQueryStats> net_query_stats_;
   std::map<int, td::ActorOwn<ClientHolder>> actors_;
   int next_actor_client_ = 1;
@@ -741,6 +808,7 @@ struct Server {
     std::set<uint64> dropped;
   };
   vector<Drop> handled_drops;
+  bool keeps_requesting_key = false;  // the key, with which auth.dropTempAuthKeys came, is never dropped (day_run.h)
   int fail_drops = 0;       // the next auth.dropTempAuthKeys, whose number is this, fail and drop nothing
   bool hold_drops = false;  // auth.dropTempAuthKeys is on its way, until the test releases it (release_drops)
   vector<WireMessage> held_drops;
@@ -829,7 +897,7 @@ struct Server {
         drop.except.insert(static_cast<uint64>(key_id));
       }
       for (auto key_id : bound_keys) {
-        if (drop.except.count(key_id) == 0) {
+        if (drop.except.count(key_id) == 0 && !(keeps_requesting_key && key_id == m.key_id)) {
           drop.dropped.insert(key_id);
         }
       }
@@ -3293,13 +3361,14 @@ void run_relay(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const s
 }
 
 #include "all_orders.h"
+#include "day_run.h"
 
 int main(int argc, char **argv) {
   if (argc < 4) {
     std::printf(
         "Usage: %s <work dir> <telegram_api.tl> <mtproto_api.tl> "
-        "[--only=C0,C1,C7,C5,C9b,C13,W23,C10,C11,C12,R0,R8,R3,R9,R9b,R9c,R9d,R10,R11,R12,R12b,R12c,R13,orders,W1,...]"
-        "\n",
+        "[--only=C0,C1,C7,C5,C9b,C13,W23,C10,C11,C12,R0,R8,R3,R9,R9b,R9c,R9d,R10,R11,R12,R12b,R12c,R13,orders,W1,...] "
+        "| [--day-seeds=<seed>[,<seed>...] [--day-hours=<hours>] [--day-drop-own-key]]\n",
         argv[0]);
     return 2;
   }
@@ -3307,10 +3376,19 @@ int main(int argc, char **argv) {
   load_tl_names(argv[2], false);
   load_tl_names(argv[3], true);
   string only;
+  string day_seeds;
+  double day_hours = 26;
+  bool day_drop_own_key = false;
   for (int i = 4; i < argc; i++) {
     string arg = argv[i];
     if (arg.substr(0, 7) == "--only=") {
       only = arg.substr(7);
+    } else if (arg.substr(0, 12) == "--day-seeds=") {
+      day_seeds = arg.substr(12);
+    } else if (arg.substr(0, 12) == "--day-hours=") {
+      day_hours = std::atof(arg.c_str() + 12);
+    } else if (arg == "--day-drop-own-key") {
+      day_drop_own_key = true;
     }
   }
   td::mkpath(work_dir + "/").ensure();
@@ -3326,6 +3404,14 @@ int main(int argc, char **argv) {
   td::ClientManager::execute(
       td_api::make_object<td_api::setLogVerbosityLevel>(verbosity == nullptr ? 2 : std::atoi(verbosity)));
   td::ClientManager::set_log_message_callback(2, on_log_message);
+
+  if (!day_seeds.empty()) {
+    // the day run moves the clock of the process, so it runs alone (day_run.h)
+    bool ok = run_day(rsa, fingerprint, work_dir, day_seeds, day_hours, day_drop_own_key);
+    std::printf("%s\n", ok ? "ALL OK" : "FAILED");
+    std::fflush(stdout);
+    std::_Exit(ok ? 0 : 1);
+  }
 
   Driver driver;
 

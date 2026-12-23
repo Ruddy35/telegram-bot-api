@@ -48,14 +48,18 @@ next event, as it does 2 minutes before the key expires, once in 23-24 hours; "T
 session_id <id>" is logged, when the server bound a new key. So the renewal of a key is an event of the test, which can
 come in any phase of a handover (W35-W37 of handover/all_orders.h).
 
+A change of the option xtest_log_sizes logs the numbers of what the td-patches keep in the process and in the instance
+("Test sizes: ..."): the tables of the sessions, the journal of the relay, the passed ranges of seqs, the held updates, the
+markers and the running repairs, so that the day run (handover/day_run.h) checks that nothing grows.
+
 The patch changes lines of td-patches 0003 and 0008, so after it is applied CMake no longer detects them as applied:
 configure a tree with this patch only once (the Docker image does), as with handover/0006.
 
 diff --git a/td/telegram/OptionManager.cpp b/td/telegram/OptionManager.cpp
-index 7304cea..dc23bb9 100644
+index 7304cea..1ace950 100644
 --- a/td/telegram/OptionManager.cpp
 +++ b/td/telegram/OptionManager.cpp
-@@ -765,6 +765,15 @@ void OptionManager::on_option_updated(Slice name) {
+@@ -765,6 +765,19 @@ void OptionManager::on_option_updated(Slice name) {
          set_option_boolean("xfirst_main_session_idle", false);
          G()->net_query_dispatcher().update_first_main_session();
        }
@@ -67,6 +71,10 @@ index 7304cea..dc23bb9 100644
 +        // test only (handover/0090-test-only-hold-hooks.patch): the test cleared the hold point H2
 +        void release_test_held_updates(Td * td);
 +        release_test_held_updates(td_);
++      }
++      if (name == "xtest_log_sizes") {
++        // test only (handover/0090-test-only-hold-hooks.patch): the day run checks that nothing grows
++        td_->updates_manager_->test_log_sizes();
 +      }
        if (name == "xinvoke_without_updates") {
          td_->updates_manager_->set_retired(get_option_boolean(name));
@@ -285,7 +293,7 @@ index c657e1a..b0e1be7 100644
  }
  
 diff --git a/td/telegram/UpdatesManager.cpp b/td/telegram/UpdatesManager.cpp
-index b608915..78d16ba 100644
+index b608915..1813e3b 100644
 --- a/td/telegram/UpdatesManager.cpp
 +++ b/td/telegram/UpdatesManager.cpp
 @@ -127,6 +127,11 @@
@@ -338,11 +346,51 @@ index b608915..78d16ba 100644
    // the journal is taken and this instance becomes the consumer under one mutex, so that no copy is lost or reordered
    auto copies = successor_relay_->subscribe(
        get_relay_instance_id(), [actor_id = actor_id(this)](BufferSlice &&update, uint64 auth_key_id) {
+@@ -2441,6 +2470,29 @@ void UpdatesManager::on_update_relay_check() {
+   set_promises(update_relay_clean_promises_);
+ }
+ 
++// test only (handover/0090-test-only-hold-hooks.patch): Session.cpp
++void test_get_session_table_sizes(size_t &record_count, size_t &live_session_count);
++
++void UpdatesManager::test_log_sizes() const {
++  size_t record_count = 0;
++  size_t live_session_count = 0;
++  test_get_session_table_sizes(record_count, live_session_count);
++  UpdateRelay::Stats relay_stats;
++  if (producer_relay_ != nullptr) {
++    relay_stats = producer_relay_->get_stats();
++  } else if (successor_relay_ != nullptr) {
++    relay_stats = successor_relay_->get_stats();
++  }
++  LOG(WARNING) << "Test sizes: " << record_count << " handed over sessions, " << live_session_count
++               << " live sessions, " << relay_stats.size << " copies in the journal, " << relay_stats.producers
++               << " producers, " << passed_seqs_.size() << " passed seq ranges, " << session_infos_.size()
++               << " session infos, " << pending_pts_updates_.size() << " pending and " << postponed_pts_updates_.size()
++               << " postponed PTS updates, " << postponed_updates_.size() << " postponed updates, "
++               << pending_seq_updates_.size() << " pending seq updates, " << update_relay_clean_promises_.size()
++               << " clean promises, " << pending_update_relay_markers_ << " markers, " << running_repair_count_
++               << " repairs";
++}
++
+ void UpdatesManager::on_update_from_auth_key_id(uint64 auth_key_id) {
+   if (auth_key_id == 0) {
+     return;
 diff --git a/td/telegram/UpdatesManager.h b/td/telegram/UpdatesManager.h
-index afa4650..4e8d6cd 100644
+index afa4650..83c3a82 100644
 --- a/td/telegram/UpdatesManager.h
 +++ b/td/telegram/UpdatesManager.h
-@@ -423,6 +423,9 @@ class UpdatesManager final : public Actor {
+@@ -206,6 +206,9 @@ class UpdatesManager final : public Actor {
+ 
+   // whether the instance is the next instance of a hot handover, whose previous instance is in the process (the option
+   // xsingle_main_session at the start of the instance); otherwise it is a cold start
++  // test only (handover/0090-test-only-hold-hooks.patch): the sizes of what the td-patches keep, for the day run
++  void test_log_sizes() const;
++
+   bool is_hot_handover_successor() const {
+     return is_hot_handover_successor_;
+   }
+@@ -423,6 +426,9 @@ class UpdatesManager final : public Actor {
  
    void start_successor_update_relay();
    void subscribe_to_update_relay();
@@ -353,7 +401,7 @@ index afa4650..4e8d6cd 100644
    uint64 get_relay_instance_id();
    void start_processing_old_seq_updates();
 diff --git a/td/telegram/net/Session.cpp b/td/telegram/net/Session.cpp
-index 9c9790f..425b02b 100644
+index 9c9790f..b4db448 100644
 --- a/td/telegram/net/Session.cpp
 +++ b/td/telegram/net/Session.cpp
 @@ -51,11 +51,17 @@
@@ -386,7 +434,7 @@ index 9c9790f..425b02b 100644
      sessions.erase_expired(now, [](const HandedOverSession &session) {
        LOG(WARNING) << "Drop handed over session_id " << session.session_id << " of temp auth key "
                     << session.tmp_auth_key_id << ", which expired before the session was continued";
-@@ -123,6 +132,34 @@ HandedOverSessions &get_handed_over_sessions() {
+@@ -123,6 +132,42 @@ HandedOverSessions &get_handed_over_sessions() {
    static auto *sessions = new HandedOverSessions();  // never destroyed, because Sessions can be closed at exit
    return *sessions;
  }
@@ -402,6 +450,14 @@ index 9c9790f..425b02b 100644
 +  handed_over.erase_expired(Time::now());
 +  LOG(WARNING) << "Shift the clock of the handed over sessions by " << seconds << " seconds because of a test hook: "
 +               << handed_over.sessions.size() << " records";
++}
++
++// test only (handover/0090-test-only-hold-hooks.patch): the sizes of the tables of the sessions of all bots
++void test_get_session_table_sizes(size_t &record_count, size_t &live_session_count) {
++  auto &handed_over = get_handed_over_sessions();
++  std::lock_guard<std::mutex> guard(handed_over.mutex);
++  record_count = handed_over.sessions.size();
++  live_session_count = handed_over.live_sessions.size();
 +}
 +
 +// test only (handover/0090-test-only-hold-hooks.patch): the temporary keys, which the Sessions renew at their next event,
@@ -421,7 +477,7 @@ index 9c9790f..425b02b 100644
  
  // the session, which prepared the temporary key of the main session of the next instance (td-patch 0004)
  bool is_successor_key_session(Slice name) {
-@@ -790,6 +827,10 @@ void Session::on_bind_result(NetQueryPtr query) {
+@@ -790,6 +835,10 @@ void Session::on_bind_result(NetQueryPtr query) {
    }
    if (status.is_ok()) {
      LOG(INFO) << "Bound temp auth key " << auth_data_.get_tmp_auth_key().id();
@@ -432,7 +488,7 @@ index 9c9790f..425b02b 100644
      auth_data_.on_bind();
      last_bind_success_timestamp_ = Time::now();
      on_tmp_auth_key_updated();
-@@ -865,6 +906,30 @@ void Session::release(Promise<Unit> promise) {
+@@ -865,6 +914,30 @@ void Session::release(Promise<Unit> promise) {
  }
  
  void Session::close() {
@@ -463,7 +519,7 @@ index 9c9790f..425b02b 100644
    LOG(INFO) << "Close session (external)";
    bool is_failed = close_flag_;  // td-patch 0008: set by on_session_failed
    close_flag_ = true;
-@@ -1280,14 +1345,45 @@ Status Session::on_update(BufferSlice packet) {
+@@ -1280,14 +1353,45 @@ Status Session::on_update(BufferSlice packet) {
      last_success_timestamp_ = Time::now();
    }
    last_activity_timestamp_ = Time::now();
@@ -515,7 +571,7 @@ index 9c9790f..425b02b 100644
  }
  
  Status Session::on_message_result_ok(mtproto::MessageId message_id, BufferSlice packet, size_t original_size) {
-@@ -1928,7 +2024,8 @@ void Session::auth_loop(double now) {
+@@ -1928,7 +2032,8 @@ void Session::auth_loop(double now) {
    if (auth_data_.need_main_auth_key()) {
      create_gen_auth_key_actor(MainAuthKeyHandshake);
    }

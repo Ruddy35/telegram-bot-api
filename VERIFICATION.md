@@ -49,6 +49,7 @@ test/run_all.sh <build dir> [<harness build dir>]   # all tests below except the
 | Test gaps of the final verification of RC2 (2026-12-22): four production lines of td-patch 0008 had no killing test: (1) a container, which an instance holds in a gap of seq, is processed, when a `getDifference` passed its seq (`process_pending_seq_updates`), (2) and (3) the authorization of the next instance saves PTS of channels and the date, which it kept at the cut state, and (4) the start of the relay of the next instance opens the scope of I6 (`start_successor_update_relay`), which matters, when its `#0` continues nothing | The all-orders scenarios W33 (1) and W34 (4), 6 orders each, and W30 (2, 3): the server authorizes the second attempt before or after the held answer of its `getChannelDifference`, and a cold start on its database follows; a TDLib mutation per line, TM66-TM69, which removes only it. The td-patches and the server are unchanged | `continuation-test ... --only=W30,W33,W34`; the mutation runs (`--only=W30,W31,W31b,W32,W32b,W32c,W33,W34`) | Pass: TM66 loses Q1333 in 6 of 6 orders of W33, TM67 lets a cold start deliver the posts again in 1 of 2 and TM68 start it from the old date in 2 of 2 orders of W30, TM69 loses Q1340 in 6 of 6 orders of W34; no other of these 8 scenarios fails under them; TM54 and TM54b are still killed in 2 of 2 orders. The whole `continuation-test` passes unmutated: 116 baseline, 14 today and 150 continuation checks, 44 all-orders scenarios in 323 orders, 0 failed (8 minutes); under ThreadSanitizer W30-W34 with their variants (31 orders) pass with 0 reports, and W12, W20, W24, W26, W26b and W30 three times with only the known data race of vanilla TDLib at the close of an instance (an earlier run found a data race of the test itself: W30, and by the code W12 and W20, replaced the extra answers of the fake DC without its mutex; `set_extra` takes it now); `test_docs.py` and `guard_check.sh` (26 cases) pass |
 | A temporary key of a main session is dropped with the first `auth.dropTempAuthKeys` after it went out of use, by a fact on every path (its renewal, a lost key, a session, which nobody is going to continue), also during a hot handover, and no key in use is dropped; the release v10.3.6 kept the former key of a continued session and lost messages in normal work after every renewal ([below](#the-renewal-of-the-temporary-keys)) | A second table of the process with the keys of the live Sessions and the rule, which records are still needed (td-patch 0008); the exhaustive model `key_model.py`; the all-orders scenarios W35-W37 with the rules of the real server in the fake DC, on the branch and on v10.3.6 | `model_check.py --keys`; `continuation-test ... --only=W35,W35b,W35c,W36,W36b,W36c,W36d,W37,W37b`; the mutations TM70-TM79; `guard_check.sh` (the 0008 of v10.3.6 fails) | Pass (2026-12-23): the model of the keys has no fault in 12 sets and 5 more of `--full` (746 thousand states), 11 of 11 mutations killed; W35-W37 pass in all 49 orders, and with the td-patches of v10.3.6 33 of the 43 orders fail, in which TDLib continues a session, and none of the 6 of W35b; 12 of the 13 mutations, which were run (TM70-TM79, TM15, TM18, TM46), are killed on the wire, TM78 only in the model. The whole `continuation-test`: 116 baseline, 14 today and 159 continuation checks, 53 all-orders scenarios in 372 orders, 0 failed; `wire-test`, the end-to-end test in both modes, the bounded model and the other tests of `run_all.sh` pass; 23 scenarios under ThreadSanitizer with the known data race of `close_flag_` of vanilla TDLib only; `guard_check.sh`: 27 cases. W31 changed: a grown instance now drops a session, which it isn't going to continue, so the test keeps `xkeep_temp_auth_keys` set, until the third main session is allowed |
 | No update in the answer to the repair of a single missing PTS (`updates.getDifference` with `pts_limit` 1) is lost, received twice or applied under a PTS, which isn't its own, and the send of an own message in it is confirmed at the PTS of the message, whenever the answer comes, also in both instances of a hot handover; v10.3.5 and v10.3.6 rejected such answers ([below](#the-answers-to-repairs)) | td-patch 0005: the update is processed with the PTS, which the server returned with it; td-patch 0008: the clean point waits for a running repair. The wire test: S14, and S18 with a message, a service message, an own message, an edit and a deletion as the update, with the missing PTS or a later one, in every order of the answer, the full `getDifference`, the push and the result of `messages.sendMessage`. The all-orders scenarios W38, W38b, W38c and W39 | `WIRE_TEST_ONLY=S14,S18 wire-test`; `continuation-test ... --only=W38,W38b,W38c,W39`; the mutations TM80-TM88 and TM34; `guard_check.sh` (the 0005 of v10.3.6 fails) | Pass (2026-12-23): the 230 cases of S18 and the 57 orders of the scenarios; with the td-patches of v10.3.6 74 of the 230 cases and all 48 orders of W38 and W38b fail; the 9 mutations TM80-TM88 are killed, and TM34 by W39. The whole `wire-test`: 73 baseline and 80 patch checks; without the patches the 42 baseline checks of S11-S18 pass and their 64 checks of the patch fail (103 of the 230 cases of S18). The whole `continuation-test`: 116 baseline, 14 today and 163 continuation checks, 57 all-orders scenarios in 429 orders, 0 failed; the end-to-end test `continuation_test.py` in both modes (129 and 24 checks; its fake DC answers a repair as the Telegram server now), `successor-key-test`, `repeated_message_test.py`, `hot_handover_test.py`, `handover-test`, `relay-test`, `log-tag-test` and `test_docs.py` pass; `guard_check.sh`: 28 cases; W38, W38b, W38c, W39, W1, W10, W12 and W21 under ThreadSanitizer with the known data races of vanilla TDLib only |
+| A bot, which works for more than a day with renewals of every temporary key, hot handovers, lost connections, forgotten sessions and gaps, gets every update exactly once and confirms every send, except the losses in the documented limits of vanilla TDLib; the list of `auth.dropTempAuthKeys` never has a key, which nobody uses, and nothing, which the td-patches keep, grows ([below](#a-day-of-a-bot)) | A randomized run of the real TDLib against the fake DC with the rules of the production logs, 26 hours of a moved clock for every seed; the list of every state, which outlives a handover, with the fact, which ends it | `continuation-test ... --day-seeds=1,2,3,4` (`run_all.sh` runs these seeds at the same time); the mutations TM70-TM77, TM18, TM80, TM81, TM89 | Pass (2026-12-23): 40 of 40 seeds, 1 040 hours with 130 renewals and 240 handovers; the td-patches of v10.3.6 fail with the seeds 1-6 (295 updates and callback queries lost); 8 of 11 mutations are killed by 4 seeds, the other three by the all-orders scenarios |
 | The statistics port answers only requests with its access token and denies all requests while the token isn't set | Requests to every page with no, wrong, longer, shorter, differently cased and right tokens, other schemes and malformed credentials; the token in the option and in the environment variable | `test/restart/restart_test.py <build dir> stat_access options` | Pass |
 | The Docker image passes options from environment variables and works | The entrypoint with a fake server; the real server started by the entrypoint; a container of the image | `test/test_docker.py` | Pass |
 | Documentation describes the code | All declared metrics are documented; all documented options and environment variables exist | `test/test_docs.py` | Pass |
@@ -335,6 +336,108 @@ own instance, and checks that every update is received once, that the send of an
 is never a new message, if the answer has its `updateMessageID` (as all answers of the log), and that the saved PTS is the
 last one. In W38-W38c both instances of a hot handover repair the same PTS, only the first answered repair has the
 message, and the gate closes the old instance as soon as it reaches the clean point.
+
+## A day of a bot
+
+The release tests missed the defect of v10.3.6, because no test lived as long as a temporary key. The day run
+(`handover/day_run.h`, `continuation-test ... --day-seeds=<seed>`) runs a bot with three main sessions for 26 hours of
+the clock of TDLib in about 80 seconds with the real TDLib against the fake DC. Every main session renews its key; the
+updates, their delays, the messages of the bot, the lost connections, the forgotten sessions and six hot handovers, of
+them one cancelled and one or two with a failed next instance, are chosen by the seed. The comment at the top of the
+file has the rules of the server and the oracle; no check depends on elapsed time (`test_docs.py`). A repair
+(`getDifference` with `pts_limit`) returns there the first update after the requested PTS with its own PTS, also one,
+which the server assigned to the session of a former key, as in the production log of v10.3.6: in the 13 windows after a
+renewal the bot got 929 such updates by a repair of the missing PTS. About 3 of 100 messages are never pushed, and
+`getDifference` passes them, so that only the answer to a repair has them; the next update after a half of these gaps is
+a message with a lesser identifier, after a part of the others a deletion with pts_count 2.
+
+**The known loss is found.** Seeds 1-6 (2026-12-23), the numbers of the violations:
+
+| Seed | v10.3.6 (a7af5ed): updates with PTS lost | callback queries lost | requests, which keep a replaced key | replaced keys kept after a request | The branch |
+|---|---|---|---|---|---|
+| 1 | 51 | 5 | 4 | 8 | no violation |
+| 2 | 55 | 3 | 3 | 5 | no violation |
+| 3 | 44 | 4 | 3 | 5 | no violation |
+| 4 | 36 | 2 | 3 | 6 | no violation |
+| 5 | 29 | 6 | 3 | 5 | no violation |
+| 6 | 53 | 7 | 3 | 5 | no violation |
+
+The updates are lost in the ways of production: a `getDifference` passes them, while the former key lives, or the answer
+to a repair has the message, and v10.3.6 throws it away. So the run finds both defects of v10.3.6 without a scenario for
+them.
+
+**The branch** passes the seeds 1-40: 1 040 hours of the clock, 130 renewals (22 during a handover), 240 handovers (40
+cancelled, 61 with a failed next instance), 70 810 incoming updates, 7 117 repairs, 4 852 `getDifference`s, 819 closed
+connections and 159 sessions created anew by the server. Not delivered, all in the documented limits of vanilla TDLib
+and counted apart (`RESIDUE` in the trace): 14 updates assigned to a former key before the first request after its
+replacement (the delays of the pushes in the test are longer than in production, so the window is hit more often), 32
+callback queries in a container with a seq, which a `getDifference` passed in normal work, and 523 of the messages,
+which only a repair has, because TDLib repairs a gap of one PTS only, while no `getDifference` runs. In 2 handovers a
+renewal at the cut made the session `#0` impossible to hand over (its new key wasn't bound yet), so the next instance
+opened a new one, without another loss. Every check of the sizes (896) found no handed over session, three live
+sessions, an empty journal, no marker, no running repair and no held update, and at most 16 passed ranges of seqs and
+records of statistics of sessions (the limit of the check; at most 2 and 4 in the 88 checks of the seeds 1-4).
+
+**Deviations, which the run found, and their causes.**
+
+| Deviation | Cause |
+|---|---|
+| A session gets a new key again and again, without an end (2 of the first 24 seeds, in a handover during the renewal of `#0`) | Not of the branch: v10.3.6 does it too, and by the code (not by a run) vanilla TDLib. `TempAuthKeyWatchdog` makes one `auth.dropTempAuthKeys` at a time. If a session replaces its key, while the request waits for this session or is sent again in it, the request goes out with the new key, but its list doesn't have the key. If the server drops the key, with which the request came, the session gets the error -404, creates another key and sends the same request again. Whether the Telegram server does this, isn't known: `Invalidate tmp_key` isn't in the 12 hours of log of v10.3.6, and [the method](https://core.telegram.org/method/auth.dropTempAuthKeys) is described only as "Delete all temporary authorization keys except for the ones specified". So by default the fake DC never drops the key, with which the request came; `--day-drop-own-key` makes it do so and shows the loop (in 4 of 63 runs of the branch and in 1 of 51 of v10.3.6). Not changed: the request must meet a renewal within its own delay (est. 1 of 100 000 handovers and renewals; about 1 of 1000 cold starts, whose first request comes 0.1 s after the start, while a key with less than 2 minutes left is being renewed). A possible fix of 8 lines cancels the request in flight, when a key is registered (tried: no loop in 36 runs) |
+| A request drops the new key of another session, once | The same race without the loop: the session gets one more key. Vanilla TDLib |
+| The list of the first request after a renewal has the former key too (seen once), the next request, 1 to 5 seconds later, doesn't | Vanilla TDLib registers the new key and unregisters the former one by two messages, and the timeout of the watchdog came between them |
+| A renewal of `#0` between the pause and the cut: `The session isn't handed over: the session has no bound temporary key`, and the next instance opens a new `#0` | A documented limit of the continuation; the key of the former session is dropped by the first request after the growth of the next instance |
+| The first post of a channel is lost, if the second one comes first | Vanilla TDLib takes the PTS of a channel, which it doesn't know, from its first update; the run starts posts after the first one was delivered |
+
+**Mutations.** The day run has no scenario, so it was tried on mutations of the mechanisms, on which it relies, with the
+seeds 1-4 (the number of the seeds, which fail). TM89 is new: `on_get_pts_update` drops the answer to a repair, while
+the gap is open, if the first held update has another pts_count than 1, as vanilla TDLib, v10.3.5 and v10.3.6 do. TM18
+and TM70-TM77 were run, before the messages, which only a repair has, were added to the day run.
+
+| Mutation | Killed | Mutation | Killed |
+|---|---|---|---|
+| TM70 the code of v10.3.6 for the keys | 4 | TM71 a renewal isn't noticed | 4 |
+| TM18 the keys of the live Sessions aren't kept | 4 | TM74 the records, which the next instance is going to continue, aren't kept | 3 |
+| TM77 the keys of the other instance aren't kept in a handover | 4 | TM80 the former guard of the identifiers | 4 |
+| TM81 a late answer to a repair is dropped | 4 | TM89 an answer in an open gap is dropped | 4 |
+| TM72 records, which nobody needs, are kept | 0 | TM75 a grown instance keeps no record | 0 |
+| TM76 no request during a handover | 0 |  |  |
+
+The last three survive: every next instance of the run has as many main sessions as the old one (TM72, killed by W37);
+the request would have to come between the growth and the creation of the last session (TM75, killed by W23b); and with
+TM76 the first request after a renewal in a handover comes late, but drops the key, so the losses before it are in the
+window of vanilla TDLib (killed by W36 and W36c).
+
+**ThreadSanitizer.** The seeds 1-7 pass (1 and 2 twice). The 3 reports are one data race of vanilla TDLib:
+`Session::connection_send_query` reads the `msg_id` of the previous request of a chain (`NetQuery::invoke_after`, the
+messages of the bot to one chat) on its thread, while `Td::on_result` clears this finished request on the main thread.
+The lines are the same without the td-patches; the scenarios of all orders don't send such chains.
+
+### What lives longer than a handover, and what ends it
+
+Every state of the td-patches and of the server, which v10.3.6 and this branch added or changed since v10.3.5, that
+replaced a time limit by a fact or can outlive a handover (`git diff v10.3.5..HEAD -- td-patches telegram-bot-api`).
+"Day run" is the check of the sizes above.
+
+| State | In v10.3.5 | The fact, which ends it | Safety net | Test |
+|---|---|---|---|---|
+| The record of a handed over session, whose key stays in the list of `auth.dropTempAuthKeys` | 10 seconds (v10.3.6: the close of the Session, which continued it: the defect) | A Session continues it, or refuses it at its creation, or no main session of the bot is going to continue it anymore | The expiration of the key | `key_model.py`, W23, W35-W37, TM15, TM70-TM75; day run: 0 |
+| The table of the live Sessions | not there | The Session closes or replaces the key, in the same step | none | W35-W37, TM18, TM71; day run: 3 |
+| The replaced keys, which the watchdog has to drop | not there | The server answered a request made after the replacement | none | W36d, TM79, TM78 in the model |
+| The journal of the relay, its producers and its consumer | not there | A cancel; the authorization of the next instance; `xrelay_updates` is reset after the old instance closed; the old instance took the copies over; the failure of the last attempt | 100000 copies or 64 MiB, a logged failure, which keeps the old instance | R3, R9-R9d, W14, W29, W30, `relay-test`; day run: 0 copies, 0 producers |
+| The relay markers and the requests of the clean point | 0.1 s without updates (`RESTART_HOT_QUIET_DELAY`), at most 3 rounds without network | Every marker reached `UpdatesManager`, nothing is held, no `getDifference` and no repair runs, or the relay was stopped | The drain timeout before the commit and the lifetime of the old instance after it, both logged | W1, W1c, W10, W13, R10, TM21, TM22, TM47; day run: 0 |
+| The number of the running repairs | not there | The answer or the error of each request | none | W38, W39, TM82, TM34; day run: 0 |
+| The seqs, which a `getDifference` passed | not there | The container with the seq comes | 1000 ranges, then the two oldest are joined, so that nothing is dropped wrongly | W33, `relay-test` (TM64, TM65); day run: at most 16 |
+| The scope, in which containers with an old seq are processed | not there | The end of a `getDifference`, which started after the last session was continued and the relay was stopped; without one no seq is passed either | none | W6, W28, W32-W34, R11-R12c, TM56-TM60 |
+| PTS of channels, QTS and the date of the next instance, kept at the cut state | not there | `xsuccessor_authorized` | none | W26b, W30, TM54, TM54b, TM67, TM68 |
+| `#0` without new queries, and its release | not there | A cancel, or the close of the instance | none | W8, W11, W22, R8, R13, TM17, TM46 |
+| The mark of a message, that the bot got it as an update (td-patch 0005) | the age of the message | TDLib unloads or deletes the message; the age is still limited by a half of `message_unload_delay`, because an unloaded message can't be told from an unknown one | none | S11-S18 of the wire test, W27, TM53 |
+| The received `msg_id`s, which a continued session takes over | 10 seconds with the record | The end of the Session; 1000 identifiers, as in vanilla TDLib | none | C1, W2, TM1 |
+| The remembered queries, polls and versions of the server (`HandoverDedup`) | 120 seconds | Nothing is forgotten during a handover; afterwards 120 seconds after its end | 65536 entries of a kind, a logged failure | `handover-test` |
+| The old instance after the commit | the rounds without network above | The clean point, with no request sent since it was asked for, and the next instance is connected | 3600 seconds (`RETIRED_INSTANCE_MAX_LIFETIME`), a logged failure | `hot_handover_test.py`, `continuation_test.py lifetime` |
+| The relay object of a bot (`UpdateRelays`) | not there | Never: one empty object for every bot, which had a handover, because a Session of a closed instance can publish late | none | `relay-test` |
+
+Everything else, what the diff adds to an instance, are flags, counters and identifiers of fixed size. The end of the
+first row was the only one, which no test checked over a renewal of the keys.
 
 ## Graceful restarts
 

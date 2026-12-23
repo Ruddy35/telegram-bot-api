@@ -660,6 +660,13 @@ message"):
   records of this bot and the expired ones (td/telegram/net/HandedOverSessions.h), so their time under the mutex of the
   table doesn't depend on the number of the other bots (review of round 3, C1; checked by `relay-test` with 99 980
   records of other bots).
+* As in vanilla TDLib, `auth.dropTempAuthKeys` can meet the replacement of a key: if a session replaces its temporary key,
+  while the request, which was made before, is on its way, the Telegram server drops the new key, and the session creates
+  one more. If the request itself waited for this session, and the server also drops the key, with which the request came
+  (it isn't documented), the session gets new keys again and again, because TDLib sends the same request again in it (est.:
+  1 of 100 000 renewals and handovers; the day run shows it with `--day-drop-own-key`,
+  [VERIFICATION.md](VERIFICATION.md#a-day-of-a-bot)). The log then has `Update auth key in session_id <id>` for one
+  `session_id` every few seconds; the end of the TDLib instance ends it.
 * The metrics of restarts count a hot handover as a restart when its new instance is authorized (see
   [Memory and metrics](#memory-and-metrics)); updates, which the old instance doesn't deliver, aren't counted, because
   the new instance delivers them; messages of private chats and basic groups, which no instance delivered, are counted
