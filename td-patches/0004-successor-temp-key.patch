@@ -33,10 +33,10 @@ the server sets them to empty at every start of an instance, before setTdlibPara
 The patch is applied automatically by CMake. See td-patches/README.md.
 
 diff --git a/td/telegram/OptionManager.cpp b/td/telegram/OptionManager.cpp
-index bc9c8c9..9d1125b 100644
+index 4d62f40..9c4fc09 100644
 --- a/td/telegram/OptionManager.cpp
 +++ b/td/telegram/OptionManager.cpp
-@@ -596,6 +596,13 @@ bool OptionManager::is_synchronous_option(Slice name) {
+@@ -597,6 +597,13 @@ bool OptionManager::is_synchronous_option(Slice name) {
  }
  
  void OptionManager::on_option_updated(Slice name) {

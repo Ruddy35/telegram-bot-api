@@ -14,8 +14,11 @@
 # and of the rounds of its final verification (73f9f8a, 1ad0393, 7d63c99: without the skip of applied updates with QTS
 # and the bounds of the journal of the relay; 11b199f: without PTS of channels kept at the cut state; e2773f7: without
 # the containers, which a getDifference passed, on sessions, which continue nothing) or of the release v10.3.6 (a7af5ed:
-# auth.dropTempAuthKeys keeps the former temporary key of a continued session after its renewal), or the version of 0005
-# of the third step, which must be in the history of the repository. Only CMake runs, nothing is built.
+# auth.dropTempAuthKeys keeps the former temporary key of a continued session after its renewal), or the version of 0003
+# of v10.3.6 (a7af5ed: the next instance doesn't continue #1 of a bot with session_count 2, and the reset of
+# xkeep_temp_auth_keys causes no auth.dropTempAuthKeys) or the version of 0005 of the third step or of the fix of the
+# repairs (100697f: a cold start loses the skipped updates of channels made after it), which must be in the history of the
+# repository. Only CMake runs, nothing is built.
 #
 # Usage: test/handover/guard_check.sh <unpatched TDLib directory> <empty work directory>
 #
@@ -97,6 +100,8 @@ check round3b-0008-applied-manually "0001 0002 0003 0004 0005 0008" "" 0008-cont
 check round3c-0008-applied-manually "0001 0002 0003 0004 0005 0008" "" 0008-continue-main-sessions 11b199f 0008
 check round3d-0008-applied-manually "0001 0002 0003 0004 0005 0008" "" 0008-continue-main-sessions e2773f7 0008
 check v10.3.6-0008-applied-manually "0001 0002 0003 0004 0005 0008" "" 0008-continue-main-sessions a7af5ed 0008
+check v10.3.6-0003-applied-manually "0001 0002 0003 0004 0005 0008" "" 0003-hot-handover-sessions a7af5ed 0003
+check repair-0005-applied-manually "0001 0002 0003 0004 0005" "" 0005-deliver-skipped-messages 100697f 0005
 check deleted-0003-file "" 0003 0003-hot-handover-sessions
 check deleted-0004-file "" 0004 0004-successor-temp-key
 check deleted-0005-file "" 0005 0005-deliver-skipped-messages

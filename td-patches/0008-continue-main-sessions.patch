@@ -266,10 +266,10 @@ index eb50e2b..e29ced5 100644
      return raw_connection_ == nullptr ? Slice() : raw_connection_->extra().debug_str;
    }
 diff --git a/td/telegram/MessagesManager.cpp b/td/telegram/MessagesManager.cpp
-index 8831033..7089fd7 100644
+index c453da5..6b81abe 100644
 --- a/td/telegram/MessagesManager.cpp
 +++ b/td/telegram/MessagesManager.cpp
-@@ -34868,7 +34868,14 @@ void MessagesManager::set_channel_pts(Dialog *d, int32 new_pts, const char *sour
+@@ -34871,7 +34871,14 @@ void MessagesManager::set_channel_pts(Dialog *d, int32 new_pts, const char *sour
        }
      }
      if (need_persistent_channel_pts(d->dialog_id)) {
@@ -285,7 +285,7 @@ index 8831033..7089fd7 100644
      }
    } else if (new_pts < d->pts) {
      LOG(ERROR) << "Receive wrong PTS " << new_pts << " in " << d->dialog_id << " from " << source << ". Current PTS is "
-@@ -35631,8 +35638,25 @@ void MessagesManager::on_get_channel_difference(DialogId dialog_id, int32 reques
+@@ -35634,8 +35641,25 @@ void MessagesManager::on_get_channel_difference(DialogId dialog_id, int32 reques
    after_get_channel_difference(dialog_id, true);
  }
  
@@ -311,7 +311,7 @@ index 8831033..7089fd7 100644
    LOG_CHECK(!running_get_channel_difference(dialog_id)) << '"' << active_get_channel_differences_[dialog_id] << '"';
  
    auto log_event_it = get_channel_difference_to_log_event_id_.find(dialog_id);
-@@ -35665,6 +35689,20 @@ void MessagesManager::after_get_channel_difference(DialogId dialog_id, bool succ
+@@ -35668,6 +35692,20 @@ void MessagesManager::after_get_channel_difference(DialogId dialog_id, bool succ
          add_pending_channel_update(dialog_id, std::move(update), update_pts, update_pts_count, std::move(promise),
                                     "apply postponed channel updates", true);
        } else {
@@ -360,10 +360,10 @@ index 6350d28..4ede962 100644
    FlatHashSet<DialogId, DialogIdHash> postponed_chat_read_inbox_updates_;
  
 diff --git a/td/telegram/OptionManager.cpp b/td/telegram/OptionManager.cpp
-index 9d1125b..005a5e9 100644
+index 9c4fc09..4551896 100644
 --- a/td/telegram/OptionManager.cpp
 +++ b/td/telegram/OptionManager.cpp
-@@ -1104,6 +1104,56 @@ void OptionManager::set_option(const string &name, td_api::object_ptr<td_api::Op
+@@ -1110,6 +1110,56 @@ void OptionManager::set_option(const string &name, td_api::object_ptr<td_api::Op
        if (name.size() > 255) {
          return promise.set_error(400, "Option name is too long");
        }
@@ -590,7 +590,7 @@ index 5272a52..7313104 100644
  
    bool can_ignore_background_updates() const {
 diff --git a/td/telegram/UpdatesManager.cpp b/td/telegram/UpdatesManager.cpp
-index b971a6b..b608915 100644
+index 8029df6..fc486db 100644
 --- a/td/telegram/UpdatesManager.cpp
 +++ b/td/telegram/UpdatesManager.cpp
 @@ -50,6 +50,8 @@
@@ -610,7 +610,7 @@ index b971a6b..b608915 100644
  #include "td/utils/Time.h"
  #include "td/utils/utf8.h"
  
-@@ -291,6 +294,8 @@ void UpdatesManager::tear_down() {
+@@ -296,6 +299,8 @@ void UpdatesManager::tear_down() {
  }
  
  void UpdatesManager::start_up() {
@@ -619,7 +619,7 @@ index b971a6b..b608915 100644
    if (td_->auth_manager_->is_bot()) {
      return;
    }
-@@ -503,12 +508,17 @@ void UpdatesManager::repair_pts_gap() {
+@@ -508,12 +513,17 @@ void UpdatesManager::repair_pts_gap() {
  
    VLOG(get_difference) << "Fetch update with PTS = " << pts;
    pts_short_gap_++;
@@ -640,7 +640,7 @@ index b971a6b..b608915 100644
    td_->create_handler<GetPtsUpdateQuery>(std::move(promise))->send(pts - 1);
  }
  
-@@ -658,6 +668,10 @@ void UpdatesManager::run_get_difference(bool is_recursive, const char *source) {
+@@ -663,6 +673,10 @@ void UpdatesManager::run_get_difference(bool is_recursive, const char *source) {
  
    VLOG(get_difference) << "-----BEGIN GET DIFFERENCE----- from " << source << " with PTS = " << pts << ", QTS = " << qts
                         << ", date = " << date;
@@ -651,7 +651,7 @@ index b971a6b..b608915 100644
  
    before_get_difference(false);
  
-@@ -852,7 +866,7 @@ void UpdatesManager::set_date(int32 date, bool from_update, string date_source)
+@@ -857,7 +871,7 @@ void UpdatesManager::set_date(int32 date, bool from_update, string date_source)
  
      date_ = date;
      date_source_ = std::move(date_source);
@@ -660,7 +660,7 @@ index b971a6b..b608915 100644
        G()->td_db()->get_binlog_pmc()->set("updates.date", to_string(date));
      }
    } else if (date < date_) {
-@@ -1335,6 +1349,9 @@ void UpdatesManager::on_get_updates(tl_object_ptr<telegram_api::Updates> &&updat
+@@ -1340,6 +1354,9 @@ void UpdatesManager::on_get_updates(tl_object_ptr<telegram_api::Updates> &&updat
  
  void UpdatesManager::on_get_updates_impl(telegram_api::object_ptr<telegram_api::Updates> updates_ptr,
                                           Promise<Unit> promise) {
@@ -670,7 +670,7 @@ index b971a6b..b608915 100644
    CHECK(updates_ptr != nullptr);
    promise = PromiseCreator::lambda(
        [promise = std::move(promise), update_ids = get_update_ids(updates_ptr.get())](Result<Unit> result) mutable {
-@@ -1461,6 +1478,9 @@ void UpdatesManager::on_get_updates_impl(telegram_api::object_ptr<telegram_api::
+@@ -1466,6 +1483,9 @@ void UpdatesManager::on_get_updates_impl(telegram_api::object_ptr<telegram_api::
  }
  
  void UpdatesManager::on_failed_get_updates_state(Status &&error) {
@@ -680,7 +680,7 @@ index b971a6b..b608915 100644
    if (G()->close_flag() || !td_->auth_manager_->is_authorized()) {
      return;
    }
-@@ -1473,6 +1493,9 @@ void UpdatesManager::on_failed_get_updates_state(Status &&error) {
+@@ -1478,6 +1498,9 @@ void UpdatesManager::on_failed_get_updates_state(Status &&error) {
  }
  
  void UpdatesManager::on_failed_get_difference(Status &&error) {
@@ -690,7 +690,7 @@ index b971a6b..b608915 100644
    if (G()->close_flag() || !td_->auth_manager_->is_authorized()) {
      return;
    }
-@@ -1508,9 +1531,15 @@ void UpdatesManager::schedule_get_difference(const char *source) {
+@@ -1513,9 +1536,15 @@ void UpdatesManager::schedule_get_difference(const char *source) {
  }
  
  void UpdatesManager::on_get_updates_state(tl_object_ptr<telegram_api::updates_state> &&state, const char *source) {
@@ -706,7 +706,7 @@ index b971a6b..b608915 100644
    // TODO use state->unread_count;
  
    if (get_pts() == std::numeric_limits<int32>::max()) {
-@@ -1530,6 +1559,7 @@ void UpdatesManager::on_get_updates_state(tl_object_ptr<telegram_api::updates_st
+@@ -1535,6 +1564,7 @@ void UpdatesManager::on_get_updates_state(tl_object_ptr<telegram_api::updates_st
      set_pts(state->pts_, full_source.c_str()).set_value(Unit());
      set_date(state->date_, false, std::move(full_source));
      add_qts(state->qts_).set_value(Unit());
@@ -714,7 +714,7 @@ index b971a6b..b608915 100644
  
      seq_ = state->seq_;
    }
-@@ -2028,6 +2058,8 @@ void UpdatesManager::init_state() {
+@@ -2033,6 +2063,8 @@ void UpdatesManager::init_state() {
        running_get_difference_ = true;
  
        before_get_difference(true);
@@ -723,7 +723,7 @@ index b971a6b..b608915 100644
  
        auto promise = PromiseCreator::lambda([](Result<tl_object_ptr<telegram_api::updates_state>> result) {
          if (result.is_ok()) {
-@@ -2048,10 +2080,23 @@ void UpdatesManager::init_state() {
+@@ -2053,10 +2085,23 @@ void UpdatesManager::init_state() {
    last_confirmed_pts_ = get_pts();
    qts_manager_.init(to_integer<int32>(pmc->get("updates.qts")));
    last_confirmed_qts_ = get_qts();
@@ -747,7 +747,7 @@ index b971a6b..b608915 100644
    get_difference("init_state");
  }
  
-@@ -2067,6 +2112,335 @@ uint64 UpdatesManager::get_most_unused_auth_key_id() {
+@@ -2072,6 +2117,335 @@ uint64 UpdatesManager::get_most_unused_auth_key_id() {
    return min_auth_key_id;
  }
  
@@ -1083,7 +1083,7 @@ index b971a6b..b608915 100644
  void UpdatesManager::on_update_from_auth_key_id(uint64 auth_key_id) {
    if (auth_key_id == 0) {
      return;
-@@ -2197,16 +2571,84 @@ void UpdatesManager::process_get_difference_updates(
+@@ -2202,16 +2576,84 @@ void UpdatesManager::process_get_difference_updates(
                   Promise<Unit>());
    }
  
@@ -1168,7 +1168,7 @@ index b971a6b..b608915 100644
  
    LOG(DEBUG) << "Result of get difference: " << to_string(difference_ptr);
  
-@@ -2215,6 +2657,7 @@ void UpdatesManager::on_get_difference(tl_object_ptr<telegram_api::updates_Diffe
+@@ -2220,6 +2662,7 @@ void UpdatesManager::on_get_difference(tl_object_ptr<telegram_api::updates_Diffe
      case telegram_api::updates_differenceEmpty::ID: {
        auto difference = move_tl_object_as<telegram_api::updates_differenceEmpty>(difference_ptr);
        set_date(difference->date_, false, "on_get_difference_empty");
@@ -1176,7 +1176,7 @@ index b971a6b..b608915 100644
        seq_ = difference->seq_;
  
        process_pending_qts_updates();
-@@ -2353,8 +2796,25 @@ void UpdatesManager::on_get_difference(tl_object_ptr<telegram_api::updates_Diffe
+@@ -2358,8 +2801,25 @@ void UpdatesManager::on_get_difference(tl_object_ptr<telegram_api::updates_Diffe
    }
  }
  
@@ -1203,7 +1203,7 @@ index b971a6b..b608915 100644
    if (G()->close_flag() || !td_->auth_manager_->is_authorized()) {
      return;
    }
-@@ -2466,6 +2926,15 @@ void UpdatesManager::confirm_pts_qts(int32 qts) {
+@@ -2471,6 +2931,15 @@ void UpdatesManager::confirm_pts_qts(int32 qts) {
  void UpdatesManager::after_get_difference() {
    CHECK(!running_get_difference_);
  
@@ -1219,7 +1219,7 @@ index b971a6b..b608915 100644
    retry_timeout_.cancel_timeout();
    retry_time_ = 1;
  
-@@ -3000,6 +3469,9 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
+@@ -3005,6 +3474,9 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
        LOG(INFO) << "Receive old updates with seq_begin = " << seq_begin << ", seq_end = " << seq_end
                  << ", but seq = " << seq_ << " from " << source;
      }
@@ -1229,7 +1229,7 @@ index b971a6b..b608915 100644
      return lock.set_value(Unit());
    }
  
-@@ -3015,6 +3487,24 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
+@@ -3020,6 +3492,24 @@ void UpdatesManager::on_pending_updates(vector<tl_object_ptr<telegram_api::Updat
    set_seq_gap_timeout(receive_time + MAX_UNFILLED_GAP_TIME - Time::now());
  }
  
@@ -1254,7 +1254,7 @@ index b971a6b..b608915 100644
  void UpdatesManager::on_pending_updates_processed(Result<Unit> result, Promise<Unit> promise) {
    being_processed_updates_--;
    promise.set_result(std::move(result));
-@@ -3692,6 +4182,8 @@ void UpdatesManager::process_all_pending_pts_updates() {
+@@ -3697,6 +4187,8 @@ void UpdatesManager::process_all_pending_pts_updates() {
    set_pts(accumulated_pts_, "process_all_pending_pts_updates")
        .set_value(Unit());  // TODO can't set until updates are stored on persistent storage
    drop_all_pending_pts_updates();
@@ -1263,7 +1263,7 @@ index b971a6b..b608915 100644
  }
  
  void UpdatesManager::drop_all_pending_pts_updates() {
-@@ -3792,6 +4284,9 @@ void UpdatesManager::process_postponed_pts_updates() {
+@@ -3797,6 +4289,9 @@ void UpdatesManager::process_postponed_pts_updates() {
  }
  
  void UpdatesManager::process_pending_pts_updates() {
@@ -1273,7 +1273,7 @@ index b971a6b..b608915 100644
    if (pending_pts_updates_.empty()) {
      return;
    }
-@@ -3850,6 +4345,9 @@ void UpdatesManager::process_pending_pts_updates() {
+@@ -3855,6 +4350,9 @@ void UpdatesManager::process_pending_pts_updates() {
  }
  
  void UpdatesManager::process_pending_seq_updates() {
@@ -1283,7 +1283,7 @@ index b971a6b..b608915 100644
    if (!pending_seq_updates_.empty()) {
      LOG(DEBUG) << "Trying to process " << pending_seq_updates_.size() << " pending seq updates";
      // must not return, because in case of seq overflow there are no pending seq updates
-@@ -3878,7 +4376,12 @@ void UpdatesManager::process_pending_seq_updates() {
+@@ -3883,7 +4381,12 @@ void UpdatesManager::process_pending_seq_updates() {
          LOG(ERROR) << "Receive updates with seq_begin = " << seq_begin << ", seq_end = " << seq_end
                     << ", but seq = " << seq_;
        }
@@ -1297,7 +1297,7 @@ index b971a6b..b608915 100644
      }
      pending_seq_updates_.erase(update_it);
    }
-@@ -3907,6 +4410,9 @@ void UpdatesManager::process_pending_seq_updates() {
+@@ -3912,6 +4415,9 @@ void UpdatesManager::process_pending_seq_updates() {
  }
  
  void UpdatesManager::process_pending_qts_updates() {
@@ -1308,7 +1308,7 @@ index b971a6b..b608915 100644
      return;
    }
 diff --git a/td/telegram/UpdatesManager.h b/td/telegram/UpdatesManager.h
-index dad80cb..afa4650 100644
+index c0bafda..98d2796 100644
 --- a/td/telegram/UpdatesManager.h
 +++ b/td/telegram/UpdatesManager.h
 @@ -13,6 +13,7 @@
@@ -1375,7 +1375,7 @@ index dad80cb..afa4650 100644
    void add_pending_pts_update(tl_object_ptr<telegram_api::Update> &&update, int32 new_pts, int32 pts_count,
                                double receive_time, Promise<Unit> &&promise, const char *source);
  
-@@ -348,6 +384,56 @@ class UpdatesManager final : public Actor {
+@@ -353,6 +389,56 @@ class UpdatesManager final : public Actor {
    };
    FlatHashMap<uint64, SessionInfo> session_infos_;
  
@@ -1432,7 +1432,7 @@ index dad80cb..afa4650 100644
    double next_notify_speed_limited_[2] = {0.0, 0.0};
  
    void start_up() final;
-@@ -401,6 +487,8 @@ class UpdatesManager final : public Actor {
+@@ -406,6 +492,8 @@ class UpdatesManager final : public Actor {
  
    void on_get_difference(tl_object_ptr<telegram_api::updates_Difference> &&difference_ptr);
  
@@ -1441,7 +1441,7 @@ index dad80cb..afa4650 100644
    void process_get_difference_updates(vector<tl_object_ptr<telegram_api::Message>> &&new_messages,
                                        vector<tl_object_ptr<telegram_api::EncryptedMessage>> &&new_encrypted_messages,
                                        vector<tl_object_ptr<telegram_api::Update>> &&other_updates);
-@@ -415,6 +503,9 @@ class UpdatesManager final : public Actor {
+@@ -420,6 +508,9 @@ class UpdatesManager final : public Actor {
  
    void on_pending_updates_processed(Result<Unit> result, Promise<Unit> promise);
  
@@ -1451,7 +1451,7 @@ index dad80cb..afa4650 100644
    void process_updates(vector<tl_object_ptr<telegram_api::Update>> &&updates, bool force_apply,
                         Promise<Unit> &&promise);
  
-@@ -454,7 +545,10 @@ class UpdatesManager final : public Actor {
+@@ -459,7 +550,10 @@ class UpdatesManager final : public Actor {
  
    void repair_pts_gap();
  
@@ -1546,7 +1546,7 @@ index 0000000..b8f1e84
 +
 +}  // namespace td
 diff --git a/td/telegram/net/NetQueryDispatcher.cpp b/td/telegram/net/NetQueryDispatcher.cpp
-index edfc891..0099fd2 100644
+index 27fafd4..b30bb2d 100644
 --- a/td/telegram/net/NetQueryDispatcher.cpp
 +++ b/td/telegram/net/NetQueryDispatcher.cpp
 @@ -361,6 +361,43 @@ void NetQueryDispatcher::destroy_auth_keys(Promise<> promise) {
@@ -2402,7 +2402,7 @@ index c375b03..90b584c 100644
    unique_ptr<Callback> callback_;
    std::shared_ptr<AuthDataShared> auth_data_;
 diff --git a/td/telegram/net/TempAuthKeyWatchdog.h b/td/telegram/net/TempAuthKeyWatchdog.h
-index f622818..faae34b 100644
+index e5f17c5..9f00398 100644
 --- a/td/telegram/net/TempAuthKeyWatchdog.h
 +++ b/td/telegram/net/TempAuthKeyWatchdog.h
 @@ -7,6 +7,7 @@
@@ -2435,7 +2435,7 @@ index f622818..faae34b 100644
  class TempAuthKeyWatchdog final : public NetQueryCallback {
    class RegisteredAuthKeyImpl {
     public:
-@@ -64,6 +72,10 @@ class TempAuthKeyWatchdog final : public NetQueryCallback {
+@@ -73,6 +81,10 @@ class TempAuthKeyWatchdog final : public NetQueryCallback {
    int32 resync_count_ = 0;
    bool need_sync_ = false;
    bool run_sync_ = false;
@@ -2446,7 +2446,7 @@ index f622818..faae34b 100644
  
    void register_auth_key_id_impl(int64 id) {
      LOG(INFO) << "Register key " << id;
-@@ -77,6 +89,7 @@ class TempAuthKeyWatchdog final : public NetQueryCallback {
+@@ -86,6 +98,7 @@ class TempAuthKeyWatchdog final : public NetQueryCallback {
      LOG(INFO) << "Unregister key " << id;
      if (!--id_count_[id]) {
        id_count_.erase(id);
@@ -2454,7 +2454,7 @@ index f622818..faae34b 100644
      }
      need_sync();
    }
-@@ -113,6 +126,9 @@ class TempAuthKeyWatchdog final : public NetQueryCallback {
+@@ -122,6 +135,9 @@ class TempAuthKeyWatchdog final : public NetQueryCallback {
    void timeout_expired() final {
      LOG(DEBUG) << "Sync timeout expired";
      CHECK(!run_sync_);
@@ -2464,7 +2464,7 @@ index f622818..faae34b 100644
      if (!need_sync_) {
        LOG(ERROR) << "Do not need sync..";
        return;
-@@ -128,10 +144,44 @@ class TempAuthKeyWatchdog final : public NetQueryCallback {
+@@ -137,10 +153,44 @@ class TempAuthKeyWatchdog final : public NetQueryCallback {
        auth_key_ids.push_back(id_count.first);
      }
      if (!G()->close_flag()) {
@@ -2512,7 +2512,7 @@ index f622818..faae34b 100644
    }
  
    void on_result(NetQueryPtr query) final {
-@@ -143,6 +193,7 @@ class TempAuthKeyWatchdog final : public NetQueryCallback {
+@@ -152,6 +202,7 @@ class TempAuthKeyWatchdog final : public NetQueryCallback {
        LOG(ERROR) << "Receive error for auth_dropTempAuthKeys: " << query->error();
        need_sync_ = true;
        resync_count_ = MAX_RESYNC_COUNT;

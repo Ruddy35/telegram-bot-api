@@ -48,6 +48,10 @@ next event, as it does 2 minutes before the key expires, once in 23-24 hours; "T
 session_id <id>" is logged, when the server bound a new key. So the renewal of a key is an event of the test, which can
 come in any phase of a handover (W35-W37 of handover/all_orders.h).
 
+While the option xtest_no_key_poll is set, TempAuthKeyWatchdog doesn't poll xkeep_temp_auth_keys every 5 seconds: it logs
+"Test: auth.dropTempAuthKeys is postponed without the poll" and waits for an event, so that a test sees, whether the
+reset of the option causes the request (W37c).
+
 A change of the option xtest_log_sizes logs the numbers of what the td-patches keep in the process and in the instance
 ("Test sizes: ..."): the tables of the sessions, the journal of the relay, the passed ranges of seqs, the held updates, the
 markers and the running repairs, so that the day run (handover/day_run.h) checks that nothing grows.
@@ -56,10 +60,10 @@ The patch changes lines of td-patches 0003 and 0008, so after it is applied CMak
 configure a tree with this patch only once (the Docker image does), as with handover/0006.
 
 diff --git a/td/telegram/OptionManager.cpp b/td/telegram/OptionManager.cpp
-index 7304cea..1ace950 100644
+index 716499e..7efbc1f 100644
 --- a/td/telegram/OptionManager.cpp
 +++ b/td/telegram/OptionManager.cpp
-@@ -765,6 +765,19 @@ void OptionManager::on_option_updated(Slice name) {
+@@ -766,6 +766,19 @@ void OptionManager::on_option_updated(Slice name) {
          set_option_boolean("xfirst_main_session_idle", false);
          G()->net_query_dispatcher().update_first_main_session();
        }
@@ -293,7 +297,7 @@ index c657e1a..b0e1be7 100644
  }
  
 diff --git a/td/telegram/UpdatesManager.cpp b/td/telegram/UpdatesManager.cpp
-index b608915..1813e3b 100644
+index fc486db..7d7a993 100644
 --- a/td/telegram/UpdatesManager.cpp
 +++ b/td/telegram/UpdatesManager.cpp
 @@ -127,6 +127,11 @@
@@ -308,7 +312,7 @@ index b608915..1813e3b 100644
  int VERBOSITY_NAME(get_difference) = VERBOSITY_NAME(INFO);
  
  class GetUpdatesStateQuery final : public Td::ResultHandler {
-@@ -2154,6 +2159,10 @@ void UpdatesManager::start_update_relay(Promise<Unit> &&promise) {
+@@ -2159,6 +2164,10 @@ void UpdatesManager::start_update_relay(Promise<Unit> &&promise) {
    }
    if (producer_relay_ == nullptr) {
      producer_relay_ = UpdateRelays::get(relay_id);
@@ -319,7 +323,7 @@ index b608915..1813e3b 100644
      if (!producer_relay_->has_other_instances(get_relay_instance_id())) {
        // the copies of an earlier handover of the bot are obsolete: it ended before this one could start
        producer_relay_->erase();
-@@ -2309,6 +2318,26 @@ void UpdatesManager::subscribe_to_update_relay() {
+@@ -2314,6 +2323,26 @@ void UpdatesManager::subscribe_to_update_relay() {
      return;
    }
    is_update_relay_subscribed_ = true;
@@ -346,7 +350,7 @@ index b608915..1813e3b 100644
    // the journal is taken and this instance becomes the consumer under one mutex, so that no copy is lost or reordered
    auto copies = successor_relay_->subscribe(
        get_relay_instance_id(), [actor_id = actor_id(this)](BufferSlice &&update, uint64 auth_key_id) {
-@@ -2441,6 +2470,29 @@ void UpdatesManager::on_update_relay_check() {
+@@ -2446,6 +2475,29 @@ void UpdatesManager::on_update_relay_check() {
    set_promises(update_relay_clean_promises_);
  }
  
@@ -377,10 +381,10 @@ index b608915..1813e3b 100644
    if (auth_key_id == 0) {
      return;
 diff --git a/td/telegram/UpdatesManager.h b/td/telegram/UpdatesManager.h
-index afa4650..83c3a82 100644
+index 98d2796..9eb3dd9 100644
 --- a/td/telegram/UpdatesManager.h
 +++ b/td/telegram/UpdatesManager.h
-@@ -206,6 +206,9 @@ class UpdatesManager final : public Actor {
+@@ -210,6 +210,9 @@ class UpdatesManager final : public Actor {
  
    // whether the instance is the next instance of a hot handover, whose previous instance is in the process (the option
    // xsingle_main_session at the start of the instance); otherwise it is a cold start
@@ -390,7 +394,7 @@ index afa4650..83c3a82 100644
    bool is_hot_handover_successor() const {
      return is_hot_handover_successor_;
    }
-@@ -423,6 +426,9 @@ class UpdatesManager final : public Actor {
+@@ -428,6 +431,9 @@ class UpdatesManager final : public Actor {
  
    void start_successor_update_relay();
    void subscribe_to_update_relay();
@@ -777,7 +781,7 @@ index 90b584c..a0e9ba1 100644
    void on_failed();
    void on_closed();
 diff --git a/td/telegram/net/TempAuthKeyWatchdog.h b/td/telegram/net/TempAuthKeyWatchdog.h
-index faae34b..51f9902 100644
+index 9f00398..8e138cf 100644
 --- a/td/telegram/net/TempAuthKeyWatchdog.h
 +++ b/td/telegram/net/TempAuthKeyWatchdog.h
 @@ -18,6 +18,8 @@
@@ -801,7 +805,7 @@ index faae34b..51f9902 100644
  class TempAuthKeyWatchdog final : public NetQueryCallback {
    class RegisteredAuthKeyImpl {
     public:
-@@ -78,11 +85,31 @@ class TempAuthKeyWatchdog final : public NetQueryCallback {
+@@ -87,11 +94,31 @@ class TempAuthKeyWatchdog final : public NetQueryCallback {
    std::set<int64> sent_unregistered_ids_;
  
    void register_auth_key_id_impl(int64 id) {
@@ -833,6 +837,17 @@ index faae34b..51f9902 100644
    }
  
    void unregister_auth_key_id_impl(int64 id) {
+@@ -143,6 +170,10 @@ class TempAuthKeyWatchdog final : public NetQueryCallback {
+       return;
+     }
+     if (G()->get_option_boolean("xkeep_temp_auth_keys")) {
++      if (G()->get_option_boolean("xtest_no_key_poll")) {
++        LOG(WARNING) << "Test: auth.dropTempAuthKeys is postponed without the poll";  // test only
++        return;
++      }
+       return set_timeout_in(RESYNC_DELAY);  // the other instance of the bot uses its temporary keys
+     }
+     need_sync_ = false;
 diff --git a/td/telegram/net/UpdateRelay.h b/td/telegram/net/UpdateRelay.h
 index a3ab32d..0f4ba11 100644
 --- a/td/telegram/net/UpdateRelay.h

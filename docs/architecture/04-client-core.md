@@ -409,6 +409,7 @@ cancel_restart (hot, before the commit): reset the options of TDLib (xinvoke and
   `dir_` or `dir_ + "1/"` if `dir_ + "db"` contains `1`. `start_up` reads that file: if it exists but can't be read or
   contains anything but `0` or `1`, it logs an error and stops the `Client` at once (`need_close_`), so the request
   gets `429 retry after 5` and a later one starts the bot again.
+  With `xcontinue_main_sessions` TDLib reserves no main session of a bot, whose `session_count` is 2, so it uses both.
 * A successor (`is_successor_`) gets `on_predecessor_closed` from `ClientManager`: it clears `xsingle_main_session`,
   then `xkeep_temp_auth_keys`, so it uses all its main sessions and its watchdog keeps the keys it took over.
 * `set_successor` gives the old instance the `ActorId` of the new one; updates added by the retired instance wake the

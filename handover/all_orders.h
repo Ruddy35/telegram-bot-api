@@ -1,5 +1,5 @@
 // The wire level of report RC2, 6.6: the scenarios W1-W39 (and the variants W1b, W1c, W3b, W11b, W18b, W23b, W26b,
-// W31b, W32b, W32c, W35b, W35c, W36b, W36c, W36d, W37b, W38b, W38c),
+// W31b, W32b, W32c, W35b, W35c, W36b, W36c, W36d, W37b, W37c, W38b, W38c),
 // each played in every order of its held events, with the real TDLib against the fake DC (included by
 // continuation_test.cpp, --only=orders or --only=W1,...); each one fails under a mutation of the mechanism, which it
 // covers (VERIFICATION.md, "The wire level of hot handovers: a killing mutation per scenario").
@@ -3035,23 +3035,34 @@ struct OldKey {
           return true;
         });
   }
-  // the server assigns a new message and a callback query to the session of the old key, while it keeps the key,
-  // otherwise to that of the current one, and then a message to another session, which shows a gap of PTS
+  // the server assigns new messages and a callback query to the session of the old key, while it keeps the key,
+  // otherwise to that of the current one, and messages to another session, which show the gaps of PTS: one message
+  // before the first of them, for which TDLib requests a repair, and two before the second one, so that only
+  // getDifference can return them (8 of the 21 gaps, in which v10.3.6 lost messages in production, had no repair)
   void assign(int32 id, int other_slot) {
     bool is_old = is_kept();
     auto &updates = is_old && !is_request_missing && !bot.server->handled_drop_since(since) ? window : strict;
     auto key = is_old ? key_id : current_key(slot);
-    auto body = bot.server->new_message(id, false);
-    bot.server->assign_message(id, key);
-    run.check(bot.dc->push_to_session(key, session_id, body) != 0, "the server doesn't know the session");
+    auto push = [&](int32 message_id) {
+      auto body = bot.server->new_message(message_id, false);
+      bot.server->assign_message(message_id, key);
+      run.check(bot.dc->push_to_session(key, session_id, body) != 0, "the server doesn't know the session");
+      updates.emplace_back('m', message_id);
+    };
+    auto push_other = [&](int32 message_id) {
+      auto body = bot.server->new_message(message_id, false);
+      auto other_key = current_key(other_slot);
+      bot.server->assign_message(message_id, other_key);
+      bot.dc->push_to_session(other_key, bot.S[other_slot], body);
+      strict.emplace_back('m', message_id);
+    };
+    push(id);
     bot.dc->push_to_session(key, session_id, bot.server->callback_query(1000 + id));
-    updates.emplace_back('m', id);
     updates.emplace_back('q', 1000 + id);
-    auto other = bot.server->new_message(id + 1, false);
-    auto other_key = current_key(other_slot);
-    bot.server->assign_message(id + 1, other_key);
-    bot.dc->push_to_session(other_key, bot.S[other_slot], other);
-    strict.emplace_back('m', id + 1);
+    push_other(id + 1);
+    push(id + 2);
+    push(id + 3);
+    push_other(id + 4);
   }
   // waits for the first request, which arrived after the key went out of use; without one within the safety net the
   // updates assigned from now on must be delivered too: the key isn't dropped, while the instance runs
@@ -3242,7 +3253,7 @@ void w36(Run &run, Context &context, bool is_a, int slot, bool is_request_failed
   steps.push_back(old_key.renew_step(renewal, {}));
   if (is_request_failed) {
     std::lock_guard<std::mutex> guard(bot.server->mutex);
-    bot.server->fail_drops = 1;
+    bot.server->fail_drop_after_bind = old_key.session_id;
   }
   auto close_after = is_a ? vector<string>{"B starts", renewal} : vector<string>();
   steps.push_back(action_step("A closes", close_after, [&] { run.check(bot.close_a(), "A didn't close"); }));
@@ -3264,13 +3275,19 @@ void w36(Run &run, Context &context, bool is_a, int slot, bool is_request_failed
   run.check(lines_since(bot.log_start, bot.b->client, {"Generate new session_id"}).empty(),
             "B didn't continue every session of A");
   old_key.finish();
+  if (is_request_failed) {
+    std::lock_guard<std::mutex> guard(bot.server->mutex);
+    run.check(bot.server->failed_drop_count == 1, "the first request after the bind of the new key didn't fail");
+  }
 }
 
 // W37: a session, which nobody continues: B may open one main session less than A had, so S_2 is never continued; its
 // key is dropped after B's growth. W37b: the session, in which A prepared a key for a next instance (td-patch 0004), and
-// the preparation is cancelled
-void w37(Run &run, Context &context, bool is_successor_key) {
-  Bot bot(run.driver, context, is_successor_key ? "w37b" : "w37");
+// the preparation is cancelled. W37c: as W37, but the watchdog of B postpones its request after the registration of the
+// last key of B, because xkeep_temp_auth_keys is reset later, as on a loaded server; the reset is the last event, so it
+// must cause the request: the poll of the option every 5 seconds, only a safety net, is off
+void w37(Run &run, Context &context, bool is_successor_key, bool is_late_reset = false) {
+  Bot bot(run.driver, context, is_successor_key ? "w37b" : is_late_reset ? "w37c" : "w37");
   bot.use_real_key_rules();
   auto &driver = run.driver;
   vector<Step> steps;
@@ -3299,11 +3316,32 @@ void w37(Run &run, Context &context, bool is_successor_key) {
     old_key.session_id = bot.S[2];
     old_key.key_id = bot.K[2];
     driver.call(bot.b->client, set_option({"xreserved_main_session_count", 'i', 2}));
-    end_of_use = "B grows to 2 sessions";
-    steps.push_back(action_step(end_of_use, {}, [&] {
-      old_key.since = now();
-      bot.grow(*bot.b);
-    }));
+    if (is_late_reset) {
+      driver.call(bot.b->client, set_option({"xtest_no_key_poll", 'b'}));
+      steps.push_back(action_step(
+          "B opens 2 sessions", {},
+          [&] {
+            old_key.log_from = log_size();
+            driver.send(bot.b->client, set_option({"xrelay_updates", 'e'}));
+            driver.send(bot.b->client, set_option({"xsingle_main_session", 'e'}));
+          },
+          [&] {
+            auto client = bot.b->client;
+            auto continued = line_index_since(old_key.log_from, client, {"Continue session_id " + str(bot.S[1])});
+            return continued >= 0 && line_index_since(static_cast<size_t>(continued), client,
+                                                      {"Test: auth.dropTempAuthKeys is postponed"}) >= 0;
+          }));
+    }
+    end_of_use = is_late_reset ? "xkeep_temp_auth_keys is reset" : "B grows to 2 sessions";
+    steps.push_back(
+        action_step(end_of_use, is_late_reset ? vector<string>{"B opens 2 sessions"} : vector<string>(), [&] {
+          old_key.since = now();
+          if (is_late_reset) {
+            driver.send(bot.b->client, set_option({"xkeep_temp_auth_keys", 'e'}));
+          } else {
+            bot.grow(*bot.b);
+          }
+        }));
   }
   steps.push_back(action_step("updates for the session", {end_of_use}, [&] {
     old_key.wait_first_request(12);
@@ -3748,6 +3786,10 @@ void run_all_orders(const TestRsaKey &rsa, int64 fingerprint, const string &work
       {"W37b", "the session, which prepared a key for a next instance, after a cancel",
        [&](Run &run) {
          w37(run, context, true);
+       }},
+      {"W37c", "a handed over session, which B never continues, and a late reset of xkeep_temp_auth_keys",
+       [&](Run &run) {
+         w37(run, context, false, true);
        }},
       {"W38", "the answer to a repair with the only copy of the message of the missing PTS",
        [&](Run &run) {

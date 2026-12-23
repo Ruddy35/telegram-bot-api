@@ -8,11 +8,14 @@ by the server, and the documentation mentions only existing command line options
 of hot handovers: no check asserts anything about elapsed time (report RC2, 6.1 and 6.8 p. 5); a test waits only for
 facts, and a timeout only ends a test, which makes no progress.
 
+The shell of the first line of every test script and of the entrypoint parses it (sh doesn't know what bash knows).
+
 Usage: python3 test/test_docs.py
 """
 import io
 import os
 import re
+import subprocess
 import tokenize
 import unittest
 
@@ -195,6 +198,12 @@ def cpp_checks(source):
 
 
 class TestSourcesTest(unittest.TestCase):
+    def test_scripts_parse(self):
+        for path in ['test/run_all.sh', 'test/handover/guard_check.sh', 'handover/run_tests.sh', 'docker/entrypoint.sh']:
+            shell = read(path).split('\n', 1)[0][2:].split()
+            result = subprocess.run(shell + ['-n', os.path.join(ROOT, path)], capture_output=True, text=True)
+            self.assertEqual((result.returncode, result.stderr), (0, ''), path)
+
     def test_no_time_assertions(self):
         found = []
         for path in TIME_FREE_TESTS:

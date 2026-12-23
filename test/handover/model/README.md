@@ -125,7 +125,8 @@ Session is closed"), was checked only against an early end of a record, never ag
 
 `key_model.py` explores the keys: the renewal of a key by any Session at any time, the forgotten key (404), the hand over,
 the records, the continuation, the options `xkeep_temp_auth_keys`, `xsingle_main_session` and `xprepare_successor_key`,
-the watchdog with the queue of its messages and its request in flight, the server, which keeps a key, until a request
+the watchdog with the queue of its messages and its request in flight (after the reset of `xkeep_temp_auth_keys` the
+request is possible at once, as in the code since the review of v10.3.7; W37c checks it), the server, which keeps a key, until a request
 without it arrives, and assigns an update to the session of any key, which it keeps; for A, B, the second attempt of B,
 the takeover by A after both attempts failed and the normal instance after it. It is a separate model, because an update
 and a key meet in one fact only (an update assigned to a session, which nobody reads), and the product of both models

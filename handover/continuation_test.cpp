@@ -778,6 +778,7 @@ struct Server {
     bool omit;  // M2: getDifference covers its PTS, but doesn't return it
     bool only_repair = false;  // omitted, but the answer to the next repair of its PTS or of a previous one has it
     uint64 key_id = 0;       // real_key_rules: the update is assigned to the session of the key
+    bool is_handed = false;  // real_key_rules: the answer to a repair had the update
     bool is_passed = false;  // real_key_rules: a getDifference passed the update without returning it
   };
   vector<LoggedMessage> pts_log;  // new messages of the user in the private chat with the bot, by PTS
@@ -797,7 +798,9 @@ struct Server {
   // a bound key lives with its session, whether a client reads it or not, until an auth.dropTempAuthKeys without the key
   // arrives, which forgets both; the server assigns an update to the session of any living key (assign_message);
   // getDifference passes an update assigned to the session of a living key without returning it, and never returns
-  // an update up to the PTS, from which an earlier getDifference of any instance started
+  // an update up to the PTS, from which an earlier getDifference of any instance started; a repair of one PTS (a
+  // getDifference with pts_limit) returns the first update after its PTS with the PTS of this update in the state, also
+  // one assigned to the session of a living key, and a later getDifference passes it (the day run has the same rules)
   bool real_key_rules = false;
   std::set<uint64> bound_keys;
   std::map<uint64, std::pair<uint64, double>> last_binds;  // session_id -> the key bound last in it, the time
@@ -810,6 +813,8 @@ struct Server {
   vector<Drop> handled_drops;
   bool keeps_requesting_key = false;  // the key, with which auth.dropTempAuthKeys came, is never dropped (day_run.h)
   int fail_drops = 0;       // the next auth.dropTempAuthKeys, whose number is this, fail and drop nothing
+  uint64 fail_drop_after_bind = 0;  // the first auth.dropTempAuthKeys after the next bind in the session fails
+  int failed_drop_count = 0;
   bool hold_drops = false;  // auth.dropTempAuthKeys is on its way, until the test releases it (release_drops)
   vector<WireMessage> held_drops;
 
@@ -881,6 +886,10 @@ struct Server {
     if (m.name == "auth.bindTempAuthKey") {
       bound_keys.insert(m.key_id);
       last_binds[m.session_id] = {m.key_id, m.time};
+      if (m.session_id == fail_drop_after_bind) {
+        fail_drop_after_bind = 0;
+        fail_drops = 1;
+      }
     }
     if (m.name == "auth.dropTempAuthKeys" && real_key_rules) {
       if (can_hold && hold_drops) {
@@ -889,6 +898,7 @@ struct Server {
       }
       if (fail_drops > 0) {
         fail_drops--;
+        failed_drop_count++;
         fake_dc.send_result_to_session(m.session_id, m.msg_id, tl_rpc_error(400, "FAKE_DC_FAILURE"), m.key_id);
         return;
       }
@@ -944,13 +954,24 @@ struct Server {
         answer = tl_difference_slice({message(it->message_id)}, {tl_user(USER_ID)},
                                      tl_updates_state(it->pts, 50, date, state_seq));
       }
+    } else if (m.name == "updates.getDifference" && m.tag == "pts_limit") {
+      requested_pts = std::max(requested_pts, m.int_args.empty() ? 0 : m.int_args[0]);
+      auto it = std::find_if(pts_log.begin(), pts_log.end(),
+                             [&](const LoggedMessage &logged) { return logged.pts > requested_pts && !logged.omit; });
+      if (it == pts_log.end()) {
+        answer = tl_difference_empty(date, state_seq);
+      } else {
+        it->is_handed = true;
+        answer = tl_difference_slice({message(it->message_id)}, {tl_user(USER_ID)},
+                                     tl_updates_state(it->pts, 50, date, state_seq));
+      }
     } else if (m.name == "updates.getDifference") {
       Difference difference{m.time, m.key_id, m.session_id, m.int_args.empty() ? 0 : m.int_args[0], {}, state_pts};
       vector<string> messages;
       auto start_pts = real_key_rules ? std::max(difference.pts, requested_pts) : difference.pts;
       requested_pts = std::max(requested_pts, difference.pts);
       for (auto &logged : pts_log) {
-        if (real_key_rules && logged.pts > start_pts && bound_keys.count(logged.key_id) != 0) {
+        if (real_key_rules && logged.pts > start_pts && (logged.is_handed || bound_keys.count(logged.key_id) != 0)) {
           logged.is_passed = true;
         } else if (logged.pts > start_pts && !logged.omit) {
           messages.push_back(message(logged.message_id));

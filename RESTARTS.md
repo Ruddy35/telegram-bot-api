@@ -161,7 +161,11 @@ Requests and updates of a polling bot pause for less than a second instead of up
 
 With the option every restart is a hot handover; the server never makes a usual restart then. Every instance uses one
 main session per DC less than the bot is allowed (`session_count - 1`, at least 1), and the new instance of a handover
-starts with 1, so that the two instances together open `session_count` main sessions, but at least 2.
+starts with 1, so that the two instances together open `session_count` main sessions, but at least 2. With
+[session continuation](#session-continuation) the new instance takes the main session `#0` over instead of opening one
+more, so a bot with `session_count` 2 uses both sessions all the time, and the two instances together never have more
+than 2. (Until v10.3.6 the old instance of such a bot opened `#1` only for the handover, the new one didn't continue it,
+and what Telegram assigned to it, until its key was dropped, was lost.)
 
 Telegram allows a bot `tmp_sessions` main sessions at once (the TDLib option `session_count`, which is 0 if the server
 sends no `tmp_sessions`); its documentation says: "The client must not open more concurrent sessions towards the home
@@ -370,8 +374,8 @@ update without the message, if TDLib knows the users and chats of the update; du
 gaps in the updates, which the Telegram server splits between their main sessions, with `getDifference`. It decides a
 skipped message, an edit and, for bots, a message of a channel by the identity of the message: it delivers it, unless the
 instance sent the message, or this or a newer version of it, as an update; only at a cold start an update with a PTS up
-to the PTS of the start is old; the next instance of a hot handover also postpones the updates received during its
-first `getDifference` instead of dropping them. It relies on
+to the PTS of the start, or an old update of a channel made before the start, is old; the next instance of a hot
+handover also postpones the updates received during its first `getDifference` instead of dropping them. It relies on
 TDLib keeping messages in memory for `--message-unload-delay-seconds`, at least 60 seconds, and doesn't deliver a
 message sent at least half of it ago. It logs the outcome of every such update: the warnings `Deliver skipped
 updateNewMessage ...: added`, `Can't deliver skipped updateNewMessage ...: it has unknown users or chats` and `Don't
@@ -609,7 +613,8 @@ message"):
   (callback, inline, shipping and pre-checkout queries, custom events and queries), which Telegram pushed to a main
   session of the old instance shortly before it closed, and which the old instance didn't receive or acknowledge, are
   lost, and so are messages among them, which the `getDifference` of the new instance doesn't return (report RC2, 5.6).
-  With session continuation nothing parked in a session of the old instance is lost, unless the continuation fails
+  With session continuation nothing parked in a session of the old instance is lost, unless Telegram allows the bot
+  fewer main sessions since then or the continuation fails
   (`Continued session_id <id> was created anew by the server`, `Don't continue session_id`, `Give up continued
   session_id`; see the table above).
 * An update without an identifier (a chosen inline result, a poll state, a custom event), which the Telegram server

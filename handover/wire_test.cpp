@@ -538,7 +538,9 @@ bool want(const char *scenario) {  // WIRE_TEST_ONLY=S1,S3 runs only these scena
 // requests updates.getDifference from PTS 100 with pts_limit = 1. The fake DC answers as the Telegram server did in all
 // 18836 repairs of a production log: with one update X and with the PTS of X in the state. X is the missing update
 // itself (its identifier is greater than the one of the held message: the server gave the PTS in another order), a later
-// one, while the missing update is message 51, or the held one. A script is an order of events:
+// one, while the missing update is message 51, or the held one. With held_count 2 the held update isn't message 52, but
+// a deletion of 2 messages with PTS 103 and pts_count 2, as the result of an own messages.deleteMessages in most of the
+// repairs, whose answer v10.3.6 and vanilla TDLib ignored, though the gap was open. A script is an order of events:
 // R  the answer to the repair with X; R- without updateMessageID of an own message; R2 with message 51 and X;
 //    RT with X and an update, which has no PTS of the common box; R0 without an update, which the server never sent
 // D  TDLib requests the full getDifference; F its answer with the messages and the PTS of RepairCase::fill
@@ -550,6 +552,7 @@ struct RepairCase {
   string known;  // reply: the chat has X, but the bot didn't receive it; old: X was sent long ago
   string fill;   // <message identifiers>/<PTS>: a full getDifference, which can pass X or M51 without returning it
   string script;
+  int32 held_count = 1;  // pts_count of the first held update
 
   int32 message_id() const {
     return kind == Kind::Edit || kind == Kind::Delete ? 50 : pts == 102 ? 52 : 53;
@@ -557,18 +560,20 @@ struct RepairCase {
   string name() const {
     const char *kinds[] = {"message", "service message", "own message", "edit", "deletion"};
     return PSTRING() << kinds[static_cast<int>(kind)] << " with PTS " << pts << (known.empty() ? "" : ", ") << known
-                     << ", getDifference " << fill << ": " << script;
+                     << (held_count == 1 ? "" : ", a held deletion of 2 messages") << ", getDifference " << fill << ": "
+                     << script;
   }
 };
 
 vector<RepairCase> get_repair_cases() {
   using Kind = RepairCase::Kind;
   vector<RepairCase> cases;
+  int32 held_count = 1;
   auto add = [&](Kind kind, int32 pts, const string &known, const vector<string> &fills,
                  const vector<string> &scripts) {
     for (auto &fill : fills) {
       for (auto &script : scripts) {
-        cases.push_back({kind, pts, known, fill, script});
+        cases.push_back({kind, pts, known, fill, script, held_count});
       }
     }
   };
@@ -626,6 +631,15 @@ vector<RepairCase> get_repair_cases() {
   // a deletion, which getDifference passed, isn't applied, as any skipped one: a bot receives no deletions
   add(Kind::Delete, 101, "", {"52/102"}, {"R", "R P", "P R"});
   add(Kind::Delete, 103, "", {"51,52/102"}, {"R F", "R F P", "R M", "M R", "M P R"});
+  held_count = 2;
+  for (auto kind : {Kind::Incoming, Kind::Service, Kind::Edit}) {
+    add(kind, 101, "", kind == Kind::Incoming ? vector<string>{"/103", "53/103"} : vector<string>{"/103"},
+        {"R", "R P", "P R", "F R", "F R P", "D R F", "D R F P", "D P R F"});
+  }
+  add_own(101, "/103", {"R"});
+  add_own(101, "/103", {"F", "R"});
+  add_own(101, "/103", {"D", "R", "F"});
+  add(Kind::Incoming, 104, "", {"51/103", "51,53/104"}, {"R F", "R M", "F R", "M R"});
   return cases;
 }
 
@@ -757,21 +771,30 @@ string run_repair_case(Driver &driver, const string &work_dir, const string &nam
         .raw(tl_updates_state(state_pts, 50, date)).s;
   };
 
-  push_message(52, 102, tl_message(52, user_id, date, "secret text 52"));
+  if (c.held_count == 1) {
+    push_message(52, 102, tl_message(52, user_id, date, "secret text 52"));
+  } else {
+    auto deletion = Tl().i32(0xa20db0e5).vec({Tl().i32(1).s, Tl().i32(2).s}).i32(103).i32(2).s;  // updateDeleteMessages
+    ok &= dc.send_push(connection, tl_updates({deletion}, date, {user, bot}));
+    driver.pump(0.03);
+  }
   vector<WireMessage> repair_wire;
   auto *repair = wait_query(driver, dc, repair_wire, "updates.getDifference", 0, 10, "pts_limit");
   if (repair == nullptr || repair->int_args.empty() || repair->int_args[0] != 100) {
     return "no repair of PTS 101";
   }
   // the messages, which the server gave to the bot in any way, and the last PTS
-  std::set<int32> given_ids{50, 52};
+  std::set<int32> given_ids{50};
+  if (c.held_count == 1) {
+    given_ids.insert(52);
+  }
   if (c.pts != 101) {
     given_ids.insert(51);
   }
   if (is_message && c.kind != Kind::Own) {
     given_ids.insert(x);
   }
-  int32 last_pts = td::max(102, c.pts);
+  int32 last_pts = td::max(101 + c.held_count, c.pts);
   std::set<uint64> answered{first->msg_id};
   // answers the full getDifference, if it was requested: the first one with the fill of the case, the next ones empty
   bool is_filled = false;
@@ -787,6 +810,9 @@ string run_repair_case(Driver &driver, const string &work_dir, const string &nam
         vector<int32> ids;
         bool has_x = false;
         for (auto &part : td::full_split(parts[0], ',')) {
+          if (part.empty()) {
+            continue;
+          }
           auto id = td::to_integer<int32>(part);
           if ((id == x ? c.pts : id + 50) <= m.int_args.at(0)) {
             continue;  // messages 51, 52 and 54 have PTS 101, 102 and 104
@@ -2402,11 +2428,16 @@ int main(int argc, char **argv) {
       return Tl().i32(0xa2a5371e).i64(static_cast<uint64>(channel_id)).s;
     };
     // message#7600b9d3 in the private chat with the user or a post of the channel, edited at edit_date, if it isn't 0
-    auto message = [&](int32 id, bool is_channel, int32 edit_date = 0) {
+    auto message = [&](int32 id, bool is_channel, int32 edit_date = 0, int32 message_date = 0) {
       uint32 flags = (is_channel ? 1u << 14 : 0u) | (edit_date != 0 ? 1u << 15 : 0u);
       Tl tl;
-      tl.i32(0x7600b9d3).i32(flags).i32(0).i32(static_cast<uint32>(id)).raw(is_channel ? peer_channel() : peer_user())
-          .i32(static_cast<uint32>(date)).raw(tl_string("secret text " + td::to_string(id)));
+      tl.i32(0x7600b9d3)
+          .i32(flags)
+          .i32(0)
+          .i32(static_cast<uint32>(id))
+          .raw(is_channel ? peer_channel() : peer_user())
+          .i32(static_cast<uint32>(message_date != 0 ? message_date : date))
+          .raw(tl_string("secret text " + td::to_string(id)));
       if (edit_date != 0) {
         tl.i32(static_cast<uint32>(edit_date));
       }
@@ -2469,6 +2500,7 @@ int main(int argc, char **argv) {
     Instance a;
     int connection_a = 0;
     bool opened_a = open("s17a", false, 60, a, connection_a);
+    auto opened_a_at = td::Clocks::system();
     check('B', opened_a && count(a, 60) == 0,
           "at a cold start a bot drops an update received during its first getDifference: 60 x" + str(count(a, 60)));
 
@@ -2539,8 +2571,8 @@ int main(int argc, char **argv) {
     check('B', count_log(log_a, {"from a continued session"}) == 0,
           "and the updates of an old container aren't processed for a session, which doesn't continue another one");
 
-    // a channel at a cold start: an old update of a channel, which the instance never sent, isn't delivered, because
-    // the instance doesn't keep the PTS of a channel at its start
+    // a channel at a cold start: an old update of a channel, which was made before the start and never sent by the
+    // instance, isn't delivered, because the instance doesn't keep the PTS of a channel at its start
     pushed_a &= push(a, connection_a, updates({update(NEW_CHANNEL_MESSAGE, message(91, true), 10)}));
     pushed_a &= push(a, connection_a, updates({update(NEW_CHANNEL_MESSAGE, message(92, true), 11)}));
     pushed_a &= push(a, connection_a, updates({update(NEW_CHANNEL_MESSAGE, message(93, true), 11)}));
@@ -2554,6 +2586,29 @@ int main(int argc, char **argv) {
                             ", channel PTS 11, current channel PTS 11, from ", ": it is an old update of a channel at a "
                                                                               "cold start"}) == 1,
           "TDLib logs it with its identifier");
+    // an update made after the start can't be one, which the previous run delivered: it only came after the update with
+    // the next PTS, for example from another session (review of v10.3.7, N2: a production bot lost such an edit)
+    while (td::Clocks::system() < opened_a_at + 2) {
+      driver.pump(0.1);
+    }
+    auto new_date = static_cast<int32>(td::Clocks::system());
+    pushed_a &= push(a, connection_a, updates({update(NEW_CHANNEL_MESSAGE, message(94, true, 0, new_date), 11)}));
+    pushed_a &= push(a, connection_a, updates({update(NEW_CHANNEL_MESSAGE, message(94, true, 0, new_date), 11)}));
+    pushed_a &= push(a, connection_a, updates({update(EDIT_CHANNEL_MESSAGE, message(91, true, new_date), 11)}));
+    pushed_a &= push(a, connection_a, updates({update(EDIT_CHANNEL_MESSAGE, message(92, true, date - 5), 11)}));
+    log_a = get_log(a.client, a.start);
+    check('P',
+          pushed_a && count(a, 94) == 1 && edited(a, 91) == 1 &&
+              count_log(log_a, {"[ 2]", "Deliver skipped updateNewChannelMessage with server message 94 in ",
+                                ", channel PTS 11, current channel PTS 11, from ", ": added"}) == 1,
+          "the old update of post 94 and the old edit of post 91, which were made after the cold start, are delivered "
+          "once (x" +
+              str(count(a, 94)) + ", x" + str(edited(a, 91)) + ")");
+    check('P',
+          edited(a, 92) == 0 &&
+              count_log(log_a, {"[ 2]", "Don't deliver skipped updateEditChannelMessage with server message 92 ",
+                                ": it is an old update of a channel at a cold start"}) == 1,
+          "the edit of post 92, which was made before the start, isn't (x" + str(edited(a, 92)) + ")");
     close_instance(driver, a);
     log_a = get_log(a.client, a.start);
     const char *summary = "Don't deliver skipped updates since the previous summary: ";
@@ -2563,9 +2618,9 @@ int main(int argc, char **argv) {
       known_a += number_after(line.text, summary);
       known_channel_a += number_after(line.text, " known, ");
     }
-    check('P', known_a == 3 && known_channel_a == 1,
-          "the known skipped updates (71 edited at <date + 5> again, the older edit of 71, channel post 92 again) are "
-          "counted in the summaries, the channel post also as one of channels (report 5.4): " +
+    check('P', known_a == 4 && known_channel_a == 2,
+          "the known skipped updates (71 edited at <date + 5> again, the older edit of 71, channel posts 92 and 94 "
+          "again) are counted in the summaries, the channel posts also as those of channels (report 5.4): " +
               td::to_string(known_a) + " known, " + td::to_string(known_channel_a) + " of them in channels");
 
     // the next instance of a hot handover: no rule S, the updates of its first getDifference are postponed

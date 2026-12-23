@@ -10,12 +10,12 @@
 // needed for updates, and pushes updates on commands from stdin. Must never be used with real bot databases.
 //
 // Usage: restart-test-fake-dc <directory of the bot> <bot user identifier> <telegram_api.tl> <mtproto_api.tl>
-//                             [--handover <file>]
+//                             [--handover <file> [<number of main sessions>]]
 //
 // With --handover (test/restart/continuation_test.py) the fake DC serves both TDLib instances of a hot handover: it
-// runs the MTProto session layer of a server (FakeDc::set_session_layer), the bot has session_count 4 with bound
-// temporary keys of its main sessions #0-#3 in the database, and the key exchange runs with a test RSA key, whose
-// public key is written to the file in PEM; TDLib trusts it only with the test-only patch
+// runs the MTProto session layer of a server (FakeDc::set_session_layer), the bot has session_count 4 (or the given
+// number) with bound temporary keys of all its main sessions in the database, and the key exchange runs with a test RSA
+// key, whose public key is written to the file in PEM; TDLib trusts it only with the test-only patch
 // handover/0007-test-only-trust-test-rsa-key.patch and the environment variable XTEST_RSA_PUBLIC_KEY, so that the old
 // instance prepares the key of the new one. updates.getDifference returns the messages pushed with mpush and the edits
 // pushed with epush after its PTS, and updates.getChannelDifference the posts and messages of cpush and gpush after the
@@ -46,10 +46,11 @@
 //   qpush <session> <query> [lose_acks]   updateBotCallbackQuery with the query identifier; with lose_acks its
 //                                          acknowledgements are lost, so the session sends it again on every new
 //                                          connection: "qpushed <query> <session_id>"
-//   epush <session> <message> <edit_date> [omit]
+//   epush <session> <message> <edit_date> [omit|hide]
 //                                          updateEditMessage of the message of mpush, edited at the date, with the next
 //                                          PTS, which updates.getDifference returns as an other update, unless omit:
-//                                          "epushed <message> <edit_date> <pts> <session_id>"
+//                                          "epushed <message> <edit_date> <pts> <session_id>"; with hide the date of
+//                                          the edit is hidden (the flag edit_hide of the message)
 //   ipush <session> <result>               updateBotInlineSend, a chosen inline result r<result> of the user without a
 //                                          sequence: "ipushed <result> <session_id>"
 //   ppush <session> <poll>                 updateMessagePoll with the poll <poll> and its results, a poll state
@@ -174,7 +175,7 @@ TestRsaKey generate_rsa_key() {
 
 // the bound temporary keys of the main sessions of the bot in its database
 const td::uint64 TMP_KEY_BASE = 0x7000000001;
-const int SESSION_COUNT = 4;
+int session_count = 4;
 
 fake_dc::TmpKey tmp_key(int slot) {
   return {"SessionProxy:2:main#" + td::to_string(slot), TMP_KEY_BASE + static_cast<td::uint64>(slot),
@@ -204,7 +205,7 @@ class HandoverDc {
     if (m.name == "auth.bindTempAuthKey" || m.name == "auth.dropTempAuthKeys" || m.name == "bots.setBotCommands") {
       answer = fake_dc::tl_bool_true();
     } else if (m.name == "help.getConfig") {
-      answer = fake_dc::tl_config(SESSION_COUNT, date);
+      answer = fake_dc::tl_config(session_count, date);
     } else if (m.name == "updates.getState") {
       answer = fake_dc::tl_updates_state(state_pts_, 50, date);
     } else if (m.name == "updates.getDifference") {
@@ -320,6 +321,10 @@ class HandoverDc {
     }
     in >> option;
     push.flag = option == (push.kind == 'q' ? "lose_acks" : "omit");
+    if (push.kind == 'e' && option == "hide") {
+      std::lock_guard<std::mutex> guard(mutex_);
+      hidden_edit_dates_.insert(push.edit_date);
+    }
     push.is_gap = is_gap;
     auto session = find_session(push.slot);
     if (session.second == 0) {
@@ -393,6 +398,7 @@ class HandoverDc {
   td::int32 date_ = static_cast<td::int32>(fake_dc::now());
   td::int32 state_pts_ = 100;
   std::vector<LoggedMessage> pts_log_;
+  std::set<td::int32> hidden_edit_dates_;  // the edits of epush with hide
   std::map<td::int64, Channel> channels_{{CHANNEL_ID, Channel()}, {SUPERGROUP_ID, Channel()}};
   std::vector<Push> pending_;
   size_t reported_event_count_ = 0;
@@ -505,12 +511,12 @@ class HandoverDc {
     return fake_dc::tl_message(message_id, USER_ID, date_, "message " + td::to_string(message_id));
   }
 
-  // message#7600b9d3 of the user in the private chat, edited at edit_date: flags edit_date, flags2, id, peer_id, date,
-  // message, edit_date
+  // message#7600b9d3 of the user in the private chat, edited at edit_date: flags edit_date and, if the date is hidden,
+  // edit_hide, flags2, id, peer_id, date, message, edit_date
   std::string edited_message(td::int32 message_id, td::int32 edit_date) const {
     return fake_dc::Tl()
         .i32(0x7600b9d3)
-        .i32(1u << 15)
+        .i32((1u << 15) | (hidden_edit_dates_.count(edit_date) != 0 ? 1u << 21 : 0))
         .i32(0)
         .i32(static_cast<td::uint32>(message_id))
         .i32(0x59511722)
@@ -597,7 +603,7 @@ class HandoverDc {
   }
 
   static std::string get_slot(td::uint64 key_id) {
-    if (key_id >= TMP_KEY_BASE && key_id < TMP_KEY_BASE + SESSION_COUNT) {
+    if (key_id >= TMP_KEY_BASE && key_id < TMP_KEY_BASE + session_count) {
       return "k" + td::to_string(key_id - TMP_KEY_BASE);
     }
     return key_id == 0 || (key_id >= fake_dc::main_key_id(1) && key_id <= fake_dc::main_key_id(5)) ? "-" : "s";
@@ -710,7 +716,7 @@ int run_handover(const std::string &dir, td::int64 bot_user_id, const std::strin
     keys[fake_dc::main_key_id(dc_id)] = {"main", fake_dc::main_key(dc_id)};
   }
   std::vector<fake_dc::TmpKey> tmp_keys;
-  for (int slot = 0; slot < SESSION_COUNT; slot++) {
+  for (int slot = 0; slot < session_count; slot++) {
     tmp_keys.push_back(tmp_key(slot));
     keys[tmp_keys.back().id] = {"temp", tmp_keys.back().key};
   }
@@ -722,7 +728,7 @@ int run_handover(const std::string &dir, td::int64 bot_user_id, const std::strin
   dc.set_query_handler(
       [&server](fake_dc::FakeDc &fake_dc, const fake_dc::WireMessage &m) { server.handle(fake_dc, m); });
   auto port = dc.start();
-  fake_dc::create_fake_db(dir, SESSION_COUNT, tmp_keys, port);
+  fake_dc::create_fake_db(dir, session_count, tmp_keys, port);
   fake_dc::with_pmc(dir, [&](auto &pmc, auto &config) { pmc.set("my_id", td::to_string(bot_user_id)); });
   std::atomic<bool> stop{false};
   std::thread watcher([&] {
@@ -754,10 +760,10 @@ int run_handover(const std::string &dir, td::int64 bot_user_id, const std::strin
 }  // namespace
 
 int main(int argc, char **argv) {
-  if (argc != 5 && !(argc == 7 && std::string(argv[5]) == "--handover")) {
+  if (argc != 5 && !((argc == 7 || argc == 8) && std::string(argv[5]) == "--handover")) {
     std::printf(
         "Usage: %s <directory of the bot> <bot user identifier> <telegram_api.tl> <mtproto_api.tl> [--handover "
-        "<file>]\n",
+        "<file> [<number of main sessions>]]\n",
         argv[0]);
     return 2;
   }
@@ -766,7 +772,10 @@ int main(int argc, char **argv) {
   auto bot_user_id = td::to_integer<td::int64>(td::Slice(argv[2]));
   fake_dc::load_tl_names(argv[3], false);
   fake_dc::load_tl_names(argv[4], true);
-  if (argc == 7) {
+  if (argc >= 7) {
+    if (argc == 8) {
+      session_count = td::to_integer<int>(td::Slice(argv[7]));
+    }
     return run_handover(dir, bot_user_id, argv[6]);
   }
 

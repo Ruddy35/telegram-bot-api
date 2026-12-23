@@ -10,7 +10,10 @@ works as before, except for the graceful change of the number of main sessions d
   allows. Perfect forward secrecy, which the server requires if tmp_sessions > 1, and the numbers of file sessions
   still follow session_count.
 - xreserved_main_session_count: the number of main sessions per DC left to the other instance of the bot during a hot
-  handover; the instance uses max(session_count - xreserved_main_session_count, 1) main sessions.
+  handover; the instance uses max(session_count - xreserved_main_session_count, 1) main sessions, but at least 2 of
+  2 or more, if the next instance continues the main sessions (xcontinue_main_sessions of td-patch 0008): then the next
+  instance takes #0 over instead of opening one more, so nothing needs to be left to it, and a second session, which
+  the old instance opened only for the handover, wouldn't be continued.
 - xinvoke_without_updates: the instance is retired. Queries of main sessions are sent in invokeWithoutUpdates, so
   that the connections of the old instance aren't subscribed to updates, which the new instance receives;
   auth.bindTempAuthKey isn't wrapped, and a gzipped query is sent uncompressed. When the option is set, the delayed
@@ -18,7 +21,7 @@ works as before, except for the graceful change of the number of main sessions d
   updates.getDifference never passes a QTS bigger than the saved one, because the passed QTS acknowledges the updates
   to the server, which deletes them, and the new instance must still receive them.
 - xkeep_temp_auth_keys: auth.dropTempAuthKeys, which deletes all other temporary keys of the bot, is postponed while
-  the other instance uses its own temporary key.
+  the other instance uses its own temporary key; the reset of the option causes the postponed request.
 - xfirst_main_session: the main session #0 of the main DC gets no new queries and is never opened again, whatever
   changes the sessions (send, resize_sessions, init, close_idle_sessions), so that td-patch 0008 can release it at the
   cut of a hot handover; the queries it got, but didn't send yet, are sent by other sessions
@@ -51,10 +54,18 @@ handover/, merged because the second one changes lines added by the first one.
 The patch is applied automatically by CMake. See td-patches/README.md.
 
 diff --git a/td/telegram/OptionManager.cpp b/td/telegram/OptionManager.cpp
-index 4d441d7..bc9c8c9 100644
+index 4d441d7..4d62f40 100644
 --- a/td/telegram/OptionManager.cpp
 +++ b/td/telegram/OptionManager.cpp
-@@ -31,6 +31,7 @@
+@@ -20,6 +20,7 @@
+ #include "td/telegram/LanguagePackManager.h"
+ #include "td/telegram/net/MtprotoHeader.h"
+ #include "td/telegram/net/NetQueryDispatcher.h"
++#include "td/telegram/net/TempAuthKeyWatchdog.h"
+ #include "td/telegram/NotificationManager.h"
+ #include "td/telegram/OnlineManager.h"
+ #include "td/telegram/ReactionType.h"
+@@ -31,6 +32,7 @@
  #include "td/telegram/Td.h"
  #include "td/telegram/TdDb.h"
  #include "td/telegram/TopDialogManager.h"
@@ -62,7 +73,7 @@ index 4d441d7..bc9c8c9 100644
  #include "td/telegram/UserManager.h"
  
  #include "td/db/KeyValueSyncInterface.h"
-@@ -751,6 +752,19 @@ void OptionManager::on_option_updated(Slice name) {
+@@ -751,6 +753,24 @@ void OptionManager::on_option_updated(Slice name) {
          }
        }
        break;
@@ -75,7 +86,12 @@ index 4d441d7..bc9c8c9 100644
 +      if (name == "xinvoke_without_updates") {
 +        td_->updates_manager_->set_retired(get_option_boolean(name));
 +      }
-+      if (name == "xsingle_main_session" || name == "xreserved_main_session_count") {
++      if (name == "xkeep_temp_auth_keys") {
++        // the postponed auth.dropTempAuthKeys can be sent now
++        send_closure(G()->temp_auth_key_watchdog(), &TempAuthKeyWatchdog::on_keep_auth_keys_updated);
++      }
++      if (name == "xsingle_main_session" || name == "xreserved_main_session_count" ||
++          name == "xcontinue_main_sessions") {
 +        G()->net_query_dispatcher().update_session_count();
 +      }
 +      break;
@@ -157,7 +173,7 @@ index c3a1b13..3cfd148 100644
    int32 pts_short_gap_ = 0;
    int32 pts_fixed_short_gap_ = 0;
 diff --git a/td/telegram/net/NetQueryDispatcher.cpp b/td/telegram/net/NetQueryDispatcher.cpp
-index 67e5674..edfc891 100644
+index 67e5674..27fafd4 100644
 --- a/td/telegram/net/NetQueryDispatcher.cpp
 +++ b/td/telegram/net/NetQueryDispatcher.cpp
 @@ -244,7 +244,7 @@ Status NetQueryDispatcher::wait_dc_init(DcId dc_id, bool force) {
@@ -205,7 +221,7 @@ index 67e5674..edfc891 100644
  void NetQueryDispatcher::destroy_auth_keys(Promise<> promise) {
    for (int32 i = 1; i < DcId::MAX_RAW_DC_ID && i <= 5; i++) {
      auto dc_id = DcId::internal(i);
-@@ -362,11 +391,17 @@ bool NetQueryDispatcher::is_dc_inited(int32 raw_dc_id) {
+@@ -362,11 +391,23 @@ bool NetQueryDispatcher::is_dc_inited(int32 raw_dc_id) {
  }
  
  int32 NetQueryDispatcher::get_session_count() {
@@ -216,7 +232,13 @@ index 67e5674..edfc891 100644
 +  auto session_count = max(narrow_cast<int32>(G()->get_option_integer("session_count")), 1);
 +  // main sessions left to the other instance of the bot during a hot handover
 +  auto reserved_count = max<int64>(G()->get_option_integer("xreserved_main_session_count"), 0);
-+  return static_cast<int32>(max<int64>(session_count - reserved_count, 1));
++  auto min_count = 1;
++  if (session_count > 1 && G()->get_option_boolean("xcontinue_main_sessions")) {
++    // td-patch 0008: the next instance continues #0 instead of opening one more session, so with 2 sessions none is
++    // left to it: otherwise the old instance would open #1 only for the handover, and the next one wouldn't continue it
++    min_count = 2;
++  }
++  return static_cast<int32>(max<int64>(session_count - reserved_count, min_count));
  }
  
  bool NetQueryDispatcher::get_use_pfs() {
@@ -618,10 +640,26 @@ index c373761..25199bb 100644
    void update_mtproto_header();
  
 diff --git a/td/telegram/net/TempAuthKeyWatchdog.h b/td/telegram/net/TempAuthKeyWatchdog.h
-index b3d7216..f622818 100644
+index b3d7216..e5f17c5 100644
 --- a/td/telegram/net/TempAuthKeyWatchdog.h
 +++ b/td/telegram/net/TempAuthKeyWatchdog.h
-@@ -117,6 +117,9 @@ class TempAuthKeyWatchdog final : public NetQueryCallback {
+@@ -52,6 +52,15 @@ class TempAuthKeyWatchdog final : public NetQueryCallback {
+     return make_unique<RegisteredAuthKeyImpl>(id);
+   }
+ 
++  // td-patch 0003: the option xkeep_temp_auth_keys changed: after its reset the keys, which only it kept, are dropped at
++  // once, also if no Session registers or unregisters a key then
++  void on_keep_auth_keys_updated() {
++    if (!G()->get_option_boolean("xkeep_temp_auth_keys")) {
++      sync_at_ = 0;
++      need_sync();
++    }
++  }
++
+  private:
+   static constexpr double SYNC_WAIT = 0.1;
+   static constexpr double SYNC_WAIT_MAX = 1.0;
+@@ -117,6 +126,9 @@ class TempAuthKeyWatchdog final : public NetQueryCallback {
        LOG(ERROR) << "Do not need sync..";
        return;
      }
