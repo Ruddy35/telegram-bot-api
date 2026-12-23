@@ -285,7 +285,7 @@ index c657e1a..b0e1be7 100644
  }
  
 diff --git a/td/telegram/UpdatesManager.cpp b/td/telegram/UpdatesManager.cpp
-index b161106..36e1ea5 100644
+index b608915..78d16ba 100644
 --- a/td/telegram/UpdatesManager.cpp
 +++ b/td/telegram/UpdatesManager.cpp
 @@ -127,6 +127,11 @@
@@ -300,7 +300,7 @@ index b161106..36e1ea5 100644
  int VERBOSITY_NAME(get_difference) = VERBOSITY_NAME(INFO);
  
  class GetUpdatesStateQuery final : public Td::ResultHandler {
-@@ -2151,6 +2156,10 @@ void UpdatesManager::start_update_relay(Promise<Unit> &&promise) {
+@@ -2154,6 +2159,10 @@ void UpdatesManager::start_update_relay(Promise<Unit> &&promise) {
    }
    if (producer_relay_ == nullptr) {
      producer_relay_ = UpdateRelays::get(relay_id);
@@ -311,7 +311,7 @@ index b161106..36e1ea5 100644
      if (!producer_relay_->has_other_instances(get_relay_instance_id())) {
        // the copies of an earlier handover of the bot are obsolete: it ended before this one could start
        producer_relay_->erase();
-@@ -2306,6 +2315,26 @@ void UpdatesManager::subscribe_to_update_relay() {
+@@ -2309,6 +2318,26 @@ void UpdatesManager::subscribe_to_update_relay() {
      return;
    }
    is_update_relay_subscribed_ = true;
@@ -339,10 +339,10 @@ index b161106..36e1ea5 100644
    auto copies = successor_relay_->subscribe(
        get_relay_instance_id(), [actor_id = actor_id(this)](BufferSlice &&update, uint64 auth_key_id) {
 diff --git a/td/telegram/UpdatesManager.h b/td/telegram/UpdatesManager.h
-index e0897c0..fe2eef9 100644
+index afa4650..4e8d6cd 100644
 --- a/td/telegram/UpdatesManager.h
 +++ b/td/telegram/UpdatesManager.h
-@@ -422,6 +422,9 @@ class UpdatesManager final : public Actor {
+@@ -423,6 +423,9 @@ class UpdatesManager final : public Actor {
  
    void start_successor_update_relay();
    void subscribe_to_update_relay();

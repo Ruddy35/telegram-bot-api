@@ -709,6 +709,7 @@ struct Server {
     int32 message_id;
     int32 pts;
     bool omit;  // M2: getDifference covers its PTS, but doesn't return it
+    bool only_repair = false;  // omitted, but the answer to the next repair of its PTS or of a previous one has it
     uint64 key_id = 0;       // real_key_rules: the update is assigned to the session of the key
     bool is_passed = false;  // real_key_rules: a getDifference passed the update without returning it
   };
@@ -719,6 +720,7 @@ struct Server {
   std::map<string, vector<double>> answered;  // query name -> the times of its arrivals
   bool fail_first_bind = false;               // C11: the first bindTempAuthKey is answered and fails its session
   string hold_name;                           // C13: queries with the name are never answered by handle()
+  string hold_tag;                            // if not empty, only the queries with the tag are held
   std::set<uint64> hold_sessions;             // if not empty, only the queries of these sessions are held
   vector<WireMessage> held;
   // all_orders.h: answers the query instead of handle(), if it returns true; called under the mutex
@@ -838,7 +840,7 @@ struct Server {
       handled_drops.push_back(std::move(drop));
     }
     string answer;
-    if (can_hold && !hold_name.empty() && m.name == hold_name &&
+    if (can_hold && !hold_name.empty() && m.name == hold_name && (hold_tag.empty() || m.tag == hold_tag) &&
         (hold_sessions.empty() || hold_sessions.count(m.session_id))) {
       held.push_back(m);
       return;
@@ -856,6 +858,24 @@ struct Server {
       answer = tl_config(N, date);
     } else if (m.name == "updates.getState") {
       answer = tl_updates_state(state_pts, 50, date, state_seq);
+    } else if (m.name == "updates.getDifference" && m.tag == "pts_limit" && !real_key_rules) {
+      // a repair of one PTS (UpdatesManager::repair_pts_gap), as the Telegram server answers it: the first update after
+      // the PTS, which the server didn't hand over yet, with the PTS of this update in the state; while a message is
+      // left for a repair, the other ones are handed over
+      auto from_pts = m.int_args.empty() ? 0 : m.int_args[0];
+      auto it = std::find_if(pts_log.begin(), pts_log.end(),
+                             [&](const LoggedMessage &logged) { return logged.pts > from_pts && logged.only_repair; });
+      if (it == pts_log.end()) {
+        it = std::find_if(pts_log.begin(), pts_log.end(),
+                          [&](const LoggedMessage &logged) { return logged.pts > from_pts && !logged.omit; });
+      }
+      if (it == pts_log.end()) {
+        answer = tl_difference_empty(date, state_seq);
+      } else {
+        it->only_repair = false;
+        answer = tl_difference_slice({message(it->message_id)}, {tl_user(USER_ID)},
+                                     tl_updates_state(it->pts, 50, date, state_seq));
+      }
     } else if (m.name == "updates.getDifference") {
       Difference difference{m.time, m.key_id, m.session_id, m.int_args.empty() ? 0 : m.int_args[0], {}, state_pts};
       vector<string> messages;
@@ -895,6 +915,12 @@ struct Server {
     std::lock_guard<std::mutex> guard(mutex);
     pts_log.push_back({message_id, ++state_pts, omit});
     return tl_updates({tl_update_new_message(message(message_id), state_pts)}, date, {tl_user(USER_ID)});
+  }
+  // the only copy of the next message is in the answer to a repair
+  void new_message_for_repair(int32 message_id) {
+    std::lock_guard<std::mutex> guard(mutex);
+    pts_log.push_back({message_id, ++state_pts, true});
+    pts_log.back().only_repair = true;
   }
   // seq > 0: in a container of updates with the seq
   string callback_query(int64 query_id, int32 seq = 0) const {

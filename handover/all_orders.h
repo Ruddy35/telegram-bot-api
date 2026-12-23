@@ -1,5 +1,5 @@
-// The wire level of report RC2, 6.6: the scenarios W1-W37 (and the variants W1b, W1c, W3b, W11b, W18b, W23b, W26b,
-// W31b, W32b, W32c, W35b, W35c, W36b, W36c, W36d, W37b),
+// The wire level of report RC2, 6.6: the scenarios W1-W39 (and the variants W1b, W1c, W3b, W11b, W18b, W23b, W26b,
+// W31b, W32b, W32c, W35b, W35c, W36b, W36c, W36d, W37b, W38b, W38c),
 // each played in every order of its held events, with the real TDLib against the fake DC (included by
 // continuation_test.cpp, --only=orders or --only=W1,...); each one fails under a mutation of the mechanism, which it
 // covers (VERIFICATION.md, "The wire level of hot handovers: a killing mutation per scenario").
@@ -70,6 +70,14 @@ int64 line_index_since(size_t from, int client, std::initializer_list<string> pa
     }
   }
   return -1;
+}
+
+// the index of the first line about a handled answer to a repair of one PTS (UpdatesManager::on_get_pts_update), or -1:
+// TDLib logs the line of the result at most 10 times a second on a thread, but the line of the tag get_difference about
+// its update always
+int64 repair_index_since(size_t from, int client) {
+  auto index = line_index_since(from, client, {"Receive the result of the repair"});
+  return index >= 0 ? index : line_index_since(from, client, {"Repair update with PTS"});
 }
 
 struct Step {
@@ -545,7 +553,8 @@ struct Bot {
     // a getDifference or a repair of td-patch 0005 (a getDifference of one PTS)
     auto results = [this, &instance] {
       return lines_since(log_start, instance->client, {"Receive the result of getDifference"}).size() +
-             lines_since(log_start, instance->client, {"Receive the result of the repair"}).size();
+             std::max(lines_since(log_start, instance->client, {"Receive the result of the repair"}).size(),
+                      lines_since(log_start, instance->client, {"Repair update with PTS"}).size());
     };
     step.run = [this, count, stop, results] {
       *count = results() + held_query_count();
@@ -655,7 +664,9 @@ void w1(Run &run, Context &context, bool is_container) {
   run.check(is_ok(clean), "xrelay_updates: " + describe(clean));
   run.check(clean_after_marker(steps, bot.log_start, a.client),
             "the clean point came before the held relay marker (TM22)");
-  auto result = line_index_since(bot.log_start, a.client, {"Receive the result of getDifference"});
+  // the repair of the missing PTS or a getDifference
+  auto result = std::max(line_index_since(bot.log_start, a.client, {"Receive the result of getDifference"}),
+                         repair_index_since(bot.log_start, a.client));
   auto reached = line_index_since(bot.log_start, a.client, {"Reach the clean point"});
   run.check(result >= 0 && reached > result, "the clean point wasn't reached after the gap was filled");
   run.check(lines_since(bot.log_start, a.client, {"Cancel"}).empty(), "a cancel");
@@ -1193,7 +1204,7 @@ void w10(Run &run, Context &context) {
   auto answer = driver.wait_response(clean, 15);
   if (is_ok(answer)) {
     auto filled = std::max(line_index_since(held_at, a.client, {"Receive the result of getDifference"}),
-                           line_index_since(held_at, a.client, {"Receive the result of the repair"}));
+                           repair_index_since(held_at, a.client));
     auto reached = line_index_since(asked_at, a.client, {"Reach the clean point"});
     run.check(filled >= 0 && reached > filled, "A answered the clean point, while its gap was open (TM21, TM47)");
   }
@@ -2234,9 +2245,9 @@ void w20(Run &run, Context &context) {
 }
 
 // ---------------------------------------------------------------- W21: a callback query postponed during getDifference
-// A runs getDifference for a gap (held); the callback query Q212 in a container with seq 0 arrives during it and is
-// postponed; the relay starts: in every order of the push, the answer and the marker (H3s), the clean point comes
-// after the getDifference, and Q212, M210, M211 are delivered once
+// A runs getDifference for a gap of two PTS, which no repair of one PTS fills (held); the callback query Q212 in a
+// container with seq 0 arrives during it and is postponed; the relay starts: in every order of the push, the answer and
+// the marker (H3s), the clean point comes after the getDifference, and Q212, M209, M210, M211 are delivered once
 void w21(Run &run, Context &context) {
   Bot bot(run.driver, context, "w21");
   if (!run.check(bot.start_a(), "A didn't start")) {
@@ -2245,6 +2256,7 @@ void w21(Run &run, Context &context) {
   auto &driver = run.driver;
   auto &a = *bot.a;
   bot.hold_queries("updates.getDifference");
+  bot.server->new_message(209, false);
   bot.server->new_message(210, false);
   bot.dc->push_to_session(bot.K[1], bot.S[1], bot.server->new_message(211, false));
   if (!run.check(driver.wait([&] { return bot.held_query_count() == 1; }, 15), "A's getDifference wasn't held")) {
@@ -2270,10 +2282,11 @@ void w21(Run &run, Context &context) {
   auto result = line_index_since(bot.log_start, a.client, {"Receive the result of getDifference"});
   auto reached = line_index_since(bot.log_start, a.client, {"Reach the clean point"});
   run.check(result >= 0 && reached > result, "the clean point wasn't reached after the getDifference");
-  bot.wait_delivered({{'q', 1212}, {'m', 210}, {'m', 211}});
+  bot.wait_delivered({{'q', 1212}, {'m', 209}, {'m', 210}, {'m', 211}});
   driver.call(a.client, set_option({"xrelay_updates", 'e'}));
   run.check(bot.close_all(), "an instance didn't close");
   bot.once(run, 'q', 1212);
+  bot.once(run, 'm', 209);
   bot.once(run, 'm', 210);
   bot.once(run, 'm', 211);
 }
@@ -3310,12 +3323,212 @@ void w37(Run &run, Context &context, bool is_successor_key) {
   old_key.finish();
 }
 
+// ---------------------------------------------------------------- W38: the only copy of a message is in a repair
+// after the commit A holds M382 (its push) and B holds it (the copy) after a gap of one PTS; both repair the gap
+// (UpdatesManager::repair_pts_gap) and then run getDifference. Only the answer to the first repair, which the server
+// handles, has M383. W38: M383 has the missing PTS, though its identifier is after the one of M382; W38b: it has the
+// next PTS, and M381 the missing one. The answers to both repairs and to both getDifferences come in every order; the
+// gate asks A for the clean point before them and closes A as soon as A reaches it, which waits for A's repair (TM82).
+// W38c: only the answers to the repairs are held, so they mostly come before a getDifference, and a push of M383 comes
+// before, between or after them
+enum class RepairWorld { Missing, Next, InTime };
+void w38(Run &run, Context &context, RepairWorld world) {
+  Bot bot(run.driver, context, world == RepairWorld::Missing ? "w38" : world == RepairWorld::Next ? "w38b" : "w38c");
+  if (!run.check(bot.handover_until_b(), "the handover until B failed")) {
+    return;
+  }
+  auto &driver = run.driver;
+  auto &a = *bot.a;
+  if (world == RepairWorld::InTime) {
+    std::lock_guard<std::mutex> guard(bot.server->mutex);
+    bot.server->hold_tag = "pts_limit";
+  }
+  bot.hold_queries("updates.getDifference");
+  string m382;
+  if (world == RepairWorld::Next) {
+    bot.server->new_message(381, false);  // never pushed
+    m382 = bot.server->new_message(382, false);
+    bot.server->new_message_for_repair(383);
+  } else {
+    bot.server->new_message_for_repair(383);
+    m382 = bot.server->new_message(382, false);
+  }
+  bot.dc->push_to_session(bot.K[1], bot.S[1], m382);
+
+  // the held query of A or of B
+  auto find_held = [&](bool is_a, bool is_repair) {
+    auto &held = bot.server->held;
+    return std::find_if(held.begin(), held.end(), [&](const WireMessage &m) {
+      return (m.session_id == bot.S[1] || m.session_id == bot.S[2]) == is_a && (m.tag == "pts_limit") == is_repair;
+    });
+  };
+  auto is_held = [&](bool is_a, bool is_repair) {
+    std::lock_guard<std::mutex> guard(bot.server->mutex);
+    return find_held(is_a, is_repair) != bot.server->held.end();
+  };
+  bool has_get_difference = world != RepairWorld::InTime;
+  bool all_held = driver.wait(
+      [&] {
+        return is_held(true, true) && is_held(false, true) &&
+               (!has_get_difference || (is_held(true, false) && is_held(false, false)));
+      },
+      15);
+  if (!run.check(all_held, "the repairs or the getDifferences of A and B weren't held")) {
+    return;
+  }
+  auto clean = driver.send(a.client, set_option({"xrelay_updates", 'b'}));
+  // the gate closes A at once, when A reached the clean point; the calls are a barrier behind the check of the clean
+  // point, which TDLib runs after the event of the previous step
+  auto close_if_clean = [&] {
+    if (a.closed) {
+      return;
+    }
+    for (int i = 0; i < 2; i++) {
+      driver.call(a.client, td_api::make_object<td_api::getOption>("version"));
+    }
+    if (driver.has_response(clean)) {
+      bot.close_async(a);
+      driver.wait_auth_state(a.client, td_api::authorizationStateClosed::ID, 30);
+    }
+  };
+  auto answer_step = [&](const string &name, bool is_a, bool is_repair) {
+    auto *instance = is_a ? bot.a.get() : bot.b.get();
+    auto from = std::make_shared<size_t>(0);
+    return action_step(
+        name, {},
+        [&, is_a, is_repair, from] {
+          close_if_clean();
+          *from = log_size();
+          WireMessage query;
+          {
+            std::lock_guard<std::mutex> guard(bot.server->mutex);
+            auto it = find_held(is_a, is_repair);
+            query = *it;
+            bot.server->held.erase(it);
+          }
+          bot.server->handle(*bot.dc, query, false);
+        },
+        [&, instance, is_repair, from] {
+          return instance->closed ||
+                 (is_repair ? repair_index_since(*from, instance->client)
+                            : line_index_since(*from, instance->client, {"Receive the result of getDifference"})) >= 0;
+        });
+  };
+  vector<Step> steps;
+  steps.push_back(answer_step("A's repair answered", true, true));
+  steps.push_back(answer_step("B's repair answered", false, true));
+  if (has_get_difference) {
+    steps.push_back(answer_step("A's getDifference answered", true, false));
+    steps.push_back(answer_step("B's getDifference answered", false, false));
+  } else {
+    steps.push_back(action_step("push M383 to A", {}, [&] {
+      bot.dc->push_to_session(bot.K[2], bot.S[2],
+                              tl_updates({tl_update_new_message(bot.server->message(383), 101)}, bot.server->date,
+                                         {tl_user(USER_ID)}));
+    }));
+  }
+  if (!run.play(steps)) {
+    return;
+  }
+  bot.release_queries(true);
+  auto answer = driver.wait_response(clean, 15);
+  run.check(is_ok(answer), "A didn't reach the clean point: " + describe(answer));
+  close_if_clean();
+  bot.grow(*bot.b);
+  bot.wait_delivered({{'m', 382}, {'m', 383}});
+  if (world == RepairWorld::Next) {
+    bot.wait_delivered({{'m', 381}});
+    bot.once(run, 'm', 381);
+  }
+  run.check(bot.close_all(), "an instance didn't close");
+  bot.once(run, 'm', 382);
+  bot.once(run, 'm', 383);
+}
+
+// W39: the answer to a query of A itself fills the gap, in which A holds a message, while the gate waits: A sends M391,
+// which takes two PTS here, so that TDLib doesn't repair the gap of one PTS, and M392 comes before the answer of
+// messages.sendMessage; no push, no repair and no getDifference ends then, so the clean point is checked, because the
+// held updates were applied (TM34, UpdatesManager::process_all_pending_pts_updates)
+void w39(Run &run, Context &context) {
+  Bot bot(run.driver, context, "w39");
+  if (!run.check(bot.start_a(), "A didn't start")) {
+    return;
+  }
+  auto &driver = run.driver;
+  auto &a = *bot.a;
+  bot.dc->push_to_session(bot.K[1], bot.S[1], bot.server->new_message(390, false));  // A knows the chat from now on
+  if (!run.check(driver.wait([&] { return driver.new_message_count(a.client, 390) == 1; }, 15), "A missed M390")) {
+    return;
+  }
+  auto query = std::make_shared<WireMessage>();
+  set_extra(*bot.server, [query](FakeDc &dc, const WireMessage &m) {
+    if (m.name != "messages.sendMessage") {
+      return false;
+    }
+    *query = m;
+    return true;
+  });
+  driver.send(a.client,
+              td_api::make_object<td_api::sendMessage>(
+                  USER_ID, nullptr, nullptr, nullptr, nullptr,
+                  td_api::make_object<td_api::inputMessageText>(
+                      td_api::make_object<td_api::formattedText>("M391",
+                                                                 vector<td_api::object_ptr<td_api::textEntity>>()),
+                      nullptr, false)));
+  bool is_sent = driver.wait(
+      [&] {
+        std::lock_guard<std::mutex> guard(bot.server->mutex);
+        return !query->name.empty();
+      },
+      15);
+  if (!run.check(is_sent, "A sent no messages.sendMessage")) {
+    return;
+  }
+  int32 sent_pts = 0;
+  {
+    std::lock_guard<std::mutex> guard(bot.server->mutex);
+    sent_pts = bot.server->state_pts += 2;
+  }
+  bot.dc->push_to_session(bot.K[1], bot.S[1], bot.server->new_message(392, false));
+  // the callback query comes behind M392 on the same session, so A holds M392, when it was delivered
+  bot.dc->push_to_session(bot.K[1], bot.S[1], bot.server->callback_query(1392));
+  if (!run.check(driver.wait([&] { return driver.callback_query_count(a.client, 1392) == 1; }, 15), "A missed Q1392")) {
+    return;
+  }
+  td::test_hold_arm("H3s", 1, ":main");
+  uint64 relay = 0;
+  vector<Step> steps;
+  steps.push_back(action_step(
+      "relay on", {}, [&] { relay = driver.send(a.client, set_option({"xrelay_updates", 'b'})); },
+      [&] { return !lines_since(bot.log_start, a.client, {"Relay updates of the bot; wait for "}).empty(); }));
+  steps.push_back(hold_step(driver, "marker sent", {"relay on"}, "H3s", ":main", bot.taken));
+  steps.push_back(action_step(
+      "messages.sendMessage answered", {},
+      [&] {  // updateShortSentMessage with pts_count 2
+        bot.dc->send_result_to_session(query->session_id, query->msg_id,
+                                       Tl().i32(0x9015e101).i32(2).i32(391).i32(static_cast<uint32>(sent_pts)).i32(2)
+                                           .i32(static_cast<uint32>(bot.server->date)).s,
+                                       query->key_id);
+      },
+      [&] { return driver.new_message_count(a.client, 392) == 1; }));
+  if (!run.play(steps)) {
+    return;
+  }
+  auto clean = driver.wait_response(relay, 15);
+  run.check(is_ok(clean), "xrelay_updates: " + describe(clean));
+  driver.call(a.client, set_option({"xrelay_updates", 'e'}));
+  run.check(bot.close_all(), "an instance didn't close");
+  bot.once(run, 'm', 390);
+  bot.once(run, 'm', 392);
+}
+
 }  // namespace
 
 // the scenarios of the all-orders driver; only: the names to run ("orders" or empty: all)
 void run_all_orders(const TestRsaKey &rsa, int64 fingerprint, const string &work_dir, const string &only) {
   Driver driver(true);
   Context context{rsa, fingerprint, work_dir};
+  td::ClientManager::execute(td_api::make_object<td_api::setLogTagVerbosityLevel>("get_difference", 2));
   auto want_w = [&](const char *name) {
     return only.empty() || want(only, "orders") || want(only, name);
   };
@@ -3536,6 +3749,22 @@ void run_all_orders(const TestRsaKey &rsa, int64 fingerprint, const string &work
        [&](Run &run) {
          w37(run, context, true);
        }},
+      {"W38", "the answer to a repair with the only copy of the message of the missing PTS",
+       [&](Run &run) {
+         w38(run, context, RepairWorld::Missing);
+       }},
+      {"W38b", "the answer to a repair with the only copy of a message after the missing PTS",
+       [&](Run &run) {
+         w38(run, context, RepairWorld::Next);
+       }},
+      {"W38c", "the answer to a repair and a push of the same message",
+       [&](Run &run) {
+         w38(run, context, RepairWorld::InTime);
+       }},
+      {"W39", "the answer to an own query fills the gap, while the gate waits",
+       [&](Run &run) {
+         w39(run, context);
+       }},
   };
   for (auto &scenario : scenarios) {
     if (want_w(scenario.name)) {
@@ -3547,4 +3776,5 @@ void run_all_orders(const TestRsaKey &rsa, int64 fingerprint, const string &work
     summary += (summary.empty() ? "" : ", ") + it.first + " " + td::to_string(it.second.first);
   }
   std::printf("all orders: %s\n", summary.c_str());
+  td::ClientManager::execute(td_api::make_object<td_api::setLogTagVerbosityLevel>("get_difference", 3));
 }

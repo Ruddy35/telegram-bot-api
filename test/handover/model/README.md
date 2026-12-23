@@ -407,7 +407,9 @@ updatesTooLong of a continued session of a closed instance, never for the sessio
 two failures of the next instance, when its new `#0` continues the `#0` of the failed one: the getDifference, which
 vanilla TDLib runs after `new_session_created` of a new `#0`, and which Td ignores while one runs), and the repetition,
 now never in an instance, which released its `#0`, also in a later handover, in which the former next instance is the
-old one. The repair of one PTS of 0005 is no getDifference.
+old one. The repair of one PTS of 0005 is no getDifference. The model has no repairs: a gap is filled by a getDifference or
+by the missing update; the answers to repairs in a handover, and the clean point, which waits for them (since
+2026-12-23), are played by W38, W38b and W38c of `handover/all_orders.h`.
 
 **The model.** `difference()` repeats only in B; the mutation `old_instance_repeats_getdifference` is the code of
 round 2. With `--attribute` (`Model(attribute=True)`) a lost update in a container with a seq, which an instance

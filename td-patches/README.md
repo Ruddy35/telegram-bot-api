@@ -9,7 +9,7 @@ and the patches are applied to it when the build is configured.
 | `0002-container-retired-slots.patch` | Fixes `td::Container`: a slot, which isn't reused anymore because its 32-bit generation overflowed after 16777215 releases, was counted by `size()` and `empty()` and listed by `ids()` and `for_each` forever. Needed for graceful restarts, which wait for `Client::handlers_.empty()`, and for webhook connections, which are opened while `WebhookActor::connections_.size()` is below the needed number |
 | `0003-hot-handover-sessions.patch` | Options for hot handovers ([RESTARTS.md](../RESTARTS.md#hot-handover)): `xsingle_main_session` (one main session per DC), `xreserved_main_session_count` (main sessions left to the other instance of the bot), `xkeep_temp_auth_keys` (no `auth.dropTempAuthKeys` while the other instance uses its keys) `xinvoke_without_updates` (the retired instance: its connections aren't subscribed to updates, its update state isn't saved anymore and the QTS acknowledged to the server is capped at the saved one) and `xfirst_main_session` (the main session `#0` of the main DC gets no new queries and isn't opened again; TDLib sets `xfirst_main_session_idle`, when `#0` has no query in flight). Main sessions are numbered and save their temporary keys as for `session_count`, also while an instance uses fewer of them. Also changes the number of main sessions of a running instance gracefully, see below |
 | `0004-successor-temp-key.patch` | Options `xprepare_successor_key` and `xsuccessor_key_ready`: before a hot handover the old instance creates, binds and saves the temporary key of the only main session of the new instance in a separate short-lived session, so that the new instance connects without creating one; the key is saved with its server salts, so that the first message of the new instance has a valid salt and needs no `bad_server_salt` round trip; the new instance saves the key under the name of its main session `#0` for its later starts, and while it has `xsingle_main_session` its main sessions don't load the keys saved under their names, which the old instance uses |
-| `0005-deliver-skipped-messages.patch` | A bot receives a new message or an edit, whose update TDLib skipped as old, because its PTS or the PTS of its channel was passed, for example by the answer of `updates.getDifference` without the message, unless the instance sent the message or this version of it as an update already: the decision is by the identity of the message, not by its PTS, and the rule "PTS up to the start" is only for a cold start; without the patch the message is lost. The next instance of a hot handover postpones the updates received during its first `getDifference` instead of dropping them. Logs the outcome of every such skipped update. A chain of PTS updates, which repeats some PTS and misses others, and an answer to the repair of a single missing PTS, which contains a later message or one the chat has, aren't applied, so that a bot doesn't receive a message twice and doesn't lose the update of the missing PTS; `getDifference` fills the gap instead. Logs, without the content of messages, the updates, which an instance loses at its close, and names messages by their identifiers instead of their content in the lines `Filling gap`, `Failed to fetch update` and of the log tag `get_difference`. Also logs `updates.differenceTooLong` as a warning, if `session_count` > 1. Needed most of all by hot handovers, during whose overlap both instances of a bot fill gaps with `getDifference`, see below |
+| `0005-deliver-skipped-messages.patch` | A bot receives a new message or an edit, whose update TDLib skipped as old, because its PTS or the PTS of its channel was passed, for example by the answer of `updates.getDifference` without the message, unless the instance sent the message or this version of it as an update already: the decision is by the identity of the message, not by its PTS, and the rule "PTS up to the start" is only for a cold start; without the patch the message is lost. The next instance of a hot handover postpones the updates received during its first `getDifference` instead of dropping them. Logs the outcome of every such skipped update. A chain of PTS updates, which repeats some PTS and misses others, isn't applied, so that a bot doesn't receive a message twice and doesn't lose the update of the missing PTS; `getDifference` fills the gap instead. The update in the answer to the repair of a single missing PTS is processed under the PTS, which the server returned with it, also if it is a later one or the answer comes late: v10.3.5 and v10.3.6 rejected such answers and lost messages. Logs, without the content of messages, the updates, which an instance loses at its close, and names messages by their identifiers instead of their content in the lines `Filling gap`, `Failed to fetch update` and of the log tag `get_difference`. Also logs `updates.differenceTooLong` as a warning, if `session_count` > 1. Needed most of all by hot handovers, during whose overlap both instances of a bot fill gaps with `getDifference`, see below |
 | `0008-continue-main-sessions.patch` | With the option `xcontinue_main_sessions` the next instance of a bot in the process continues the main sessions of a closed instance with their `session_id`, so that it receives the updates, which the Telegram server kept for them, instead of opening new sessions, whose loss of callback, inline, shipping and pre-checkout queries and of messages, which `getDifference` doesn't return, it fixes; and a sensor of the updates of every main session, a line at its close; the request `xrelease_first_main_session` hands over the main session `#0` of a running instance at the cut of a hot handover. Needed by hot handovers, see below; the numbers `0006` and `0007` belong to the test-only patches of [handover/](../handover/README.md), which its tests copy to `td-patches/` |
 | `0009-shared-log-tag.patch` | TDLib no longer changes the log tag of an actor context, which actors on other threads share and read, while they write log lines: before the creation of every auth key and at the close of an instance. Without it a line of a bot could have no tag, a torn one, for example `[#\0087968824.2]`, or, with a tag of 16 or more characters, one read from freed memory, see below |
 
@@ -41,7 +41,7 @@ at every start and when the next instance failed to start twice.
 
 The patch `0005` changes behavior of TDLib in four cases: an update of a bot with a new message or an edit, which TDLib
 skips (this and the next paragraphs), the updates of the first `getDifference` of the next instance of a hot handover, a
-chain of PTS updates, which repeats some PTS and misses others, and an answer to the repair of a single missing PTS
+chain of PTS updates, which repeats some PTS and misses others, and the answer to the repair of a single missing PTS
 (below). The first case is an `updateNewMessage` or `updateEditMessage` of a private chat or a basic group with a server
 message identifier, which TDLib skips as old, because the PTS has passed it
 (`MessagesManager::skip_old_pending_pts_update`, called by `UpdatesManager::add_pending_pts_update` and
@@ -141,18 +141,50 @@ counts are exact also for an update with several PTS, which contains another upd
 offline: with the patch each copied message is delivered once and the message of the missing PTS from the answer of
 `getDifference`; without it the copies are delivered twice or more often and the missing message is lost.
 
-The patch doesn't apply an answer to the repair of a single missing PTS, which contains another message. When TDLib
-holds updates after a gap of one PTS, `UpdatesManager::repair_pts_gap` requests that PTS with `updates.getDifference`
-with `pts_limit` = 1 after 0.05 seconds, and `on_get_pts_update` applied the only update of the answer as the update
-with that PTS without a check. If the answer contains a later message, for example, because the update of the PTS was
-pushed already, the bot received the later message twice, from the answer and from its own push, and the update of the
-PTS was skipped as old. With the patch TDLib of a bot rejects an answer with `updateNewMessage`, if the chat has the
-message, or if its server message identifier isn't less than the identifier of the first held `updateNewMessage` with
-a greater PTS, logs the warning `Reject repair of PTS <PTS> with server message <id>, which the chat has|which isn't
-before the held server message <id> with PTS <PTS>; fill the gap with getDifference` at most 10 times a second (for
-all instances of a thread), and fills the gap with `getDifference` 0.7 seconds after the held updates were received,
-as without a repair. Scenario S14 of the wire test shows it with a later message, a known message, the held message
-itself and, as a control, the missing message, which is applied.
+The patch processes the answer to the repair of a single missing PTS as an update with the PTS, which the server
+returned with it. When TDLib holds updates after a gap of one PTS, `UpdatesManager::repair_pts_gap` requests that PTS
+with `updates.getDifference` with `pts_limit` = 1 after 0.05 seconds, and `on_get_pts_update` applied the only update of
+the answer as the update with that PTS without a check. The facts of a production log of v10.3.6 (12 hours, 18836
+answers, one update in each):
+
+- The server returns the first update after the requested PTS, which it didn't hand over yet, and the PTS of the returned
+  state is the PTS of this update: the requested one in 18788 answers, a later one in 48. Then the update with the
+  requested PTS was on its way already. Vanilla TDLib applies the later update under the requested PTS: the bot receives
+  it twice, from the answer and from its push, and the update of the requested PTS is skipped as old.
+- The patch of v10.3.5 and v10.3.6 therefore rejected an answer with a message, which the chat had, or whose identifier
+  wasn't less than the one of the first held message (`Reject repair of PTS ...`). But the server gives PTS and
+  identifiers in different orders: 46 of the 59 rejected answers had the update of the requested PTS, 41 of them messages
+  of the bot itself.
+- An answer can be the only copy: the server considers its update as handed over, and the next `getDifference` often
+  omits it (in 10 of 17 rejections of v10.3.5, after which the identifiers of the answer were logged). So a rejected
+  incoming message was lost (one in the log of 2026-12-23), and the send of an own message was confirmed only
+  after a `getDifference` or after the message was requested by its number, because the `updateMessageID` of the
+  rejected answer was applied and the message wasn't.
+
+Now `add_pending_pts_update` gets the update with the PTS of the returned state. With the requested PTS it fills the gap.
+With a later one it is held after the gap and applied in its order, and the warning `Receive in the answer to the repair
+of PTS <PTS> the update with PTS <PTS>: <update>; the current PTS is <PTS>` is logged (at most 10 times a second). An
+answer, which comes after the gap was closed or while `getDifference` runs, was ignored before; now its update is
+postponed or decided by its identity like every skipped update (above). Every other copy of the update, its push, the
+result of `messages.sendMessage` or an answer of `getDifference`, has the same PTS, so it is applied once, and nothing
+depends on the order of message identifiers. The cases of the review:
+
+| Case | What happens |
+|---|---|
+| An edit, a deletion or another update of the common box | as a push of it; a late deletion is skipped, as before |
+| A service message, a private chat or a basic group | like any `updateNewMessage` |
+| An update of a channel | the server never returns it in the common box; TDLib logs an error and drops it, as vanilla TDLib; the other updates of the answer are kept |
+| Several updates in one answer | never returned, because `pts_limit` is 1; TDLib logs the error `Receive unexpected updates`, as before, but doesn't drop them: they are postponed with the PTS of the state, the last one they can have, and `getDifference` runs at once, after which each one is decided by its identity |
+| `differenceEmpty`, `differenceTooLong` | an error, as in vanilla TDLib; a late one is ignored |
+| A message deleted meanwhile | not delivered, if TDLib knows the deletion (`it is deleted`), as every skipped message |
+| A message sent by the bot | its `updateMessageID` and its message confirm the send once, in the order of the PTS, as its push or the result of `messages.sendMessage` would; then it is known (`send_update_message_send_succeeded` marks it), so no later copy is a new outgoing message. In the log of v10.3.6 such copies were most of 9862 lines `Deliver skipped updateNewMessage` |
+| The answer comes after the instance began to close | it is logged (`Receive the result of the repair`) and not handled; the old instance of a hot handover isn't closed before, because the clean point of the relay waits for a running repair (`0008`) |
+| Both instances of a hot handover repair the same PTS | each processes its answer, wherever the server put the update; the server of the bot removes a second copy by its identity |
+
+If the server returned a state, whose PTS isn't the one of the update, the result would be the one of vanilla TDLib, except
+that the update of the requested PTS is still delivered as a skipped one, when any copy of it comes. Scenarios S14 and S18
+of the wire test (S18: every kind of update in every order of the answer and its other copies) and W38, W38b and W38c of
+`handover/all_orders.h` (the answers in both instances in every order in a hot handover) show it offline.
 
 A message, which the server receives twice nevertheless, for example, because the Telegram server pushes it with two
 PTS, is counted in `tgbotapi_repeated_messages_total{phase="normal"}` ([METRICS.md](../METRICS.md#missing-messages)),
@@ -297,17 +329,16 @@ instance gets it from the relay of pushes:
   (as `Td::on_continued_session` with the auth key 0, so that `Td.h` isn't changed); its Sessions run on its scheduler,
   so the marker follows every push they parsed before. The request is answered at the clean point: every marker came
   through the path of the pushes, and `UpdatesManager` holds nothing (no update in a gap of PTS, QTS or seq, none
-  postponed during a `getDifference`, no postponed update of a channel) and no `getDifference` runs (the strict form of
-  report RC2, 4.12 p. 2; only the first synchronization of an instance, which never ended, for example without network,
+  postponed during a `getDifference`, no postponed update of a channel) and no `getDifference` and no repair of one PTS
+  runs, because the answer can be the only copy of an update (the strict form of report RC2, 4.12 p. 2; only the first synchronization of an instance, which never ended, for example without network,
   isn't waited for: every push is postponed until it ends, so such an instance holds nothing, if it holds no postponed
   update). The clean point is checked again after every event, which can end what it waits for: an update, a marker,
-  the end of a `getDifference`, and the held PTS updates applied after a repair of `0005` (a `getDifference` of one PTS,
-  which is no `getDifference` of the state; found by the scenario W12 of `handover/all_orders.h`, without it the
-  request wasn't answered in 3 of 12 orders). Another value than a boolean stops the relay and erases the journal. A full journal fails the
+  the end of a `getDifference` or of a repair, and the held PTS updates applied after a gap, which can be filled by the
+  answer to an own query (the scenario W39 of `handover/all_orders.h`). Another value than a boolean stops the relay and erases the journal. A full journal fails the
   request `xrelease_first_main_session`, so the server cancels the handover before the commit (4.8 row 8). Warnings: `Relay updates of the bot; wait for <n> relay markers` and `Reach the clean point of the relay of
   updates of the bot after <n> relay markers; it waited for <what>`, where `<what>` lists what held the clean point
   since the request: `relay markers`, `a PTS gap`, `postponed PTS updates`, `postponed updates`, `a seq gap`, `a QTS
-  gap`, `held updates of channels`, `a running getDifference`, or `nothing` (report RC2, 7.4).
+  gap`, `held updates of channels`, `a running getDifference` (also a repair), or `nothing` (report RC2, 7.4).
 - `xrelay_updates=false` of the old instance, after the next instance failed twice (4.8 row 7): the old instance takes
   the copies of the other producers from the journal (those of the failed attempts, whose Clients never delivered
   them), handles them like copies of the relay, stops publishing, erases the journal, and the request is answered at
@@ -375,8 +406,7 @@ instance gets it from the relay of pushes:
   QTS <QTS>[, the next part]` and `Receive the result of getDifference #<n>: <differenceEmpty|difference with <n> new
   messages and <n> other updates, state PTS <PTS>, QTS <QTS>|differenceSlice ...|differenceTooLong with PTS <PTS>>`; a
   repair of one PTS (`updates.getDifference` with `pts_total_limit` 1) logs `Receive the result of the repair #<n> of PTS
-  <PTS>: <kind>[; ignore it, because the PTS is <PTS>[ and getDifference runs]]`, at most 10 lines a second on a
-  thread; the update state, which `updates.getState` or a `getDifference` gives, is logged as `Receive the update state
+  <PTS>: <kind>; the current PTS is <PTS>[ and getDifference runs]`, at most 10 lines a second on a thread; the update state, which `updates.getState` or a `getDifference` gives, is logged as `Receive the update state
   with PTS <PTS>, QTS <QTS> from <source>` (the first synchronization of an instance without a saved state ends there).
   The lines name no content. A postponed update of a channel, which the bot
   can't access anymore, is dropped with `Drop postponed update <id> with PTS <n> of <message> in <chat>, which the bot

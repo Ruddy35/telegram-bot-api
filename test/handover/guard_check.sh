@@ -7,7 +7,8 @@
 # scratch copies of the repository with an unpatched copy of TDLib: a tree patched by CMake configures twice; a tree
 # without a patch or without a patch file fails; a tree patched manually configures with
 # -DTELEGRAM_BOT_API_APPLY_TD_PATCHES=OFF, unless it has a former version of 0005: of the release v10.3.3 (the commit
-# 8d8eea1), v10.3.4 (the commit b5ac5d7) or v10.3.5 (the commit 5df0847), the former version of 0003 or 0008 of v10.3.5,
+# 8d8eea1), v10.3.4 (the commit b5ac5d7), v10.3.5 (the commit 5df0847) or v10.3.6 (a7af5ed: it rejects the answer to a
+# repair, which can have the only copy of a message), the former version of 0003 or 0008 of v10.3.5,
 # the version of 0008 of the first, the second, the third or the fourth step of RC2 (the commits 392f2b7, 11e6d5b,
 # 20f7627 and bc7d42d) or of its review fixes (the commit 6ca5df5, without a getDifference after every continuation)
 # and of the rounds of its final verification (73f9f8a, 1ad0393, 7d63c99: without the skip of applied updates with QTS
@@ -81,6 +82,7 @@ check applied-manually "0001 0002 0003 0004 0005 0008" "" ok
 check former-0005-applied-manually "0001 0002 0003 0004 0005" "" 0005-deliver-skipped-messages 8d8eea1 0005
 check v10.3.4-0005-applied-manually "0001 0002 0003 0004 0005" "" 0005-deliver-skipped-messages b5ac5d7 0005
 check v10.3.5-0005-applied-manually "0001 0002 0003 0004 0005" "" 0005-deliver-skipped-messages 5df0847 0005
+check v10.3.6-0005-applied-manually "0001 0002 0003 0004 0005" "" 0005-deliver-skipped-messages a7af5ed 0005
 check v10.3.5-0008-applied-manually "0001 0002 0003 0004 0005 0008" "" 0008-continue-main-sessions 5df0847 0008
 check v10.3.5-0003-applied-manually "0001 0002 0003 0004 0005 0008" "" 0003-hot-handover-sessions 5df0847 0003
 check step1-0008-applied-manually "0001 0002 0003 0004 0005 0008" "" 0008-continue-main-sessions 392f2b7 0008

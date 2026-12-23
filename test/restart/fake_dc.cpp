@@ -420,13 +420,18 @@ class HandoverDc {
   }
 
   // the answer to updates.getDifference from the PTS: the messages and edits after it, which aren't omitted; the repair
-  // of one PTS (pts_limit, UpdatesManager::repair_pts_gap) gets only the update with the next PTS, as from a server
+  // of one PTS (pts_limit, UpdatesManager::repair_pts_gap) gets only the first of them with its PTS in the state, as from
+  // the Telegram server
   std::string difference(td::int32 pts, td::int32 date, bool is_repair) {
     std::vector<std::pair<td::int32, std::string>> messages;
     std::vector<std::string> other_updates;
     std::string returned;
+    auto state_pts = is_repair ? pts : state_pts_;
     for (auto &logged : pts_log_) {
-      if (logged.pts > pts && !logged.omit && (!is_repair || logged.pts == pts + 1)) {
+      if (logged.pts > pts && !logged.omit && (!is_repair || state_pts == pts)) {
+        if (is_repair) {
+          state_pts = logged.pts;
+        }
         if (logged.is_deletion) {
           // in the answer to a repair of one PTS the deletion comes with pts_count 0, as TDLib expects it from the
           // Telegram server and logs an error otherwise (UpdatesManager::on_get_pts_update)
@@ -448,17 +453,17 @@ class HandoverDc {
       }
     }
     // updates.difference#f49ca0 new_messages new_encrypted_messages other_updates chats users state
-    auto answer = state_pts_ > pts ? fake_dc::Tl()
+    auto answer = state_pts > pts ? fake_dc::Tl()
                                     .i32(0x00f49ca0)
                                     .vec(by_message_id(std::move(messages)))
                                     .vec({})
                                     .vec(other_updates)
                                     .vec({})
                                     .vec({fake_dc::tl_user(USER_ID)})
-                                    .raw(fake_dc::tl_updates_state(state_pts_, 50, date))
+                                    .raw(fake_dc::tl_updates_state(state_pts, 50, date))
                                     .s
                               : fake_dc::tl_difference_empty(date, 1);
-    say("difference " + td::to_string(pts) + " " + td::to_string(state_pts_) + returned);
+    say("difference " + td::to_string(pts) + " " + td::to_string(state_pts) + returned);
     return answer;
   }
 

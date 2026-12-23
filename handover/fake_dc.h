@@ -1510,6 +1510,7 @@ class FakeDc {
               message.long_args.push_back(parser.fetch_long());
               parser.fetch_long();
               message.tag = static_cast<td::TlParser &>(parser).fetch_string<string>();
+              message.long_args.push_back(parser.fetch_long());  // random_id
             }
           }
           if (message.name == "users.getUsers") {  // id:Vector<InputUser>

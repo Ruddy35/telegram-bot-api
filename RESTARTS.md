@@ -232,8 +232,8 @@ accepts the options, whose names begin with `x`, without checks except that a na
    new instance of the bot in the process in the same step, before its receipt can be acknowledged, also while the
    instance is closing. TDLib answers the request at the clean point: the relay markers, which follow the pushes parsed
    before the relay, came through the same path, and TDLib holds nothing (no update in a gap of PTS, QTS or seq, no
-   update postponed during a `getDifference`, no postponed update of a channel) and runs no `getDifference` (the strict
-   form of report RC2, 4.12 p. 2; only a first synchronization, which never ended, for example without network, isn't
+   update postponed during a `getDifference`, no postponed update of a channel) and runs no `getDifference` and no
+   repair of a missing PTS (the strict form of report RC2, 4.12 p. 2; only a first synchronization, which never ended, for example without network, isn't
    waited for, because every push is postponed until it ends), so the old instance handled every push, which wasn't copied. The pause ends only after the clean point; if it isn't reached before the deadline of the pause,
    the handover is cancelled ("the relay of updates didn't reach its clean point in time") and retried later; if the
    relay can't be started, at once ("failed to relay updates: ..."). Nothing was handed over then.
@@ -377,10 +377,12 @@ message sent at least half of it ago. It logs the outcome of every such update: 
 updateNewMessage ...: added`, `Can't deliver skipped updateNewMessage ...: it has unknown users or chats` and `Don't
 deliver skipped updateNewMessage ...: it is deleted` or `...: it is too old, ...`, and the counts of the frequent
 outcomes at most every 10 seconds. TDLib doesn't apply a chain of updates, which repeats an update and misses another
-one, or an answer to the repair of a missing PTS, which contains a later or a known message, which would give the bot a
-message twice and lose another one; it logs the warning `Refuse to apply <n> updates with PTS from <a> to <b> in
-<function>, which repeat <n> PTS: ... and miss <n> PTS: ...; fill the gap with getDifference` or `Reject repair of PTS
-<PTS> with server message <id>, ...` and fills the gap with `getDifference`. The old instance of a hot handover logs
+one, which would give the bot a message twice and lose another one; it logs the warning `Refuse to apply <n> updates
+with PTS from <a> to <b> in <function>, which repeat <n> PTS: ... and miss <n> PTS: ...; fill the gap with
+getDifference` and fills the gap with `getDifference`. The update in the answer to the repair of a missing PTS is
+processed under its own PTS, which the server returns with it, also if the answer comes late, because it can be the only
+copy; if it is a later update, TDLib logs `Receive in the answer to the repair of PTS <PTS> the update with PTS <PTS>:
+...`. v10.3.5 and v10.3.6 rejected such answers (`Reject repair of PTS ...`) and lost their messages. The old instance of a hot handover logs
 the updates, which it loses at its close, without their content: `Drop pushed <kind> of <n>: ... after close from
 session with auth key <id>` for a push after `Td::clear` and `Drop held updates at close with current PTS <PTS>: ...`
 for updates held in a gap ([td-patches/README.md](td-patches/README.md)). With the option `xcontinue_main_sessions`
@@ -523,7 +525,8 @@ published copies, at its close `Close the relay of updates of the instance: <n> 
 them after its close started; the relay has ...` with the counters of the relay (report RC2, 7.4). Every
 `getDifference` of TDLib is numbered: `Run getDifference #<n> from <source> with PTS <PTS>, QTS <QTS>` and `Receive the
 result of getDifference #<n>: <kind>` with the numbers of its updates and its state, and a repair of one PTS logs
-`Receive the result of the repair #<n> of PTS <PTS>: <kind>` (at most 10 lines a second), and the update state, which
+`Receive the result of the repair #<n> of PTS <PTS>: <kind>; the current PTS is <PTS>[ and getDifference runs]` (at most
+10 lines a second), and the update state, which
 an instance receives, as `Receive the update state with PTS <PTS>, QTS <QTS> from <source>`; the lines name no content.
 `Dropped` counts the
 messages and callback queries, which the instance received, but dropped, because it was closing, with at most 5
