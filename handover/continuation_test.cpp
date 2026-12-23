@@ -80,7 +80,7 @@
 //   no extra getDifference after the answer, so a callback query in a container with the next seq on A's own S_1
 //   reaches the bot once, and so does one, whose container A's next getDifference passes.
 //
-// The scenarios W1-W34 of report RC2, 6.6, each in every order of its held events (all_orders.h; "orders" runs all).
+// The scenarios W1-W37 of report RC2, 6.6, each in every order of its held events (all_orders.h; "orders" runs all).
 //
 // Usage: continuation_test <work dir> <telegram_api.tl> <mtproto_api.tl>
 //     [--only=C0,C1,C7,C5,C9b,C13,W23,C10,C11,C12,R0,R8,R3,R9,R9b,R9c,R9d,R10,R11,R12,R12b,R12c,R13,orders,W1,...]
@@ -709,6 +709,8 @@ struct Server {
     int32 message_id;
     int32 pts;
     bool omit;  // M2: getDifference covers its PTS, but doesn't return it
+    uint64 key_id = 0;       // real_key_rules: the update is assigned to the session of the key
+    bool is_passed = false;  // real_key_rules: a getDifference passed the update without returning it
   };
   vector<LoggedMessage> pts_log;  // new messages of the user in the private chat with the bot, by PTS
   int32 state_pts = 100;
@@ -722,6 +724,83 @@ struct Server {
   // all_orders.h: answers the query instead of handle(), if it returns true; called under the mutex
   std::function<bool(FakeDc &, const WireMessage &)> extra;
 
+  // The rules of the real server about temporary keys and updates (VERIFICATION.md, "The renewal of the temporary keys"):
+  // a bound key lives with its session, whether a client reads it or not, until an auth.dropTempAuthKeys without the key
+  // arrives, which forgets both; the server assigns an update to the session of any living key (assign_message);
+  // getDifference passes an update assigned to the session of a living key without returning it, and never returns
+  // an update up to the PTS, from which an earlier getDifference of any instance started
+  bool real_key_rules = false;
+  std::set<uint64> bound_keys;
+  std::map<uint64, std::pair<uint64, double>> last_binds;  // session_id -> the key bound last in it, the time
+  int32 requested_pts = 0;                                 // the largest PTS, from which a getDifference started
+  struct Drop {
+    double time;  // of the arrival
+    std::set<uint64> except;
+    std::set<uint64> dropped;
+  };
+  vector<Drop> handled_drops;
+  int fail_drops = 0;       // the next auth.dropTempAuthKeys, whose number is this, fail and drop nothing
+  bool hold_drops = false;  // auth.dropTempAuthKeys is on its way, until the test releases it (release_drops)
+  vector<WireMessage> held_drops;
+
+  void set_real_key_rules(const vector<uint64> &keys) {
+    std::lock_guard<std::mutex> guard(mutex);
+    real_key_rules = true;
+    bound_keys.insert(keys.begin(), keys.end());
+  }
+  bool has_key(uint64 key_id) {
+    std::lock_guard<std::mutex> guard(mutex);
+    return bound_keys.count(key_id) != 0;
+  }
+  // the key bound last in the session and its time, or the given key, if none was bound since the start
+  std::pair<uint64, double> last_bind(uint64 session_id, uint64 key_id) {
+    std::lock_guard<std::mutex> guard(mutex);
+    auto it = last_binds.find(session_id);
+    return it == last_binds.end() ? std::make_pair(key_id, 0.0) : it->second;
+  }
+  void assign_message(int32 message_id, uint64 key_id) {
+    std::lock_guard<std::mutex> guard(mutex);
+    for (auto &logged : pts_log) {
+      if (logged.message_id == message_id) {
+        logged.key_id = key_id;
+      }
+    }
+  }
+  bool is_passed(int32 message_id) {
+    std::lock_guard<std::mutex> guard(mutex);
+    for (auto &logged : pts_log) {
+      if (logged.message_id == message_id) {
+        return logged.is_passed;
+      }
+    }
+    return false;
+  }
+  // whether the server handled an auth.dropTempAuthKeys, which arrived since the time
+  bool handled_drop_since(double since) {
+    std::lock_guard<std::mutex> guard(mutex);
+    return std::any_of(handled_drops.begin(), handled_drops.end(),
+                       [since](const Drop &drop) { return drop.time >= since; });
+  }
+  size_t held_drop_count(double since) {
+    std::lock_guard<std::mutex> guard(mutex);
+    return static_cast<size_t>(std::count_if(held_drops.begin(), held_drops.end(),
+                                             [since](const WireMessage &m) { return m.time >= since; }));
+  }
+  // handles the held requests; before > 0: only those, which arrived before the time, and holds the following ones
+  void release_drops(double before = 0) {
+    vector<WireMessage> held;
+    {
+      std::lock_guard<std::mutex> guard(mutex);
+      hold_drops = before > 0;
+      auto is_released = [before](const WireMessage &m) { return before <= 0 || m.time < before; };
+      std::copy_if(held_drops.begin(), held_drops.end(), std::back_inserter(held), is_released);
+      held_drops.erase(std::remove_if(held_drops.begin(), held_drops.end(), is_released), held_drops.end());
+    }
+    for (auto &m : held) {
+      handle(*dc, m, false);
+    }
+  }
+
   // can_hold = false: the answer to a held query, while new ones with the name are still held (R13)
   void handle(FakeDc &fake_dc, const WireMessage &m, bool can_hold = true) {
     if (m.key != "temp" && m.key != "main") {
@@ -729,6 +808,35 @@ struct Server {
     }
     std::lock_guard<std::mutex> guard(mutex);
     answered[m.name].push_back(m.time);
+    if (m.name == "auth.bindTempAuthKey") {
+      bound_keys.insert(m.key_id);
+      last_binds[m.session_id] = {m.key_id, m.time};
+    }
+    if (m.name == "auth.dropTempAuthKeys" && real_key_rules) {
+      if (can_hold && hold_drops) {
+        held_drops.push_back(m);
+        return;
+      }
+      if (fail_drops > 0) {
+        fail_drops--;
+        fake_dc.send_result_to_session(m.session_id, m.msg_id, tl_rpc_error(400, "FAKE_DC_FAILURE"), m.key_id);
+        return;
+      }
+      Drop drop{m.time, {}, {}};
+      for (auto key_id : m.long_args) {
+        drop.except.insert(static_cast<uint64>(key_id));
+      }
+      for (auto key_id : bound_keys) {
+        if (drop.except.count(key_id) == 0) {
+          drop.dropped.insert(key_id);
+        }
+      }
+      for (auto key_id : drop.dropped) {
+        bound_keys.erase(key_id);
+        fake_dc.forget_key(key_id);
+      }
+      handled_drops.push_back(std::move(drop));
+    }
     string answer;
     if (can_hold && !hold_name.empty() && m.name == hold_name &&
         (hold_sessions.empty() || hold_sessions.count(m.session_id))) {
@@ -751,8 +859,12 @@ struct Server {
     } else if (m.name == "updates.getDifference") {
       Difference difference{m.time, m.key_id, m.session_id, m.int_args.empty() ? 0 : m.int_args[0], {}, state_pts};
       vector<string> messages;
+      auto start_pts = real_key_rules ? std::max(difference.pts, requested_pts) : difference.pts;
+      requested_pts = std::max(requested_pts, difference.pts);
       for (auto &logged : pts_log) {
-        if (logged.pts > difference.pts && !logged.omit) {
+        if (real_key_rules && logged.pts > start_pts && bound_keys.count(logged.key_id) != 0) {
+          logged.is_passed = true;
+        } else if (logged.pts > start_pts && !logged.omit) {
           messages.push_back(message(logged.message_id));
           difference.returned.push_back(logged.message_id);
         }
@@ -772,7 +884,7 @@ struct Server {
     } else {
       answer = tl_rpc_error(400, "FAKE_DC_UNSUPPORTED");
     }
-    fake_dc.send_result_to_session(m.session_id, m.msg_id, answer);
+    fake_dc.send_result_to_session(m.session_id, m.msg_id, answer, m.key_id);
   }
 
   string message(int32 message_id) const {
@@ -1587,10 +1699,8 @@ int handed_over_record_count() {
 }
 
 // C9b: a strict server refuses the continued S_2 at once with bad_msg_notification 17, so that its Session fails, and
-// its replacement with the same name is created, while the record of the hand-over is still in the table (it lives by
-// events, until the temporary key expires): the table gives the session to one Session only, so the replacement opens a
-// new session_id; the record of the failed session is erased, when its Session is closed (TM63), and the ones of S_0 and
-// S_1 stay
+// its replacement with the same name is created: the table gives the session to one Session only, so the replacement
+// opens a new session_id; the records of S_1 and S_2 are erased, when B continues them, and the ones of other bots stay
 void run_refused_at_once(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const string &work_dir) {
   const int bot = 9;
   const uint64 K2 = tmp_key(2, bot).id;
@@ -1629,9 +1739,9 @@ void run_refused_at_once(Driver &driver, const TestRsaKey &rsa, int64 fingerprin
           " without considering S_2 again: the table gives a session to one Session only");
   fix(handed_over_sessions(K2, t_resize).empty(), "C11: the failed continued S_2 wasn't handed over");
   auto left_record_count = handed_over_record_count();
-  fix(record_count > 0 && left_record_count == record_count - 1,
-      "C9b: only the record of the failed S_2 was erased: " + td::to_string(record_count) + " records before, " +
-          td::to_string(left_record_count) + " after");
+  fix(record_count > 1 && left_record_count == record_count - 2,
+      "C9b: only the records of S_1 and S_2 were erased, when B continued them: " + td::to_string(record_count) +
+          " records before, " + td::to_string(left_record_count) + " after");
   auto m9 = dc.push_to_session(K2, new2, server->new_message(19, false));
   bool got9 = driver.wait([&] { return driver.new_message_count(b->client, 19) == 1; }, 10);
   fix(m9 != 0 && got9, "C9b: the new session works: B received M9 pushed to it");
@@ -3380,7 +3490,7 @@ int main(int argc, char **argv) {
     run_take_back_get_difference(actor_driver, rsa, fingerprint, work_dir);
   }
 
-  // report RC2, 6.6: the scenarios W1-W34 in every order of their held events (all_orders.h)
+  // report RC2, 6.6: the scenarios W1-W37 in every order of their held events (all_orders.h)
   run_all_orders(rsa, fingerprint, work_dir, only);
 
   std::printf("baseline: %d passed, %d failed; today: %d passed, %d failed; continuation: %d passed, %d failed\n",

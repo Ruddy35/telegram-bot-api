@@ -69,7 +69,8 @@ class DocsTest(unittest.TestCase):
 # design
 TIME_FREE_TESTS = ['test/restart/hot_handover_test.py', 'test/restart/continuation_test.py',
                    'test/restart/repeated_message_test.py', 'test/handover/model/handover_model.py',
-                   'test/handover/model/model_check.py', 'test/handover/handover_test.cpp',
+                   'test/handover/model/model_check.py', 'test/handover/model/key_model.py',
+                   'test/handover/handover_test.cpp',
                    'test/handover/relay_test.cpp', 'test/log_tag/log_tag_test.cpp', 'handover/wire_test.cpp',
                    'handover/continuation_test.cpp', 'handover/all_orders.h', 'handover/successor_key_test.cpp']
 # a quantity of time in the code of a check: the clock, a latency, a duration, an age, a wait or a time of a line

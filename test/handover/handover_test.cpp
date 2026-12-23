@@ -2961,7 +2961,10 @@ void test_close_race_premises(const std::string &client_source_path) {
                                "G()->set_temp_auth_key_watchdog(ActorOwn<TempAuthKeyWatchdog>());"}),
              "Td sets the close flag and stops the dispatcher before it resets the watchdog");
   CHECK_TEST(has_in_order(watchdog, {"void timeout_expired() final {", "if (!G()->close_flag()) {",
-                                     "telegram_api::auth_dropTempAuthKeys(", "void on_result(NetQueryPtr query) final {"}),
+                                     "send_drop_query(", "void send_drop_query(vector<int64> &&auth_key_ids) {",
+                                     "telegram_api::auth_dropTempAuthKeys(", "bool drop_replaced_auth_keys() {",
+                                     "G()->close_flag()", "return false;", "send_drop_query(",
+                                     "void on_result(NetQueryPtr query) final {"}),
              "TempAuthKeyWatchdog sends auth.dropTempAuthKeys only before the close flag");
   // the identifier of an actor, which is read while it is reset, names the old actor or none: a message to an actor,
   // which no longer lives, is dropped by the generation of its slot, whose memory the pool frees only in its destructor

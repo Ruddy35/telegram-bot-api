@@ -425,12 +425,13 @@ class FakeDc {
   }
 
   // answers a query in its session on the latest open connection of the session; with the session layer the answer
-  // is queued, if the session has no live connection
-  bool send_result_to_session(uint64 session_id, uint64 req_msg_id, const string &result) {
+  // is queued, if the session has no live connection; key_id: the key of the query, because after a renewal of the
+  // temporary key the same session_id belongs to two sessions
+  bool send_result_to_session(uint64 session_id, uint64 req_msg_id, const string &result, uint64 key_id = 0) {
     if (session_layer_) {
       std::lock_guard<std::mutex> guard(session_mutex_);
       for (auto &it : sessions_) {
-        if (it.first.second == session_id) {
+        if (it.first.second == session_id && (key_id == 0 || it.first.first == key_id)) {
           return session_send(it.first, it.second, Tl().i32(0xf35c6d01).i64(req_msg_id).raw(result).s, true, true);
         }
       }

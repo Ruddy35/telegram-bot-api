@@ -406,10 +406,24 @@ a temporary key hands its state over in the process (the temporary key, `session
 server time difference and salts), after both of its connections are closed, and the new instance continues it, when it
 grows to all its main sessions, so the server sends the kept updates to the new instance. The main session `#0` of the
 old instance is released at the cut, before the new instance is created, and the new `#0` continues it at its start
-(report RC2, step 2). A handed over session stays in the table of the process until it is continued and the continuing
-session is closed, or until its temporary key expires, not for a fixed time; so a second attempt to create the new
-instance, after the first one failed, continues what the failed one handed back at its close, and if the new instance
-failed twice, the old instance takes its `#0` back until it is closed.
+(report RC2, step 2). A handed over session stays in the table of the process until it is continued, not for a fixed
+time; so a second attempt to create the new instance, after the first one failed, continues what the failed one handed
+back at its close, and if the new instance failed twice, the old instance takes its `#0` back until it is closed. A
+session, which no main session of the instance is going to continue anymore, because it has fewer of them, leaves the
+table (`Drop handed over session_id <id> of temp auth key <id>, which no main session is going to continue`), and a
+session of a bot, which has no instance anymore, when its temporary key expires.
+
+The Telegram server keeps a session and assigns updates to it, whether a client reads it or not, until TDLib tells it
+to drop the temporary key (`auth.dropTempAuthKeys` with the list of the keys to keep, `Start auth_dropTempAuthKeys
+except keys <ids>`). TDLib renews the temporary key of every main session once in 23-24 hours, 2 minutes before it
+expires (`Update auth key in session_id <id> to <id>`, for a continued session followed by `Continued session_id <id>
+was created anew by the server ...`), and must drop the former key then. The release v10.3.6 kept the former key of a
+continued session in this list, so in the 2 minutes after each renewal, about once an hour for a bot with 19 main
+sessions, a part of the updates was lost: 28 message identifiers in 13 renewals of a production bot. Since v10.3.7 the
+list has exactly the keys, which the main sessions of the bot use now or which the new instance is still going to
+continue, also when a key is renewed during a hot handover
+([VERIFICATION.md](VERIFICATION.md#the-renewal-of-the-temporary-keys)). As in every TDLib, an update, which the server
+assigns to the former session in the 0.1 seconds between the renewal and this request, can be lost.
 
 The new instance keeps the update state, which it loaded, as the cut state: it neither saves it nor confirms QTS beyond
 it, until its Client is authorized (`Keep the saved update state with PTS <PTS> and QTS <QTS> until the instance is
@@ -637,9 +651,9 @@ message"):
   drafts and custom events of the old instance are kept for 60 seconds after its close, because a later identical
   update of these kinds is a new one.
 * Both instances use the files directory of the bot during the drain.
-* The table of the handed over sessions (td-patch 0008) is one for the process: it holds about one record for every main
-  session of every bot with session continuation, until the session, which continued it, is closed, or its temporary
-  key expires (23-24 hours). A close of a main session, a continuation and a sync of the keys of a bot use only the
+* The table of the handed over sessions (td-patch 0008) is one for the process: it holds one record for every handed over
+  main session, until the next instance continues it, or its temporary key expires (23-24 hours), and a second table
+  holds the temporary key of every running main session of the bots with session continuation. A close of a main session, a continuation and a sync of the keys of a bot use only the
   records of this bot and the expired ones (td/telegram/net/HandedOverSessions.h), so their time under the mutex of the
   table doesn't depend on the number of the other bots (review of round 3, C1; checked by `relay-test` with 99 980
   records of other bots).

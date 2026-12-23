@@ -193,8 +193,8 @@ without it, `[continue]` checks with it.
   C9, a strict server answers every message of S_2 with `bad_msg_notification` 32: "Give up" after 3 connection
   errors, then a new `session_id`, which works.
 * C9b, a strict server answers the continued S_2 at once with `bad_msg_notification` 17: the session fails, and its
-  replacement opens a new `session_id`, because the table gives a session to one Session only; the record of S_2 is
-  erased from the table with the failed session (TM63), the other records stay.
+  replacement opens a new `session_id`, because the table gives a session to one Session only: the records of S_1 and
+  S_2 are erased, when B continues them.
 * C13, the fake DC answers queries of A, which it held, after A's close with 300 KiB each, queued for S_1 and S_2: B
   continues them, acknowledges the answers and keeps the sessions, without `Too many dropped packets` and "Give up".
 * W23 (report RC2, P6 and 4.12 p. 3): A releases S_0 at the cut and closes; the test moves the clock of the table by
@@ -263,7 +263,7 @@ without it, `[continue]` checks with it.
   sessions only.
 
 The wire level of report RC2, 6.6 (`handover/all_orders.h`, run by `continuation-test` with the other scenarios, or
-alone with `--only=orders` or `--only=W1,W12,...`): the scenarios W1-W34 (and W1b, W1c, W3b, W11b, W18b, W23b, W26b, W31b, W32b, W32c), each
+alone with `--only=orders` or `--only=W1,W12,...`): the scenarios W1-W37 (and W1b, W1c, W3b, W11b, W18b, W23b, W26b, W31b, W32b, W32c, W35b, W35c, W36b, W36c, W36d, W37b), each
 played in every order of its held events. The hold points of `0090-test-only-hold-hooks.patch` keep an event of TDLib, as if it were
 still in flight, until the test releases it: H1a and H1b, a push in a Session before and after its publication in the
 relay; H2, the path from Td to UpdatesManager (an option); H3s and H3r, the send of a relay marker by the proxy of the
@@ -286,12 +286,13 @@ a close request; the next instance is authorized (`xsuccessor_authorized`) after
 and in W26b at every point of its steps (the server authorizes it, when its Client is ready, which can come before or
 after any of them). The orders explored (2026-12-22): W1 8, W1b 8, W1c 3, W2 12, W3 4, W3b 3, W4 10, W5 4, W6 2, W7 15,
 W8 3, W9 7, W10 12, W11 3, W11b 2, W12 12, W13 10, W14 10, W15 40, W16 5, W17 8, W18 12, W18b 18, W19 6, W20 3, W21 12,
-W22 12, W23 8, W23b 6, W24 15, W25 6, W26 3, W26b 5, W27 2, W28 2, W29 1, W30 2, W31 3, W31b 3, W32 2, W32b 6, W32c 3, W33 6, W34 6: 323
-runs (the whole `continuation-test` with them in about 9 minutes; an order, in which a closing Session acknowledges a push only after `ACK_DELAY`, waits for it). The pushes, which only the relay brings to
+W22 12, W23 8, W23b 6, W24 15, W25 6, W26 3, W26b 5, W27 2, W28 2, W29 1, W30 2, W31 3, W31b 3, W32 2, W32b 6, W32c 3, W33 6, W34 6; on
+2026-12-23 W35 6, W35b 6, W35c 6, W36 12, W36b 5, W36c 6, W36d 6, W37 1, W37b 1: 372
+runs (the whole `continuation-test` with them in about 10 minutes; an order, in which a closing Session acknowledges a push only after `ACK_DELAY`, waits for it). The pushes, which only the relay brings to
 the next instance, are omitted by the `getDifference` of the fake DC, so the relay is needed for them. Every scenario has a
 mutation of TDLib, which it kills (VERIFICATION.md, "The wire level of hot handovers: a killing mutation per scenario",
 lists which scenario kills which and in how many orders): TM1, TM4-TM8, TM10-TM24, TM34, TM40-TM49, TM50,
-TM51, TM52c, TM53, TM54, TM54b, TM55, TM56-TM60 and TM66-TM69. Under ThreadSanitizer every scenario passes; its reports (4 to 8 in a run of all scenarios) are two data races
+TM51, TM52c, TM53, TM54, TM54b, TM55, TM56-TM60, TM66-TM77 and TM79. Under ThreadSanitizer every scenario passes; its reports (4 to 8 in a run of all scenarios) are two data races
 of vanilla TDLib at the close of an instance, which neither td-patches nor hooks touch, and which are harmless by
 the code (round 3 of the final verification; `handover-test` checks these facts of the sources, so that an update of
 TDLib, which changes one of them, fails it, and the source mutations SM1-SM6 are killed):
@@ -314,9 +315,28 @@ registers a context for the CPU metrics twice, which `Client::on_tdlib_context` 
 td-patch 0005 (a `getDifference` of one PTS) filled the gap and the held updates were applied
 (`process_all_pending_pts_updates`): in 3 of 12 orders `xrelay_updates` was never answered; td-patch 0008 now checks it
 there (`TM34-no_check_after_repair` restores the code before and is killed by W12). W23b makes the window of
-`TM18-entry_dropped_at_continue` controllable: the registrations of the continued keys K_1 and K_2 are held (H8w), and
-after each release the watchdog syncs; while a registration is held, the record of the continued session keeps its key
-in the except list of `auth.dropTempAuthKeys`, which TM18 drops (killed in 4 of 6 orders).
+TM18 controllable: the registrations of the continued keys K_1 and K_2 are held (H8w), and
+after each release the watchdog syncs; while a registration is held, the table of the live Sessions keeps the key
+in the except list of `auth.dropTempAuthKeys` (`TM18-live_keys_not_kept`; until v10.3.6 the record of the continued
+session kept it, `TM18-entry_dropped_at_continue`).
+
+W35-W37 (2026-12-23) show the defect of v10.3.6 and its fix: the keys, which go out of use. The fake DC follows the
+rules of the real server (`Server::real_key_rules`): a bound temporary key lives with its session, whether a client reads
+it or not, until an `auth.dropTempAuthKeys` without the key arrives; an update can be assigned to the session of any
+living key; `getDifference` passes an update assigned to the session of a living key without returning it, and never
+returns an update up to the PTS, from which an earlier `getDifference` of any instance started. The renewal of a key,
+which TDLib makes once in 23-24 hours, is an event of the test (`test_renew_tmp_auth_key` of `0090`), and the key
+exchange with the fake DC is real. W35: B, a normal instance after a handover, renews the key of its continued `S_1`; the
+request `auth.dropTempAuthKeys` on its way, the answer of the `getDifference`, which the new session forces, and a
+message with a callback query for the old session, followed by a message on `S_2`, come in every order; the lines of the
+log are those of the production bot in their order. W35b: the same with a session, which continues nothing, as in TDLib
+without td-patch 0008; W35c: with the continued `#0`. W36: the key of `S_1` of A is renewed at any point between the start of
+the relay and A's close, W36b: that of `S_0` before its release, W36c: that of the continued `S_0` of B before or after A's
+close and B's growth, W36d: the same, and the first request after the renewal fails. W37: B may open one main session
+less than A had, so `S_2` is never continued; W37b: A cancels the preparation of a key for a next instance (td-patch
+0004). An update assigned to the old session before the first request after the end of the use of its key is lost in every
+TDLib, if it is a callback query or a `getDifference` passed it; the runs print these cases ("the window of vanilla
+TDLib"), and W35b shows the same ones without a continued session.
 
 Round 3 of the final verification added three checks. W26b: the next instance B isn't authorized at once, so it
 requests every `getDifference` from the QTS of the cut state; the bot-stopped update QTS 52 comes to its `S_0` in a QTS

@@ -244,10 +244,10 @@ return them. With the patch:
   none is repeated after a continuation during it (the rounds 2 and 3 of the final verification repeated it, B1 and N1,
   which made containers on a session, which continues nothing, old: F4 of the review of round 3). The Session tells Td
   the auth key of the continued session before its updates (`Td::on_continued_session`), through the same queue. A
-  session lives in the table by events, not by time: until a Session continues it, and then until that Session is
-  closed, or until another Session hands over a session with its name; one, which nothing continues, for example, of a
-  bot closed for good, is dropped, when its temporary key expires (`Drop handed over session_id ... which expired before
-  the session was continued`), and a session, whose key expires within a minute, isn't continued (`Don't continue
+  session lives in the table by events, not by time: until a Session continues it, or until another Session hands over
+  a session with its name, or until no main session of the instance is going to continue it (`Drop handed over session_id
+  ..., which no main session is going to continue`); one of a bot closed for good is dropped, when its temporary key
+  expires (`Drop handed over session_id ... which expired before the session was continued`), and a session, whose key expires within a minute, isn't continued (`Don't continue
   session_id ..., because the key expires`). So the next instance continues the sessions also when it is created long
   after the hand-over, and a second attempt to create it, after the first one failed, continues the sessions, which the
   failed one handed back at its close. Every continued session of a closed instance starts `getDifference`, as a new
@@ -262,8 +262,28 @@ return them. With the patch:
   server ...` (the server forgot the session and its messages; `getDifference` follows). After 3 connection errors
   within 60 seconds the session fails with `Give up continued session_id <id> after 3 connection errors: <error>`, and a
   new `session_id` is used.
-- `TempAuthKeyWatchdog` keeps the keys of the sessions of the bot in the table, which aren't continued yet or are
-  continued by a running Session, in `auth.dropTempAuthKeys`, also before the new instance registers them.
+- `auth.dropTempAuthKeys` of `TempAuthKeyWatchdog` keeps exactly the temporary keys in use: those of the running main
+  Sessions of all instances of the bot in the process (the table `live_sessions`, which a Session changes in the same
+  step as its key, `Session::update_live_session`, and in the same step, in which a session is handed over or
+  continued), also before the watchdog of the new instance registers them, and those of the handed over sessions, which
+  a Session is still going to continue (`is_handed_over_session_needed`). The facts, which end the use of a key:
+
+  | Path | The fact | What follows |
+  |---|---|---|
+  | the renewal of the key (once in 23-24 hours) | the Session has the new key (`on_handshake_ready`) | the former key is in no table before the watchdog hears of the change; its next request, 0.1 s later, drops it |
+  | the server forgot the key (404, `AUTH_KEY_PERM_EMPTY`), a failed or a logged out Session | the Session drops its key or is closed (`on_tmp_auth_key_updated`, `hand_over_session`) | the same |
+  | the continuation | the Session takes the record | the record is erased and its key becomes the key of the live Session in one step, so it is kept, until the Session replaces it |
+  | the close of a Session, which hands its session over | the record is in the table | the key of the live Session becomes the key of the record in one step |
+  | a record refused by its Session (the key expires within a minute) | the Session is created | the record is erased |
+  | the instance has fewer main sessions than its predecessor | the instance grew and doesn't keep the keys of another one anymore (`xsingle_main_session` and `xkeep_temp_auth_keys` are reset), and the index of the record isn't below the number of its main sessions | the next request erases the record and drops its key |
+  | the session, which prepared the key of td-patch 0004, when a cancel or the growth of the next instance makes it needless | `xprepare_successor_key` is reset | the same |
+  | a failure of the next instance, its second attempt, the takeover by the old instance, a cancel | `xkeep_temp_auth_keys` or `xsingle_main_session` is set, or the index is below the number of the main sessions | every record is kept for its Session |
+  | a bot without an instance | the key expires | the record is erased |
+
+  While `xkeep_temp_auth_keys` postpones the requests (0003), a key, which a Session replaced meanwhile, is dropped at once
+  with a list of the keys of both instances (`drop_replaced_auth_keys`); without a replaced key no request is made, as
+  before. The release v10.3.6 kept the former key of a continued session until its Session was closed and lost updates
+  after each renewal ([VERIFICATION.md](../VERIFICATION.md#the-renewal-of-the-temporary-keys)).
 
 A session never has two connections at once: it is handed over after its connections are closed by a Session, which
 is destroyed right after it, and the table gives it to one Session only. A message, which the old instance received in

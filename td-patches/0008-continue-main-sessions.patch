@@ -40,11 +40,12 @@ handed over in the process (without it the patch only adds the sensor below):
   auth key <id> for main DC<n> handed over <t> seconds ago with seq_no <n>" (with " instead of temp auth key <id>"
   after a change of the key). The duplicate checkers of msg_ids are taken over, so the continued session drops a
   message, which the closed Session received, and processes the others. A session lives in the table by events, not by
-  time: until a Session continues it and that Session is closed, or another Session hands over a session with its name;
-  one, which nothing continues, is dropped, when its temporary key expires ("Drop handed over session_id ..., which
-  expired before the session was continued"), and a session, whose key expires within a minute, isn't continued
-  ("Don't continue session_id <id> of temp auth key <id> handed over <t> seconds ago, because the key expires").
-  Otherwise a new session_id is generated as before.
+  time: until a Session continues it, or another Session hands over a session with its name, or no main session of the
+  instance is going to continue it anymore ("Drop handed over session_id ..., which no main session is going to
+  continue", see below); a session of a bot, which has no instance anymore, is dropped, when its temporary key expires
+  ("Drop handed over session_id ..., which expired before the session was continued"). A session, whose key expires
+  within a minute, isn't continued ("Don't continue session_id <id> of temp auth key <id> handed over <t> seconds ago,
+  because the key expires"). Otherwise a new session_id is generated as before.
 - Every session continued from a closed instance starts getDifference with updatesTooLong, as a new session does
   after new_session_created, because a continued session gets no new_session_created (Td ignores it, while a
   getDifference runs); the session released by a running instance doesn't count.
@@ -58,10 +59,20 @@ handed over in the process (without it the patch only adds the sensor below):
 - After 3 connection errors within 60 seconds after the continuation, for example, if the server refuses the seq_no of
   the session, the session fails with the warning "Give up continued session_id <id> after 3 connection errors:
   <error>", and a new session_id is used.
-- TempAuthKeyWatchdog keeps the keys of the sessions of the bot in the table (not continued yet, or continued by a
-  running Session) in auth.dropTempAuthKeys, also before the next instance registers them: the server clears
-  xkeep_temp_auth_keys of the new instance right after it grows, while its new Sessions register their keys
-  asynchronously.
+- auth.dropTempAuthKeys of TempAuthKeyWatchdog keeps exactly the keys in use: those, which the running main Sessions of
+  all instances of the bot in the process use now (a second table, which the Session changes in the same step as its key
+  or the record), and those of the handed over sessions, which a Session is still going to continue. So a key is kept also
+  before the next instance registers it: the server clears xkeep_temp_auth_keys of the new instance right after it
+  grows, while its new Sessions register their keys asynchronously. A key goes out of use by a fact, and the next request
+  drops it: the Session renewed or lost its key (TDLib renews the temporary key of every main session once in 23-24
+  hours, 2 minutes before it expires; the release v10.3.6 kept the former key of a continued session, so the Telegram
+  server assigned updates to the former session, which nobody read, for 2 minutes, and getDifference omitted a part of
+  them); the Session was closed without a hand-over; or no Session is going to continue the handed over session: the
+  instance has fewer main sessions than its predecessor, or the preparation of the key of td-patch 0004 was cancelled.
+  While two instances of the bot run or are about to run (xkeep_temp_auth_keys, xsingle_main_session), every handed
+  over session is awaited, also for a second attempt of the next instance and for the old one after a cancel.
+- While xkeep_temp_auth_keys is set, td-patch 0003 postpones auth.dropTempAuthKeys. If a Session replaced its key
+  meanwhile, the request is made at once with the keys of both instances, and the postponed one is still made later.
 
 A session never has two connections at once, because the closed Session hands it over after it closed its connections
 and is destroyed right after it (close() ends with stop()), and the table gives the session to one Session only.
@@ -78,7 +89,8 @@ these events, ends without the relay ("Drop the containers with an old seq above
 isn't changed. No getDifference is run for it.
 
 The table of the handed over sessions is one for the process; every operation uses only the records of its bot and the
-expired ones (td/telegram/net/HandedOverSessions.h).
+expired ones (td/telegram/net/HandedOverSessions.h). The table of the live Sessions is for the process too, and every
+operation uses only the Sessions of its bot.
 
 The relay of pushes (td/telegram/net/UpdateRelay.h, report RC2, 4.6), keyed by the option xupdate_relay_id, which the
 server sets to the same value in every instance of a bot:
@@ -1574,10 +1586,10 @@ index edfc891..0099fd2 100644
    std::lock_guard<std::mutex> guard(mutex_);
    bool use_pfs = get_use_pfs();
 diff --git a/td/telegram/net/NetQueryDispatcher.h b/td/telegram/net/NetQueryDispatcher.h
-index fee9548..c8aa89c 100644
+index fee9548..3905159 100644
 --- a/td/telegram/net/NetQueryDispatcher.h
 +++ b/td/telegram/net/NetQueryDispatcher.h
-@@ -44,6 +44,10 @@ class NetQueryDispatcher {
+@@ -44,6 +44,14 @@ class NetQueryDispatcher {
    void dispatch(NetQueryPtr net_query);
    void dispatch_with_callback(NetQueryPtr net_query, ActorShared<NetQueryCallback> callback);
    void stop();
@@ -1585,11 +1597,15 @@ index fee9548..c8aa89c 100644
 +  void release_first_main_session(Promise<Unit> promise);
 +  // td-patch 0008 (relay): the markers of the relay of updates; returns their number
 +  int32 send_update_relay_markers();
++  // td-patch 0008: the number of the main sessions, which the instance uses now
++  static int32 get_main_session_count() {
++    return get_session_count();
++  }
  
    void update_session_count();
    void destroy_auth_keys(Promise<> promise);
 diff --git a/td/telegram/net/Session.cpp b/td/telegram/net/Session.cpp
-index 49a7bed..8ffe54d 100644
+index 49a7bed..542331e 100644
 --- a/td/telegram/net/Session.cpp
 +++ b/td/telegram/net/Session.cpp
 @@ -10,10 +10,12 @@
@@ -1605,7 +1621,7 @@ index 49a7bed..8ffe54d 100644
  #include "td/telegram/StateManager.h"
  #include "td/telegram/telegram_api.h"
  #include "td/telegram/UniqueId.h"
-@@ -46,12 +48,106 @@
+@@ -46,12 +48,156 @@
  #include "td/utils/VectorQueue.h"
  
  #include <atomic>
@@ -1623,7 +1639,7 @@ index 49a7bed..8ffe54d 100644
 +// wasn't acknowledged, and those it couldn't send, and sends them only in the same session ("Under no circumstances
 +// can a message meant for one session be sent into a different session", https://core.telegram.org/mtproto/description)
 +struct HandedOverSession {
-+  mtproto::AuthKey tmp_auth_key;  // cleared when the session is continued
++  mtproto::AuthKey tmp_auth_key;
 +  uint64 tmp_auth_key_id = 0;
 +  double tmp_auth_key_expires_at = 0.0;
 +  uint64 session_id = 0;
@@ -1635,33 +1651,48 @@ index 49a7bed..8ffe54d 100644
 +  // a message, which the server sends again, because its receipt wasn't acknowledged, isn't processed twice
 +  std::shared_ptr<mtproto::AuthData::DuplicateCheckers> duplicate_checkers;
 +  double handed_over_at = 0.0;
-+  bool is_continued = false;
 +  // released at the cut of a hot handover by its running instance (xrelease_first_main_session), not handed over at
 +  // the close of the instance
 +  bool is_released = false;
-+  uint64 continued_by = 0;  // the claim of the Session, which continued the session
 +};
 +
-+// A session lives in the table by events, not by time: until a Session continues it, and then until that Session is
-+// closed, so that TempAuthKeyWatchdog keeps its key also while the Session registers it, or until another Session hands
-+// over a session with the same name. A session, which nothing continues, for example of a bot, which was closed for
-+// good, is dropped with a line in the log, when its temporary key expires and can't be used anymore.
++// a running main Session with the option in any instance of the process
++struct LiveSession {
++  string name;
++  uint64 tmp_auth_key_id = 0;  // the key, which the Session uses now, or 0
++};
++
++// A session lives in the table by events, not by time: until a Session continues it, or another Session hands over a
++// session with the same name, or no main session of the instance is going to continue it anymore, when
++// TempAuthKeyWatchdog asks for the keys in use. A session of a bot, which has no instance anymore, is dropped, when its
++// temporary key expires and can't be used. In the same step, in which a session is continued, its key becomes the key of
++// a live Session, and in the same step, in which a Session ends, its key becomes the key of a record, so a key in use is
++// always in one of the tables, and a key, which a Session replaced or dropped, is in none: the server assigns updates
++// to the session of every key, which it wasn't told to drop, and nobody would read them there.
 +struct HandedOverSessions {
 +  std::mutex mutex;
 +  // by the permanent key of the bot and the name of the session, e.g. "Session:2:main#3"
 +  HandedOverSessionTable<HandedOverSession> sessions;
-+  // the main Sessions with the option by the same keys: a closed session isn't handed over while another Session with
-+  // its name runs, e.g. the main session #0 of the next instance of a hot handover, because nothing would continue it
-+  std::map<std::pair<uint64, string>, int32> live_session_counts;
++  // by the permanent key of the bot and the claim of the Session; a closed session isn't handed over while another
++  // Session with its name runs, e.g. the main session #0 of the next instance of a hot handover, because nothing would
++  // continue it
++  std::map<std::pair<uint64, uint64>, LiveSession> live_sessions;
 +  uint64 last_claim_id = 0;
 +
 +  void erase_expired(double now) {
 +    sessions.erase_expired(now, [](const HandedOverSession &session) {
-+      if (!session.is_continued) {
-+        LOG(WARNING) << "Drop handed over session_id " << session.session_id << " of temp auth key "
-+                     << session.tmp_auth_key_id << ", which expired before the session was continued";
-+      }
++      LOG(WARNING) << "Drop handed over session_id " << session.session_id << " of temp auth key "
++                   << session.tmp_auth_key_id << ", which expired before the session was continued";
 +    });
++  }
++
++  // calls func(session) for every live Session of the bot
++  template <class F>
++  void for_each_live_session(uint64 main_auth_key_id, F &&func) const {
++    for (auto it = live_sessions.lower_bound({main_auth_key_id, 0});
++         it != live_sessions.end() && it->first.first == main_auth_key_id; ++it) {
++      func(it->second);
++    }
 +  }
 +};
 +
@@ -1673,6 +1704,26 @@ index 49a7bed..8ffe54d 100644
 +// the session, which prepared the temporary key of the main session of the next instance (td-patch 0004)
 +bool is_successor_key_session(Slice name) {
 +  return ends_with(name, "#successor");
++}
++
++// whether a main Session of this instance or of the next one is still going to continue the handed over session with
++// the name. While two instances of the bot run or are about to run (the options of td-patch 0003), any main session can
++// be continued. Afterwards the instance creates its main sessions up to their number, and every one takes the session
++// with its name, when it is created, so a record, which is left with a lower number, waits for its Session. The session
++// of td-patch 0004 is only for a next instance, for which this one still prepares the key.
++bool is_handed_over_session_needed(Slice name) {
++  if (!G()->get_option_boolean("xcontinue_main_sessions")) {
++    return false;
++  }
++  if (G()->get_option_boolean("xkeep_temp_auth_keys") || G()->get_option_boolean("xsingle_main_session")) {
++    return true;
++  }
++  if (is_successor_key_session(name)) {
++    return G()->get_option_boolean("xprepare_successor_key");
++  }
++  auto pos = name.rfind('#');
++  auto index = pos == Slice::npos ? 0 : to_integer<int32>(name.substr(pos + 1));
++  return index < NetQueryDispatcher::get_main_session_count();
 +}
 +
 +// at most 50 lines a second about closed main sessions on a thread, which the main sessions of all bots share; returns
@@ -1697,22 +1748,37 @@ index 49a7bed..8ffe54d 100644
 +}
 +}  // namespace
 +
-+void add_handed_over_tmp_auth_key_ids(uint64 main_auth_key_id, vector<int64> &auth_key_ids) {
++void add_used_tmp_auth_key_ids(uint64 main_auth_key_id, vector<int64> &auth_key_ids) {
 +  auto &handed_over = get_handed_over_sessions();
 +  std::lock_guard<std::mutex> guard(handed_over.mutex);
 +  handed_over.erase_expired(Time::now());
-+  handed_over.sessions.for_each(main_auth_key_id, [&](const string &name, const HandedOverSession &session) {
-+    auto auth_key_id = static_cast<int64>(session.tmp_auth_key_id);
-+    if (!td::contains(auth_key_ids, auth_key_id)) {
++  auto add_auth_key_id = [&](uint64 id) {
++    auto auth_key_id = static_cast<int64>(id);
++    if (auth_key_id != 0 && !td::contains(auth_key_ids, auth_key_id)) {
 +      auth_key_ids.push_back(auth_key_id);
 +    }
++  };
++  handed_over.for_each_live_session(
++      main_auth_key_id, [&](const LiveSession &live_session) { add_auth_key_id(live_session.tmp_auth_key_id); });
++  vector<string> unneeded_names;
++  handed_over.sessions.for_each(main_auth_key_id, [&](const string &name, const HandedOverSession &session) {
++    if (is_handed_over_session_needed(name)) {
++      add_auth_key_id(session.tmp_auth_key_id);
++    } else {
++      LOG(WARNING) << "Drop handed over session_id " << session.session_id << " of temp auth key "
++                   << session.tmp_auth_key_id << ", which no main session is going to continue";
++      unneeded_names.push_back(name);
++    }
 +  });
++  for (auto &name : unneeded_names) {
++    handed_over.sessions.erase({main_auth_key_id, name});
++  }
 +}
 +
  namespace detail {
  
  class SemaphoreActor final : public Actor {
-@@ -231,7 +327,7 @@ bool Session::PendingQueries::empty() const {
+@@ -231,7 +377,7 @@ bool Session::PendingQueries::empty() const {
  Session::Session(unique_ptr<Callback> callback, std::shared_ptr<AuthDataShared> shared_auth_data, int32 raw_dc_id,
                   int32 dc_id, bool is_primary, bool is_main, bool use_pfs, bool persist_tmp_auth_key, bool is_cdn,
                   bool need_destroy_auth_key, const mtproto::AuthKey &tmp_auth_key,
@@ -1721,7 +1787,7 @@ index 49a7bed..8ffe54d 100644
      : raw_dc_id_(raw_dc_id)
      , dc_id_(dc_id)
      , is_primary_(is_primary)
-@@ -259,17 +355,18 @@ Session::Session(unique_ptr<Callback> callback, std::shared_ptr<AuthDataShared>
+@@ -259,17 +405,18 @@ Session::Session(unique_ptr<Callback> callback, std::shared_ptr<AuthDataShared>
      }
      auth_data_.set_future_salts(server_salts, now);
    }
@@ -1749,7 +1815,7 @@ index 49a7bed..8ffe54d 100644
  
    main_connection_.connection_id_ = 0;
    long_poll_connection_.connection_id_ = 1;
-@@ -284,6 +381,197 @@ Session::Session(unique_ptr<Callback> callback, std::shared_ptr<AuthDataShared>
+@@ -284,6 +431,197 @@ Session::Session(unique_ptr<Callback> callback, std::shared_ptr<AuthDataShared>
    last_bind_success_timestamp_ = now - 366 * 86400;
  }
  
@@ -1775,9 +1841,11 @@ index 49a7bed..8ffe54d 100644
 +    std::lock_guard<std::mutex> guard(handed_over.mutex);
 +    claimed_main_auth_key_id_ = main_auth_key_id;
 +    claimed_name_ = name.str();
-+    handed_over.live_session_counts[{main_auth_key_id, claimed_name_}]++;
 +    has_claim_ = true;
 +    claim_id_ = ++handed_over.last_claim_id;
++    auto &live_session = handed_over.live_sessions[{main_auth_key_id, claim_id_}];
++    live_session.name = claimed_name_;
++    live_session.tmp_auth_key_id = loaded_auth_key_id;
 +    if (is_successor_key_session(name)) {
 +      return false;  // it prepares a new key, and its session is only handed over
 +    }
@@ -1793,10 +1861,11 @@ index 49a7bed..8ffe54d 100644
 +        }
 +      });
 +    }
-+    if (handed_over_session == nullptr || handed_over_session->is_continued) {
++    if (handed_over_session == nullptr) {
 +      return false;
 +    }
 +    session = *handed_over_session;
++    handed_over.sessions.erase({main_auth_key_id, session_name});
 +    if (session.tmp_auth_key.expires_at() >= now + 60) {
 +      // a forced getDifference after every continued session of a closed instance, as after new_session_created of
 +      // the sessions, which the next instance opened before, so that a getDifference starts after the continuation and
@@ -1804,14 +1873,7 @@ index 49a7bed..8ffe54d 100644
 +      // ignores it, while a getDifference runs; the session released at the cut by the running instance doesn't count,
 +      // because the next instance starts with getDifference anyway
 +      need_get_difference = !session.is_released && !is_successor_key_session(session_name);
-+      handed_over_session->is_continued = true;
-+      handed_over_session->continued_by = claim_id_;
-+      handed_over_session->tmp_auth_key = mtproto::AuthKey();
-+      handed_over_session->server_salts.clear();
-+      handed_over_session->duplicate_checkers = nullptr;
-+      continued_name_ = session_name;
-+    } else {
-+      handed_over.sessions.erase({main_auth_key_id, session_name});
++      live_session.tmp_auth_key_id = session.tmp_auth_key_id;
 +    }
 +  }
 +  auto age = now - session.handed_over_at;
@@ -1855,6 +1917,17 @@ index 49a7bed..8ffe54d 100644
 +  return true;
 +}
 +
++// td-patch 0008: the Session uses another temporary key or none from now on; the replaced key is in no table anymore, so
++// the next request of TempAuthKeyWatchdog tells the server to drop it
++void Session::update_live_session() {
++  if (has_claim_) {
++    auto &handed_over = get_handed_over_sessions();
++    std::lock_guard<std::mutex> guard(handed_over.mutex);
++    handed_over.live_sessions[{claimed_main_auth_key_id_, claim_id_}].tmp_auth_key_id =
++        auth_data_.get_tmp_auth_key().id();
++  }
++}
++
 +// td-patch 0008: called after the connections were closed; returns an error, if the session isn't handed over
 +Status Session::hand_over_session(double now, bool is_failed) {
 +  HandedOverSession session;
@@ -1862,19 +1935,12 @@ index 49a7bed..8ffe54d 100644
 +    auto &handed_over = get_handed_over_sessions();
 +    std::lock_guard<std::mutex> guard(handed_over.mutex);
 +    const auto &name = claimed_name_;
-+    auto it = handed_over.live_session_counts.find({claimed_main_auth_key_id_, name});
-+    bool has_live_session = it == handed_over.live_session_counts.end() || --it->second > 0;
-+    if (it != handed_over.live_session_counts.end() && it->second == 0) {
-+      handed_over.live_session_counts.erase(it);
-+    }
++    handed_over.live_sessions.erase({claimed_main_auth_key_id_, claim_id_});
++    bool has_live_session = false;
++    handed_over.for_each_live_session(claimed_main_auth_key_id_, [&](const LiveSession &live_session) {
++      has_live_session |= live_session.name == name;
++    });
 +    has_claim_ = false;
-+    // the session, which this Session continued, isn't needed anymore: the Session registered its key
-+    std::pair<uint64, string> continued_key{claimed_main_auth_key_id_, continued_name_};
-+    auto *continued_session = handed_over.sessions.get(continued_key);
-+    if (continued_session != nullptr && continued_session->is_continued &&
-+        continued_session->continued_by == claim_id_) {
-+      handed_over.sessions.erase(continued_key);
-+    }
 +    // only a session closed with its instance, the session released by its running instance or the session, which
 +    // prepared the key of the next instance, after its queries; never a failed session or one the server doesn't know;
 +    // the error 404: the server doesn't know the session, so it keeps nothing for it
@@ -1947,7 +2013,7 @@ index 49a7bed..8ffe54d 100644
  bool Session::is_high_loaded() {
    return detail::GenAuthKeyActor::is_high_loaded();
  }
-@@ -511,11 +799,41 @@ void Session::flush_pending_invoke_after_queries() {
+@@ -511,11 +849,41 @@ void Session::flush_pending_invoke_after_queries() {
    }
  }
  
@@ -1989,7 +2055,7 @@ index 49a7bed..8ffe54d 100644
  
    for (auto &it : sent_queries_) {
      auto &query = it.second.net_query_;
-@@ -575,6 +893,7 @@ void Session::on_connected() {
+@@ -575,6 +943,7 @@ void Session::on_connected() {
  }
  
  Status Session::on_pong(double ping_time, double pong_time, double current_time) {
@@ -1997,7 +2063,15 @@ index 49a7bed..8ffe54d 100644
    constexpr int MIN_CONNECTION_ACTIVE = 60;
    if (current_info_ == &main_connection_ &&
        Timestamp::at(current_info_->created_at_ + MIN_CONNECTION_ACTIVE).is_in_past()) {
-@@ -633,6 +952,7 @@ void Session::on_closed(Status status) {
+@@ -614,6 +983,7 @@ void Session::on_auth_key_updated() {
+ }
+ 
+ void Session::on_tmp_auth_key_updated() {
++  update_live_session();  // td-patch 0008
+   callback_->on_tmp_auth_key_updated(auth_data_.get_tmp_auth_key());
+ }
+ 
+@@ -633,6 +1003,7 @@ void Session::on_closed(Status status) {
    if (!close_flag_ && is_main_) {
      connection_token_.reset();
    }
@@ -2005,7 +2079,7 @@ index 49a7bed..8ffe54d 100644
    auto raw_connection = current_info_->connection_->move_as_raw_connection();
    Scheduler::unsubscribe_before_close(raw_connection->get_poll_info().get_pollable_fd_ref());
    raw_connection->close();
-@@ -674,6 +994,13 @@ void Session::on_closed(Status status) {
+@@ -674,6 +1045,13 @@ void Session::on_closed(Status status) {
        yield();
      }
    } else {
@@ -2019,7 +2093,7 @@ index 49a7bed..8ffe54d 100644
      if (status.is_error()) {
        LOG(WARNING) << "Session connection with " << sent_queries_.size() << " pending requests was closed: " << status
                     << ' ' << current_info_->connection_->get_name();
-@@ -713,9 +1040,26 @@ void Session::on_closed(Status status) {
+@@ -713,9 +1091,26 @@ void Session::on_closed(Status status) {
  
  void Session::on_new_session_created(uint64 unique_id, mtproto::MessageId first_message_id) {
    LOG(INFO) << "New session " << unique_id << " created with first " << first_message_id;
@@ -2046,7 +2120,7 @@ index 49a7bed..8ffe54d 100644
    if (is_main_) {
      LOG(DEBUG) << "Sending updatesTooLong to force getDifference";
      BufferSlice packet(4);
-@@ -876,6 +1220,12 @@ Status Session::on_update(BufferSlice packet) {
+@@ -876,6 +1271,12 @@ Status Session::on_update(BufferSlice packet) {
      last_success_timestamp_ = Time::now();
    }
    last_activity_timestamp_ = Time::now();
@@ -2059,7 +2133,7 @@ index 49a7bed..8ffe54d 100644
    callback_->on_update(std::move(packet), auth_data_.get_auth_key().id());
    return Status::OK();
  }
-@@ -891,6 +1241,12 @@ Status Session::on_message_result_ok(mtproto::MessageId message_id, BufferSlice
+@@ -891,6 +1292,12 @@ Status Session::on_message_result_ok(mtproto::MessageId message_id, BufferSlice
      LOG(DEBUG) << "Drop result to " << message_id << tag("original_size", original_size)
                 << tag("response_tl", format::as_hex(response_tl_id));
  
@@ -2072,8 +2146,16 @@ index 49a7bed..8ffe54d 100644
      if (original_size > 16 * 1024) {
        dropped_size_ += original_size;
        if (dropped_size_ > (256 * 1024)) {
+@@ -1428,6 +1835,7 @@ void Session::on_handshake_ready(Result<unique_ptr<mtproto::AuthKeyHandshake>> r
+         on_auth_key_updated();
+       } else {
+         auth_data_.set_tmp_auth_key(handshake->release_auth_key());
++        update_live_session();  // td-patch 0008: before the watchdog is told about the replaced key
+         if (is_main_) {
+           registered_temp_auth_key_ = TempAuthKeyWatchdog::register_auth_key_id(auth_data_.get_tmp_auth_key().id());
+         }
 diff --git a/td/telegram/net/Session.h b/td/telegram/net/Session.h
-index 9b49fa9..2d186cd 100644
+index 9b49fa9..7dd1db8 100644
 --- a/td/telegram/net/Session.h
 +++ b/td/telegram/net/Session.h
 @@ -64,12 +64,26 @@ class Session final
@@ -2104,7 +2186,7 @@ index 9b49fa9..2d186cd 100644
  
    void send(NetQueryPtr &&query);
  
-@@ -179,6 +193,23 @@ class Session final
+@@ -179,6 +193,22 @@ class Session final
    std::shared_ptr<AuthDataShared> shared_auth_data_;
    bool close_flag_ = false;
  
@@ -2113,7 +2195,6 @@ index 9b49fa9..2d186cd 100644
 +  string claimed_name_;
 +  bool has_claim_ = false;
 +  uint64 claim_id_ = 0;        // the identifier of the claim, unique in the process
-+  string continued_name_;      // the name of the record of the session, which the claim continued
 +  bool is_released_ = false;   // released by xrelease_first_main_session while the instance runs
 +  Promise<Unit> release_promise_;
 +  bool is_continued_ = false;  // the session continues a session of a closed Session
@@ -2128,12 +2209,13 @@ index 9b49fa9..2d186cd 100644
    static constexpr double ACTIVITY_TIMEOUT = 60 * 5;
    static constexpr size_t MAX_INFLIGHT_QUERIES = 1024;
  
-@@ -225,6 +256,11 @@ class Session final
+@@ -225,6 +255,12 @@ class Session final
    void on_new_session_created(uint64 unique_id, mtproto::MessageId first_message_id) final;
    void on_session_failed(Status status) final;
  
 +  bool can_continue() const;
 +  bool continue_handed_over_session(Slice name, double now);
++  void update_live_session();
 +  Status hand_over_session(double now, bool is_failed);
 +  void log_close(bool is_failed) const;
 +
@@ -2312,7 +2394,7 @@ index c375b03..90b584c 100644
    unique_ptr<Callback> callback_;
    std::shared_ptr<AuthDataShared> auth_data_;
 diff --git a/td/telegram/net/TempAuthKeyWatchdog.h b/td/telegram/net/TempAuthKeyWatchdog.h
-index f622818..5828f75 100644
+index f622818..faae34b 100644
 --- a/td/telegram/net/TempAuthKeyWatchdog.h
 +++ b/td/telegram/net/TempAuthKeyWatchdog.h
 @@ -7,6 +7,7 @@
@@ -2323,27 +2405,113 @@ index f622818..5828f75 100644
  #include "td/telegram/net/NetQuery.h"
  #include "td/telegram/net/NetQueryCreator.h"
  #include "td/telegram/net/NetQueryDispatcher.h"
-@@ -22,6 +23,10 @@
+@@ -14,14 +15,21 @@
+ 
+ #include "td/actor/actor.h"
+ 
++#include "td/utils/algorithm.h"
+ #include "td/utils/common.h"
+ #include "td/utils/logging.h"
+ #include "td/utils/Time.h"
+ 
+ #include <map>
++#include <set>
  
  namespace td {
  
-+// td-patch 0008: adds the temporary keys of the main sessions of the bot with the permanent key, which an instance
-+// handed over to the next one and which aren't continued yet or are continued by a running Session (Session.cpp)
-+void add_handed_over_tmp_auth_key_ids(uint64 main_auth_key_id, vector<int64> &auth_key_ids);
++// td-patch 0008: adds the temporary keys of the main sessions of the bot with the permanent key, which are in use in the
++// process: of the running Sessions of all instances and of the handed over sessions, which a Session is still going to
++// continue; the other handed over sessions are dropped (Session.cpp)
++void add_used_tmp_auth_key_ids(uint64 main_auth_key_id, vector<int64> &auth_key_ids);
 +
  class TempAuthKeyWatchdog final : public NetQueryCallback {
    class RegisteredAuthKeyImpl {
     public:
-@@ -128,6 +133,9 @@ class TempAuthKeyWatchdog final : public NetQueryCallback {
+@@ -64,6 +72,10 @@ class TempAuthKeyWatchdog final : public NetQueryCallback {
+   int32 resync_count_ = 0;
+   bool need_sync_ = false;
+   bool run_sync_ = false;
++  // td-patch 0008: the keys unregistered since the last request and those unregistered before the request in flight; the
++  // server may keep them
++  std::set<int64> unregistered_ids_;
++  std::set<int64> sent_unregistered_ids_;
+ 
+   void register_auth_key_id_impl(int64 id) {
+     LOG(INFO) << "Register key " << id;
+@@ -77,6 +89,7 @@ class TempAuthKeyWatchdog final : public NetQueryCallback {
+     LOG(INFO) << "Unregister key " << id;
+     if (!--id_count_[id]) {
+       id_count_.erase(id);
++      unregistered_ids_.insert(id);  // td-patch 0008
+     }
+     need_sync();
+   }
+@@ -113,6 +126,9 @@ class TempAuthKeyWatchdog final : public NetQueryCallback {
+   void timeout_expired() final {
+     LOG(DEBUG) << "Sync timeout expired";
+     CHECK(!run_sync_);
++    if (drop_replaced_auth_keys()) {
++      return;  // td-patch 0008
++    }
+     if (!need_sync_) {
+       LOG(ERROR) << "Do not need sync..";
+       return;
+@@ -128,10 +144,44 @@ class TempAuthKeyWatchdog final : public NetQueryCallback {
        auth_key_ids.push_back(id_count.first);
      }
      if (!G()->close_flag()) {
+-      LOG(WARNING) << "Start auth_dropTempAuthKeys except keys " << auth_key_ids;
+-      auto query = G()->net_query_creator().create_unauth(telegram_api::auth_dropTempAuthKeys(std::move(auth_key_ids)));
+-      G()->net_query_dispatcher().dispatch_with_callback(std::move(query), actor_shared(this));
 +      // td-patch 0008: the keys of the sessions, which the next instance continues, also before it registers them
-+      add_handed_over_tmp_auth_key_ids(
++      add_used_tmp_auth_key_ids(
 +          AuthDataShared::get_auth_key_for_dc(G()->net_query_dispatcher().get_main_dc_id()).id(), auth_key_ids);
-       LOG(WARNING) << "Start auth_dropTempAuthKeys except keys " << auth_key_ids;
-       auto query = G()->net_query_creator().create_unauth(telegram_api::auth_dropTempAuthKeys(std::move(auth_key_ids)));
-       G()->net_query_dispatcher().dispatch_with_callback(std::move(query), actor_shared(this));
++      send_drop_query(std::move(auth_key_ids));
++    }
++  }
++
++  void send_drop_query(vector<int64> &&auth_key_ids) {
++    sent_unregistered_ids_ = std::move(unregistered_ids_);
++    unregistered_ids_.clear();
++    LOG(WARNING) << "Start auth_dropTempAuthKeys except keys " << auth_key_ids;
++    auto query = G()->net_query_creator().create_unauth(telegram_api::auth_dropTempAuthKeys(std::move(auth_key_ids)));
++    G()->net_query_dispatcher().dispatch_with_callback(std::move(query), actor_shared(this));
++  }
++
++  // td-patch 0008: while two instances of the bot run, the request is postponed (xkeep_temp_auth_keys of td-patch 0003),
++  // but a key, which a Session replaced meanwhile, must be dropped as in normal work, because the server assigns updates
++  // to its session, which nobody reads anymore; the tables of the process know the keys of both instances. The postponed
++  // request is still needed after it
++  bool drop_replaced_auth_keys() {
++    if (!need_sync_ || G()->close_flag() || !G()->get_option_boolean("xkeep_temp_auth_keys") ||
++        !G()->get_option_boolean("xcontinue_main_sessions")) {
++      return false;
+     }
++    vector<int64> auth_key_ids;
++    for (auto &id_count : id_count_) {
++      auth_key_ids.push_back(id_count.first);
++    }
++    add_used_tmp_auth_key_ids(AuthDataShared::get_auth_key_for_dc(G()->net_query_dispatcher().get_main_dc_id()).id(),
++                              auth_key_ids);
++    if (td::all_of(unregistered_ids_, [&](int64 id) { return td::contains(auth_key_ids, id); })) {
++      sync_at_ = 0;  // the next change waits SYNC_WAIT again, so that a new Session can register the key of a failed one
++      return false;
++    }
++    run_sync_ = true;
++    sync_at_ = 0;
++    send_drop_query(std::move(auth_key_ids));
++    return true;
+   }
+ 
+   void on_result(NetQueryPtr query) final {
+@@ -143,6 +193,7 @@ class TempAuthKeyWatchdog final : public NetQueryCallback {
+       LOG(ERROR) << "Receive error for auth_dropTempAuthKeys: " << query->error();
+       need_sync_ = true;
+       resync_count_ = MAX_RESYNC_COUNT;
++      unregistered_ids_.insert(sent_unregistered_ids_.begin(), sent_unregistered_ids_.end());  // td-patch 0008
+     } else {
+       LOG(INFO) << "Receive OK for auth_dropTempAuthKeys";
+     }
 diff --git a/td/telegram/net/UpdateRelay.h b/td/telegram/net/UpdateRelay.h
 new file mode 100644
 index 0000000..a3ab32d

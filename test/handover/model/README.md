@@ -10,6 +10,8 @@ python3 test/handover/model/model_check.py            # the bounded configuratio
 python3 test/handover/model/model_check.py --full --results full.jsonl   # also three updates and three sessions of A;
                                                       # hours; run it again to continue after an interruption
 python3 test/handover/model/model_check.py --examples # with an interleaving of each finding
+python3 test/handover/model/model_check.py --keys     # only the temporary keys (key_model.py), about 20 seconds
+python3 test/handover/model/key_model.py 'a cancel' v10_3_6 --examples   # one set of the keys with a mutation
 python3 test/handover/model/handover_model.py m1,u1 --nonatomic --mutation no_seed --examples   # one configuration
 python3 test/handover/model/handover_model.py m1,m2,cs1 --nonatomic --attribute   # a lost item as <item>@gap or @rc2
 ```
@@ -69,7 +71,7 @@ and `continuation_test.py successor_takeover`), a record that expires (`record_t
 (`release_not_awaited`).
 
 **Not modeled**: deleted messages, "too old", unknown users or chats, results of requests with updates, a channel that
-loses access (W20), the counted limit of the relay journal, a failure of B after its authorization (the bot is closed
+loses access (W20), the temporary keys and their renewal (`key_model.py`, above), the counted limit of the relay journal, a failure of B after its authorization (the bot is closed
 then), two hops of a push (Session → Td → UpdatesManager are one FIFO mailbox; the hold point H2 of continuation-test
 R10 checks the order of the real queue), a mailbox of B (B handles a push when it is delivered), connections
 of A, which close one by one at the cut (they close at once), an edit merged into its message by `getDifference`; an
@@ -109,6 +111,71 @@ The model shows six refinements of 6.4:
 5. σ0 A_CONN × release of `#0`: possible. The answer to network-off comes before the connections close, and the
    release closes `#0` itself.
 6. σ0 A_DISC × network on: a cancel after the connections closed.
+
+## The temporary keys: `key_model.py` (2026-12-23)
+
+**What the rounds before missed.** TDLib renews the temporary key of every main session once in 23-24 hours. The release
+v10.3.6 lost incoming messages in normal work, because `auth.dropTempAuthKeys` kept the former key of a continued session
+after its renewal. No round of the final verification, round 3 included, could show it: `handover_model.py` has sessions,
+but no keys, a session of it lives, until its instance is closed, and its final states end with the switch; the scenarios
+of `continuation-test` checked, that a key in use is kept (TM15, TM18), but never, that a key out of use is dropped, and
+the fake DC kept no session, whose key was replaced, and assigned nothing to it. The renewal wasn't in the list "Not
+modeled" either. The rule, which v10.3.6 brought back in the table of the handed over sessions ("until the continuing
+Session is closed"), was checked only against an early end of a record, never against a late one.
+
+`key_model.py` explores the keys: the renewal of a key by any Session at any time, the forgotten key (404), the hand over,
+the records, the continuation, the options `xkeep_temp_auth_keys`, `xsingle_main_session` and `xprepare_successor_key`,
+the watchdog with the queue of its messages and its request in flight, the server, which keeps a key, until a request
+without it arrives, and assigns an update to the session of any key, which it keeps; for A, B, the second attempt of B,
+the takeover by A after both attempts failed and the normal instance after it. It is a separate model, because an update
+and a key meet in one fact only (an update assigned to a session, which nobody reads), and the product of both models
+would be too large. The faults are listed at the top of the file. Section 6 of `model_check.py` runs it.
+
+| Set | States | Final states | Result |
+|---|---|---|---|
+| a handover, one renewal | 1 100 | 5 | no fault |
+| the same with an update | 4 533 | 15 | no fault; the window of vanilla TDLib in 5 |
+| two renewals | 14 655 | 15 | no fault |
+| three sessions | 2 923 | 8 | no fault |
+| B has fewer sessions | 2 281 | 7 | no fault |
+| B has fewer sessions, with an update | 3 431 | 12 | no fault; the window in 4 |
+| B has more sessions | 2 000 | 6 | no fault |
+| a cancel, with an update | 6 084 | 27 | no fault; the window in 9 |
+| failures of B | 6 261 | 30 | no fault |
+| a prepared key (td-patch 0004), a cancel | 11 146 | 26 | no fault |
+| a key, which the server forgot | 36 383 | 25 | no fault |
+| a failed request | 2 089 | 10 | no fault |
+| `--full`: two renewals, with an update | 77 826 | 45 | no fault; the window in 15 |
+| `--full`: three sessions, two renewals | 57 821 | 36 | no fault |
+| `--full`: failures of B and a cancel, with an update | 30 570 | 128 | no fault; the window in 23 |
+| `--full`: failures of B, two renewals | 97 672 | 135 | no fault |
+| `--full`: a prepared key, failures of B, a cancel, with an update | 389 029 | 848 | no fault; the window in 85 |
+
+"The window of vanilla TDLib": an update assigned to the former key between the renewal and the first request after it,
+which a `getDifference` passed meanwhile, is lost in every TDLib (VERIFICATION.md, "The renewal of the temporary keys").
+
+| Mutation | Killed on | By | Mutation of the code (continuation-test) |
+|---|---|---|---|
+| `v10_3_6`: the code of v10.3.6 | 12 of 12 sets | `kept`, `lost`, `idle`, `final`, `dropped` | `TM70` |
+| `claimed_key_unprotected` | 12 | `dropped` | `TM18` |
+| `renewal_not_noticed` | 12 | `kept`, `lost` | `TM71` |
+| `unneeded_records_kept` | 2 | `final`, `lost` | `TM72` |
+| `successor_record_kept` | 1 | `final` | `TM73` |
+| `records_not_awaited` | 11 | `forgotten` | `TM74` |
+| `waiting_records_dropped` | 11 | `forgotten` | `TM75` |
+| `no_request_in_handover` | 12 | `idle` | `TM76` |
+| `other_instance_ignored` | 12 | `dropped` | `TM77` |
+| `request_not_postponed` | 3 | `final`, `lost` | `TM78` |
+| `unregistered_forgotten` | 1 | `idle` | `TM79` |
+
+The fault `dropped` of `v10_3_6` is a race of the model, not of production: in the model the server can drop a key, as soon
+as it exists, before the watchdog gets its registration, while a real key is bound later. The model found one error of
+the first version of the fix: a request, which was made for a replaced key, while two instances run, replaced the
+postponed one, so a session, which nobody continues, kept its key until the repeated requests of vanilla TDLib
+(`request_not_postponed`).
+
+**Not modeled**: the expiration of a key (a key, which only expires, is a fault here), the repeated requests of vanilla
+TDLib (6 times in 30 seconds), the binding of a key, two handovers in a row.
 
 ## Acceptance 6.8.1 (round 3, 2026-12-22): the complete `--full` on the current model
 
@@ -659,7 +726,7 @@ of the code are run offline in the harness of [handover/](../../../handover/READ
 |---|---|---|---|
 | `rc2_pause`: `#0` gets no new queries from the pause, and the fact "idle" (no query in flight on `#0`) ends it | td-patch 0003: `SessionMultiProxy::excludes_first_session` in `send`, `resize_sessions`, `close_idle_sessions`, `on_query_finished`; `check_first_session_idle` → `NetQueryDispatcher::on_first_main_session_idle` → `xfirst_main_session_idle`; the server: `Client::restart` sets `xfirst_main_session`, `can_finish_restart_pause` waits for `is_first_session_idle_` | (P10, not in the model: `#0` is one session there) | `TM11-send_to_first`, `TM13-idle_with_queries`, `TM12-reopen_first`: continuation R0 (W11, W25); `TM19-no_resend`: `hot_inflight` of `test/restart/hot_handover_test.py` (offline the unsent queries of `#0` are sent by other sessions only with `Session::resend_pending_queries`); handover-test `test_first_session_calls` (the server's calls) |
 | `rc2_cut`: `#0` is released (`released`), and the commit comes only after the record is published | td-patch 0008: `NetQueryDispatcher::release_first_main_session` → `SessionMultiProxy::release_first_session` → `SessionProxy::release_session` → `Session::release`, answered after `hand_over_session`; the server: `Client::on_restart_retired` → `xrelease_first_main_session` → `on_first_session_released` → `save_restart_database` | `orphan0`, `release_not_awaited` | `TM16-released_not_published`, `TM14-release_answered_early`: continuation R0 (W22, the hold point of `handover/0090-test-only-hold-hooks.patch`); handover-test `test_first_session_calls` (the database is saved only after the answer) |
-| the records of the table live until they are continued and the continuing Session is closed (no TTL) | td-patch 0008: `HandedOverSessions::erase_expired` (only an expired key, with a line), `hand_over_session` (the record of the closed continuing Session), `add_handed_over_tmp_auth_key_ids` | `record_ttl_expires` | `TM15-record_ttl_expires`, `TM18-entry_dropped_at_continue`: continuation W23, W23b |
+| the records of the table live until they are continued (no TTL), or no main session is going to continue them; from then on the key of the session is kept as the key of a live Session | td-patch 0008: `HandedOverSessions::erase_expired` (only an expired key, with a line), `continue_handed_over_session`, `add_used_tmp_auth_key_ids`, `is_handed_over_session_needed`; the keys in detail: `key_model.py`, above | `record_ttl_expires` | `TM15-record_ttl_expires`, `TM18-live_keys_not_kept`: continuation W23, W23b |
 | `rc2_cancel`: a cancel gives `#0` back to A, whose new `#0` continues the record; while the release is in flight `#0` isn't opened | the server: `reset_hot_restart_options` resets `xfirst_main_session`; td-patch 0003: `is_first_session_held_`, set by td-patch 0008 until the release is answered | `cancel_without_reset` | `TM17-hold_ignored`: continuation R8 (W8); handover-test `test_first_session_calls` (the reset at a cancel, a refused restart, every start and the second failure of the next instance) |
 
 **Step 3: the relay, its markers and clean point, the gate of A, and the decisions K2, K4, K5.**
