@@ -14,10 +14,11 @@ The oracle is the one of report 6.2 at the Bot API: every update, which the fake
 once by its identity: a message by its chat and identifier, an edit by its chat, identifier and edit date, a callback
 query by its identifier, a chosen inline result by its result identifier, a poll state by its poll, a channel post by
 its channel and identifier. The kinds are a message of the private chat (the common message box), an edit of a message,
-which the next instance never saw, a callback query, a chosen inline result and a poll state (no sequence), a post of a
-broadcast channel and a message of a supergroup (the PTS of a channel). The test waits only for facts: lines of the
-fake DC, lines of the log of the server and of TDLib, and updates; no check is about time. The steps of a hand-over are
-held at their boundaries by the fake DC, which holds queries and pushes to a session when it has no connection.
+which the next instance never saw, an edit, whose date Telegram hides from users (edit_hide), a callback query, a chosen
+inline result and a poll state (no sequence), a post of a broadcast channel and a message of a supergroup (the PTS of a
+channel). The test waits only for facts: lines of the fake DC, lines of the log of the server and of TDLib, and updates;
+no check is about time. The steps of a hand-over are held at their boundaries by the fake DC, which holds queries and
+pushes to a session when it has no connection.
 
 Scenarios (the default is all of them):
 - kinds: A uses the main sessions #0-#2 with the bound temporary keys of the database (k0-k2), B continues them.
@@ -48,6 +49,9 @@ Scenarios (the default is all of them):
   and 7): the second attempt takes the copy of the first one from the relay, and A takes over the copy of the failed
   attempts, delivers the query once and is closed offline; the server tells only the second attempt, that it is the
   last one, so that TDLib keeps the journal for it after the failure of the first one (review finding E2).
+- two_sessions: the server allows the bot 2 main sessions (session_count 2), so that no session can be left to the next
+  instance: A uses #0 and #1 (review of v10.3.7, T1), B continues both, also with what was pushed to #1 after A's close,
+  and the bot never has a third main session.
 - cold_start: the server is stopped and started again: a repeated old update with a PTS up to the start PTS isn't
   delivered (the rule S of td-patch 0005, W27), a new one is.
 
@@ -77,7 +81,7 @@ from testlib import BOT_ID, TOKEN, metric_by_label, metric_sum, wait_for  # noqa
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SCHEME = os.path.join(ROOT, 'td', 'td', 'generate', 'scheme')
 SCENARIOS = ['kinds', 'lifetime', 'cancel_pause', 'cancel_cut', 'relay_refused', 'successor_failure',
-             'successor_takeover', 'cold_start']
+             'successor_takeover', 'two_sessions', 'cold_start']
 USER_CHAT = 5000001
 CHANNEL_CHAT = -1001000000001
 SUPERGROUP_CHAT = -1001000000002
@@ -100,10 +104,11 @@ class FakeDc:
     """The process of restart-test-fake-dc --handover: commands to its stdin, events from its stdout; the pushes, which
     the fake DC makes later, can come between the lines of the answer to a command, so every line is claimed once."""
 
-    def __init__(self, build_dir, bot_dir, key_file):
+    def __init__(self, build_dir, bot_dir, key_file, session_count):
         self.proc = subprocess.Popen(
             [os.path.join(build_dir, 'restart-test-fake-dc'), bot_dir, str(BOT_ID),
-             os.path.join(SCHEME, 'telegram_api.tl'), os.path.join(SCHEME, 'mtproto_api.tl'), '--handover', key_file],
+             os.path.join(SCHEME, 'telegram_api.tl'), os.path.join(SCHEME, 'mtproto_api.tl'), '--handover', key_file,
+             str(session_count)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
         self.events = []  # (time, line, claimed)
         self.condition = threading.Condition()
@@ -197,15 +202,20 @@ class Pushes:
         self.editable = []  # messages of the private chat, which getUpdates returned, and which can be edited
         self.edited = set()
 
+    def not_edited(self):
+        return [m for m in self.editable[1:] if m not in self.edited]
+
     def push(self, kind, slot, offline=False, option='', wait=True):
         """Pushes an update of the kind; returns the event line of the fake DC, or None if wait is False."""
-        if kind == 'e':
-            message_id = [m for m in self.editable if m not in self.edited][0]
+        if kind in 'eh':
+            # an edit of a message, which wasn't edited yet, or one more edit of the first message with edit_hide
+            message_id = self.not_edited()[0] if kind == 'e' else self.editable[0]
             self.edited.add(message_id)
             self.edit_date += 1
             ident = message_id
-            extra = '%d %s' % (self.edit_date, option)
+            extra = '%d %s' % (self.edit_date, option if kind == 'e' else 'hide')
             identity = ('edited_message', USER_CHAT, message_id, self.edit_date)
+            kind = 'e'
         else:
             ident = self.next_id[kind]
             self.next_id[kind] += 1
@@ -227,7 +237,7 @@ class Pushes:
         events = []
         for slot in slots:
             for kind in kinds or self.KINDS:
-                if kind == 'e' and not [m for m in self.editable if m not in self.edited]:
+                if kind == 'e' and not self.not_edited():
                     continue
                 events.append(self.push(kind, slot, offline=offline, wait=not offline))
         if offline:
@@ -301,7 +311,7 @@ def text_of(lines):
 class Run:
     """A run of a scenario: the fake DC, the server and the received updates."""
 
-    def __init__(self, build_dir, name, with_continuation=True, hooks='', args=()):
+    def __init__(self, build_dir, name, with_continuation=True, hooks='', args=(), session_count=4):
         self.build_dir = build_dir
         self.name = name
         self.with_continuation = with_continuation
@@ -309,7 +319,7 @@ class Run:
         bot_dir = os.path.join(self.work, TOKEN)
         os.makedirs(bot_dir)
         key_file = os.path.join(self.work, 'fake-dc-rsa.pem')
-        self.dc = FakeDc(build_dir, bot_dir, key_file)
+        self.dc = FakeDc(build_dir, bot_dir, key_file, session_count)
         self.dc.wait('port ')
         with open(key_file) as f:
             self.public_key = f.read()
@@ -452,13 +462,16 @@ def scenario_kinds(run):
     b_slot = 'k0' if c else 's'  # B's main session #0: A's #0 continued on k0, or the key, which A prepared
     p = run.pushes
 
-    # the normal phase: every kind to A's sessions; Q0 stays unacknowledged
+    # the normal phase: every kind to A's sessions; the first message is for the edits with edit_hide; Q0 stays
+    # unacknowledged
+    p.push('m', 'k1')
     p.push_all(['k1', 'k2'], 'mqipcg')
     q0 = p.next_id['q']
     p.push('q', 'k1', option='lose_acks')
     run.deliver('normal phase')
     p.push_all(['k1'], 'e')
-    run.deliver('normal phase, an edit')
+    p.push('h', 'k1')
+    run.deliver('normal phase, an edit and an edit with edit_hide')
 
     threads = start_held_requests(run)
     check(any(t.slot in ('k1', 'k2') for t in threads), 'kinds: a held request is in flight in A\'s #1 or #2')
@@ -515,6 +528,7 @@ def scenario_kinds(run):
     p.next_id['m'] = m3 + 1
     p.expected = list(dict.fromkeys(p.expected))
     p.push_all(['k1', 'k2', b_slot], 'mqipcg')
+    p.push('h', 'k1')
     run.deliver('overlap')
     if c:
         # Q3 to A's released #0: queued for it, B's continued #0 gets it (td-patch 0008)
@@ -545,6 +559,9 @@ def scenario_kinds(run):
     if c:
         wait_for(lambda: {'k0', 'k1', 'k2'} <= run.dc.live_slots(), 30, 'B continues A\'s sessions')
         p.push_all(['k0', 'k1', 'k2'], 'mqipcge')
+    # one more edit with edit_hide of the message, which A queued twice: a bot gets the date of such an edit, so the
+    # deduplication tells it from the message and from the edits before it (review of v10.3.7, N3, refuted)
+    p.push('h', b_slot)
     run.deliver('after the close of A')
     run.barrier(['k1', 'k2', b_slot] if c else [b_slot])
     run.check_exactly_once()
@@ -831,6 +848,53 @@ def scenario_successor_takeover(run):
     run.stop()
 
 
+def scenario_two_sessions(run):
+    run.start_server()
+    wait_for(lambda: [line for line in run.lines('') if get_tag(line) == TAG_A and (
+        'Receive the update state with PTS ' in line or 'Receive the result of getDifference #' in line)], 30,
+             'the first synchronization of A')
+    try:
+        wait_for(lambda: {'k0', 'k1'} <= run.dc.live_slots(), 10, 'the main sessions #0 and #1')
+    except AssertionError:
+        pass
+    live = run.dc.live_slots()
+    check(live == {'k0', 'k1'}, 'two_sessions: A uses both main sessions, which the server allows: %s' % sorted(live))
+    p = run.pushes
+    p.push_all(sorted(live), 'mqipcg')
+    run.deliver('normal phase')
+    threads = start_held_requests(run, 1)
+    run.server.stats('?restart=%d' % BOT_ID)
+    release_first_session_request(run, threads)
+    wait_for(lambda: run.lines('to a new TDLib instance: cut in'), 30, 'the switch')
+    wait_for(lambda: {'k0', 'k1'} <= run.dc.live_slots(), 30, 'A online again and B connected')
+    p.push_all(['k0', 'k1'], 'mqipcg')
+    run.deliver('overlap')
+    # A is closed, when its request is answered; what is pushed to its #1, when it has no connection anymore, is parked
+    if not [thread for thread in threads if thread.is_alive()]:
+        log('two_sessions: the held request was answered in the pause, so A can be closed already')
+    parked = p.push_all(['k1'], 'mqic', offline=True)
+    run.dc.send('release')
+    wait_for(lambda: run.lines('Close retired TDLib instance of bot'), 30, 'the close of A')
+    for prefix, _ in parked:
+        run.dc.wait(prefix)
+    wait_for(lambda: run.lines('Previous TDLib instance of bot'), 30, 'B after the close of A')
+    run.deliver('parked in A\'s #1 after its close')
+    wait_for(lambda: {'k0', 'k1'} <= run.dc.live_slots(), 30, 'B continues A\'s sessions')
+    p.push_all(['k0', 'k1'], 'mqipcg')
+    run.deliver('after the close of A')
+    run.barrier(['k0', 'k1'])
+    run.check_exactly_once()
+    sessions = run.dc.sessions()
+    slots = sorted(slot for slot, _, _, _ in sessions if slot != '-')
+    check(slots == ['k0', 'k1'], 'two_sessions: the bot never had more than 2 main sessions, B continued both of A: %s' %
+          sessions)
+    check(not run.lines('which no main session is going to continue'), 'two_sessions: no session was dropped')
+    for thread in threads:
+        thread.join(30)
+    run.check_common()
+    run.stop()
+
+
 def scenario_cold_start(run):
     run.start_server()
     run.wait_ready()
@@ -880,6 +944,7 @@ def main():
         'relay_refused': ('fail_relay_updates=1', []),
         'successor_failure': ('fail_successor_init=2', []),
         'successor_takeover': ('fail_successor_at_query=2', []),
+        'two_sessions': ('', []),
         'cold_start': ('', []),
     }
     failed_scenarios = []
@@ -889,7 +954,7 @@ def main():
             continue
         log('run scenario %s %s continuation' % (name, 'with' if with_continuation else 'without'))
         before = len([ok for ok, _ in checks if not ok])
-        run = Run(build_dir, name, with_continuation, hooks, extra)
+        run = Run(build_dir, name, with_continuation, hooks, extra, 2 if name == 'two_sessions' else 4)
         finished = False
         try:
             globals()['scenario_' + name](run)

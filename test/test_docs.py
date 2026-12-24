@@ -8,11 +8,14 @@ by the server, and the documentation mentions only existing command line options
 of hot handovers: no check asserts anything about elapsed time (report RC2, 6.1 and 6.8 p. 5); a test waits only for
 facts, and a timeout only ends a test, which makes no progress.
 
+The shell of the first line of every test script and of the entrypoint parses it (sh doesn't know what bash knows).
+
 Usage: python3 test/test_docs.py
 """
 import io
 import os
 import re
+import subprocess
 import tokenize
 import unittest
 
@@ -47,7 +50,8 @@ class DocsTest(unittest.TestCase):
         options |= {'server-arg'}  # option of test/restart/restart_test.py
         # options of restart-test-fake-dc (test/restart/fake_dc.cpp) and of test/restart/continuation_test.py
         options |= {'handover', 'without-continuation'}
-        options |= {'only'}  # option of continuation-test (handover/continuation_test.cpp)
+        # options of continuation-test (handover/continuation_test.cpp)
+        options |= {'only', 'day-seeds', 'day-hours', 'day-drop-own-key'}
         options |= {'recursive', 'build', 'target', 'git', 'dry-run'}  # 'diff --git' is a header of patches
         options |= {'name', 'stop-timeout', 'build-arg', 'env-file'}  # options of docker
         for doc in DOCS:
@@ -69,9 +73,11 @@ class DocsTest(unittest.TestCase):
 # design
 TIME_FREE_TESTS = ['test/restart/hot_handover_test.py', 'test/restart/continuation_test.py',
                    'test/restart/repeated_message_test.py', 'test/handover/model/handover_model.py',
-                   'test/handover/model/model_check.py', 'test/handover/handover_test.cpp',
+                   'test/handover/model/model_check.py', 'test/handover/model/key_model.py',
+                   'test/handover/handover_test.cpp',
                    'test/handover/relay_test.cpp', 'test/log_tag/log_tag_test.cpp', 'handover/wire_test.cpp',
-                   'handover/continuation_test.cpp', 'handover/all_orders.h', 'handover/successor_key_test.cpp']
+                   'handover/continuation_test.cpp', 'handover/all_orders.h', 'handover/day_run.h',
+                   'handover/successor_key_test.cpp']
 # a quantity of time in the code of a check: the clock, a latency, a duration, an age, a wait or a time of a line
 TIME_QUANTITY = re.compile(r'time\.time\(\)|\bnow\(\)|\bline_time\(|\b\w*(latenc|elapsed|duration|uptime|_age\b|age_seconds|'
                            r'_times?\b|waited|route_seconds|seconds_before)\w*')
@@ -96,6 +102,7 @@ TIME_DATA_CHECKS = {
     ('handover/wire_test.cpp', 'spaced'):
         'td-patch 0005 logs its summary of skipped updates at most every 10 seconds, a rate limit of a log line by '
         'design, not a transition of a hot handover: the check measures the spacing of its lines',
+    ('handover/day_run.h', 'phase_start_'): 'the safety net of a phase of a handover, which never ends',
 }
 
 
@@ -170,7 +177,7 @@ def python_checks(source):
 
 def cpp_checks(source):
     """Returns (line, code) of the check(), CHECK_TEST() and fix() calls of a C++ source without strings and
-    comments."""
+    comments, and of the conditions of its violation() calls."""
     code = re.sub(r'//[^\n]*', '', re.sub(r'"(\\.|[^"\\\n])*"', '""', source))
     result = []
     for match in re.finditer(r'\b(check|CHECK_TEST|fix|baseline|patch|today|cont)\(', code):
@@ -185,10 +192,18 @@ def cpp_checks(source):
                     break
             end += 1
         result.append((code.count('\n', 0, match.start()) + 1, code[match.start():end + 1]))
+    for match in re.finditer(r'\bif (\([^{}]*\)) \{\s*(?:return )?violation\(', code):
+        result.append((code.count('\n', 0, match.start()) + 1, match.group(1)))
     return result
 
 
 class TestSourcesTest(unittest.TestCase):
+    def test_scripts_parse(self):
+        for path in ['test/run_all.sh', 'test/handover/guard_check.sh', 'handover/run_tests.sh', 'docker/entrypoint.sh']:
+            shell = read(path).split('\n', 1)[0][2:].split()
+            result = subprocess.run(shell + ['-n', os.path.join(ROOT, path)], capture_output=True, text=True)
+            self.assertEqual((result.returncode, result.stderr), (0, ''), path)
+
     def test_no_time_assertions(self):
         found = []
         for path in TIME_FREE_TESTS:

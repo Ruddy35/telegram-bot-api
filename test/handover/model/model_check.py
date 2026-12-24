@@ -19,14 +19,19 @@ no time. Exits with a non-zero code if a criterion fails:
   4. every mutation of RC2 is killed: a loss or a duplicate, which RC2 doesn't show in the same set, a deadlock, a
      rollback by one instance, a visited impossible cell, or more deliveries of a dual-routed update than RC2 gives; a
      mutation, which the model shows harmless, is in SURVIVORS with the reason;
-  5. the variants are reported against their expectations.
+  5. the variants are reported against their expectations;
+  6. the temporary keys of the main sessions (key_model.py): in every order of the renewals of the keys and of the steps of
+     a handover auth.dropTempAuthKeys drops every key, which went out of use, with the first request after it, and never a
+     key in use or one, which a session of the next instance is still going to continue; the code of v10.3.6 and every
+     other mutation fail in the way named in KEY_MUTATIONS.
 
 The default bounded configuration runs in about 15 minutes; --full adds the sets of three updates and three sessions of A
 and needs about 18 hours of processor time and 7 GB with 4 jobs: with --results every finished configuration is appended
 to a file, and a run, which was interrupted or killed, continues with the missing ones. No check depends on time: the
 model has no clock.
 
-Usage: python3 test/handover/model/model_check.py [--full] [--jobs N] [--results FILE] [--json FILE] [--examples]
+Usage: python3 test/handover/model/model_check.py [--full] [--jobs N] [--results FILE] [--json FILE] [--examples] [--keys]
+--keys runs only section 6, in seconds.
 """
 import argparse
 import concurrent.futures
@@ -39,6 +44,22 @@ import time
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import handover_model as hm  # noqa: E402
+import key_model as km  # noqa: E402
+
+# the fault, by which each mutation of key_model.py must be killed
+KEY_MUTATIONS = {
+    'v10_3_6': 'lost',
+    'claimed_key_unprotected': 'dropped',
+    'renewal_not_noticed': 'kept',
+    'unneeded_records_kept': 'final',
+    'successor_record_kept': 'final',
+    'records_not_awaited': 'forgotten',
+    'waiting_records_dropped': 'forgotten',
+    'no_request_in_handover': 'idle',
+    'other_instance_ignored': 'dropped',
+    'request_not_postponed': 'final',
+    'unregistered_forgotten': 'idle',
+}
 
 # sets of updates: (items, options)
 BOUNDED_SETS = [
@@ -299,6 +320,49 @@ def numbers(res):
                                        ', emergency %d' % res['emergency'] if res['emergency'] else '')
 
 
+def check_keys(args, fail):
+    """Section 6: every set of key_model.py without faults, every mutation killed by its fault."""
+    print('=== 6. the temporary keys of the main sessions: auth.dropTempAuthKeys (key_model.py)')
+    sets = dict(km.SETS)
+    if args.full:
+        sets.update(km.FULL_SETS)
+    states = 0
+    for name, options in sets.items():
+        model = km.KeyModel(**options)
+        res = model.run()
+        states += res['states']
+        window = res['losses'].get('window', 0)
+        print('  %-34s states %d, finals %d; %s%s' % (
+            name, res['states'], res['finals'], '; '.join(sorted(res['faults'])) or 'no fault',
+            '; an update lost before the first request after a renewal in %d (as in vanilla TDLib)' % window
+            if window else ''))
+        for fault, where in sorted(res['faults'].items()):
+            fail('keys, %s: %s: %s' % (name, fault, ' > '.join(model.path(where))))
+        if options.get('push') and not window:
+            fail('keys, %s: the window of vanilla TDLib is not visited' % name)
+    if set(KEY_MUTATIONS) != set(km.MUTATIONS):
+        fail('keys: KEY_MUTATIONS does not list the mutations of key_model.py')
+    for mutation in sorted(km.MUTATIONS):
+        killers, faults = [], set()
+        for name, options in km.SETS.items():
+            model = km.KeyModel(mutations=(mutation,), **options)
+            res = model.run()
+            states += res['states']
+            kinds = {fault.split(':')[0] for fault in res['faults']}
+            if kinds:
+                killers.append(name)
+                faults |= kinds
+            if args.examples:
+                for fault, where in sorted(res['faults'].items()):
+                    if fault.split(':')[0] == KEY_MUTATIONS.get(mutation):
+                        print('      e.g. {%s} %s: %s' % (name, fault, ' > '.join(model.path(where))))
+        print('  %-26s %-8s on %d of %d sets: %s' % (mutation, 'KILLED' if killers else 'SURVIVED', len(killers),
+                                                     len(km.SETS), ', '.join(sorted(faults))))
+        if KEY_MUTATIONS.get(mutation) not in faults:
+            fail('keys: the mutation %s is not killed by "%s"' % (mutation, KEY_MUTATIONS.get(mutation)))
+    print('  %d states' % states)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     p.add_argument('--full', action='store_true', help='also the large configurations (long)')
@@ -306,7 +370,19 @@ def main():
     p.add_argument('--results', help='append every finished configuration to this file and take the finished ones from it')
     p.add_argument('--json', help='write every result into this file')
     p.add_argument('--examples', action='store_true', help='print an example interleaving of each finding')
+    p.add_argument('--keys', action='store_true', help='only section 6, the temporary keys')
     args = p.parse_args()
+    failures = []
+
+    def fail(message):
+        failures.append(message)
+        print('FAIL: ' + message)
+
+    if args.keys:
+        check_keys(args, fail)
+        print('KEY MODEL CHECK %s' % ('FAILED: %d failures' % len(failures) if failures else 'PASSED'))
+        return 1 if failures else 0
+
     sets = [(i, o) for i, o in (FULL_SETS if args.full else BOUNDED_SETS)]
     clean_sets = [(i, o) for i, o in (CLEAN_SETS_FULL if args.full else CLEAN_SETS_BOUNDED)]
     plain = [s for s in sets if not s[1].get('bfail') and not s[1].get('toolong')]
@@ -335,11 +411,6 @@ def main():
     started = time.time()
     results = run_jobs(jobs, args)
     by_job = {r['job']: r for r in results}
-    failures = []
-
-    def fail(message):
-        failures.append(message)
-        print('FAIL: ' + message)
 
     def show(res, indent='  '):
         print('%s%-70s %s; %s' % (indent, label(res['job']), numbers(res), outcome(res)))
@@ -518,6 +589,8 @@ def main():
                 fail('a_relay_only removes K1: reconsider P18')
             if not any(k.startswith('r') for r in rows for k in r['lost']):
                 fail('a_relay_only loses no update from a result of a request')
+
+    check_keys(args, fail)
 
     total_states = sum(r['states'] for r in results)
     print('=== %d configurations, %d states, %.0f seconds with %d jobs' % (

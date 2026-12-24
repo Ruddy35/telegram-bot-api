@@ -1,15 +1,16 @@
 // Offline end-to-end test of td-patch 0003 (hot handover sessions) and td-patch 0005 (skipped new messages, inexact
 // chains of PTS updates, repairs of a single PTS and the lines about updates lost at close, S11-S16; the decision of
-// skipped messages and edits by their identity, S17) through the real TDLib code, without network.
+// skipped messages and edits by their identity, S17; the matrix of the answers to a repair, S18) through the real TDLib
+// code, without network.
 //
 // A fake DC listens as a local SOCKS5 proxy. The proxy is written into the database of a TDLib instance together
 // with fake permanent keys (as test/restart/fake_auth.cpp does) and, optionally, the option session_count and saved
 // temporary keys. The fake DC decodes the obfuscated transport, decrypts every MTProto message with the known keys
 // and records the chain of wrappers of each query. It never answers, so nothing checked here depends on a server:
-// only what TDLib sends and logs; S10-S17 answer and push exactly what the checks need. Run it twice: linked with the
+// only what TDLib sends and logs; S10-S18 answer and push exactly what the checks need. Run it twice: linked with the
 // patched libtdcore all checks must pass; linked with the unpatched one (--expect-unpatched) all baseline checks must
-// pass and all checks of the patches must fail. Without td-patch 0005 only the checks of the patch in S11-S17 fail
-// (WIRE_TEST_ONLY=S11,S12,S13,S14,S15,S16,S17 with --expect-unpatched passes).
+// pass and all checks of the patches must fail. Without td-patch 0005 only the checks of the patch in S11-S18 fail
+// (WIRE_TEST_ONLY=S11,S12,S13,S14,S15,S16,S17,S18 with --expect-unpatched passes).
 //
 // Usage: wire_test <work dir> <path to telegram_api.tl> <path to mtproto_api.tl> [--expect-unpatched]
 
@@ -192,6 +193,9 @@ class Driver {
       } else if (response.object->get_id() == td_api::updateNewMessage::ID) {
         auto &update = static_cast<td_api::updateNewMessage &>(*response.object);
         new_messages_.emplace_back(response.client_id, update.message_->id_);
+      } else if (response.object->get_id() == td_api::updateMessageSendSucceeded::ID) {
+        auto &update = static_cast<td_api::updateMessageSendSucceeded &>(*response.object);
+        sent_messages_.emplace_back(response.client_id, update.message_->id_);
       } else if (response.object->get_id() == td_api::updateDeleteMessages::ID) {
         auto &update = static_cast<td_api::updateDeleteMessages &>(*response.object);
         if (update.is_permanent_) {
@@ -229,6 +233,15 @@ class Driver {
     return result;
   }
 
+  // the number of updateMessageSendSucceeded with the message received by the client
+  size_t sent_message_count(int client, int64 message_id) const {
+    size_t result = 0;
+    for (auto &sent_message : sent_messages_) {
+      result += sent_message.first == client && sent_message.second == message_id;
+    }
+    return result;
+  }
+
   // the number of permanent deletions of the message, of which the client was told by updateDeleteMessages
   size_t deleted_message_count(int client, int64 message_id) const {
     size_t result = 0;
@@ -262,6 +275,7 @@ class Driver {
   std::map<uint64, td_api::object_ptr<td_api::Object>> responses_;
   std::map<int, int32> auth_state_;
   vector<std::pair<int, int64>> new_messages_;
+  vector<std::pair<int, int64>> sent_messages_;
   vector<std::pair<int, int64>> deleted_messages_;
   vector<std::pair<int, int64>> edited_messages_;
   vector<std::pair<int, int64>> callback_queries_;
@@ -518,6 +532,429 @@ bool want(const char *scenario) {  // WIRE_TEST_ONLY=S1,S3 runs only these scena
 }
 
 }  // namespace
+
+// ---------------------------------------------------------------- S18: the matrix of the answers to a repair
+// Message 50 of PTS 100 was delivered, the push of message 52 with PTS 102 is held, and TDLib repairs PTS 101: it
+// requests updates.getDifference from PTS 100 with pts_limit = 1. The fake DC answers as the Telegram server did in all
+// 18836 repairs of a production log: with one update X and with the PTS of X in the state. X is the missing update
+// itself (its identifier is greater than the one of the held message: the server gave the PTS in another order), a later
+// one, while the missing update is message 51, or the held one. With held_count 2 the held update isn't message 52, but
+// a deletion of 2 messages with PTS 103 and pts_count 2, as the result of an own messages.deleteMessages in most of the
+// repairs, whose answer v10.3.6 and vanilla TDLib ignored, though the gap was open. A script is an order of events:
+// R  the answer to the repair with X; R- without updateMessageID of an own message; R2 with message 51 and X;
+//    RT with X and an update, which has no PTS of the common box; R0 without an update, which the server never sent
+// D  TDLib requests the full getDifference; F its answer with the messages and the PTS of RepairCase::fill
+// P  the push of X; M the push of message 51 with PTS 101
+// S, U  the result of messages.sendMessage for the own message X as updateShortSentMessage or as updates
+struct RepairCase {
+  enum class Kind { Incoming, Service, Own, Edit, Delete } kind;
+  int32 pts;     // of X: 101, 102 or 103
+  string known;  // reply: the chat has X, but the bot didn't receive it; old: X was sent long ago
+  string fill;   // <message identifiers>/<PTS>: a full getDifference, which can pass X or M51 without returning it
+  string script;
+  int32 held_count = 1;  // pts_count of the first held update
+
+  int32 message_id() const {
+    return kind == Kind::Edit || kind == Kind::Delete ? 50 : pts == 102 ? 52 : 53;
+  }
+  string name() const {
+    const char *kinds[] = {"message", "service message", "own message", "edit", "deletion"};
+    return PSTRING() << kinds[static_cast<int>(kind)] << " with PTS " << pts << (known.empty() ? "" : ", ") << known
+                     << (held_count == 1 ? "" : ", a held deletion of 2 messages") << ", getDifference " << fill << ": "
+                     << script;
+  }
+};
+
+vector<RepairCase> get_repair_cases() {
+  using Kind = RepairCase::Kind;
+  vector<RepairCase> cases;
+  int32 held_count = 1;
+  auto add = [&](Kind kind, int32 pts, const string &known, const vector<string> &fills,
+                 const vector<string> &scripts) {
+    for (auto &fill : fills) {
+      for (auto &script : scripts) {
+        cases.push_back({kind, pts, known, fill, script, held_count});
+      }
+    }
+  };
+  for (auto kind : {Kind::Incoming, Kind::Service}) {
+    bool is_full = kind == Kind::Incoming;
+    add(kind, 101, "", is_full ? vector<string>{"52/102", "53,52/102"} : vector<string>{"52/102"},
+        {"R", "R P", "P R", "F R", "F R P", "D R F", "D R F P", "D P R F"});
+    add(kind, 103, "",
+        is_full ? vector<string>{"51,52/102", "51,52/103", "51,52,53/103", "51,52,54/104"}
+                : vector<string>{"51,52/103"},
+        {"R F", "R F P", "R P F", "F R", "F R P", "F P R", "D R F", "D R F P"});
+    add(kind, 103, "", {"52/102"}, {"R M", "R M P", "M R", "M R P", "M P R"});
+  }
+  add(Kind::Incoming, 102, "", {"51/102", "51,52/102", "51,54/104"}, {"R F", "R M", "F R", "R P F"});
+  add(Kind::Incoming, 101, "reply", {"52/102"}, {"R", "R P", "P R", "F R", "D R F"});
+  add(Kind::Incoming, 103, "reply", {"51,52/103"}, {"R F", "R M", "M R"});
+  add(Kind::Incoming, 101, "old", {"52/102"}, {"R", "R P"});
+  add(Kind::Incoming, 103, "reply old", {"51,52/102"}, {"R F", "M R P"});
+  add(Kind::Incoming, 103, "", {"51,52/103", "52/103", "51,52,53/103"}, {"R2 F", "R2 M", "M R2", "F R2", "D R2 F"});
+  add(Kind::Incoming, 101, "", {"52/102"}, {"RT", "F RT", "P R0", "F P R0"});
+  // the result of messages.sendMessage in every place of the order, or never
+  auto add_own = [&](int32 pts, const string &fill, const vector<string> &events) {
+    for (string answer : {"R", "R-"}) {
+      vector<string> scripts;
+      for (string result : {"S", "U", ""}) {
+        // the result with the missing PTS closes the gap, so TDLib requests no getDifference after it
+        size_t first_place = !result.empty() && pts == 101 && events[0] != "R" ? 1 : 0;
+        for (size_t place = first_place; place <= (result.empty() ? 0 : events.size()); place++) {
+          string script;
+          for (size_t i = 0; i <= events.size(); i++) {
+            for (auto &event : {i == place ? result : string(), i < events.size() ? events[i] : string()}) {
+              if (!event.empty()) {
+                script += (script.empty() ? "" : " ") + (event == "R" ? answer : event);
+              }
+            }
+          }
+          // without updateMessageID only the result confirms the message
+          if (!result.empty() || answer == "R") {
+            scripts.push_back(script);
+          }
+        }
+      }
+      add(Kind::Own, pts, "", {fill}, scripts);
+    }
+  };
+  add_own(101, "52/102", {"R"});
+  add_own(101, "52/102", {"F", "R"});
+  add_own(101, "52/102", {"D", "R", "F"});
+  add_own(103, "51,52/103", {"R", "F"});
+  add_own(103, "51,52/102", {"R", "M"});
+  add_own(103, "51,52/102", {"M", "R"});
+  add_own(103, "51,52,54/104", {"D", "R", "F"});
+  add(Kind::Edit, 101, "", {"52/102"}, {"R", "R P", "P R", "F R", "F R P", "D R F"});
+  add(Kind::Edit, 103, "", {"51,52/102", "51,52/103"}, {"R F", "R F P", "R M", "M R", "M R P", "F R"});
+  // a deletion, which getDifference passed, isn't applied, as any skipped one: a bot receives no deletions
+  add(Kind::Delete, 101, "", {"52/102"}, {"R", "R P", "P R"});
+  add(Kind::Delete, 103, "", {"51,52/102"}, {"R F", "R F P", "R M", "M R", "M P R"});
+  held_count = 2;
+  for (auto kind : {Kind::Incoming, Kind::Service, Kind::Edit}) {
+    add(kind, 101, "", kind == Kind::Incoming ? vector<string>{"/103", "53/103"} : vector<string>{"/103"},
+        {"R", "R P", "P R", "F R", "F R P", "D R F", "D R F P", "D P R F"});
+  }
+  add_own(101, "/103", {"R"});
+  add_own(101, "/103", {"F", "R"});
+  add_own(101, "/103", {"D", "R", "F"});
+  add(Kind::Incoming, 104, "", {"51/103", "51,53/104"}, {"R F", "R M", "F R", "M R"});
+  return cases;
+}
+
+// returns what is wrong or an empty string
+string run_repair_case(Driver &driver, const string &work_dir, const string &name, const RepairCase &c) {
+  using Kind = RepairCase::Kind;
+  auto date = static_cast<int32>(td::Clocks::system());
+  const int64 user_id = 5000001;
+  const string user = tl_user(user_id);
+  const string bot = Tl().i32(0xb1b8cc83).i32(1 | 2 | 1024 | 16384).i32(0).i64(123456).i64(0x1234)
+                         .raw(tl_string("Bot")).i32(1).s;  // self, bot, access_hash, first_name, bot_info_version
+  const auto x = c.message_id();
+  string dir = work_dir + "/" + name;
+  create_fake_db(dir, 0, {}, 1);  // the real port of the fake DC is set by open_instance
+  with_pmc(dir, [&](auto &pmc, auto &config) {
+    pmc.set("updates.pts", "99");
+    pmc.set("updates.qts", "50");
+    pmc.set("updates.date", td::to_string(date - 10));
+  });
+  auto inst = open_instance(driver, work_dir, name, 0, {}, {}, false, dir);
+  auto &dc = *inst.dc;
+  dc.set_auto_service(true);
+  vector<WireMessage> wire;
+  auto *first = wait_query(driver, dc, wire, "updates.getDifference", 0, 10, "");
+  if (!inst.ready || first == nullptr) {
+    return "the instance isn't ready";
+  }
+  auto connection = first->connection;
+  bool ok = dc.send_result(connection, first->msg_id, tl_difference_empty(date, 1));
+
+  auto count = [&](int32 id) {
+    return driver.new_message_count(inst.client, static_cast<int64>(id) << 20);
+  };
+  auto message = [&](int32 id) {
+    auto peer = Tl().i32(0x59511722).i64(static_cast<uint64>(user_id)).s;
+    bool is_x = id == x;
+    auto message_date = static_cast<uint32>(is_x && c.known.find("old") != string::npos ? date - 1000 : date);
+    if (is_x && c.kind == Kind::Service) {  // messageService with messageActionCustomAction
+      return Tl().i32(0x7a800e0a).i32(0).i32(static_cast<uint32>(id)).raw(peer).i32(message_date).i32(0xfae69f56)
+          .raw(tl_string("secret text")).s;
+    }
+    bool is_own = is_x && c.kind == Kind::Own;
+    bool is_edit = is_x && c.kind == Kind::Edit;
+    Tl tl;
+    tl.i32(0x7600b9d3).i32((is_own ? 2 | 256 : 0) | (is_edit ? 1 << 15 : 0)).i32(0).i32(static_cast<uint32>(id));
+    if (is_own) {
+      tl.i32(0x59511722).i64(123456);  // from_id: the bot of the fake database
+    }
+    tl.raw(peer).i32(message_date).raw(tl_string("secret text " + td::to_string(id) + (is_edit ? " edited" : "")));
+    if (is_edit) {
+      tl.i32(static_cast<uint32>(date + 4));
+    }
+    return tl.s;
+  };
+  auto push_message = [&](int32 id, int32 pts, const string &body) {
+    ok &= dc.send_push(connection, tl_updates({tl_update_new_message(body, pts)}, date, {user, bot}));
+    driver.pump(0.03);
+  };
+  auto wait = [&](const std::function<bool()> &condition) {
+    auto end = now() + 10;
+    while (!condition() && now() < end) {
+      driver.pump(0.02);
+    }
+    return condition();
+  };
+  push_message(50, 100, tl_message(50, user_id, date, "secret text 50"));
+  ok &= wait([&] { return count(50) == 1; });  // the user is known from now on
+
+  if (c.known.find("reply") != string::npos) {
+    driver.send(inst.client, td_api::make_object<td_api::getMessage>(user_id, static_cast<int64>(x) << 20));
+    auto *query = wait_query(driver, dc, wire, "messages.getMessages", 0, 10, "");
+    ok &= query != nullptr && dc.send_result(query->connection, query->msg_id,
+                                             Tl().i32(0x1d73e7ea).vec({message(x)}).vec({}).vec({}).vec({user, bot}).s);
+    auto loaded = driver.call(
+        inst.client, td_api::make_object<td_api::getMessageLocally>(user_id, static_cast<int64>(x) << 20));
+    for (auto end = now() + 10; now() < end && (loaded == nullptr || loaded->get_id() != td_api::message::ID);) {
+      loaded = driver.call(inst.client,
+                           td_api::make_object<td_api::getMessageLocally>(user_id, static_cast<int64>(x) << 20));
+    }
+    ok &= loaded != nullptr && loaded->get_id() == td_api::message::ID && count(x) == 0;
+  }
+  WireMessage send_query;
+  if (c.kind == Kind::Own) {
+    driver.send(inst.client,
+                td_api::make_object<td_api::sendMessage>(
+                    user_id, nullptr, nullptr, nullptr, nullptr,
+                    td_api::make_object<td_api::inputMessageText>(
+                        td_api::make_object<td_api::formattedText>("secret text " + td::to_string(x),
+                                                                   vector<td_api::object_ptr<td_api::textEntity>>()),
+                        nullptr, false)));
+    auto *query = wait_query(driver, dc, wire, "messages.sendMessage", 0, 10);
+    if (query == nullptr || query->long_args.size() != 2) {
+      return "no messages.sendMessage";
+    }
+    send_query = *query;
+  }
+  auto update_message_id = [&] {  // updateMessageID
+    return Tl().i32(0x4e90bfd6).i32(static_cast<uint32>(x)).i64(static_cast<uint64>(send_query.long_args[1])).s;
+  };
+  // the update X with a PTS; a deletion in an answer of getDifference has pts_count 0
+  auto update_x = [&](bool is_answer) {
+    return c.kind == Kind::Delete ? is_answer ? Tl().i32(0xa20db0e5).vec({Tl().i32(static_cast<uint32>(x)).s})
+                                                    .i32(static_cast<uint32>(c.pts)).i32(0).s
+                                              : tl_update_delete_messages(x, c.pts)
+           : c.kind == Kind::Edit
+               ? Tl().i32(0xe40370a3).raw(message(x)).i32(static_cast<uint32>(c.pts)).i32(1).s  // updateEditMessage
+               : tl_update_new_message(message(x), c.pts);
+  };
+  bool is_message = c.kind != Kind::Edit && c.kind != Kind::Delete;
+  auto difference = [&](bool is_slice, const vector<int32> &ids, bool has_x, bool has_message_id, bool has_other,
+                        int32 state_pts) {
+    vector<string> messages;
+    vector<string> updates;
+    for (auto id : ids) {
+      messages.push_back(message(id));
+    }
+    if (has_x && is_message) {
+      messages.push_back(message(x));
+    } else if (has_x) {
+      updates.push_back(update_x(true));
+    }
+    if (has_x && c.kind == Kind::Own && has_message_id) {
+      updates.push_back(update_message_id());
+    }
+    if (has_other) {
+      updates.push_back(Tl().i32(0x108d941f).i32(0).i64(1000000001).s);  // updateChannelTooLong
+    }
+    return Tl().i32(is_slice ? 0xa8fb1981 : 0x00f49ca0).vec(messages).vec({}).vec(updates).vec({}).vec({user, bot})
+        .raw(tl_updates_state(state_pts, 50, date)).s;
+  };
+
+  if (c.held_count == 1) {
+    push_message(52, 102, tl_message(52, user_id, date, "secret text 52"));
+  } else {
+    auto deletion = Tl().i32(0xa20db0e5).vec({Tl().i32(1).s, Tl().i32(2).s}).i32(103).i32(2).s;  // updateDeleteMessages
+    ok &= dc.send_push(connection, tl_updates({deletion}, date, {user, bot}));
+    driver.pump(0.03);
+  }
+  vector<WireMessage> repair_wire;
+  auto *repair = wait_query(driver, dc, repair_wire, "updates.getDifference", 0, 10, "pts_limit");
+  if (repair == nullptr || repair->int_args.empty() || repair->int_args[0] != 100) {
+    return "no repair of PTS 101";
+  }
+  // the messages, which the server gave to the bot in any way, and the last PTS
+  std::set<int32> given_ids{50};
+  if (c.held_count == 1) {
+    given_ids.insert(52);
+  }
+  if (c.pts != 101) {
+    given_ids.insert(51);
+  }
+  if (is_message && c.kind != Kind::Own) {
+    given_ids.insert(x);
+  }
+  int32 last_pts = td::max(101 + c.held_count, c.pts);
+  std::set<uint64> answered{first->msg_id};
+  // answers the full getDifference, if it was requested: the first one with the fill of the case, the next ones empty
+  bool is_filled = false;
+  auto answer_fill = [&] {
+    for (auto &m : dc.messages()) {
+      if (m.is_query && m.name == "updates.getDifference" && m.tag.empty() && answered.insert(m.msg_id).second) {
+        if (is_filled) {
+          ok &= dc.send_result(m.connection, m.msg_id, tl_difference_empty(date, 1));
+          continue;
+        }
+        is_filled = true;
+        auto parts = td::full_split(c.fill, '/');
+        vector<int32> ids;
+        bool has_x = false;
+        for (auto &part : td::full_split(parts[0], ',')) {
+          if (part.empty()) {
+            continue;
+          }
+          auto id = td::to_integer<int32>(part);
+          if ((id == x ? c.pts : id + 50) <= m.int_args.at(0)) {
+            continue;  // messages 51, 52 and 54 have PTS 101, 102 and 104
+          }
+          has_x |= id == x;
+          if (id != x) {
+            ids.push_back(id);
+          }
+          if (id != x || c.kind != Kind::Own) {
+            given_ids.insert(id);
+          }
+        }
+        auto state_pts = td::to_integer<int32>(parts[1]);
+        last_pts = td::max(last_pts, state_pts);
+        ok &= dc.send_result(m.connection, m.msg_id, difference(false, ids, has_x, true, false, state_pts));
+        return true;
+      }
+    }
+    return false;
+  };
+
+  for (auto &token : td::full_split(c.script, ' ')) {
+    if (token[0] == 'R') {
+      ok &= dc.send_result(repair->connection, repair->msg_id,
+                           token == "R0" ? tl_difference_empty(date, 1)
+                                         : difference(true, token == "R2" ? vector<int32>{51} : vector<int32>(), true,
+                                                      token != "R-", token == "RT", c.pts));
+    } else if (token == "P") {
+      ok &= dc.send_push(connection, tl_updates({update_x(false)}, date, {user, bot}));
+    } else if (token == "M") {
+      push_message(51, 101, tl_message(51, user_id, date, "secret text 51"));
+    } else if (token == "S") {
+      ok &= dc.send_result(send_query.connection, send_query.msg_id, tl_short_sent_message(x, c.pts, date));
+    } else if (token == "U") {
+      ok &= dc.send_result(send_query.connection, send_query.msg_id,
+                           tl_updates({update_message_id(), update_x(false)}, date, {user, bot}));
+    } else if (token == "D") {
+      ok &= wait([&] {
+        for (auto &m : dc.messages()) {
+          if (m.is_query && m.name == "updates.getDifference" && m.tag.empty() && answered.count(m.msg_id) == 0) {
+            return true;
+          }
+        }
+        return false;
+      });
+    } else {
+      ok &= wait(answer_fill) || is_filled;
+    }
+    driver.pump(0.03);
+  }
+
+  // every update once; a fill, which the script doesn't have, is answered too: a changed TDLib can request it
+  auto sent = [&] { return driver.sent_message_count(inst.client, static_cast<int64>(x) << 20); };
+  auto edited = [&] { return driver.edited_message_count(inst.client, static_cast<int64>(x) << 20); };
+  auto deleted = [&] { return driver.deleted_message_count(inst.client, static_cast<int64>(x) << 20); };
+  bool is_complete = wait([&] {
+    answer_fill();
+    return std::all_of(given_ids.begin(), given_ids.end(), [&](int32 id) { return count(id) > 0; }) &&
+           (c.kind != Kind::Own || sent() > 0) && (c.kind != Kind::Edit || edited() > 0) &&
+           (c.kind != Kind::Delete || deleted() > 0);
+  });
+  for (int i = 0; i < 5; i++) {  // a repeat needs an event, which is already on its way
+    driver.pump(0.05);
+    answer_fill();
+  }
+  close_instance(driver, inst);
+  auto saved_pts = copied_state(dir, work_dir + "/" + name + "-copy").first;
+  auto log = get_log(inst.client, inst.start);
+
+  string bad = ok ? "" : " a wrong exchange with the fake DC;";
+  for (auto id : given_ids) {
+    if (count(id) != 1) {
+      bad += PSTRING() << (count(id) == 0 ? " LOST " : " REPEATED ") << id << " (x" << count(id) << ");";
+    }
+  }
+  if (c.kind == Kind::Own) {
+    if (sent() != 1) {
+      bad += PSTRING() << " the send is confirmed x" << sent() << ";";
+    }
+    // without updateMessageID TDLib can't know that the message is its own, until the result of messages.sendMessage
+    if (count(x) != 0 && c.script.find("R-") == string::npos) {
+      bad += PSTRING() << " the own message is new x" << count(x) << ";";
+    }
+  }
+  if (c.kind == Kind::Edit && edited() != 1) {
+    bad += PSTRING() << " the edit x" << edited() << ";";
+  }
+  if (c.kind == Kind::Delete && deleted() != 1) {
+    bad += PSTRING() << " the deletion x" << deleted() << ";";
+  }
+  if (is_complete && saved_pts != td::to_string(last_pts)) {
+    bad += " the saved PTS is " + saved_pts + ";";
+  }
+  bool is_unexpected = c.script.find("R2") != string::npos || c.script.find("RT") != string::npos;
+  for (auto &line : find_log(log, {"[ 1]"})) {
+    // after the updateMessageID the held result of messages.sendMessage isn't needed anymore
+    if (!(is_unexpected && line.text.find("Receive unexpected updates with PTS 101") != string::npos) &&
+        !(c.kind == Kind::Own &&
+          line.text.find("after updateNewMessageId, but was not discarded by PTS") != string::npos)) {
+      bad += " an error in the log: " + line.text.substr(0, 200);
+    }
+  }
+  td::rmrf(dir).ignore();
+  return bad;
+}
+
+void run_repair_matrix(const string &work_dir) {
+  auto cases = get_repair_cases();
+  constexpr size_t THREAD_COUNT = 6;  // the cases mostly wait for the timeouts of the gaps
+  auto only = std::getenv("WIRE_TEST_REPAIR_CASE");  // the number of a case
+  vector<string> results(cases.size());
+  vector<std::thread> threads;
+  std::atomic<size_t> next_case{0};
+  for (size_t i = 0; i < THREAD_COUNT; i++) {
+    threads.emplace_back([&] {
+      Driver driver;
+      while (true) {
+        auto n = next_case++;
+        if (n >= cases.size()) {
+          break;
+        }
+        if (only == nullptr || td::to_integer<size_t>(string(only)) == n + 1) {
+          results[n] = run_repair_case(driver, work_dir, "s18-" + str(n + 1), cases[n]);
+        }
+      }
+    });
+  }
+  for (auto &thread : threads) {
+    thread.join();
+  }
+  size_t bad_count = 0;
+  for (size_t i = 0; i < cases.size(); i++) {
+    if (!results[i].empty()) {
+      bad_count++;
+      std::printf("  BAD %d %s:%s\n", static_cast<int>(i + 1), cases[i].name().c_str(), results[i].c_str());
+    }
+  }
+  check('P', bad_count == 0,
+        "in " + str(cases.size() - bad_count) + " of " + str(cases.size()) +
+            " cases the bot receives every update of the server once, the send of an own message is confirmed once, an "
+            "own message isn't new, and the PTS is the last one");
+}
 
 int main(int argc, char **argv) {
   if (argc < 4) {
@@ -1429,8 +1866,8 @@ int main(int argc, char **argv) {
   if (want("S14")) {
     std::printf(
         "S14 td-patch 0005: the repair of a single missing PTS (updates.getDifference with pts_limit = 1, "
-        "UpdatesManager::repair_pts_gap) isn't applied, if its message isn't before the held one or the chat has it; "
-        "getDifference fills the gap (the fake DC answers)\n");
+        "UpdatesManager::repair_pts_gap) is applied under the PTS of the state, which the server returned with it: the "
+        "update of the answer is never lost, sent twice or applied under a PTS of another one (the fake DC answers)\n");
     string dir = work_dir + "/s14";
     auto date = static_cast<int32>(td::Clocks::system());
     create_fake_db(dir, 0, {}, 1);  // the real port of the fake DC is set by open_instance
@@ -1450,6 +1887,8 @@ int main(int argc, char **argv) {
     td::ClientManager::execute(td_api::make_object<td_api::setLogTagVerbosityLevel>("get_difference", 2));
 
     const int64 user_id = 5000001;
+    const string bot_user = Tl().i32(0xb1b8cc83).i32(1 | 2 | 1024 | 16384).i32(0).i64(123456).i64(0x1234)
+                                .raw(tl_string("Bot")).i32(1).s;  // self, bot, access_hash, first_name, bot_info_version
     auto count = [&](int32 server_message_id) {
       return driver.new_message_count(inst.client, static_cast<int64>(server_message_id) << 20);
     };
@@ -1459,7 +1898,7 @@ int main(int argc, char **argv) {
     int pushed = 0;
     auto push_message = [&](int32 server_message_id, int32 pts) {
       pushed += dc.send_push(connection, tl_updates({tl_update_new_message(message(server_message_id), pts)}, date,
-                                                    {tl_user(user_id)}));
+                                                    {tl_user(user_id), bot_user}));
     };
     // answers the repair of a single missing PTS (UpdatesManager::repair_pts_gap) and returns its PTS
     auto answer_repair = [&](double since, const vector<string> &new_messages, int32 state_pts) {
@@ -1505,16 +1944,16 @@ int main(int argc, char **argv) {
           "updates.getDifference(pts = " + td::to_string(from1) +
               ", pts_limit = 1); message 52 is delivered once, the saved PTS is " + saved1.first);
     check('P', count53_after_repair == 0 && count(53) == 1,
-          "the answer with message 53 isn't applied as the update with PTS 101, and the push of message 53 with its "
-          "own PTS 103 is applied: the bot receives message 53 once (x" + str(count(53)) +
+          "the answer with message 53 of PTS 103 isn't applied as the update with PTS 101, and its own push is known: "
+          "the bot receives message 53 once (x" + str(count(53)) +
               "; without the patch twice, at once x" + str(count53_after_repair) + ")");
     auto log1 = get_log(inst.client, inst.start);
     check('P',
           count_log(log1, {"[ 2]",
-                           "Reject repair of PTS 101 with server message 53, which isn't before the held server "
-                           "message 52 with PTS 102; fill the gap with getDifference"}) == 1,
-          "TDLib logs the warning \"Reject repair of PTS 101 with server message 53, which isn't before the held "
-          "server message 52 with PTS 102; ...\"");
+                           "Receive in the answer to the repair of PTS 101 the update with PTS 103: updateNewMessage "
+                           "with server message 53; the current PTS is 100"}) == 1,
+          "TDLib logs the warning \"Receive in the answer to the repair of PTS 101 the update with PTS 103: "
+          "updateNewMessage with server message 53; ...\"");
     check('P', from2 == 100 && count(51) == 1,
           "getDifference from PTS " + td::to_string(from2) +
               " fills the gap after the timeout of the held update, and message 51 of PTS 101 is delivered once: "
@@ -1539,61 +1978,131 @@ int main(int argc, char **argv) {
           "the line \"Repair update with PTS 104: updateNewMessage with server message 54\" of the tag get_difference "
           "names the applied update");
 
-    // the answer contains a message, which the chat has
+    // the chat has the message of the answer, for example, as the reply target of another one, but the bot didn't
+    // receive it: known is not delivered; no other copy of it comes
+    driver.send(inst.client, td_api::make_object<td_api::getMessage>(user_id, static_cast<int64>(56) << 20));
+    auto *get_messages = wait_query(driver, dc, wire, "messages.getMessages", 0, 10, "");
+    bool loaded = get_messages != nullptr &&
+                  dc.send_result(get_messages->connection, get_messages->msg_id,
+                                 Tl().i32(0x1d73e7ea).vec({message(56)}).vec({}).vec({}).vec({tl_user(user_id)}).s);
+    driver.pump(0.3);
+    auto count56 = count(56);
     auto t4 = now();
     push_message(57, 107);  // PTS 106 is late; the current PTS is 105
-    auto from4 = answer_repair(t4, {message(53)}, 106);
-    auto count53 = count(53);
-    auto from5 = answer_fill(t4, {message(56), message(57)}, 107);
+    auto from4 = answer_repair(t4, {message(56)}, 106);
+    driver.pump(0.3);
     auto saved4 = copied_state(dir, work_dir + "/s14-copy4");
-    check('B', from4 == 105 && saved4.first == "107",
-          "the repair is requested from PTS " + td::to_string(from4) + "; the saved PTS is " + saved4.first);
-    check('P', count53 == 1 && count(53) == 1 && from5 == 105 && count(56) == 1 && count(57) == 1,
-          "an answer with message 53, which the chat has, isn't applied (53 x" + str(count(53)) +
-              "), and getDifference from PTS " + td::to_string(from5) + " delivers messages 56 and 57 once: 56 x" +
-              str(count(56)) + ", 57 x" + str(count(57)));
-    auto log4 = get_log(inst.client, inst.start);
-    check('P',
-          count_log(log4, {"[ 2]",
-                           "Reject repair of PTS 106 with server message 53, which the chat has; fill the gap with "
-                           "getDifference"}) == 1,
-          "TDLib logs the warning \"Reject repair of PTS 106 with server message 53, which the chat has; ...\"");
+    check('B', loaded && count56 == 0 && from4 == 105 && count(57) == 1,
+          "the repair is requested from PTS " + td::to_string(from4) + "; message 56 was loaded without an update (x" +
+              str(count56) + "), 57 x" + str(count(57)));
+    check('B', count(56) == 1 && saved4.first == "107",
+          "an answer with the loaded message 56 of the missing PTS is applied: 56 x" + str(count(56)) +
+              ", the saved PTS is " + saved4.first);
 
-    // the answer contains the held message itself
+    // the answer contains the held message itself with its own PTS
     auto t5 = now();
     push_message(59, 109);  // PTS 108 is late; the current PTS is 107
-    auto from7 = answer_repair(t5, {message(59)}, 108);
+    auto from7 = answer_repair(t5, {message(59)}, 109);
     auto count59 = count(59);
-    auto from8 = answer_fill(t5, {message(58), message(59)}, 109);
+    auto from8 = answer_fill(t5, {message(58)}, 109);
     check('B', from7 == 107, "the repair is requested from PTS " + td::to_string(from7));
     check('P', count59 == 0 && count(59) == 1 && from8 == 107 && count(58) == 1,
-          "an answer with the held message 59 isn't applied (x" + str(count59) + " at once; 59 x" + str(count(59)) +
-              " in total, twice without the patch), and getDifference from PTS " + td::to_string(from8) +
-              " delivers message 58 once: 58 x" + str(count(58)));
-    auto log5 = get_log(inst.client, inst.start);
-    check('P',
-          count_log(log5, {"[ 2]",
-                           "Reject repair of PTS 108 with server message 59, which isn't before the held server "
-                           "message 59 with PTS 109; fill the gap with getDifference"}) == 1,
-          "TDLib logs the warning \"Reject repair of PTS 108 with server message 59, which isn't before the held "
-          "server message 59 with PTS 109; ...\"");
+          "an answer with the held message 59 of PTS 109 isn't applied as PTS 108 (x" + str(count59) +
+              " at once), and getDifference from PTS " + td::to_string(from8) +
+              " without message 59 delivers message 58; each once: 58 x" + str(count(58)) + ", 59 x" + str(count(59)));
+
+    // the server gave the PTS in another order than the identifiers: message 61 has PTS 110, message 60 has PTS 111;
+    // 61 is an own message of the bot, whose result comes after the answer to the repair
+    auto t7 = now();
+    driver.send(inst.client,
+                td_api::make_object<td_api::sendMessage>(
+                    user_id, nullptr, nullptr, nullptr, nullptr,
+                    td_api::make_object<td_api::inputMessageText>(
+                        td_api::make_object<td_api::formattedText>("secret text 61",
+                                                                   vector<td_api::object_ptr<td_api::textEntity>>()),
+                        nullptr, false)));
+    vector<WireMessage> send_wire;
+    auto *send_query = wait_query(driver, dc, send_wire, "messages.sendMessage", t7, 10);
+    bool sent = send_query != nullptr && send_query->long_args.size() == 2;
+    push_message(60, 111);  // PTS 110 is late; the current PTS is 109
+    auto *repair = wait_query(driver, dc, wire, "updates.getDifference", t7, 5, "pts_limit");
+    auto own_message = Tl().i32(0x7600b9d3).i32(2 | 256).i32(0).i32(61).i32(0x59511722).i64(123456).i32(0x59511722)
+                           .i64(static_cast<uint64>(user_id)).i32(static_cast<uint32>(date))
+                           .raw(tl_string("secret text 61")).s;  // out, from_id
+    if (sent && repair != nullptr) {
+      auto update_message_id =
+          Tl().i32(0x4e90bfd6).i32(61).i64(static_cast<uint64>(send_query->long_args[1])).s;  // updateMessageID
+      sent &= dc.send_result(repair->connection, repair->msg_id,
+                             Tl().i32(0xa8fb1981).vec({own_message}).vec({}).vec({update_message_id}).vec({})
+                                 .vec({tl_user(user_id), bot_user}).raw(tl_updates_state(110, 50, date)).s);
+      driver.pump(0.2);
+      sent &= dc.send_result(send_query->connection, send_query->msg_id, tl_short_sent_message(61, 110, date));
+      driver.pump(0.3);
+    }
+    auto confirmed = driver.sent_message_count(inst.client, static_cast<int64>(61) << 20);
+    check('B', sent && confirmed == 1 && count(61) == 0 && count(60) == 1,
+          "the own message 61 of the answer is confirmed: updateMessageSendSucceeded x" + str(confirmed) +
+              ", updateNewMessage x" + str(count(61)) + "; 60 x" + str(count(60)));
+
+    // a later copy of the own message, for example, in the result of sendMessage, which contains updates
+    sent &= dc.send_push(connection, tl_updates({tl_update_new_message(own_message, 110)}, date,
+                                                {tl_user(user_id), bot_user}));
+    driver.pump(0.3);
+    check('B', sent && count(61) == 0,
+          "a later copy of the confirmed own message 61 isn't sent as a new message: updateNewMessage x" +
+              str(count(61)));
+
+    // the same with an incoming message, of which no other copy comes
+    auto t8 = now();
+    push_message(62, 113);  // PTS 112 is late; the current PTS is 111
+    auto from9 = answer_repair(t8, {message(63)}, 112);
+    driver.pump(0.3);
+    auto saved8 = copied_state(dir, work_dir + "/s14-copy8");
+    check('B', from9 == 111 && count(63) == 1 && count(62) == 1 && saved8.first == "113",
+          "message 63 of the missing PTS 112 is applied, though its identifier is after the held message 62 of PTS 113: "
+          "63 x" + str(count(63)) + ", 62 x" + str(count(62)) + ", the saved PTS is " + saved8.first);
+
+    // the push of the missing PTS comes before the answer to the repair, which contains a later message; no other copy
+    // of it comes
+    auto t9 = now();
+    push_message(65, 115);  // PTS 114 is late; the current PTS is 113
+    repair = wait_query(driver, dc, wire, "updates.getDifference", t9, 5, "pts_limit");
+    push_message(64, 114);
+    driver.pump(0.2);
+    auto from10 = answer_repair(t9, {message(66)}, 116);
+    driver.pump(0.3);
+    check('P', from10 == 113 && count(64) == 1 && count(65) == 1 && count(66) == 1,
+          "message 66 of an answer, which comes after the gap was closed, is applied under its own PTS 116: 64 x" +
+              str(count(64)) + ", 65 x" + str(count(65)) + ", 66 x" + str(count(66)));
+
+    // a later message, which neither getDifference nor a push brings
+    auto t10 = now();
+    push_message(68, 118);  // PTS 117 is late; the current PTS is 116
+    auto from11 = answer_repair(t10, {message(69)}, 119);
+    auto from12 = answer_fill(t10, {message(67), message(68)}, 118);
+    auto saved10 = copied_state(dir, work_dir + "/s14-copy10");
+    check('P', from11 == 116 && from12 == 116 && count(67) == 1 && count(68) == 1 && count(69) == 1 &&
+                   saved10.first == "119",
+          "message 69 of PTS 119 from the answer to the repair of PTS 117 is held under its own PTS and delivered after "
+          "getDifference: 67 x" + str(count(67)) + ", 68 x" + str(count(68)) + ", 69 x" + str(count(69)) +
+              ", the saved PTS is " + saved10.first);
 
     // the line of getDifference names at most 16 ranges of messages
     auto t6 = now();
-    push_message(99, 200);  // PTS 110-199 are missing; the repair is left unanswered
-    vector<string> many_messages{message(60), message(61)};
-    for (int32 id = 63; id <= 95; id += 2) {
+    push_message(120, 200);  // PTS 120-199 are missing; the repair is left unanswered
+    vector<string> many_messages{message(75), message(76)};
+    for (int32 id = 78; id <= 110; id += 2) {
       many_messages.push_back(message(id));
     }
-    many_messages.push_back(message(99));
+    many_messages.push_back(message(120));
     auto from6 = answer_fill(t6, many_messages, 200);
-    check('B', pushed == 8 && from6 == 109 && count(99) == 1 && count(95) == 1,
-          "getDifference from PTS " + td::to_string(from6) + " returns 20 messages: 99 x" + str(count(99)));
+    check('P', pushed == 13 && from6 == 119 && count(120) == 1 && count(110) == 1,
+          "getDifference from PTS " + td::to_string(from6) + " returns 20 messages: 120 x" + str(count(120)));
     auto log6 = get_log(inst.client, inst.start);
     check('P',
-          count_log(log6, {"In get difference receive 20 messages (server messages 60-61, 63, 65, 67, 69, 71, 73, 75, "
-                           "77, 79, 81, 83, 85, 87, 89, 91, ...), 0 encrypted messages and 0 other updates"}) == 1,
-          "the line \"In get difference receive 20 messages (server messages 60-61, 63, ..., 91, ...), ...\" lists "
+          count_log(log6, {"In get difference receive 20 messages (server messages 75-76, 78, 80, 82, 84, 86, 88, 90, "
+                           "92, 94, 96, 98, 100, 102, 104, 106, ...), 0 encrypted messages and 0 other updates"}) == 1,
+          "the line \"In get difference receive 20 messages (server messages 75-76, 78, ..., 106, ...), ...\" lists "
           "16 ranges");
     td::ClientManager::execute(td_api::make_object<td_api::setLogTagVerbosityLevel>("get_difference", 3));
     close_instance(driver, inst);
@@ -1919,11 +2428,16 @@ int main(int argc, char **argv) {
       return Tl().i32(0xa2a5371e).i64(static_cast<uint64>(channel_id)).s;
     };
     // message#7600b9d3 in the private chat with the user or a post of the channel, edited at edit_date, if it isn't 0
-    auto message = [&](int32 id, bool is_channel, int32 edit_date = 0) {
+    auto message = [&](int32 id, bool is_channel, int32 edit_date = 0, int32 message_date = 0) {
       uint32 flags = (is_channel ? 1u << 14 : 0u) | (edit_date != 0 ? 1u << 15 : 0u);
       Tl tl;
-      tl.i32(0x7600b9d3).i32(flags).i32(0).i32(static_cast<uint32>(id)).raw(is_channel ? peer_channel() : peer_user())
-          .i32(static_cast<uint32>(date)).raw(tl_string("secret text " + td::to_string(id)));
+      tl.i32(0x7600b9d3)
+          .i32(flags)
+          .i32(0)
+          .i32(static_cast<uint32>(id))
+          .raw(is_channel ? peer_channel() : peer_user())
+          .i32(static_cast<uint32>(message_date != 0 ? message_date : date))
+          .raw(tl_string("secret text " + td::to_string(id)));
       if (edit_date != 0) {
         tl.i32(static_cast<uint32>(edit_date));
       }
@@ -1986,6 +2500,7 @@ int main(int argc, char **argv) {
     Instance a;
     int connection_a = 0;
     bool opened_a = open("s17a", false, 60, a, connection_a);
+    auto opened_a_at = td::Clocks::system();
     check('B', opened_a && count(a, 60) == 0,
           "at a cold start a bot drops an update received during its first getDifference: 60 x" + str(count(a, 60)));
 
@@ -2056,8 +2571,8 @@ int main(int argc, char **argv) {
     check('B', count_log(log_a, {"from a continued session"}) == 0,
           "and the updates of an old container aren't processed for a session, which doesn't continue another one");
 
-    // a channel at a cold start: an old update of a channel, which the instance never sent, isn't delivered, because
-    // the instance doesn't keep the PTS of a channel at its start
+    // a channel at a cold start: an old update of a channel, which was made before the start and never sent by the
+    // instance, isn't delivered, because the instance doesn't keep the PTS of a channel at its start
     pushed_a &= push(a, connection_a, updates({update(NEW_CHANNEL_MESSAGE, message(91, true), 10)}));
     pushed_a &= push(a, connection_a, updates({update(NEW_CHANNEL_MESSAGE, message(92, true), 11)}));
     pushed_a &= push(a, connection_a, updates({update(NEW_CHANNEL_MESSAGE, message(93, true), 11)}));
@@ -2071,6 +2586,29 @@ int main(int argc, char **argv) {
                             ", channel PTS 11, current channel PTS 11, from ", ": it is an old update of a channel at a "
                                                                               "cold start"}) == 1,
           "TDLib logs it with its identifier");
+    // an update made after the start can't be one, which the previous run delivered: it only came after the update with
+    // the next PTS, for example from another session (review of v10.3.7, N2: a production bot lost such an edit)
+    while (td::Clocks::system() < opened_a_at + 2) {
+      driver.pump(0.1);
+    }
+    auto new_date = static_cast<int32>(td::Clocks::system());
+    pushed_a &= push(a, connection_a, updates({update(NEW_CHANNEL_MESSAGE, message(94, true, 0, new_date), 11)}));
+    pushed_a &= push(a, connection_a, updates({update(NEW_CHANNEL_MESSAGE, message(94, true, 0, new_date), 11)}));
+    pushed_a &= push(a, connection_a, updates({update(EDIT_CHANNEL_MESSAGE, message(91, true, new_date), 11)}));
+    pushed_a &= push(a, connection_a, updates({update(EDIT_CHANNEL_MESSAGE, message(92, true, date - 5), 11)}));
+    log_a = get_log(a.client, a.start);
+    check('P',
+          pushed_a && count(a, 94) == 1 && edited(a, 91) == 1 &&
+              count_log(log_a, {"[ 2]", "Deliver skipped updateNewChannelMessage with server message 94 in ",
+                                ", channel PTS 11, current channel PTS 11, from ", ": added"}) == 1,
+          "the old update of post 94 and the old edit of post 91, which were made after the cold start, are delivered "
+          "once (x" +
+              str(count(a, 94)) + ", x" + str(edited(a, 91)) + ")");
+    check('P',
+          edited(a, 92) == 0 &&
+              count_log(log_a, {"[ 2]", "Don't deliver skipped updateEditChannelMessage with server message 92 ",
+                                ": it is an old update of a channel at a cold start"}) == 1,
+          "the edit of post 92, which was made before the start, isn't (x" + str(edited(a, 92)) + ")");
     close_instance(driver, a);
     log_a = get_log(a.client, a.start);
     const char *summary = "Don't deliver skipped updates since the previous summary: ";
@@ -2080,9 +2618,9 @@ int main(int argc, char **argv) {
       known_a += number_after(line.text, summary);
       known_channel_a += number_after(line.text, " known, ");
     }
-    check('P', known_a == 3 && known_channel_a == 1,
-          "the known skipped updates (71 edited at <date + 5> again, the older edit of 71, channel post 92 again) are "
-          "counted in the summaries, the channel post also as one of channels (report 5.4): " +
+    check('P', known_a == 4 && known_channel_a == 2,
+          "the known skipped updates (71 edited at <date + 5> again, the older edit of 71, channel posts 92 and 94 "
+          "again) are counted in the summaries, the channel posts also as those of channels (report 5.4): " +
               td::to_string(known_a) + " known, " + td::to_string(known_channel_a) + " of them in channels");
 
     // the next instance of a hot handover: no rule S, the updates of its first getDifference are postponed
@@ -2122,6 +2660,15 @@ int main(int argc, char **argv) {
           count_log(log_a, {"Deliver skipped updateEditMessage"}) > 0 &&
               count_log(log_a, {"secret text"}) + count_log(log_b, {"secret text"}) == 0,
           "no line about a skipped update contains the text of a message");
+  }
+
+  // ------------------------------------------------------------------ S18
+  if (want("S18")) {
+    std::printf(
+        "S18 td-patch 0005: the matrix of the answers to the repair of a single missing PTS: every kind of update X, "
+        "whose PTS is the missing one or a later one, and every order of the answer and the other copies of X (the fake "
+        "DC answers as the Telegram server does)\n");
+    run_repair_matrix(work_dir);
   }
 
   std::printf("baseline: %d passed, %d failed; patch: %d passed, %d failed\n", baseline_passed, baseline_failed,

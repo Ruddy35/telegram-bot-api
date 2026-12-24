@@ -161,7 +161,11 @@ Requests and updates of a polling bot pause for less than a second instead of up
 
 With the option every restart is a hot handover; the server never makes a usual restart then. Every instance uses one
 main session per DC less than the bot is allowed (`session_count - 1`, at least 1), and the new instance of a handover
-starts with 1, so that the two instances together open `session_count` main sessions, but at least 2.
+starts with 1, so that the two instances together open `session_count` main sessions, but at least 2. With
+[session continuation](#session-continuation) the new instance takes the main session `#0` over instead of opening one
+more, so a bot with `session_count` 2 uses both sessions all the time, and the two instances together never have more
+than 2. (Until v10.3.6 the old instance of such a bot opened `#1` only for the handover, the new one didn't continue it,
+and what Telegram assigned to it, until its key was dropped, was lost.)
 
 Telegram allows a bot `tmp_sessions` main sessions at once (the TDLib option `session_count`, which is 0 if the server
 sends no `tmp_sessions`); its documentation says: "The client must not open more concurrent sessions towards the home
@@ -232,8 +236,8 @@ accepts the options, whose names begin with `x`, without checks except that a na
    new instance of the bot in the process in the same step, before its receipt can be acknowledged, also while the
    instance is closing. TDLib answers the request at the clean point: the relay markers, which follow the pushes parsed
    before the relay, came through the same path, and TDLib holds nothing (no update in a gap of PTS, QTS or seq, no
-   update postponed during a `getDifference`, no postponed update of a channel) and runs no `getDifference` (the strict
-   form of report RC2, 4.12 p. 2; only a first synchronization, which never ended, for example without network, isn't
+   update postponed during a `getDifference`, no postponed update of a channel) and runs no `getDifference` and no
+   repair of a missing PTS (the strict form of report RC2, 4.12 p. 2; only a first synchronization, which never ended, for example without network, isn't
    waited for, because every push is postponed until it ends), so the old instance handled every push, which wasn't copied. The pause ends only after the clean point; if it isn't reached before the deadline of the pause,
    the handover is cancelled ("the relay of updates didn't reach its clean point in time") and retried later; if the
    relay can't be started, at once ("failed to relay updates: ..."). Nothing was handed over then.
@@ -370,17 +374,19 @@ update without the message, if TDLib knows the users and chats of the update; du
 gaps in the updates, which the Telegram server splits between their main sessions, with `getDifference`. It decides a
 skipped message, an edit and, for bots, a message of a channel by the identity of the message: it delivers it, unless the
 instance sent the message, or this or a newer version of it, as an update; only at a cold start an update with a PTS up
-to the PTS of the start is old; the next instance of a hot handover also postpones the updates received during its
-first `getDifference` instead of dropping them. It relies on
+to the PTS of the start, or an old update of a channel made before the start, is old; the next instance of a hot
+handover also postpones the updates received during its first `getDifference` instead of dropping them. It relies on
 TDLib keeping messages in memory for `--message-unload-delay-seconds`, at least 60 seconds, and doesn't deliver a
 message sent at least half of it ago. It logs the outcome of every such update: the warnings `Deliver skipped
 updateNewMessage ...: added`, `Can't deliver skipped updateNewMessage ...: it has unknown users or chats` and `Don't
 deliver skipped updateNewMessage ...: it is deleted` or `...: it is too old, ...`, and the counts of the frequent
 outcomes at most every 10 seconds. TDLib doesn't apply a chain of updates, which repeats an update and misses another
-one, or an answer to the repair of a missing PTS, which contains a later or a known message, which would give the bot a
-message twice and lose another one; it logs the warning `Refuse to apply <n> updates with PTS from <a> to <b> in
-<function>, which repeat <n> PTS: ... and miss <n> PTS: ...; fill the gap with getDifference` or `Reject repair of PTS
-<PTS> with server message <id>, ...` and fills the gap with `getDifference`. The old instance of a hot handover logs
+one, which would give the bot a message twice and lose another one; it logs the warning `Refuse to apply <n> updates
+with PTS from <a> to <b> in <function>, which repeat <n> PTS: ... and miss <n> PTS: ...; fill the gap with
+getDifference` and fills the gap with `getDifference`. The update in the answer to the repair of a missing PTS is
+processed under its own PTS, which the server returns with it, also if the answer comes late, because it can be the only
+copy; if it is a later update, TDLib logs `Receive in the answer to the repair of PTS <PTS> the update with PTS <PTS>:
+...`. v10.3.5 and v10.3.6 rejected such answers (`Reject repair of PTS ...`) and lost their messages. The old instance of a hot handover logs
 the updates, which it loses at its close, without their content: `Drop pushed <kind> of <n>: ... after close from
 session with auth key <id>` for a push after `Td::clear` and `Drop held updates at close with current PTS <PTS>: ...`
 for updates held in a gap ([td-patches/README.md](td-patches/README.md)). With the option `xcontinue_main_sessions`
@@ -406,10 +412,24 @@ a temporary key hands its state over in the process (the temporary key, `session
 server time difference and salts), after both of its connections are closed, and the new instance continues it, when it
 grows to all its main sessions, so the server sends the kept updates to the new instance. The main session `#0` of the
 old instance is released at the cut, before the new instance is created, and the new `#0` continues it at its start
-(report RC2, step 2). A handed over session stays in the table of the process until it is continued and the continuing
-session is closed, or until its temporary key expires, not for a fixed time; so a second attempt to create the new
-instance, after the first one failed, continues what the failed one handed back at its close, and if the new instance
-failed twice, the old instance takes its `#0` back until it is closed.
+(report RC2, step 2). A handed over session stays in the table of the process until it is continued, not for a fixed
+time; so a second attempt to create the new instance, after the first one failed, continues what the failed one handed
+back at its close, and if the new instance failed twice, the old instance takes its `#0` back until it is closed. A
+session, which no main session of the instance is going to continue anymore, because it has fewer of them, leaves the
+table (`Drop handed over session_id <id> of temp auth key <id>, which no main session is going to continue`), and a
+session of a bot, which has no instance anymore, when its temporary key expires.
+
+The Telegram server keeps a session and assigns updates to it, whether a client reads it or not, until TDLib tells it
+to drop the temporary key (`auth.dropTempAuthKeys` with the list of the keys to keep, `Start auth_dropTempAuthKeys
+except keys <ids>`). TDLib renews the temporary key of every main session once in 23-24 hours, 2 minutes before it
+expires (`Update auth key in session_id <id> to <id>`, for a continued session followed by `Continued session_id <id>
+was created anew by the server ...`), and must drop the former key then. The release v10.3.6 kept the former key of a
+continued session in this list, so in the 2 minutes after each renewal, about once an hour for a bot with 19 main
+sessions, a part of the updates was lost: 28 message identifiers in 13 renewals of a production bot. Since v10.3.7 the
+list has exactly the keys, which the main sessions of the bot use now or which the new instance is still going to
+continue, also when a key is renewed during a hot handover
+([VERIFICATION.md](VERIFICATION.md#the-renewal-of-the-temporary-keys)). As in every TDLib, an update, which the server
+assigns to the former session in the 0.1 seconds between the renewal and this request, can be lost.
 
 The new instance keeps the update state, which it loaded, as the cut state: it neither saves it nor confirms QTS beyond
 it, until its Client is authorized (`Keep the saved update state with PTS <PTS> and QTS <QTS> until the instance is
@@ -509,7 +529,8 @@ published copies, at its close `Close the relay of updates of the instance: <n> 
 them after its close started; the relay has ...` with the counters of the relay (report RC2, 7.4). Every
 `getDifference` of TDLib is numbered: `Run getDifference #<n> from <source> with PTS <PTS>, QTS <QTS>` and `Receive the
 result of getDifference #<n>: <kind>` with the numbers of its updates and its state, and a repair of one PTS logs
-`Receive the result of the repair #<n> of PTS <PTS>: <kind>` (at most 10 lines a second), and the update state, which
+`Receive the result of the repair #<n> of PTS <PTS>: <kind>; the current PTS is <PTS>[ and getDifference runs]` (at most
+10 lines a second), and the update state, which
 an instance receives, as `Receive the update state with PTS <PTS>, QTS <QTS> from <source>`; the lines name no content.
 `Dropped` counts the
 messages and callback queries, which the instance received, but dropped, because it was closing, with at most 5
@@ -592,7 +613,8 @@ message"):
   (callback, inline, shipping and pre-checkout queries, custom events and queries), which Telegram pushed to a main
   session of the old instance shortly before it closed, and which the old instance didn't receive or acknowledge, are
   lost, and so are messages among them, which the `getDifference` of the new instance doesn't return (report RC2, 5.6).
-  With session continuation nothing parked in a session of the old instance is lost, unless the continuation fails
+  With session continuation nothing parked in a session of the old instance is lost, unless Telegram allows the bot
+  fewer main sessions since then or the continuation fails
   (`Continued session_id <id> was created anew by the server`, `Don't continue session_id`, `Give up continued
   session_id`; see the table above).
 * An update without an identifier (a chosen inline result, a poll state, a custom event), which the Telegram server
@@ -637,12 +659,19 @@ message"):
   drafts and custom events of the old instance are kept for 60 seconds after its close, because a later identical
   update of these kinds is a new one.
 * Both instances use the files directory of the bot during the drain.
-* The table of the handed over sessions (td-patch 0008) is one for the process: it holds about one record for every main
-  session of every bot with session continuation, until the session, which continued it, is closed, or its temporary
-  key expires (23-24 hours). A close of a main session, a continuation and a sync of the keys of a bot use only the
+* The table of the handed over sessions (td-patch 0008) is one for the process: it holds one record for every handed over
+  main session, until the next instance continues it, or its temporary key expires (23-24 hours), and a second table
+  holds the temporary key of every running main session of the bots with session continuation. A close of a main session, a continuation and a sync of the keys of a bot use only the
   records of this bot and the expired ones (td/telegram/net/HandedOverSessions.h), so their time under the mutex of the
   table doesn't depend on the number of the other bots (review of round 3, C1; checked by `relay-test` with 99 980
   records of other bots).
+* As in vanilla TDLib, `auth.dropTempAuthKeys` can meet the replacement of a key: if a session replaces its temporary key,
+  while the request, which was made before, is on its way, the Telegram server drops the new key, and the session creates
+  one more. If the request itself waited for this session, and the server also drops the key, with which the request came
+  (it isn't documented), the session gets new keys again and again, because TDLib sends the same request again in it (est.:
+  1 of 100 000 renewals and handovers; the day run shows it with `--day-drop-own-key`,
+  [VERIFICATION.md](VERIFICATION.md#a-day-of-a-bot)). The log then has `Update auth key in session_id <id>` for one
+  `session_id` every few seconds; the end of the TDLib instance ends it.
 * The metrics of restarts count a hot handover as a restart when its new instance is authorized (see
   [Memory and metrics](#memory-and-metrics)); updates, which the old instance doesn't deliver, aren't counted, because
   the new instance delivers them; messages of private chats and basic groups, which no instance delivered, are counted

@@ -71,20 +71,20 @@ index e4de97a..ac25c16 100644
        options.set_option_empty("session_count");
      }
 diff --git a/td/telegram/OptionManager.cpp b/td/telegram/OptionManager.cpp
-index d2ba308..325bc20 100644
+index 4551896..716499e 100644
 --- a/td/telegram/OptionManager.cpp
 +++ b/td/telegram/OptionManager.cpp
-@@ -763,7 +763,7 @@ void OptionManager::on_option_updated(Slice name) {
-       if (name == "xinvoke_without_updates") {
-         td_->updates_manager_->set_retired(get_option_boolean(name));
+@@ -774,7 +774,7 @@ void OptionManager::on_option_updated(Slice name) {
+         send_closure(G()->temp_auth_key_watchdog(), &TempAuthKeyWatchdog::on_keep_auth_keys_updated);
        }
--      if (name == "xsingle_main_session" || name == "xreserved_main_session_count") {
-+      if (name == "xsingle_main_session" || name == "xreserved_main_session_count" || name == "xtest_session_count") {
+       if (name == "xsingle_main_session" || name == "xreserved_main_session_count" ||
+-          name == "xcontinue_main_sessions") {
++          name == "xcontinue_main_sessions" || name == "xtest_session_count") {
          G()->net_query_dispatcher().update_session_count();
        }
        break;
 diff --git a/td/telegram/net/NetQueryDispatcher.cpp b/td/telegram/net/NetQueryDispatcher.cpp
-index 6ea085e..7fe3027 100644
+index b30bb2d..2c85d92 100644
 --- a/td/telegram/net/NetQueryDispatcher.cpp
 +++ b/td/telegram/net/NetQueryDispatcher.cpp
 @@ -198,6 +198,12 @@ void NetQueryDispatcher::dispatch(NetQueryPtr net_query) {
@@ -109,7 +109,7 @@ index 6ea085e..7fe3027 100644
      int32 upload_session_count = (raw_dc_id != 2 && raw_dc_id != 4) || is_premium ? 8 : 4;
      int32 download_session_count = is_premium ? 8 : 2;
      int32 download_small_session_count = is_premium ? 8 : 2;
-@@ -365,14 +371,14 @@ int32 NetQueryDispatcher::get_session_count() {
+@@ -431,7 +437,7 @@ int32 NetQueryDispatcher::get_session_count() {
    if (G()->get_option_boolean("xsingle_main_session")) {
      return 1;  // the other instance of the bot uses another main session during a hot handover
    }
@@ -117,7 +117,8 @@ index 6ea085e..7fe3027 100644
 +  auto session_count = max(narrow_cast<int32>(get_server_session_count()), 1);
    // main sessions left to the other instance of the bot during a hot handover
    auto reserved_count = max<int64>(G()->get_option_integer("xreserved_main_session_count"), 0);
-   return static_cast<int32>(max<int64>(session_count - reserved_count, 1));
+   auto min_count = 1;
+@@ -444,7 +450,7 @@ int32 NetQueryDispatcher::get_session_count() {
  }
  
  bool NetQueryDispatcher::get_use_pfs() {
@@ -127,10 +128,10 @@ index 6ea085e..7fe3027 100644
  
  NetQueryDispatcher::NetQueryDispatcher(const std::function<ActorShared<>()> &create_reference) {
 diff --git a/td/telegram/net/SessionMultiProxy.cpp b/td/telegram/net/SessionMultiProxy.cpp
-index a4e3a56..3923068 100644
+index 5c5051f..ec369cd 100644
 --- a/td/telegram/net/SessionMultiProxy.cpp
 +++ b/td/telegram/net/SessionMultiProxy.cpp
-@@ -171,7 +171,11 @@ void SessionMultiProxy::resize_sessions() {
+@@ -278,7 +278,11 @@ void SessionMultiProxy::resize_sessions() {
      }
      // main sessions are numbered, and their temporary keys are saved, as for the number of main sessions allowed by
      // the server, also while an instance uses fewer of them during a hot handover

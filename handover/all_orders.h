@@ -1,5 +1,5 @@
-// The wire level of report RC2, 6.6: the scenarios W1-W34 (and the variants W1b, W1c, W3b, W11b, W18b, W23b, W26b,
-// W31b, W32b, W32c),
+// The wire level of report RC2, 6.6: the scenarios W1-W39 (and the variants W1b, W1c, W3b, W11b, W18b, W23b, W26b,
+// W31b, W32b, W32c, W35b, W35c, W36b, W36c, W36d, W37b, W37c, W38b, W38c),
 // each played in every order of its held events, with the real TDLib against the fake DC (included by
 // continuation_test.cpp, --only=orders or --only=W1,...); each one fails under a mutation of the mechanism, which it
 // covers (VERIFICATION.md, "The wire level of hot handovers: a killing mutation per scenario").
@@ -31,6 +31,7 @@ bool test_hold_release(uint64 id);
 bool test_hold_is_resumed(uint64 id);
 // handover/0090-test-only-hold-hooks.patch (Session.cpp)
 void test_shift_handed_over_clock(double seconds);
+void test_renew_tmp_auth_key(uint64 auth_key_id);
 }  // namespace td
 
 namespace {
@@ -71,6 +72,14 @@ int64 line_index_since(size_t from, int client, std::initializer_list<string> pa
   return -1;
 }
 
+// the index of the first line about a handled answer to a repair of one PTS (UpdatesManager::on_get_pts_update), or -1:
+// TDLib logs the line of the result at most 10 times a second on a thread, but the line of the tag get_difference about
+// its update always
+int64 repair_index_since(size_t from, int client) {
+  auto index = line_index_since(from, client, {"Receive the result of the repair"});
+  return index >= 0 ? index : line_index_since(from, client, {"Repair update with PTS"});
+}
+
 struct Step {
   string name;
   vector<string> after;                 // the steps, which come before it in every order
@@ -88,6 +97,7 @@ struct Run {
   vector<string> order;
   vector<vector<string>> alternatives;
   string failure;
+  string note;  // printed with the result
 
   Run(Driver &driver, vector<string> prefix) : driver(driver), prefix(std::move(prefix)) {
   }
@@ -228,7 +238,7 @@ void explore(const string &name, const string &title, Driver &driver, const std:
       failed_orders++;
     }
     std::printf("  %s #%zu %s: %s\n", name.c_str(), orders, join_order(run.order).c_str(),
-                run.ok() ? "ok" : ("FAIL " + run.failure).c_str());
+                ((run.ok() ? "ok" : "FAIL " + run.failure) + (run.note.empty() ? "" : "; " + run.note)).c_str());
     std::fflush(stdout);
     for (size_t i = prefix.size(); i < run.order.size() && i < run.alternatives.size(); i++) {
       for (auto &other : run.alternatives[i]) {
@@ -363,6 +373,11 @@ struct Bot {
     auto result = start_options(is_successor, true);
     result.push_back({"xupdate_relay_id", 'i', relay_id});
     return result;
+  }
+
+  // the fake DC follows the rules of the real server about the temporary keys (Server::real_key_rules)
+  void use_real_key_rules() {
+    server->set_real_key_rules({K[0], K[1], K[2], tmp_key(3, bot).id});
   }
 
   // A with its main sessions S_0-S_2 on the saved keys, after it received its update state
@@ -538,7 +553,8 @@ struct Bot {
     // a getDifference or a repair of td-patch 0005 (a getDifference of one PTS)
     auto results = [this, &instance] {
       return lines_since(log_start, instance->client, {"Receive the result of getDifference"}).size() +
-             lines_since(log_start, instance->client, {"Receive the result of the repair"}).size();
+             std::max(lines_since(log_start, instance->client, {"Receive the result of the repair"}).size(),
+                      lines_since(log_start, instance->client, {"Repair update with PTS"}).size());
     };
     step.run = [this, count, stop, results] {
       *count = results() + held_query_count();
@@ -648,7 +664,9 @@ void w1(Run &run, Context &context, bool is_container) {
   run.check(is_ok(clean), "xrelay_updates: " + describe(clean));
   run.check(clean_after_marker(steps, bot.log_start, a.client),
             "the clean point came before the held relay marker (TM22)");
-  auto result = line_index_since(bot.log_start, a.client, {"Receive the result of getDifference"});
+  // the repair of the missing PTS or a getDifference
+  auto result = std::max(line_index_since(bot.log_start, a.client, {"Receive the result of getDifference"}),
+                         repair_index_since(bot.log_start, a.client));
   auto reached = line_index_since(bot.log_start, a.client, {"Reach the clean point"});
   run.check(result >= 0 && reached > result, "the clean point wasn't reached after the gap was filled");
   run.check(lines_since(bot.log_start, a.client, {"Cancel"}).empty(), "a cancel");
@@ -1186,7 +1204,7 @@ void w10(Run &run, Context &context) {
   auto answer = driver.wait_response(clean, 15);
   if (is_ok(answer)) {
     auto filled = std::max(line_index_since(held_at, a.client, {"Receive the result of getDifference"}),
-                           line_index_since(held_at, a.client, {"Receive the result of the repair"}));
+                           repair_index_since(held_at, a.client));
     auto reached = line_index_since(asked_at, a.client, {"Reach the clean point"});
     run.check(filled >= 0 && reached > filled, "A answered the clean point, while its gap was open (TM21, TM47)");
   }
@@ -1959,6 +1977,7 @@ void w12(Run &run, Context &context) {
 // once, and if not, the line about the failed continued session counts it as unacknowledged (the logged risk of a loss)
 void w16(Run &run, Context &context) {
   Bot bot(run.driver, context, "w16");
+  bot.use_real_key_rules();
   if (!run.check(bot.start_a() && bot.relay_on() && bot.cut(), "the cut failed")) {
     return;
   }
@@ -1983,6 +2002,8 @@ void w16(Run &run, Context &context) {
       },
       20);
   run.check(failed, "B's continued S_0 didn't fail and open a new session_id");
+  run.check(bot.server->has_key(bot.K[0]),
+            "auth.dropTempAuthKeys dropped the key of the failed session, which the new one uses");
   run.check(bot.close_all(), "an instance didn't close");
   run.check(bot.count(bot.b.get(), 'q', 1160) + bot.count(bot.a.get(), 'q', 1160) <= 1, "Q160 delivered twice");
 }
@@ -2224,9 +2245,9 @@ void w20(Run &run, Context &context) {
 }
 
 // ---------------------------------------------------------------- W21: a callback query postponed during getDifference
-// A runs getDifference for a gap (held); the callback query Q212 in a container with seq 0 arrives during it and is
-// postponed; the relay starts: in every order of the push, the answer and the marker (H3s), the clean point comes
-// after the getDifference, and Q212, M210, M211 are delivered once
+// A runs getDifference for a gap of two PTS, which no repair of one PTS fills (held); the callback query Q212 in a
+// container with seq 0 arrives during it and is postponed; the relay starts: in every order of the push, the answer and
+// the marker (H3s), the clean point comes after the getDifference, and Q212, M209, M210, M211 are delivered once
 void w21(Run &run, Context &context) {
   Bot bot(run.driver, context, "w21");
   if (!run.check(bot.start_a(), "A didn't start")) {
@@ -2235,6 +2256,7 @@ void w21(Run &run, Context &context) {
   auto &driver = run.driver;
   auto &a = *bot.a;
   bot.hold_queries("updates.getDifference");
+  bot.server->new_message(209, false);
   bot.server->new_message(210, false);
   bot.dc->push_to_session(bot.K[1], bot.S[1], bot.server->new_message(211, false));
   if (!run.check(driver.wait([&] { return bot.held_query_count() == 1; }, 15), "A's getDifference wasn't held")) {
@@ -2260,10 +2282,11 @@ void w21(Run &run, Context &context) {
   auto result = line_index_since(bot.log_start, a.client, {"Receive the result of getDifference"});
   auto reached = line_index_since(bot.log_start, a.client, {"Reach the clean point"});
   run.check(result >= 0 && reached > result, "the clean point wasn't reached after the getDifference");
-  bot.wait_delivered({{'q', 1212}, {'m', 210}, {'m', 211}});
+  bot.wait_delivered({{'q', 1212}, {'m', 209}, {'m', 210}, {'m', 211}});
   driver.call(a.client, set_option({"xrelay_updates", 'e'}));
   run.check(bot.close_all(), "an instance didn't close");
   bot.once(run, 'q', 1212);
+  bot.once(run, 'm', 209);
   bot.once(run, 'm', 210);
   bot.once(run, 'm', 211);
 }
@@ -2709,7 +2732,9 @@ void w31(Run &run, Context &context, bool is_refused) {
   driver.call(b.client, set_integer_option("xtest_session_count", 3));  // test-only 0006: 2 main sessions
   if (is_refused) {
     bot.dc->forget_key(bot.K[1]);
-    bot.grow(b);
+    // B grows to 2 main sessions first; xkeep_temp_auth_keys stays set, so that S_2, which has no main session yet, waits
+    // in the table for the third one (a grown instance drops a session, which it isn't going to continue: W37)
+    driver.send(b.client, set_option({"xsingle_main_session", 'e'}));
     bool ok = driver.wait(
         [&] {
           return is_opened() && !lines_since(bot.log_start, b.client,
@@ -2957,12 +2982,591 @@ void w34(Run &run, Context &context) {
   bot.once(run, 'q', 1341);
 }
 
+// ---------------------------------------------------------------- W35-W37: the keys, which go out of use
+// The defect of v10.3.6: TDLib renews the temporary key of every main session once in 23-24 hours, 2 minutes before it
+// expires, and v10.3.6 kept the old key of a continued session in the except list of auth.dropTempAuthKeys, so the
+// server kept the old session, which nobody reads, and assigned updates to it. The fake DC follows the rules of the real
+// server (Server::real_key_rules). An update, which the server assigned to the session of the old key after the first
+// request, which followed the end of its use, mustn't exist: the server has no such key anymore. One, which it assigned
+// before, is lost in every TDLib, if it is a callback query or a getDifference passed it, before the key was dropped;
+// such a loss is allowed and printed ("the window of vanilla TDLib").
+struct OldKey {
+  Bot &bot;
+  Run &run;
+  int slot;                    // the main session
+  uint64 session_id = 0;
+  uint64 key_id = 0;           // the key, which goes out of use
+  double since = 0;            // the time, from which the server gets the requests made without the key
+  uint64 former_key_id = 0;                // W37: the key of the session, which nobody continues
+  bool is_request_missing = false;         // the running instance made no such request
+  size_t log_from = 0;                     // the size of the log before the renewal
+  vector<std::pair<char, int64>> strict;   // the updates, which must be delivered
+  vector<std::pair<char, int64>> window;   // those assigned to the old key before the first request after its use
+
+  OldKey(Bot &bot, Run &run, int slot) : bot(bot), run(run), slot(slot) {
+    session_id = bot.S[slot];
+    key_id = bot.K[slot];
+  }
+  bool is_kept() const {
+    return bot.server->has_key(key_id);
+  }
+  // the key, with which the client uses the session of the slot now
+  uint64 current_key(int other_slot) const {
+    return bot.server->last_bind(bot.S[other_slot], bot.K[other_slot]).first;
+  }
+  // the step, in which a running Session renews its key: until the server bound the new one, and the Session knows it
+  Step renew_step(const string &name, vector<string> after) {
+    return action_step(
+        name, std::move(after),
+        [this] {
+          log_from = log_size();
+          key_id = current_key(slot);
+          td::test_renew_tmp_auth_key(key_id);
+          bot.dc->push_to_session(key_id, session_id, tl_updates({}, bot.server->date));  // wakes the Session
+        },
+        [this] {
+          auto bind = bot.server->last_bind(session_id, key_id);
+          if (bind.first == key_id ||
+              lines_since(log_from, 0, {"Test: bound temp auth key " + str(bind.first), "session_id " + str(session_id)})
+                  .empty()) {
+            return false;
+          }
+          since = bind.second;
+          return true;
+        });
+  }
+  // the server assigns new messages and a callback query to the session of the old key, while it keeps the key,
+  // otherwise to that of the current one, and messages to another session, which show the gaps of PTS: one message
+  // before the first of them, for which TDLib requests a repair, and two before the second one, so that only
+  // getDifference can return them (8 of the 21 gaps, in which v10.3.6 lost messages in production, had no repair)
+  void assign(int32 id, int other_slot) {
+    bool is_old = is_kept();
+    auto &updates = is_old && !is_request_missing && !bot.server->handled_drop_since(since) ? window : strict;
+    auto key = is_old ? key_id : current_key(slot);
+    auto push = [&](int32 message_id) {
+      auto body = bot.server->new_message(message_id, false);
+      bot.server->assign_message(message_id, key);
+      run.check(bot.dc->push_to_session(key, session_id, body) != 0, "the server doesn't know the session");
+      updates.emplace_back('m', message_id);
+    };
+    auto push_other = [&](int32 message_id) {
+      auto body = bot.server->new_message(message_id, false);
+      auto other_key = current_key(other_slot);
+      bot.server->assign_message(message_id, other_key);
+      bot.dc->push_to_session(other_key, bot.S[other_slot], body);
+      strict.emplace_back('m', message_id);
+    };
+    push(id);
+    bot.dc->push_to_session(key, session_id, bot.server->callback_query(1000 + id));
+    updates.emplace_back('q', 1000 + id);
+    push_other(id + 1);
+    push(id + 2);
+    push(id + 3);
+    push_other(id + 4);
+  }
+  // waits for the first request, which arrived after the key went out of use; without one within the safety net the
+  // updates assigned from now on must be delivered too: the key isn't dropped, while the instance runs
+  void wait_first_request(double timeout) {
+    if (!bot.driver.wait([this] { return bot.server->handled_drop_since(since); }, timeout)) {
+      run.note += "no auth.dropTempAuthKeys after the end of the use of the key; ";
+      is_request_missing = true;
+    }
+  }
+  // the lines of the renewal in the log of the instance, as in the logs of the production bot, in their order: the key is
+  // updated, the server creates the continued session anew, getDifference runs from updatesTooLong, and then
+  // auth.dropTempAuthKeys keeps the new key, but not the former one (v10.3.6 kept both)
+  void check_lines(const Instance &instance, bool is_continued) {
+    auto new_key = str(current_key(slot));
+    auto update = line_index_since(log_from, instance.client,
+                                   {"Update auth key in session_id " + str(session_id) + " to " + new_key});
+    auto anew = line_index_since(log_from, instance.client,
+                                 {"Continued session_id " + str(session_id) + " was created anew by the server"});
+    auto difference = line_index_since(log_from, instance.client, {"Run getDifference #", " from updatesTooLong"});
+    auto lines = lines_since(log_from, instance.client, {"Start auth_dropTempAuthKeys except keys "});
+    auto signed_id = [](uint64 key) {  // as in the list of the line
+      return td::to_string(static_cast<int64>(key));
+    };
+    auto drop = line_index_since(log_from, instance.client,
+                                 {"Start auth_dropTempAuthKeys except keys ", signed_id(current_key(slot))});
+    run.check(update >= 0 && (is_continued ? anew > update : anew < 0) && difference > std::max(update, anew) &&
+                  drop > update,
+              "the lines of the renewal aren't as in production");
+    run.check(!lines.empty() && lines.back().find(signed_id(key_id)) == string::npos,
+              "auth.dropTempAuthKeys keeps the former key");
+  }
+  // the oracle after the steps
+  void finish() {
+    auto total = [this](char kind, int64 id) {
+      return bot.count(bot.a.get(), kind, id) + bot.count(bot.b.get(), kind, id);
+    };
+    bot.driver.wait([this] { return !is_kept(); }, 10);
+    bool is_dropped = !is_kept();
+    bot.driver.wait(
+        [&] {
+          for (auto &update : strict) {
+            if (total(update.first, update.second) == 0) {
+              return false;
+            }
+          }
+          for (auto &update : window) {
+            if (update.first == 'm' && !bot.server->is_passed(static_cast<int32>(update.second)) &&
+                total(update.first, update.second) == 0) {
+              return false;
+            }
+          }
+          return true;
+        },
+        is_dropped ? 15 : 5);
+    run.check(bot.close_all(), "an instance didn't close");
+    string lost;
+    for (auto &update : strict) {
+      if (total(update.first, update.second) == 0) {
+        lost += " " + string(1, update.first) + td::to_string(update.second);
+      }
+    }
+    run.check(lost.empty(), "lost:" + lost + (is_dropped ? "" : "; the server still keeps the old key"));
+    run.check(is_dropped, "the server still keeps the old key");
+    {
+      // only the old key and the fourth key of the database, which no session uses, are ever dropped
+      std::lock_guard<std::mutex> guard(bot.server->mutex);
+      for (auto &drop : bot.server->handled_drops) {
+        for (auto dropped : drop.dropped) {
+          run.check(dropped == key_id || dropped == former_key_id || dropped == tmp_key(3, bot.bot).id,
+                    "auth.dropTempAuthKeys dropped the key " + str(dropped) + ", which is in use");
+        }
+      }
+    }
+    for (auto &update : strict) {
+      if (total(update.first, update.second) != 0) {
+        bot.once(run, update.first, update.second);
+      }
+    }
+    for (auto &update : window) {
+      if (total(update.first, update.second) != 0) {
+        bot.once(run, update.first, update.second);
+        continue;
+      }
+      run.check(update.first == 'q' || bot.server->is_passed(static_cast<int32>(update.second)),
+                "m" + td::to_string(update.second) + " lost, though no getDifference passed it");
+      run.note += string(1, update.first) + td::to_string(update.second) + " lost in the window of vanilla TDLib; ";
+    }
+  }
+};
+
+// a normal instance: B after a whole handover, which continued all sessions (is_continued), or A, which continued none
+bool start_normal(Bot &bot, bool is_continued) {
+  auto &driver = bot.driver;
+  double since = now();
+  if (!is_continued) {
+    if (!bot.start_a()) {
+      return false;
+    }
+  } else {
+    if (!bot.handover_until_b() || !bot.close_a()) {
+      return false;
+    }
+    since = now();
+    bot.grow(*bot.b);
+    auto client = bot.b->client;
+    if (!driver.wait(
+            [&] {
+              return !lines_since(bot.log_start, client, {"Continue session_id " + str(bot.S[1])}).empty() &&
+                     !lines_since(bot.log_start, client, {"Continue session_id " + str(bot.S[2])}).empty();
+            },
+            15)) {
+      return false;
+    }
+  }
+  auto &instance = is_continued ? *bot.b : *bot.a;
+  // the request of auth.dropTempAuthKeys after the start or the growth was handled, and no getDifference runs
+  return driver.wait([&] { return bot.server->handled_drop_since(since); }, 15) &&
+         driver.wait([&] { return bot.runs_no_get_difference(instance); }, 15) && bot.server->has_key(bot.K[0]) &&
+         bot.server->has_key(bot.K[1]) && bot.server->has_key(bot.K[2]);
+}
+
+// W35: normal work after a handover: the continued S_1 (W35c: S_0, which A released at the cut) renews its key; in every
+// order of auth.dropTempAuthKeys on its way to the server, of the answer of the getDifference, which the new session
+// forces, and of the updates assigned to the old session. W35b: a session, which A opened itself: the same in TDLib
+// without the continuation of sessions
+void w35(Run &run, Context &context, int slot, bool is_continued) {
+  Bot bot(run.driver, context, slot == 0 ? "w35c" : is_continued ? "w35" : "w35b");
+  bot.use_real_key_rules();
+  if (!run.check(start_normal(bot, is_continued), "the normal instance didn't start")) {
+    return;
+  }
+  auto &instance = is_continued ? bot.b : bot.a;
+  OldKey old_key(bot, run, slot);
+  bot.hold_queries("updates.getDifference");
+  {
+    std::lock_guard<std::mutex> guard(bot.server->mutex);
+    bot.server->hold_drops = true;
+  }
+  vector<Step> steps;
+  steps.push_back(old_key.renew_step("the Session renews its key", {}));
+  Step drop;
+  drop.name = "the server handles auth.dropTempAuthKeys";
+  drop.after = {"the Session renews its key"};
+  drop.reached = [&] {
+    bot.server->release_drops(old_key.since);  // a repeated request made before the renewal
+    return bot.server->held_drop_count(old_key.since) > 0;
+  };
+  drop.run = [&] {
+    bot.server->release_drops();
+  };
+  steps.push_back(std::move(drop));
+  steps.push_back(bot.get_difference_step("getDifference answered", {"the Session renews its key"}, instance, true));
+  steps.push_back(action_step("updates for the old session", {"the Session renews its key"},
+                              [&] { old_key.assign(350, 2); }));
+  if (!run.play(steps)) {
+    return;
+  }
+  old_key.finish();
+  old_key.check_lines(*instance, is_continued);
+}
+
+// W36: the renewal in every phase of a handover, from the start of the relay to the growth of B, while both instances
+// keep the keys (xkeep_temp_auth_keys): of S_1 in A before or after the cut and before or after the start of B, of S_0 in
+// A before its release (W36b), of the continued S_0 in B before or after A's close and B's growth (W36c, and W36d, in
+// which the first request after the renewal fails); the updates for the old session come at any time after the renewal
+// and after the first request, if the instance still runs
+void w36(Run &run, Context &context, bool is_a, int slot, bool is_request_failed = false) {
+  Bot bot(run.driver, context, is_request_failed ? "w36d" : !is_a ? "w36c" : slot == 0 ? "w36b" : "w36");
+  bot.use_real_key_rules();
+  if (!run.check(is_a ? bot.start_a() && bot.relay_on() : bot.handover_until_b(), "A or B didn't start")) {
+    return;
+  }
+  auto &driver = run.driver;
+  OldKey old_key(bot, run, slot);
+  vector<Step> steps;
+  const string renewal = "the Session renews its key";
+  if (is_a) {
+    steps.push_back(action_step("cut", slot == 0 ? vector<string>{renewal} : vector<string>(), [&] {
+      run.check(bot.cut(), "the cut failed");
+    }));
+    steps.push_back(action_step("B starts", {"cut"}, [&] {
+      bot.start_b_async(bot.b, bot.dir + "-b");
+      run.check(driver.wait([&] { return bot.is_ready(bot.b) && bot.subscribed(bot.b); }, 15) &&
+                    is_ok(driver.call(bot.b->client, set_option({"xsuccessor_authorized", 'b'}))),
+                "B didn't start");
+    }));
+  }
+  steps.push_back(old_key.renew_step(renewal, {}));
+  if (is_request_failed) {
+    std::lock_guard<std::mutex> guard(bot.server->mutex);
+    bot.server->fail_drop_after_bind = old_key.session_id;
+  }
+  auto close_after = is_a ? vector<string>{"B starts", renewal} : vector<string>();
+  steps.push_back(action_step("A closes", close_after, [&] { run.check(bot.close_a(), "A didn't close"); }));
+  steps.push_back(action_step(
+      "B grows", {"A closes"}, [&] { bot.grow(*bot.b); },
+      [&] {
+        return !lines_since(bot.log_start, bot.b->client, {"Continue session_id " + str(bot.S[1])}).empty() &&
+               !lines_since(bot.log_start, bot.b->client, {"Continue session_id " + str(bot.S[2])}).empty();
+      }));
+  steps.push_back(action_step("updates for the old session", {renewal}, [&] {
+    if (!is_a || !bot.a->closed || !lines_since(bot.log_start, bot.b->client, {"Change session_count"}).empty()) {
+      old_key.wait_first_request(8);
+    }
+    old_key.assign(360, 2);
+  }));
+  if (!run.play(steps)) {
+    return;
+  }
+  run.check(lines_since(bot.log_start, bot.b->client, {"Generate new session_id"}).empty(),
+            "B didn't continue every session of A");
+  old_key.finish();
+  if (is_request_failed) {
+    std::lock_guard<std::mutex> guard(bot.server->mutex);
+    run.check(bot.server->failed_drop_count == 1, "the first request after the bind of the new key didn't fail");
+  }
+}
+
+// W37: a session, which nobody continues: B may open one main session less than A had, so S_2 is never continued; its
+// key is dropped after B's growth. W37b: the session, in which A prepared a key for a next instance (td-patch 0004), and
+// the preparation is cancelled. W37c: as W37, but the watchdog of B postpones its request after the registration of the
+// last key of B, because xkeep_temp_auth_keys is reset later, as on a loaded server; the reset is the last event, so it
+// must cause the request: the poll of the option every 5 seconds, only a safety net, is off
+void w37(Run &run, Context &context, bool is_successor_key, bool is_late_reset = false) {
+  Bot bot(run.driver, context, is_successor_key ? "w37b" : is_late_reset ? "w37c" : "w37");
+  bot.use_real_key_rules();
+  auto &driver = run.driver;
+  vector<Step> steps;
+  OldKey old_key(bot, run, 2);
+  string end_of_use;
+  if (is_successor_key) {
+    if (!run.check(bot.start_a() && bot.runs_no_get_difference(*bot.a), "A didn't start")) {
+      return;
+    }
+    auto prepared = prepare(driver, *bot.server, *bot.a);
+    old_key.slot = 1;
+    old_key.key_id = prepared.key_id;
+    old_key.session_id = prepared.session_id;
+    if (!run.check(prepared.ready != 0 && prepared.key_id != 0, "A didn't prepare the key")) {
+      return;
+    }
+    end_of_use = "A cancels the preparation";
+    steps.push_back(action_step(end_of_use, {}, [&] {
+      old_key.since = now();
+      driver.call(bot.a->client, set_option({"xprepare_successor_key", 'e'}));
+    }));
+  } else {
+    if (!run.check(bot.handover_until_b() && bot.close_a(), "the handover until A's close failed")) {
+      return;
+    }
+    old_key.session_id = bot.S[2];
+    old_key.key_id = bot.K[2];
+    driver.call(bot.b->client, set_option({"xreserved_main_session_count", 'i', 2}));
+    if (is_late_reset) {
+      driver.call(bot.b->client, set_option({"xtest_no_key_poll", 'b'}));
+      steps.push_back(action_step(
+          "B opens 2 sessions", {},
+          [&] {
+            old_key.log_from = log_size();
+            driver.send(bot.b->client, set_option({"xrelay_updates", 'e'}));
+            driver.send(bot.b->client, set_option({"xsingle_main_session", 'e'}));
+          },
+          [&] {
+            auto client = bot.b->client;
+            auto continued = line_index_since(old_key.log_from, client, {"Continue session_id " + str(bot.S[1])});
+            return continued >= 0 && line_index_since(static_cast<size_t>(continued), client,
+                                                      {"Test: auth.dropTempAuthKeys is postponed"}) >= 0;
+          }));
+    }
+    end_of_use = is_late_reset ? "xkeep_temp_auth_keys is reset" : "B grows to 2 sessions";
+    steps.push_back(
+        action_step(end_of_use, is_late_reset ? vector<string>{"B opens 2 sessions"} : vector<string>(), [&] {
+          old_key.since = now();
+          if (is_late_reset) {
+            driver.send(bot.b->client, set_option({"xkeep_temp_auth_keys", 'e'}));
+          } else {
+            bot.grow(*bot.b);
+          }
+        }));
+  }
+  steps.push_back(action_step("updates for the session", {end_of_use}, [&] {
+    old_key.wait_first_request(12);
+    if (old_key.is_kept()) {
+      old_key.assign(370, 1);
+    } else {
+      // the server has no such session anymore and assigns the update to another one
+      old_key.former_key_id = old_key.key_id;
+      old_key.slot = 1;
+      old_key.session_id = bot.S[1];
+      old_key.assign(370, 0);
+    }
+  }));
+  if (!run.play(steps)) {
+    return;
+  }
+  old_key.finish();
+}
+
+// ---------------------------------------------------------------- W38: the only copy of a message is in a repair
+// after the commit A holds M382 (its push) and B holds it (the copy) after a gap of one PTS; both repair the gap
+// (UpdatesManager::repair_pts_gap) and then run getDifference. Only the answer to the first repair, which the server
+// handles, has M383. W38: M383 has the missing PTS, though its identifier is after the one of M382; W38b: it has the
+// next PTS, and M381 the missing one. The answers to both repairs and to both getDifferences come in every order; the
+// gate asks A for the clean point before them and closes A as soon as A reaches it, which waits for A's repair (TM82).
+// W38c: only the answers to the repairs are held, so they mostly come before a getDifference, and a push of M383 comes
+// before, between or after them
+enum class RepairWorld { Missing, Next, InTime };
+void w38(Run &run, Context &context, RepairWorld world) {
+  Bot bot(run.driver, context, world == RepairWorld::Missing ? "w38" : world == RepairWorld::Next ? "w38b" : "w38c");
+  if (!run.check(bot.handover_until_b(), "the handover until B failed")) {
+    return;
+  }
+  auto &driver = run.driver;
+  auto &a = *bot.a;
+  if (world == RepairWorld::InTime) {
+    std::lock_guard<std::mutex> guard(bot.server->mutex);
+    bot.server->hold_tag = "pts_limit";
+  }
+  bot.hold_queries("updates.getDifference");
+  string m382;
+  if (world == RepairWorld::Next) {
+    bot.server->new_message(381, false);  // never pushed
+    m382 = bot.server->new_message(382, false);
+    bot.server->new_message_for_repair(383);
+  } else {
+    bot.server->new_message_for_repair(383);
+    m382 = bot.server->new_message(382, false);
+  }
+  bot.dc->push_to_session(bot.K[1], bot.S[1], m382);
+
+  // the held query of A or of B
+  auto find_held = [&](bool is_a, bool is_repair) {
+    auto &held = bot.server->held;
+    return std::find_if(held.begin(), held.end(), [&](const WireMessage &m) {
+      return (m.session_id == bot.S[1] || m.session_id == bot.S[2]) == is_a && (m.tag == "pts_limit") == is_repair;
+    });
+  };
+  auto is_held = [&](bool is_a, bool is_repair) {
+    std::lock_guard<std::mutex> guard(bot.server->mutex);
+    return find_held(is_a, is_repair) != bot.server->held.end();
+  };
+  bool has_get_difference = world != RepairWorld::InTime;
+  bool all_held = driver.wait(
+      [&] {
+        return is_held(true, true) && is_held(false, true) &&
+               (!has_get_difference || (is_held(true, false) && is_held(false, false)));
+      },
+      15);
+  if (!run.check(all_held, "the repairs or the getDifferences of A and B weren't held")) {
+    return;
+  }
+  auto clean = driver.send(a.client, set_option({"xrelay_updates", 'b'}));
+  // the gate closes A at once, when A reached the clean point; the calls are a barrier behind the check of the clean
+  // point, which TDLib runs after the event of the previous step
+  auto close_if_clean = [&] {
+    if (a.closed) {
+      return;
+    }
+    for (int i = 0; i < 2; i++) {
+      driver.call(a.client, td_api::make_object<td_api::getOption>("version"));
+    }
+    if (driver.has_response(clean)) {
+      bot.close_async(a);
+      driver.wait_auth_state(a.client, td_api::authorizationStateClosed::ID, 30);
+    }
+  };
+  auto answer_step = [&](const string &name, bool is_a, bool is_repair) {
+    auto *instance = is_a ? bot.a.get() : bot.b.get();
+    auto from = std::make_shared<size_t>(0);
+    return action_step(
+        name, {},
+        [&, is_a, is_repair, from] {
+          close_if_clean();
+          *from = log_size();
+          WireMessage query;
+          {
+            std::lock_guard<std::mutex> guard(bot.server->mutex);
+            auto it = find_held(is_a, is_repair);
+            query = *it;
+            bot.server->held.erase(it);
+          }
+          bot.server->handle(*bot.dc, query, false);
+        },
+        [&, instance, is_repair, from] {
+          return instance->closed ||
+                 (is_repair ? repair_index_since(*from, instance->client)
+                            : line_index_since(*from, instance->client, {"Receive the result of getDifference"})) >= 0;
+        });
+  };
+  vector<Step> steps;
+  steps.push_back(answer_step("A's repair answered", true, true));
+  steps.push_back(answer_step("B's repair answered", false, true));
+  if (has_get_difference) {
+    steps.push_back(answer_step("A's getDifference answered", true, false));
+    steps.push_back(answer_step("B's getDifference answered", false, false));
+  } else {
+    steps.push_back(action_step("push M383 to A", {}, [&] {
+      bot.dc->push_to_session(bot.K[2], bot.S[2],
+                              tl_updates({tl_update_new_message(bot.server->message(383), 101)}, bot.server->date,
+                                         {tl_user(USER_ID)}));
+    }));
+  }
+  if (!run.play(steps)) {
+    return;
+  }
+  bot.release_queries(true);
+  auto answer = driver.wait_response(clean, 15);
+  run.check(is_ok(answer), "A didn't reach the clean point: " + describe(answer));
+  close_if_clean();
+  bot.grow(*bot.b);
+  bot.wait_delivered({{'m', 382}, {'m', 383}});
+  if (world == RepairWorld::Next) {
+    bot.wait_delivered({{'m', 381}});
+    bot.once(run, 'm', 381);
+  }
+  run.check(bot.close_all(), "an instance didn't close");
+  bot.once(run, 'm', 382);
+  bot.once(run, 'm', 383);
+}
+
+// W39: the answer to a query of A itself fills the gap, in which A holds a message, while the gate waits: A sends M391,
+// which takes two PTS here, so that TDLib doesn't repair the gap of one PTS, and M392 comes before the answer of
+// messages.sendMessage; no push, no repair and no getDifference ends then, so the clean point is checked, because the
+// held updates were applied (TM34, UpdatesManager::process_all_pending_pts_updates)
+void w39(Run &run, Context &context) {
+  Bot bot(run.driver, context, "w39");
+  if (!run.check(bot.start_a(), "A didn't start")) {
+    return;
+  }
+  auto &driver = run.driver;
+  auto &a = *bot.a;
+  bot.dc->push_to_session(bot.K[1], bot.S[1], bot.server->new_message(390, false));  // A knows the chat from now on
+  if (!run.check(driver.wait([&] { return driver.new_message_count(a.client, 390) == 1; }, 15), "A missed M390")) {
+    return;
+  }
+  auto query = std::make_shared<WireMessage>();
+  set_extra(*bot.server, [query](FakeDc &dc, const WireMessage &m) {
+    if (m.name != "messages.sendMessage") {
+      return false;
+    }
+    *query = m;
+    return true;
+  });
+  driver.send(a.client,
+              td_api::make_object<td_api::sendMessage>(
+                  USER_ID, nullptr, nullptr, nullptr, nullptr,
+                  td_api::make_object<td_api::inputMessageText>(
+                      td_api::make_object<td_api::formattedText>("M391",
+                                                                 vector<td_api::object_ptr<td_api::textEntity>>()),
+                      nullptr, false)));
+  bool is_sent = driver.wait(
+      [&] {
+        std::lock_guard<std::mutex> guard(bot.server->mutex);
+        return !query->name.empty();
+      },
+      15);
+  if (!run.check(is_sent, "A sent no messages.sendMessage")) {
+    return;
+  }
+  int32 sent_pts = 0;
+  {
+    std::lock_guard<std::mutex> guard(bot.server->mutex);
+    sent_pts = bot.server->state_pts += 2;
+  }
+  bot.dc->push_to_session(bot.K[1], bot.S[1], bot.server->new_message(392, false));
+  // the callback query comes behind M392 on the same session, so A holds M392, when it was delivered
+  bot.dc->push_to_session(bot.K[1], bot.S[1], bot.server->callback_query(1392));
+  if (!run.check(driver.wait([&] { return driver.callback_query_count(a.client, 1392) == 1; }, 15), "A missed Q1392")) {
+    return;
+  }
+  td::test_hold_arm("H3s", 1, ":main");
+  uint64 relay = 0;
+  vector<Step> steps;
+  steps.push_back(action_step(
+      "relay on", {}, [&] { relay = driver.send(a.client, set_option({"xrelay_updates", 'b'})); },
+      [&] { return !lines_since(bot.log_start, a.client, {"Relay updates of the bot; wait for "}).empty(); }));
+  steps.push_back(hold_step(driver, "marker sent", {"relay on"}, "H3s", ":main", bot.taken));
+  steps.push_back(action_step(
+      "messages.sendMessage answered", {},
+      [&] {  // updateShortSentMessage with pts_count 2
+        bot.dc->send_result_to_session(query->session_id, query->msg_id,
+                                       Tl().i32(0x9015e101).i32(2).i32(391).i32(static_cast<uint32>(sent_pts)).i32(2)
+                                           .i32(static_cast<uint32>(bot.server->date)).s,
+                                       query->key_id);
+      },
+      [&] { return driver.new_message_count(a.client, 392) == 1; }));
+  if (!run.play(steps)) {
+    return;
+  }
+  auto clean = driver.wait_response(relay, 15);
+  run.check(is_ok(clean), "xrelay_updates: " + describe(clean));
+  driver.call(a.client, set_option({"xrelay_updates", 'e'}));
+  run.check(bot.close_all(), "an instance didn't close");
+  bot.once(run, 'm', 390);
+  bot.once(run, 'm', 392);
+}
+
 }  // namespace
 
 // the scenarios of the all-orders driver; only: the names to run ("orders" or empty: all)
 void run_all_orders(const TestRsaKey &rsa, int64 fingerprint, const string &work_dir, const string &only) {
   Driver driver(true);
   Context context{rsa, fingerprint, work_dir};
+  td::ClientManager::execute(td_api::make_object<td_api::setLogTagVerbosityLevel>("get_difference", 2));
   auto want_w = [&](const char *name) {
     return only.empty() || want(only, "orders") || want(only, name);
   };
@@ -3147,6 +3751,62 @@ void run_all_orders(const TestRsaKey &rsa, int64 fingerprint, const string &work
        [&](Run &run) {
          w34(run, context);
        }},
+      {"W35", "the renewal of the key of a continued session in normal work",
+       [&](Run &run) {
+         w35(run, context, 1, true);
+       }},
+      {"W35b", "the renewal of the key of a session, which continues nothing, as in TDLib without td-patch 0008",
+       [&](Run &run) {
+         w35(run, context, 1, false);
+       }},
+      {"W35c", "the renewal of the key of the continued #0 in normal work",
+       [&](Run &run) {
+         w35(run, context, 0, true);
+       }},
+      {"W36", "the renewal of the key of S_1 in A in every phase of a handover",
+       [&](Run &run) {
+         w36(run, context, true, 1);
+       }},
+      {"W36b", "the renewal of the key of #0 in A before its release",
+       [&](Run &run) {
+         w36(run, context, true, 0);
+       }},
+      {"W36c", "the renewal of the key of the continued #0 in B, while A runs and after it",
+       [&](Run &run) {
+         w36(run, context, false, 0);
+       }},
+      {"W36d", "the same, and the first auth.dropTempAuthKeys after the renewal fails",
+       [&](Run &run) {
+         w36(run, context, false, 0, true);
+       }},
+      {"W37", "a handed over session, which B never continues",
+       [&](Run &run) {
+         w37(run, context, false);
+       }},
+      {"W37b", "the session, which prepared a key for a next instance, after a cancel",
+       [&](Run &run) {
+         w37(run, context, true);
+       }},
+      {"W37c", "a handed over session, which B never continues, and a late reset of xkeep_temp_auth_keys",
+       [&](Run &run) {
+         w37(run, context, false, true);
+       }},
+      {"W38", "the answer to a repair with the only copy of the message of the missing PTS",
+       [&](Run &run) {
+         w38(run, context, RepairWorld::Missing);
+       }},
+      {"W38b", "the answer to a repair with the only copy of a message after the missing PTS",
+       [&](Run &run) {
+         w38(run, context, RepairWorld::Next);
+       }},
+      {"W38c", "the answer to a repair and a push of the same message",
+       [&](Run &run) {
+         w38(run, context, RepairWorld::InTime);
+       }},
+      {"W39", "the answer to an own query fills the gap, while the gate waits",
+       [&](Run &run) {
+         w39(run, context);
+       }},
   };
   for (auto &scenario : scenarios) {
     if (want_w(scenario.name)) {
@@ -3158,4 +3818,5 @@ void run_all_orders(const TestRsaKey &rsa, int64 fingerprint, const string &work
     summary += (summary.empty() ? "" : ", ") + it.first + " " + td::to_string(it.second.first);
   }
   std::printf("all orders: %s\n", summary.c_str());
+  td::ClientManager::execute(td_api::make_object<td_api::setLogTagVerbosityLevel>("get_difference", 3));
 }

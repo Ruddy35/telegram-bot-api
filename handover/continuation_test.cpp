@@ -80,7 +80,7 @@
 //   no extra getDifference after the answer, so a callback query in a container with the next seq on A's own S_1
 //   reaches the bot once, and so does one, whose container A's next getDifference passes.
 //
-// The scenarios W1-W34 of report RC2, 6.6, each in every order of its held events (all_orders.h; "orders" runs all).
+// The scenarios W1-W37 of report RC2, 6.6, each in every order of its held events (all_orders.h; "orders" runs all).
 //
 // Usage: continuation_test <work dir> <telegram_api.tl> <mtproto_api.tl>
 //     [--only=C0,C1,C7,C5,C9b,C13,W23,C10,C11,C12,R0,R8,R3,R9,R9b,R9c,R9d,R10,R11,R12,R12b,R12c,R13,orders,W1,...]
@@ -114,7 +114,12 @@
 #include <openssl/pem.h>
 #include <openssl/rsa.h>
 
+#include <sys/syscall.h>
+#include <time.h>
+#include <unistd.h>
+
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -125,6 +130,20 @@
 #include <set>
 #include <thread>
 #include <utility>
+
+// the nanoseconds, by which the day run (day_run.h) moved the system clock of the process, which td::Clocks::system() reads
+// with this clock_gettime; 0 in every other scenario
+std::atomic<td::int64> system_clock_shift{0};
+
+extern "C" int clock_gettime(clockid_t clock_id, timespec *time) noexcept {
+  auto result = static_cast<int>(syscall(SYS_clock_gettime, clock_id, time));
+  if (result == 0 && clock_id == CLOCK_REALTIME) {
+    auto value = static_cast<td::int64>(time->tv_nsec) + system_clock_shift.load(std::memory_order_relaxed);
+    time->tv_sec += value / 1000000000;
+    time->tv_nsec = value % 1000000000;
+  }
+  return result;
+}
 
 namespace {
 
@@ -319,7 +338,7 @@ class Driver {
   Driver() = default;
   explicit Driver(bool use_actors) : use_actors_(use_actors) {
     if (use_actors_) {
-      scheduler_ = td::make_unique<td::ConcurrentScheduler>(4, 0);
+      scheduler_ = td::make_unique<td::ConcurrentScheduler>(SCHEDULER_COUNT - 1, 0);
       scheduler_->start();
       net_query_stats_ = std::make_shared<td::NetQueryStats>();
     }
@@ -331,6 +350,7 @@ class Driver {
       {
         auto guard = scheduler_->get_main_guard();
         actors_.clear();
+        wakers_.clear();
       }
       auto end = now() + 5;
       while (now() < end && scheduler_->run_main(0.01)) {
@@ -419,6 +439,9 @@ class Driver {
 
   void handle(int client, uint64 request_id, td_api::object_ptr<td_api::Object> object) {
     auto id = object->get_id();
+    if (request_id == 0 && on_update) {
+      on_update(client, *object);
+    }
     if (request_id != 0) {
       response_log_indexes_[request_id] = log_size();
       responses_[request_id] = std::move(object);
@@ -527,6 +550,31 @@ class Driver {
     return result;
   }
 
+  // called for every update of the instances before it is handled (day_run.h)
+  std::function<void(int, const td_api::Object &)> on_update;
+
+  // the actor mode: every scheduler wakes up and handles its events and timeouts, which are due by its clock, and then
+  // the main scheduler its own; the clock of the test can move only between two calls (day_run.h)
+  void run_all_schedulers() {
+    CHECK(use_actors_);
+    if (wakers_.empty()) {
+      auto guard = scheduler_->get_main_guard();
+      for (int i = 0; i < SCHEDULER_COUNT; i++) {
+        wakers_.push_back(td::create_actor_on_scheduler<Waker>("Waker", i, &awake_count_));
+      }
+    }
+    awake_count_ = 0;
+    {
+      auto guard = scheduler_->get_main_guard();
+      for (auto &waker : wakers_) {
+        td::send_closure(waker, &Waker::wake, wakers_[0].get());
+      }
+    }
+    while (awake_count_ < SCHEDULER_COUNT) {
+      scheduler_->run_main(0.01);
+    }
+  }
+
   // waits until the predicate holds
   bool wait(const std::function<bool()> &predicate, double timeout) {
     auto end = now() + timeout;
@@ -561,6 +609,22 @@ class Driver {
     }
   };
 
+  // answers from its scheduler to the main one
+  class Waker final : public td::Actor {
+   public:
+    explicit Waker(int *awake_count) : awake_count_(awake_count) {
+    }
+    void wake(td::ActorId<Waker> main_waker) {
+      td::send_closure(main_waker, &Waker::on_awake);
+    }
+    void on_awake() {
+      ++*awake_count_;
+    }
+
+   private:
+    int *awake_count_;  // used only in the main scheduler
+  };
+
   class ActorCallback final : public td::TdCallback {
    public:
     ActorCallback(Driver *driver, int client) : driver_(driver), client_(client) {
@@ -577,8 +641,11 @@ class Driver {
     int client_;
   };
 
+  static constexpr int SCHEDULER_COUNT = 5;  // the main one and 4 threads
   bool use_actors_ = false;
   td::unique_ptr<td::ConcurrentScheduler> scheduler_;
+  vector<td::ActorOwn<Waker>> wakers_;
+  int awake_count_ = 0;
   std::shared_ptr<td::NetQueryStats> net_query_stats_;
   std::map<int, td::ActorOwn<ClientHolder>> actors_;
   int next_actor_client_ = 1;
@@ -709,6 +776,10 @@ struct Server {
     int32 message_id;
     int32 pts;
     bool omit;  // M2: getDifference covers its PTS, but doesn't return it
+    bool only_repair = false;  // omitted, but the answer to the next repair of its PTS or of a previous one has it
+    uint64 key_id = 0;       // real_key_rules: the update is assigned to the session of the key
+    bool is_handed = false;  // real_key_rules: the answer to a repair had the update
+    bool is_passed = false;  // real_key_rules: a getDifference passed the update without returning it
   };
   vector<LoggedMessage> pts_log;  // new messages of the user in the private chat with the bot, by PTS
   int32 state_pts = 100;
@@ -717,10 +788,93 @@ struct Server {
   std::map<string, vector<double>> answered;  // query name -> the times of its arrivals
   bool fail_first_bind = false;               // C11: the first bindTempAuthKey is answered and fails its session
   string hold_name;                           // C13: queries with the name are never answered by handle()
+  string hold_tag;                            // if not empty, only the queries with the tag are held
   std::set<uint64> hold_sessions;             // if not empty, only the queries of these sessions are held
   vector<WireMessage> held;
   // all_orders.h: answers the query instead of handle(), if it returns true; called under the mutex
   std::function<bool(FakeDc &, const WireMessage &)> extra;
+
+  // The rules of the real server about temporary keys and updates (VERIFICATION.md, "The renewal of the temporary keys"):
+  // a bound key lives with its session, whether a client reads it or not, until an auth.dropTempAuthKeys without the key
+  // arrives, which forgets both; the server assigns an update to the session of any living key (assign_message);
+  // getDifference passes an update assigned to the session of a living key without returning it, and never returns
+  // an update up to the PTS, from which an earlier getDifference of any instance started; a repair of one PTS (a
+  // getDifference with pts_limit) returns the first update after its PTS with the PTS of this update in the state, also
+  // one assigned to the session of a living key, and a later getDifference passes it (the day run has the same rules)
+  bool real_key_rules = false;
+  std::set<uint64> bound_keys;
+  std::map<uint64, std::pair<uint64, double>> last_binds;  // session_id -> the key bound last in it, the time
+  int32 requested_pts = 0;                                 // the largest PTS, from which a getDifference started
+  struct Drop {
+    double time;  // of the arrival
+    std::set<uint64> except;
+    std::set<uint64> dropped;
+  };
+  vector<Drop> handled_drops;
+  bool keeps_requesting_key = false;  // the key, with which auth.dropTempAuthKeys came, is never dropped (day_run.h)
+  int fail_drops = 0;       // the next auth.dropTempAuthKeys, whose number is this, fail and drop nothing
+  uint64 fail_drop_after_bind = 0;  // the first auth.dropTempAuthKeys after the next bind in the session fails
+  int failed_drop_count = 0;
+  bool hold_drops = false;  // auth.dropTempAuthKeys is on its way, until the test releases it (release_drops)
+  vector<WireMessage> held_drops;
+
+  void set_real_key_rules(const vector<uint64> &keys) {
+    std::lock_guard<std::mutex> guard(mutex);
+    real_key_rules = true;
+    bound_keys.insert(keys.begin(), keys.end());
+  }
+  bool has_key(uint64 key_id) {
+    std::lock_guard<std::mutex> guard(mutex);
+    return bound_keys.count(key_id) != 0;
+  }
+  // the key bound last in the session and its time, or the given key, if none was bound since the start
+  std::pair<uint64, double> last_bind(uint64 session_id, uint64 key_id) {
+    std::lock_guard<std::mutex> guard(mutex);
+    auto it = last_binds.find(session_id);
+    return it == last_binds.end() ? std::make_pair(key_id, 0.0) : it->second;
+  }
+  void assign_message(int32 message_id, uint64 key_id) {
+    std::lock_guard<std::mutex> guard(mutex);
+    for (auto &logged : pts_log) {
+      if (logged.message_id == message_id) {
+        logged.key_id = key_id;
+      }
+    }
+  }
+  bool is_passed(int32 message_id) {
+    std::lock_guard<std::mutex> guard(mutex);
+    for (auto &logged : pts_log) {
+      if (logged.message_id == message_id) {
+        return logged.is_passed;
+      }
+    }
+    return false;
+  }
+  // whether the server handled an auth.dropTempAuthKeys, which arrived since the time
+  bool handled_drop_since(double since) {
+    std::lock_guard<std::mutex> guard(mutex);
+    return std::any_of(handled_drops.begin(), handled_drops.end(),
+                       [since](const Drop &drop) { return drop.time >= since; });
+  }
+  size_t held_drop_count(double since) {
+    std::lock_guard<std::mutex> guard(mutex);
+    return static_cast<size_t>(std::count_if(held_drops.begin(), held_drops.end(),
+                                             [since](const WireMessage &m) { return m.time >= since; }));
+  }
+  // handles the held requests; before > 0: only those, which arrived before the time, and holds the following ones
+  void release_drops(double before = 0) {
+    vector<WireMessage> held;
+    {
+      std::lock_guard<std::mutex> guard(mutex);
+      hold_drops = before > 0;
+      auto is_released = [before](const WireMessage &m) { return before <= 0 || m.time < before; };
+      std::copy_if(held_drops.begin(), held_drops.end(), std::back_inserter(held), is_released);
+      held_drops.erase(std::remove_if(held_drops.begin(), held_drops.end(), is_released), held_drops.end());
+    }
+    for (auto &m : held) {
+      handle(*dc, m, false);
+    }
+  }
 
   // can_hold = false: the answer to a held query, while new ones with the name are still held (R13)
   void handle(FakeDc &fake_dc, const WireMessage &m, bool can_hold = true) {
@@ -729,8 +883,42 @@ struct Server {
     }
     std::lock_guard<std::mutex> guard(mutex);
     answered[m.name].push_back(m.time);
+    if (m.name == "auth.bindTempAuthKey") {
+      bound_keys.insert(m.key_id);
+      last_binds[m.session_id] = {m.key_id, m.time};
+      if (m.session_id == fail_drop_after_bind) {
+        fail_drop_after_bind = 0;
+        fail_drops = 1;
+      }
+    }
+    if (m.name == "auth.dropTempAuthKeys" && real_key_rules) {
+      if (can_hold && hold_drops) {
+        held_drops.push_back(m);
+        return;
+      }
+      if (fail_drops > 0) {
+        fail_drops--;
+        failed_drop_count++;
+        fake_dc.send_result_to_session(m.session_id, m.msg_id, tl_rpc_error(400, "FAKE_DC_FAILURE"), m.key_id);
+        return;
+      }
+      Drop drop{m.time, {}, {}};
+      for (auto key_id : m.long_args) {
+        drop.except.insert(static_cast<uint64>(key_id));
+      }
+      for (auto key_id : bound_keys) {
+        if (drop.except.count(key_id) == 0 && !(keeps_requesting_key && key_id == m.key_id)) {
+          drop.dropped.insert(key_id);
+        }
+      }
+      for (auto key_id : drop.dropped) {
+        bound_keys.erase(key_id);
+        fake_dc.forget_key(key_id);
+      }
+      handled_drops.push_back(std::move(drop));
+    }
     string answer;
-    if (can_hold && !hold_name.empty() && m.name == hold_name &&
+    if (can_hold && !hold_name.empty() && m.name == hold_name && (hold_tag.empty() || m.tag == hold_tag) &&
         (hold_sessions.empty() || hold_sessions.count(m.session_id))) {
       held.push_back(m);
       return;
@@ -748,11 +936,44 @@ struct Server {
       answer = tl_config(N, date);
     } else if (m.name == "updates.getState") {
       answer = tl_updates_state(state_pts, 50, date, state_seq);
+    } else if (m.name == "updates.getDifference" && m.tag == "pts_limit" && !real_key_rules) {
+      // a repair of one PTS (UpdatesManager::repair_pts_gap), as the Telegram server answers it: the first update after
+      // the PTS, which the server didn't hand over yet, with the PTS of this update in the state; while a message is
+      // left for a repair, the other ones are handed over
+      auto from_pts = m.int_args.empty() ? 0 : m.int_args[0];
+      auto it = std::find_if(pts_log.begin(), pts_log.end(),
+                             [&](const LoggedMessage &logged) { return logged.pts > from_pts && logged.only_repair; });
+      if (it == pts_log.end()) {
+        it = std::find_if(pts_log.begin(), pts_log.end(),
+                          [&](const LoggedMessage &logged) { return logged.pts > from_pts && !logged.omit; });
+      }
+      if (it == pts_log.end()) {
+        answer = tl_difference_empty(date, state_seq);
+      } else {
+        it->only_repair = false;
+        answer = tl_difference_slice({message(it->message_id)}, {tl_user(USER_ID)},
+                                     tl_updates_state(it->pts, 50, date, state_seq));
+      }
+    } else if (m.name == "updates.getDifference" && m.tag == "pts_limit") {
+      requested_pts = std::max(requested_pts, m.int_args.empty() ? 0 : m.int_args[0]);
+      auto it = std::find_if(pts_log.begin(), pts_log.end(),
+                             [&](const LoggedMessage &logged) { return logged.pts > requested_pts && !logged.omit; });
+      if (it == pts_log.end()) {
+        answer = tl_difference_empty(date, state_seq);
+      } else {
+        it->is_handed = true;
+        answer = tl_difference_slice({message(it->message_id)}, {tl_user(USER_ID)},
+                                     tl_updates_state(it->pts, 50, date, state_seq));
+      }
     } else if (m.name == "updates.getDifference") {
       Difference difference{m.time, m.key_id, m.session_id, m.int_args.empty() ? 0 : m.int_args[0], {}, state_pts};
       vector<string> messages;
+      auto start_pts = real_key_rules ? std::max(difference.pts, requested_pts) : difference.pts;
+      requested_pts = std::max(requested_pts, difference.pts);
       for (auto &logged : pts_log) {
-        if (logged.pts > difference.pts && !logged.omit) {
+        if (real_key_rules && logged.pts > start_pts && (logged.is_handed || bound_keys.count(logged.key_id) != 0)) {
+          logged.is_passed = true;
+        } else if (logged.pts > start_pts && !logged.omit) {
           messages.push_back(message(logged.message_id));
           difference.returned.push_back(logged.message_id);
         }
@@ -772,7 +993,7 @@ struct Server {
     } else {
       answer = tl_rpc_error(400, "FAKE_DC_UNSUPPORTED");
     }
-    fake_dc.send_result_to_session(m.session_id, m.msg_id, answer);
+    fake_dc.send_result_to_session(m.session_id, m.msg_id, answer, m.key_id);
   }
 
   string message(int32 message_id) const {
@@ -783,6 +1004,12 @@ struct Server {
     std::lock_guard<std::mutex> guard(mutex);
     pts_log.push_back({message_id, ++state_pts, omit});
     return tl_updates({tl_update_new_message(message(message_id), state_pts)}, date, {tl_user(USER_ID)});
+  }
+  // the only copy of the next message is in the answer to a repair
+  void new_message_for_repair(int32 message_id) {
+    std::lock_guard<std::mutex> guard(mutex);
+    pts_log.push_back({message_id, ++state_pts, true});
+    pts_log.back().only_repair = true;
   }
   // seq > 0: in a container of updates with the seq
   string callback_query(int64 query_id, int32 seq = 0) const {
@@ -1587,10 +1814,8 @@ int handed_over_record_count() {
 }
 
 // C9b: a strict server refuses the continued S_2 at once with bad_msg_notification 17, so that its Session fails, and
-// its replacement with the same name is created, while the record of the hand-over is still in the table (it lives by
-// events, until the temporary key expires): the table gives the session to one Session only, so the replacement opens a
-// new session_id; the record of the failed session is erased, when its Session is closed (TM63), and the ones of S_0 and
-// S_1 stay
+// its replacement with the same name is created: the table gives the session to one Session only, so the replacement
+// opens a new session_id; the records of S_1 and S_2 are erased, when B continues them, and the ones of other bots stay
 void run_refused_at_once(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const string &work_dir) {
   const int bot = 9;
   const uint64 K2 = tmp_key(2, bot).id;
@@ -1629,9 +1854,9 @@ void run_refused_at_once(Driver &driver, const TestRsaKey &rsa, int64 fingerprin
           " without considering S_2 again: the table gives a session to one Session only");
   fix(handed_over_sessions(K2, t_resize).empty(), "C11: the failed continued S_2 wasn't handed over");
   auto left_record_count = handed_over_record_count();
-  fix(record_count > 0 && left_record_count == record_count - 1,
-      "C9b: only the record of the failed S_2 was erased: " + td::to_string(record_count) + " records before, " +
-          td::to_string(left_record_count) + " after");
+  fix(record_count > 1 && left_record_count == record_count - 2,
+      "C9b: only the records of S_1 and S_2 were erased, when B continued them: " + td::to_string(record_count) +
+          " records before, " + td::to_string(left_record_count) + " after");
   auto m9 = dc.push_to_session(K2, new2, server->new_message(19, false));
   bool got9 = driver.wait([&] { return driver.new_message_count(b->client, 19) == 1; }, 10);
   fix(m9 != 0 && got9, "C9b: the new session works: B received M9 pushed to it");
@@ -3157,13 +3382,14 @@ void run_relay(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const s
 }
 
 #include "all_orders.h"
+#include "day_run.h"
 
 int main(int argc, char **argv) {
   if (argc < 4) {
     std::printf(
         "Usage: %s <work dir> <telegram_api.tl> <mtproto_api.tl> "
-        "[--only=C0,C1,C7,C5,C9b,C13,W23,C10,C11,C12,R0,R8,R3,R9,R9b,R9c,R9d,R10,R11,R12,R12b,R12c,R13,orders,W1,...]"
-        "\n",
+        "[--only=C0,C1,C7,C5,C9b,C13,W23,C10,C11,C12,R0,R8,R3,R9,R9b,R9c,R9d,R10,R11,R12,R12b,R12c,R13,orders,W1,...] "
+        "| [--day-seeds=<seed>[,<seed>...] [--day-hours=<hours>] [--day-drop-own-key]]\n",
         argv[0]);
     return 2;
   }
@@ -3171,10 +3397,19 @@ int main(int argc, char **argv) {
   load_tl_names(argv[2], false);
   load_tl_names(argv[3], true);
   string only;
+  string day_seeds;
+  double day_hours = 26;
+  bool day_drop_own_key = false;
   for (int i = 4; i < argc; i++) {
     string arg = argv[i];
     if (arg.substr(0, 7) == "--only=") {
       only = arg.substr(7);
+    } else if (arg.substr(0, 12) == "--day-seeds=") {
+      day_seeds = arg.substr(12);
+    } else if (arg.substr(0, 12) == "--day-hours=") {
+      day_hours = std::atof(arg.c_str() + 12);
+    } else if (arg == "--day-drop-own-key") {
+      day_drop_own_key = true;
     }
   }
   td::mkpath(work_dir + "/").ensure();
@@ -3190,6 +3425,14 @@ int main(int argc, char **argv) {
   td::ClientManager::execute(
       td_api::make_object<td_api::setLogVerbosityLevel>(verbosity == nullptr ? 2 : std::atoi(verbosity)));
   td::ClientManager::set_log_message_callback(2, on_log_message);
+
+  if (!day_seeds.empty()) {
+    // the day run moves the clock of the process, so it runs alone (day_run.h)
+    bool ok = run_day(rsa, fingerprint, work_dir, day_seeds, day_hours, day_drop_own_key);
+    std::printf("%s\n", ok ? "ALL OK" : "FAILED");
+    std::fflush(stdout);
+    std::_Exit(ok ? 0 : 1);
+  }
 
   Driver driver;
 
@@ -3380,7 +3623,7 @@ int main(int argc, char **argv) {
     run_take_back_get_difference(actor_driver, rsa, fingerprint, work_dir);
   }
 
-  // report RC2, 6.6: the scenarios W1-W34 in every order of their held events (all_orders.h)
+  // report RC2, 6.6: the scenarios W1-W37 in every order of their held events (all_orders.h)
   run_all_orders(rsa, fingerprint, work_dir, only);
 
   std::printf("baseline: %d passed, %d failed; today: %d passed, %d failed; continuation: %d passed, %d failed\n",

@@ -423,14 +423,19 @@ class FakeDc {
   int connection_count() const {
     return connection_count_.load();
   }
+  // changes with everything, what the fake DC reads or writes: while it changes, something is in flight (day_run.h)
+  uint64 activity() const {
+    return activity_.load();
+  }
 
   // answers a query in its session on the latest open connection of the session; with the session layer the answer
-  // is queued, if the session has no live connection
-  bool send_result_to_session(uint64 session_id, uint64 req_msg_id, const string &result) {
+  // is queued, if the session has no live connection; key_id: the key of the query, because after a renewal of the
+  // temporary key the same session_id belongs to two sessions
+  bool send_result_to_session(uint64 session_id, uint64 req_msg_id, const string &result, uint64 key_id = 0) {
     if (session_layer_) {
       std::lock_guard<std::mutex> guard(session_mutex_);
       for (auto &it : sessions_) {
-        if (it.first.second == session_id) {
+        if (it.first.second == session_id && (key_id == 0 || it.first.first == key_id)) {
           return session_send(it.first, it.second, Tl().i32(0xf35c6d01).i64(req_msg_id).raw(result).s, true, true);
         }
       }
@@ -489,6 +494,12 @@ class FakeDc {
   void set_salt(uint64 key_id, uint64 salt) {
     std::lock_guard<std::mutex> guard(keys_mutex_);
     salts_[key_id] = salt;
+  }
+  // as a real server: the salts of the created keys change every half an hour, each one is accepted for an hour, and
+  // get_future_salts is answered with the following ones (day_run.h, which runs for a day of the test clock)
+  void set_salt_rotation(bool rotate_salts) {
+    std::lock_guard<std::mutex> guard(keys_mutex_);
+    rotate_salts_ = rotate_salts;
   }
   vector<BadSalt> bad_salts() {
     std::lock_guard<std::mutex> guard(keys_mutex_);
@@ -586,6 +597,28 @@ class FakeDc {
     sessions_.erase(it);
     return count;
   }
+  // the server closes the connection, which carries the session; returns whether there was one
+  bool close_connection(uint64 key_id, uint64 session_id) {
+    int id = 0;
+    {
+      std::lock_guard<std::mutex> guard(session_mutex_);
+      auto it = sessions_.find({key_id, session_id});
+      if (it == sessions_.end()) {
+        return false;
+      }
+      id = it->second.connection;
+    }
+    auto connection = id == 0 ? nullptr : get_connection(id);
+    if (connection == nullptr) {
+      return false;
+    }
+    std::lock_guard<std::mutex> guard(connection->write_mutex);
+    if (!connection->has_session) {
+      return false;
+    }
+    connection->has_session = false;
+    return shutdown(connection->fd, SHUT_RDWR) == 0;
+  }
   // a strict server: from now on every client message of the session is ignored and answered with
   // bad_msg_notification with the code (0: the session is accepted again)
   void reject_session(uint64 key_id, uint64 session_id, int32 code) {
@@ -654,6 +687,7 @@ class FakeDc {
   int port_ = 0;
   std::atomic<bool> stop_{false};
   std::atomic<int> connection_count_{0};
+  std::atomic<uint64> activity_{0};
   std::thread accept_thread_;
   vector<std::thread> threads_;
   std::mutex mutex_;
@@ -668,8 +702,11 @@ class FakeDc {
   int64 rsa_fingerprint_ = 0;
   vector<CreatedKey> created_keys_;
   std::set<uint64> forgotten_keys_;
+  static constexpr double SALT_PERIOD = 1800;
   std::map<uint64, uint64> salts_;  // key id -> the only accepted salt; keys without an entry accept any salt
   vector<BadSalt> bad_salts_;
+  bool rotate_salts_ = false;  // see set_salt_rotation
+  std::map<uint64, double> salt_times_;  // key id -> the time of its first salt
 
   // the session layer; session_mutex_ is never taken under connections_mutex_ or a write_mutex
   using SessionKey = std::pair<uint64, uint64>;  // (key_id, session_id)
@@ -793,6 +830,7 @@ class FakeDc {
     frame.append(reinterpret_cast<const char *>(msg_key.raw), 16);
     frame += encrypted;
     connection.output.encrypt(frame, frame);
+    ++activity_;
     return write_all(connection.fd, frame.data(), frame.size());
   }
 
@@ -1036,6 +1074,7 @@ class FakeDc {
         continue;
       }
       auto r = ::read(fd, buf + done, size - done);
+      ++activity_;
       if (r <= 0) {
         return false;
       }
@@ -1181,10 +1220,13 @@ class FakeDc {
     {
       std::lock_guard<std::mutex> guard(keys_mutex_);
       auto it = salts_.find(base.key_id);
-      if (it != salts_.end() && it->second != salt) {
-        is_bad_salt = true;
-        bad_salts_.push_back({now(), connection, base.key_id, base.session_id, msg_id, salt});
-        salt = it->second;
+      if (it != salts_.end()) {
+        auto number = get_salt_number(base.key_id);
+        if (salt != it->second + number && (number == 0 || salt != it->second + number - 1)) {
+          is_bad_salt = true;
+          bad_salts_.push_back({now(), connection, base.key_id, base.session_id, msg_id, salt});
+          salt = it->second + number;
+        }
       }
     }
     if (connection_state != nullptr) {
@@ -1210,6 +1252,42 @@ class FakeDc {
       return;
     }
     process_body(td::Slice(plain).substr(32, length), base, msg_id, td::as<int32>(plain.data() + 24));
+  }
+
+  // the number of the salt of a key, which is used now; under keys_mutex_
+  uint64 get_salt_number(uint64 key_id) {
+    if (!rotate_salts_) {
+      return 0;
+    }
+    auto &start_time = salt_times_[key_id];
+    if (start_time == 0) {
+      start_time = now();
+    }
+    return static_cast<uint64>((now() - start_time) / SALT_PERIOD);
+  }
+
+  // get_future_salts num:int, answered with
+  // future_salts#ae500895 req_msg_id:long now:int salts:vector<future_salt valid_since:int valid_until:int salt:long>
+  void on_get_future_salts(const WireMessage &base, uint64 msg_id, td::Slice body) {
+    Tl answer;
+    {
+      std::lock_guard<std::mutex> guard(keys_mutex_);
+      if (!rotate_salts_ || body.size() < 8) {
+        return;
+      }
+      auto count = td::clamp(static_cast<int32>(td::as<int32>(body.begin() + 4)), 1, 64);
+      auto number = get_salt_number(base.key_id);
+      auto it = salts_.find(base.key_id);
+      auto salt = it == salts_.end() ? 0x5a17 : it->second;
+      answer.i32(0xae500895).i64(msg_id).i32(static_cast<uint32>(now()));
+      answer.i32(static_cast<uint32>(count));
+      for (auto i = number; i < number + static_cast<uint64>(count); i++) {
+        auto valid_since = salt_times_[base.key_id] + SALT_PERIOD * static_cast<double>(i);
+        answer.i32(static_cast<uint32>(valid_since)).i32(static_cast<uint32>(valid_since + 2 * SALT_PERIOD));
+        answer.i64(salt + i);
+      }
+    }
+    send_message(base.connection, answer.s, true, false);
   }
 
   bool send_plain(int id, const string &body) {
@@ -1381,6 +1459,7 @@ class FakeDc {
         created.salt = td::as<uint64>(ex.new_nonce.raw) ^ td::as<uint64>(ex.server_nonce.raw);
         created_keys_.push_back(created);
         salts_[created.id] = created.salt;
+        salt_times_[created.id] = created.time;
       }
       send_plain(id, Tl().i32(0x3bcbf734)
                          .raw(raw_bytes(ex.nonce.raw, 16))
@@ -1420,6 +1499,9 @@ class FakeDc {
       }
       if (id == 0xda69fb52) {
         on_msgs_state_req(base, msg_id, body);
+      }
+      if (id == 0xb921bd04) {
+        on_get_future_salts(base, msg_id, body);
       }
       message.name = tl_name(id);
       if (auto_service_ && (id == 0xf3427b8c || id == 0x7abe77ec) && body.size() >= 12) {  // ping(_delay_disconnect)
@@ -1509,6 +1591,7 @@ class FakeDc {
               message.long_args.push_back(parser.fetch_long());
               parser.fetch_long();
               message.tag = static_cast<td::TlParser &>(parser).fetch_string<string>();
+              message.long_args.push_back(parser.fetch_long());  // random_id
             }
           }
           if (message.name == "users.getUsers") {  // id:Vector<InputUser>
@@ -1579,6 +1662,7 @@ struct TmpKey {
   string session_name;  // name of the SessionProxy, e.g. "SessionProxy:2:main#0"
   uint64 id;
   string key;
+  double expires_in = 80000;
 };
 
 inline void with_pmc(
@@ -1644,7 +1728,7 @@ inline void create_fake_db(const string &dir, int session_count, const vector<Tm
       td::mtproto::AuthKey auth_key(tmp_key.id, string(tmp_key.key));
       auth_key.set_auth_flag(true);  // bound to the permanent key
       auth_key.set_created_at(td::Time::now() - 100);
-      auth_key.set_expires_at(td::Time::now() + 80000);
+      auth_key.set_expires_at(td::Time::now() + tmp_key.expires_in);
       pmc.set("tmp_auth" + tmp_key.session_name, td::serialize(auth_key));
     }
     // all connections go through the fake DC from the start

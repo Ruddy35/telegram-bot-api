@@ -269,10 +269,11 @@ example, because `allowed_updates` excluded it or the instance was closing, is q
 whose first receipt is forgotten, or an edited message, which the server doesn't check. TDLib gives the bot's own
 sent message again as a new outgoing message, which the server never delivers, and it gives an incoming message twice,
 for example, when the Telegram server pushes it with two PTS. With td-patch 0005 TDLib no longer applies a chain of PTS
-updates, which repeats the update of the message and misses another one, or an answer to the repair of a missing PTS,
-which contains a later message, which gave a message twice before; it logs the warnings `Refuse to apply <n> updates
-with PTS from <a> to <b> in <function>, which repeat <n> PTS: ...` and `Reject repair of PTS <PTS> with server message
-<id>, ...` instead and fills the gap with `getDifference`. A message of a range, which the detector forgot (after 3600
+updates, which repeats the update of the message and misses another one, which gave a message twice before; it logs the
+warning `Refuse to apply <n> updates with PTS from <a> to <b> in <function>, which repeat <n> PTS: ...` instead and fills
+the gap with `getDifference`. The update in the answer to the repair of a missing PTS is applied under its own PTS, so
+that its push isn't applied again; for a later update than the requested one TDLib logs `Receive in the answer to the
+repair of PTS <PTS> the update with PTS <PTS>: ...`. A message of a range, which the detector forgot (after 3600
 seconds or because of the limit of ranges, below), is counted as repeated too. Repeats outside of the overlap are logged
 with their first receipt and their outcome, see [Repeated and recovered messages](#repeated-and-recovered-messages).
 
@@ -420,17 +421,21 @@ the line can come after others; with `outcome="queued"` the line names the `upda
 | `unknown` | the TDLib instance was closed before the server handled the message | `unknown: the instance was closed before the message was handled` |
 | `already_queued` | an instance of the bot added an update of the type `message` of the message to the update queue before, so the server skips it; counted also during the `overlap`, where only this line is logged, for the copy received second by either instance | `skipped: already queued as a message update` |
 
-How to read them: a repeat of the bot's own message, for example `source new_outgoing` with the first receipt
-`source send_succeeded`, ends as `skipped: outgoing` and never reaches the bot. A repeat of an incoming message, which
-TDLib applied twice, for example because the Telegram server pushed it with two PTS, ends as `skipped: already queued as
-a message update`: the bot received it once; until v10.3.4 it ended as `queued as update <update_id>`, and the bot
-received a second update. A chain of PTS updates, which repeats an update and misses another one,
-and an answer to the repair of a missing PTS with a later message gave such repeats before td-patch 0005 refused them
-(the warnings `Refuse to apply <n> updates ...` and `Reject repair of PTS ...` with the same tag;
-[td-patches/README.md](td-patches/README.md)). A missing message, which td-patch 0005 delivers later, is logged as
-`Deliver skipped updateNewMessage with server message <number> ...` and with the recovered line, if it came after 60
-seconds. The lines and the counts of each outcome are checked offline with a real server, whose TDLib receives these
-updates from a fake DC (`test/restart/repeated_message_test.py`, [VERIFICATION.md](VERIFICATION.md#missing-messages)).
+How to read them: a repeat of the bot's own message, for example `source new_outgoing` with the first receipt `source
+send_succeeded`, ends as `skipped: outgoing` and never reaches the bot; up to v10.3.6 most repeats were such copies,
+which TDLib had skipped and delivered as new, since then td-patch 0005 knows a sent message. A repeat of an incoming
+message, which TDLib applied twice, for example because the Telegram server pushed it with two PTS, ends as `skipped:
+already queued as a message update`: the bot received it once; until v10.3.4 it ended as `queued as update
+<update_id>`, and the bot received a second update. A chain of PTS updates, which repeats an update and misses another
+one, and an answer to the repair of a missing PTS with a later message gave such repeats before td-patch 0005 (the
+warnings `Refuse to apply <n> updates ...` and `Receive in the answer to the repair of PTS ...` with the same tag;
+[td-patches/README.md](td-patches/README.md)). A repeated incoming message in the phase `normal` near the second line
+would mean that the server returned an update with another PTS than its own, which it never did in 18836 answers of a
+production log. The versions v10.3.5 and v10.3.6 rejected such answers (`Reject repair of PTS ...`) and lost messages. A
+missing message, which td-patch 0005 delivers later, is logged as `Deliver skipped updateNewMessage with server
+message <number> ...` and with the recovered line, if it came after 60 seconds. The lines and the counts of each
+outcome are checked offline with a real server, whose TDLib receives these updates from a fake DC
+(`test/restart/repeated_message_test.py`, [VERIFICATION.md](VERIFICATION.md#missing-messages)).
 
 A message, which a TDLib instance received, but dropped, because it was closing, isn't missing for the detector, which
 counted it as received. The `Client` logs such drops once, when its instance is closed, with at most 5 numbers:

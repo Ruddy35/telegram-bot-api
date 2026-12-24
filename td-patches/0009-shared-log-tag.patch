@@ -37,10 +37,10 @@ index 9ce5235..c657e1a 100644
      stop();
    }
 diff --git a/td/telegram/net/Session.cpp b/td/telegram/net/Session.cpp
-index 8ffe54d..0dce887 100644
+index 542331e..9c9790f 100644
 --- a/td/telegram/net/Session.cpp
 +++ b/td/telegram/net/Session.cpp
-@@ -249,11 +249,20 @@ class GenAuthKeyActor final : public Actor {
+@@ -299,11 +299,20 @@ class GenAuthKeyActor final : public Actor {
  
    static TD_THREAD_LOCAL Semaphore *semaphore_;
    Semaphore &get_handshake_semaphore() {
