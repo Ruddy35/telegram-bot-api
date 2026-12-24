@@ -120,7 +120,7 @@ Values of `reason`:
 | `tgbotapi_bot_tdlib_updates_total` | | Updates received from TDLib |
 | `tgbotapi_bot_tdlib_restarts_total` | | Graceful restarts of the TDLib instance, including hot handovers; a hot handover is counted when its new instance is authorized |
 | `tgbotapi_bot_tdlib_failed_restarts_total` | `reason` | Failed restarts by reason, see below: cancelled restarts and new instances of hot handovers, which failed to start; a reason has a series from its first failure |
-| `tgbotapi_bot_tdlib_restart_in_progress` | | 1 during a restart, including the preparation of a hot handover, otherwise 0 |
+| `tgbotapi_bot_tdlib_restart_in_progress` | | 1 during a restart, including the preparation of a hot handover, during which nothing is delayed and which lasts until the queries of the main session `#0` are answered, otherwise 0 |
 | `tgbotapi_bot_tdlib_restart_delayed_requests` | | Requests delayed by the current restart |
 | `tgbotapi_bot_handover_key_steps_total` | `result` | Steps of hot handovers, in which the old instance prepares the temporary key of the new one ([RESTARTS.md](RESTARTS.md#phases), step 1): `prepared`, `timeout` after 10 seconds, `error` of TDLib, `disabled` by a test hook, `skipped` because `session_count` is 0, 1 or unknown, or because with session continuation the new instance continues the main session `#0` of the old one; a result has a series from its first step |
 | `tgbotapi_bot_retired_instance_age_seconds` | | Time since the switch of a hot handover; exported only while the old instance is alive, which is up to 3600 seconds |
@@ -137,7 +137,7 @@ Values of `reason` of `tgbotapi_bot_tdlib_failed_restarts_total`, classified whe
 
 | `reason` | The restart was cancelled, because |
 |---|---|
-| `drain_timeout` | active requests or received updates weren't finished in `--tdlib-restart-drain-timeout-seconds` |
+| `drain_timeout` | active requests or received updates weren't finished in `--tdlib-restart-drain-timeout-seconds`, or, in the preparation of a hot handover with session continuation, the queries of the main session `#0` |
 | `webhook_changed` | the webhook was changed during the restart |
 | `closing` | of `close`, `logOut` or the server shutdown; the bot is removed together with its metrics when its instance is closed, milliseconds after `close` and after `logOut` is finished, so such a failure usually stays only in `tgbotapi_tdlib_failed_restarts_total{reason="closing"}` and the log |
 | `not_restartable` | the instance was busy, for example with `setWebhook`, or couldn't be restarted, when a step of the restart started |

@@ -53,6 +53,7 @@ test/run_all.sh <build dir> [<harness build dir>]   # all tests below except the
 | The review of v10.3.7 (2026-12-23), 8 findings: (key-table T1) a bot with `session_count` 2 lost in every hot handover what Telegram pushed to `#1` of the old instance after its close, and its key was dropped only by a poll, up to 5 seconds later; (tests T1 = normal work N1) no test of a repair, whose first held update has `pts_count` 2; (tests T2) the fake DC of W35-W37 answered repairs otherwise than Telegram; (T3) wrong numbers in this file; (T4) W36d never failed the request after the renewal; (N2) an instance, which wasn't started by a hot handover, lost skipped posts and edits of channels during its whole life; (N3) edits with a hidden date are told apart | td-patch 0003: with session continuation a bot with 2 main sessions uses both, and the reset of `xkeep_temp_auth_keys` causes the postponed request; td-patch 0005: only an update of a channel made before the cold start is old. The end-to-end scenario `two_sessions` and the edits with `edit_hide` in `kinds`, S17 and S18, W36d and W37c, the rule of the server about repairs in W16 and W35-W37c | `continuation_test.py <harness build> two_sessions kinds`; `WIRE_TEST_ONLY=S17,S18 wire-test`; `continuation-test ... --only=W16,W35,W35b,W35c,W36,W36b,W36c,W36d,W37,W37b,W37c`; the mutations TM89-TM92; `guard_check.sh` (the 0003 of v10.3.6 and the 0005 without the rule fail) | Pass (2026-12-23): each new test fails without its fix (TM90: a callback query, a post, a chosen inline result and a message lost after the close of the old instance; TM92: a post and an edit; TM91: W37c) or shows the gap of the tests (TM89: 7 of the 301 cases of S18). N3 is refuted: TDLib ignores `edit_hide` for bots (`MessagesManager.cpp`, `hide_edit_date`), so such an edit has its date, and three edits of one message with `edit_hide`, in the old instance, in the overlap and in the new one, come once each. The whole `continuation-test`: 116 baseline, 14 today and 164 continuation checks, 58 all-orders scenarios in 430 orders, 0 failed; the whole `wire-test`: 73 baseline and 82 patch checks; the end-to-end test in both modes: 143 and 24 checks; the day run: the seeds 1-40 again; `model_check.py` and its `--keys --full`; `guard_check.sh`: 30 cases; under ThreadSanitizer W16, W23, W23b, W35-W37c, W38c, `two_sessions`, `kinds` and the day run with the seeds 1 and 2, with the known data races of vanilla TDLib only. `test/run_all.sh` didn't parse with `sh`, since the day run was added (arrays of bash); it is fixed, and `test_docs.py` checks the scripts |
 | The statistics port answers only requests with its access token and denies all requests while the token isn't set | Requests to every page with no, wrong, longer, shorter, differently cased and right tokens, other schemes and malformed credentials; the token in the option and in the environment variable | `test/restart/restart_test.py <build dir> stat_access options` | Pass |
 | The Docker image passes options from environment variables and works | The entrypoint with a fake server; the real server started by the entrypoint; a container of the image | `test/test_docker.py` | Pass |
+| During a hot handover updates are delivered, while the main session `#0` of the old instance has queries in flight, by `getUpdates` and by a webhook; only the cut and the start of the new instance delay them, and no update is lost, repeated under another `update_id` or skipped, whatever the poller does at the boundaries of the switch (v10.3.6 brought a pause for the whole wait, up to 10 seconds in production, which no test covered) | The fake DC holds the answer to a query in `#0`, for which the handover waits; the real server and real TDLib deliver updates of every kind meanwhile; the requests of the poller at every boundary, failures, cancels and changes of the webhook; random polls with seeds; mutations ("The delivery during the wait for the main session `#0`" below) | `continuation_test.py <harness build> slow_query slow_query_two_sessions slow_query_second_attempt slow_query_gap slow_query_allowed_updates slow_query_webhook webhook_changes cancel_wait close_in_wait random_polls`; `handover-test` (the order of the calls) | Pass (2026-12-24); v10.3.7 fails |
 | Documentation describes the code | All declared metrics are documented; all documented options and environment variables exist | `test/test_docs.py` | Pass |
 
 ## The wire level of hot handovers: a killing mutation per scenario
@@ -593,9 +594,68 @@ it the server works as in production:
 | `restart_continue_delay_seconds=<s>` | `ClientManager` continues a restart, which the `Client` paused, after the delay, during which requests still go to the `Client`; logs `Continue the restart of bot <id> in <s> seconds because of a test hook` | 0 |
 | `fail_disable_network=1` | The answer of TDLib to the request, which disables network in a restart, is taken for an error | 0 |
 | `disable_session_continuation=1` | The option `xcontinue_main_sessions` of td-patch 0008 isn't set at the start of an instance, as with `--tdlib-restart-no-session-continuation` | 0 |
-| `fail_relay_updates=1` | The request `xrelay_updates` of the pause of a hot handover has a name, which TDLib refuses as too long, so the relay of updates fails to start, and the handover is cancelled (`failed to relay updates: ...`) | 0 |
-| `ignore_relay_clean=1` | The answer of TDLib to `xrelay_updates` in the pause is ignored, as if the clean point never came, so the pause ends by its deadline (`the relay of updates didn't reach its clean point in time`) | 0 |
+| `fail_relay_updates=1` | The request `xrelay_updates` of the preparation of a hot handover has a name, which TDLib refuses as too long, so the relay of updates fails to start, and the handover is cancelled (`failed to relay updates: ...`) | 0 |
+| `ignore_relay_clean=1` | The answer of TDLib to `xrelay_updates` in the preparation is ignored, as if the clean point never came, so the wait ends by its deadline (`the relay of updates didn't reach its clean point in time`) | 0 |
 | `ignore_database_saved=1` | The answer of TDLib to the save of the database in the cut is ignored, so the cut ends by its deadline (`the cut wasn't finished in time`) | 0 |
+
+### The delivery during the wait for the main session `#0`
+
+v10.3.6 brought a pause of the delivery, and no test covered it: the pause of a hot handover, which had lasted for
+milliseconds, waited since then until the main session `#0` of the old instance had no query in flight and the relay of
+updates was clean, but `getUpdates` was still delayed, the long poll answered and the webhook paused at its start. In
+production (v10.3.7, 2026-12-24, one bot with long polling) `getUpdates` was delayed in 5 handovers for 9.99, 1.35, 0.45,
+5.07 and 0.26 seconds; the cuts took 0.03-0.06 seconds. No update was lost, but [RESTARTS.md](RESTARTS.md#hot-handover)
+promises less than a second. All tests of v10.3.6 and v10.3.7 checked only, that every update is received once, and the
+fake DC answered the held query of `#0` at once after its exclusion, so none asked for updates during the wait.
+
+Now the wait is a part of Preparing (`Client::prepare_first_session_handover`), in which nothing is delayed, and Pausing
+begins, when both facts are known. What protects from losses is the same code in the same order: `#0` is excluded and the
+relay started by the same two requests, the cut comes only after both facts, however long they take, `HandoverDedup`
+remembers from its start in Preparing, and `#0`, which gets no new queries, stays idle, and later pushes are copied. The
+old instance added updates to the update queue during the whole wait before too; new is only that they are read from the
+queue and confirmed there meanwhile. The queue is shared by the instances and by all requests of the bot, each of which
+is handled in one step of the thread, so it doesn't matter, whether an offset is confirmed by the old instance or by the
+new one.
+
+`test/restart/continuation_test.py` (harness build) checks it by facts, never by elapsed time: the fake DC holds the
+answer to a query in `#0`, and every check is made, while it is unanswered. Besides that every update of the run must be
+received once, `update_id` of all of them must be consecutive.
+
+| Scenario | What it checks |
+|---|---|
+| `slow_query` | Three handovers in a row, each with a held query in every main session: a long poll of before the restart returns the next update instead of an empty answer; updates of every kind, pushed to all sessions, also to the busy `#0`, are returned and confirmed; the statistics page says `preparing` and no delayed request; the log has the idle `#0` and the clean relay before the start of the pause and the pause before the cut. At the end of the wait and in the pause (widened by `restart_continue_delay_seconds`): (1) an update returned by the old instance and not confirmed, a request with the old offset over a connection, which is closed before the answer, and the same request again: the new instance returns the update with the same `update_id`, and later ones; (2) an offset confirmed by the old instance right before the pause and one by the new instance with the request, which was delayed, becomes a long poll there and returns the next update; (3) nobody polls until the end of the switch |
+| `slow_query_two_sessions` | The same with `session_count` 2 |
+| `slow_query_second_attempt` | The same, when the first new instance fails to start: the delayed requests fail with it (`500`), as before, and the next request gets the unconfirmed update from the second attempt |
+| `slow_query_gap` | `#0` is idle, but the old instance holds a post after a gap in the PTS of a channel, so the relay isn't clean: updates are delivered until the clean point |
+| `slow_query_allowed_updates` | `getUpdates` changes the list of allowed updates during the wait: the new instance has the new list, also for the copies of the relay |
+| `slow_query_webhook` | The same delivery by a webhook in two handovers; `deleteWebhook`, `getUpdates` and `setWebhook` during the wait don't cancel the restart; the pause waits for the answer of the webhook to the update being sent |
+| `webhook_changes` | 8 restarts, each with a change of the webhook during the wait and one within 30 milliseconds around its end: the restart is finished or cancelled (`webhook_changed`), and nothing is lost |
+| `cancel_wait` | `#0` stays busy until the deadline: the restart is cancelled, before anything is paused; the long poll outlives it; `#0` gets queries again, the relay is stopped; the next handover works |
+| `close_in_wait` | `close` and a stop of the server during the wait: the bot, which is created again, delivers the queued updates, also in a handover after it |
+| `random_polls` | Handovers with a held query under random pushes and a poller with random limits, timeouts, repeated offsets, connections broken before and after the answer and concurrent requests; `CONTINUATION_TEST_SEED` is the seed |
+
+Results of 2026-12-24 (offline): all 467 checks of the 19 scenarios of `continuation_test.py` pass, with
+ThreadSanitizer the scenarios above, `kinds` and `two_sessions` without a report, and `random_polls` with 100 seeds of 3
+handovers and with 5 seeds under ThreadSanitizer. In the last 60 seeds (180 handovers) `getUpdates` was delayed for 0.013
+seconds in the median and 0.033 at most (`Delayed getUpdates of bot`); in production the cut takes longer, because the
+database is bigger and its writes reach a disk. v10.3.7 fails `slow_query`, `slow_query_gap`,
+`slow_query_allowed_updates`, `slow_query_webhook`, `webhook_changes`, `cancel_wait` and `close_in_wait`. Two of the
+first 60 seeds of `random_polls` lost the first posts of a channel: they were pushed in two sessions in the wrong order
+before any restart, and an update of a channel older than the first one, which TDLib got, is taken for one of a cold
+start (the rule S of td-patch 0005), so the test pushes the first posts alone now.
+
+| Mutation of the server | Killed by |
+|---|---|
+| v10.3.7 (the wait in the pause) | `slow_query`: the long poll is answered empty at once, and `getUpdates` returns the updates only after the cancel at the deadline |
+| `getUpdates` delayed from the start of the wait | `slow_query`: the same without the empty answer |
+| `getUpdates` delayed only from the cut | `slow_query`: no request is delayed in the pause; the request of the pause becomes a long poll of the old instance, which an update of the new one doesn't wake, so it returns the update only at its timeout |
+| `#0` not waited for | `slow_query`, `cancel_wait`: the long poll cut short; the cut is cancelled, because TDLib refuses to release a busy `#0` |
+| The relay not waited for | `slow_query_gap`, `kinds`: the cut before the clean point |
+| The long poll answered at the start of the wait | `slow_query`, `cancel_wait` |
+| The webhook paused at the start of the wait | `slow_query_webhook` |
+| The deadline of the wait goes on without the facts | `cancel_wait` |
+| The facts of the previous restart of the instance count | `webhook_changes`: a restart after a cancelled one doesn't wait |
+| A restart refused after the wait (fault injection: the first 2 calls of `Client::restart` fail) | not a mutation: `webhook_changes` passes with 2 outcomes `not_restartable`; without the reset of the options in this branch it fails, because `#0` never gets queries again |
 
 ### Mutations of the release
 

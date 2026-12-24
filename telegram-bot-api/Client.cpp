@@ -6855,7 +6855,7 @@ class Client::TdOnRestartStepCallback final : public TdQueryCallback {
   using OnResult = void (Client::*)(td::uint64 restart_generation, object_ptr<td_api::Object> result);
 
   // with an error prefix an error cancels the restart, if it is still in progress, and on_result gets only successes;
-  // only the steps of the cut of a hot handover have an error prefix
+  // only the steps of a hot handover, which change something in TDLib for the cut, have an error prefix
   TdOnRestartStepCallback(Client *client, td::uint64 restart_generation, OnResult on_result,
                           td::Slice error_prefix = td::Slice())
       : client_(client), restart_generation_(restart_generation), on_result_(on_result), error_prefix_(error_prefix) {
@@ -8773,14 +8773,11 @@ void Client::prepare_hot_restart(int64 session_count) {
 
   if (is_session_continuation_enabled()) {
     // the next instance continues the main session #0 of this one with its key: the session gets no new queries from
-    // the pause and is released at the cut, so no key is prepared (td-patch 0008)
+    // now on and is released at the cut, so no key is prepared (td-patch 0008)
     LOG(WARNING) << "Skip temporary key for the next TDLib instance of bot " << get_bot_label()
                  << ": the next instance continues the first main session";
     metrics_->on_handover_key_step(BotMetrics::KeyStepResult::Skipped);
-    is_first_session_handover_ = true;
-    restart_state_ = RestartState::None;
-    cancel_timeout();
-    return restart_promise_.set_value(td::Unit());
+    return prepare_first_session_handover();
   }
 
   auto timeout = get_test_hook("successor_key_timeout_seconds", RESTART_SUCCESSOR_KEY_TIMEOUT);
@@ -8793,6 +8790,40 @@ void Client::prepare_hot_restart(int64 session_count) {
   do_send_request(
       make_object<td_api::setOption>("xprepare_successor_key", make_object<td_api::optionValueBoolean>(true)),
       td::make_unique<TdOnRestartStepCallback>(this, restart_generation_, &Client::on_successor_key_requested));
+}
+
+void Client::prepare_first_session_handover() {
+  // a query in the main session #0 can take seconds, for example an upload by URL, so the bot keeps working meanwhile:
+  // no request is delayed, getUpdates is answered and the webhook isn't paused, until both facts are known; they stay
+  // true till the cut, because #0 gets no new queries and every later push is copied (check_restart)
+  is_first_session_handover_ = true;
+  is_first_session_requested_ = false;
+  is_first_session_idle_ = false;
+  is_relay_clean_ = false;
+  restart_deadline_ = td::Time::now() + parameters_->tdlib_restart_drain_timeout_;
+  set_timeout_at(restart_deadline_);
+  // for the log only: the queries of #0 belong to some of these requests, or TDLib sent them itself
+  td::string active_requests;
+  for (auto &it : stat_actor_.get_actor_unsafe()->get_active_methods()) {
+    active_requests += PSTRING() << (active_requests.empty() ? "" : ", ") << get_method_stat_name(it.first) << ' '
+                                 << it.second;
+  }
+  LOG(WARNING) << "Wait for the queries of the first main session of bot " << get_bot_label()
+               << "; updates are delivered meanwhile; active requests: "
+               << (active_requests.empty() ? td::string("none") : active_requests);
+  // the main session #0 gets no new queries; TDLib reports with xfirst_main_session_idle, that it has none in flight
+  // (td-patch 0008)
+  do_send_request(
+      make_object<td_api::setOption>("xfirst_main_session", make_object<td_api::optionValueBoolean>(true)),
+      td::make_unique<TdOnRestartStepCallback>(this, restart_generation_, &Client::on_first_session_excluded,
+                                               "failed to exclude the first main session: "));
+  // from now on TDLib copies every push to the next instance; the answer is the clean point: every push, which wasn't
+  // copied, was handled, nothing is held and no getDifference runs (td-patch 0008, report RC2 I4)
+  // test only: fail_relay_updates makes TDLib refuse the request, whose option name is too long
+  td::string relay_option = get_test_hook("fail_relay_updates", 0) > 0 ? td::string(256, 'x') : "xrelay_updates";
+  do_send_request(make_object<td_api::setOption>(relay_option, make_object<td_api::optionValueBoolean>(true)),
+                  td::make_unique<TdOnRestartStepCallback>(this, restart_generation_, &Client::on_relay_clean,
+                                                           "failed to relay updates: "));
 }
 
 void Client::on_successor_key_requested(td::uint64 restart_generation, object_ptr<td_api::Object> result) {
@@ -8833,6 +8864,10 @@ void Client::finish_restart_preparation(BotMetrics::KeyStepResult result, td::Sl
 }
 
 void Client::restart(double drain_timeout, td::Promise<td::Unit> promise) {
+  if (is_first_session_handover_ && restart_state_ == RestartState::Preparing) {
+    // the ClientManager delays getUpdates from now on; see check_restart
+    restart_state_ = RestartState::None;
+  }
   if (!can_restart()) {
     if (is_hot_restart_) {
       is_hot_restart_ = false;
@@ -8854,24 +8889,6 @@ void Client::restart(double drain_timeout, td::Promise<td::Unit> promise) {
   restart_webhook_generation_ = webhook_generation_;
   restart_deadline_ = td::Time::now() + drain_timeout;
   is_webhook_paused_ = false;
-  is_first_session_requested_ = false;
-  is_first_session_idle_ = false;
-  is_relay_clean_ = false;
-  if (is_first_session_handover_) {
-    // the main session #0 gets no new queries; the pause ends only after it has none in flight, which TDLib reports
-    // with xfirst_main_session_idle (td-patch 0008)
-    do_send_request(
-        make_object<td_api::setOption>("xfirst_main_session", make_object<td_api::optionValueBoolean>(true)),
-        td::make_unique<TdOnRestartStepCallback>(this, restart_generation_, &Client::on_first_session_excluded,
-                                                 "failed to exclude the first main session: "));
-    // from now on TDLib copies every push to the next instance; the answer is the clean point: every push, which wasn't
-    // copied, was handled, nothing is held and no getDifference runs (td-patch 0008, report RC2 I4)
-    // test only: fail_relay_updates makes TDLib refuse the request, whose option name is too long
-    td::string relay_option = get_test_hook("fail_relay_updates", 0) > 0 ? td::string(256, 'x') : "xrelay_updates";
-    do_send_request(make_object<td_api::setOption>(relay_option, make_object<td_api::optionValueBoolean>(true)),
-                    td::make_unique<TdOnRestartStepCallback>(this, restart_generation_, &Client::on_relay_clean,
-                                                             "failed to relay updates: "));
-  }
 
   if (!webhook_id_.empty()) {
     // stop sending of new updates; the updates being sent must be answered by the bot before the restart, because
@@ -8929,11 +8946,23 @@ void Client::check_restart() {
   }
   if (restart_state_ == RestartState::Preparing) {
     // requests aren't delayed and the webhook isn't paused yet, so it can be changed
+    if (is_first_session_handover_ && is_first_session_idle_ && is_relay_clean_) {
+      // the state is kept until restart(), so that a close of the instance meanwhile cancels the restart as usual
+      cancel_timeout();
+      return restart_promise_.set_value(td::Unit());
+    }
     if (td::Time::now() < restart_deadline_) {
       return set_timeout_at(restart_deadline_);
     }
     if (!is_hot_restart_) {
       return prepare_hot_restart(-1);  // session_count wasn't received in time
+    }
+    if (is_first_session_handover_) {
+      // a safety net, which is logged as a failure: nothing was handed over, and the restart is retried later
+      return cancel_restart(RestartFailReason::DrainTimeout,
+                            !is_first_session_idle_
+                                ? td::Slice("the first main session didn't finish its queries in time")
+                                : td::Slice("the relay of updates didn't reach its clean point in time"));
     }
     return finish_restart_preparation(BotMetrics::KeyStepResult::Timeout, "timeout");
   }
@@ -8946,12 +8975,7 @@ void Client::check_restart() {
     case RestartState::Pausing:
       if (now >= restart_deadline_) {
         // a safety net, which is logged as a failure: nothing was handed over, and the restart is retried later
-        return cancel_restart(RestartFailReason::DrainTimeout,
-                              is_first_session_handover_ && !is_first_session_idle_
-                                  ? td::Slice("the first main session didn't finish its queries in time")
-                              : is_first_session_handover_ && !is_relay_clean_
-                                  ? td::Slice("the relay of updates didn't reach its clean point in time")
-                                  : td::Slice("active requests weren't finished in time"));
+        return cancel_restart(RestartFailReason::DrainTimeout, "active requests weren't finished in time");
       }
       if (long_poll_query_) {
         // answer the getUpdates request immediately; new requests are kept by the ClientManager till the restart end
@@ -9177,7 +9201,7 @@ void Client::on_restart_retired(td::uint64 restart_generation, object_ptr<td_api
 }
 
 void Client::on_first_session_excluded(td::uint64 restart_generation, object_ptr<td_api::Object> /*result*/) {
-  if (restart_generation != restart_generation_ || restart_state_ != RestartState::Pausing) {
+  if (restart_generation != restart_generation_ || restart_state_ != RestartState::Preparing) {
     return;
   }
   // updates and answers are received in order, so only a value of xfirst_main_session_idle received after the answer is
@@ -9186,7 +9210,7 @@ void Client::on_first_session_excluded(td::uint64 restart_generation, object_ptr
 }
 
 void Client::on_relay_clean(td::uint64 restart_generation, object_ptr<td_api::Object> /*result*/) {
-  if (restart_generation != restart_generation_ || restart_state_ != RestartState::Pausing ||
+  if (restart_generation != restart_generation_ || restart_state_ != RestartState::Preparing ||
       get_test_hook("ignore_relay_clean", 0) > 0) {
     return;
   }
@@ -11000,11 +11024,13 @@ void Client::on_update(object_ptr<td_api::Object> result) {
               static_cast<td::uint64>(move_object_as<td_api::optionValueInteger>(update->value_)->value_);
         }
       }
-      if (name == "xfirst_main_session_idle" && restart_state_ == RestartState::Pausing && is_first_session_requested_ &&
-          update->value_->get_id() == td_api::optionValueBoolean::ID &&
+      if (name == "xfirst_main_session_idle" && restart_state_ == RestartState::Preparing &&
+          is_first_session_requested_ && update->value_->get_id() == td_api::optionValueBoolean::ID &&
           static_cast<const td_api::optionValueBoolean *>(update->value_.get())->value_) {
         // the main session #0 has no queries in flight and gets no new ones (td-patch 0008)
         is_first_session_idle_ = true;
+        LOG(WARNING) << "The first main session of bot " << get_bot_label() << " has no queries in flight after "
+                     << (td::Time::now() - restart_start_time_) << " seconds";
         check_restart();
       }
       if (name == "xsuccessor_key_ready" && restart_state_ == RestartState::Preparing && is_successor_key_requested_ &&

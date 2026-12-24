@@ -199,9 +199,9 @@ check_restarts (1 s tick)            ClientInfo state   routing in send()       
 
 Selection in `check_restarts` (~L288), once per second:
 
-1. If `restarting_client_id_` is still restarting: if it lasts longer than drain timeout + `MAX_RESTART_DURATION`
-   (120 s) and has queued queries, fail them with `429 retry after 1` (`RestartTimeout`); return (one restart at a
-   time).
+1. If `restarting_client_id_` is still restarting: if queries are delayed (since `Pausing`) for longer than drain
+   timeout + `MAX_RESTART_DURATION` (120 s) and it has queued queries, fail them with `429 retry after 1`
+   (`RestartTimeout`); return (one restart at a time).
 2. Return if `now < next_restart_time_` (cooldown `--tdlib-restart-cooldown-seconds`, set at every `start_restart`).
 3. `can_restart(info)` = state `None`, `Client` present, `Client::can_restart()` (TDLib present, authorized, not
    closing/logging out, `!need_close_`, no restart, no `setWebhook` in progress).
@@ -224,7 +224,8 @@ the `Client` and its TDLib instance are replaced. The new `Client` reuses the sa
 
 ```
 start_restart (flag on) ──────────►  Preparing          everything -> Client       Preparing (getOption session_count;
-     Client::prepare_restart(P0)                                                     key step up to 10 s)
+     Client::prepare_restart(P0)                                                     key step up to 10 s, or the wait for
+                                                                                     #0 and the relay up to drain)
  P0 ok -> on_restart_prepared ─────► Pausing            as above                   always hot with the flag (Client)
      Client::restart(drain, P1)      ... as above ...
  P2 ok, Client::is_retired() ──────► finish_restart     -                          old: Closing (retired);

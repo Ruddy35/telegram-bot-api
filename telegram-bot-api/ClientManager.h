@@ -106,7 +106,8 @@ class ClientManager final : public td::Actor {
     bool was_authorized_ = false;
 
     // graceful restart of the TDLib instance
-    //  Preparing: a hot handover is being prepared; queries aren't delayed; the Client is in the state Preparing;
+    //  Preparing: a hot handover is being prepared; queries aren't delayed; the Client is in the state Preparing until
+    //    the main session #0, which is handed over, has no queries in flight, which can take seconds;
     //  Pausing: getUpdates queries are delayed; the Client is in the state Pausing;
     //  Draining: all queries are delayed; the Client is in the states Paused, Draining, GoingOffline or Offline;
     //  Closing: all queries are delayed; the TDLib instance is being closed.
@@ -114,6 +115,8 @@ class ClientManager final : public td::Actor {
     RestartState restart_state_ = RestartState::None;
     std::queue<PromisedQueryPtr> restart_queries_;  // queries received during the restart
     double restart_start_time_ = 0.0;
+    double restart_delay_start_time_ = 0.0;  // since then getUpdates queries are delayed
+    td::int32 delayed_get_updates_count_ = 0;
     double scheduled_restart_time_ = 0.0;  // time of the next periodic restart; 0 if none
     double restart_retry_time_ = 0.0;      // the restart can't be automatically retried before the time
     td::int32 restart_count_ = 0;          // finished restarts

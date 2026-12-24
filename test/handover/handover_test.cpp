@@ -2171,8 +2171,9 @@ void test_dedup_calls(const char *client_source_path) {
 }
 
 // the main session #0 is handed over at the cut by facts (report RC2, 4.3 and 4.7; td-patch 0008): with session
-// continuation the key step of td-patch 0004 is skipped; the pause sets xfirst_main_session and ends only after
-// xfirst_main_session_idle received after its answer; the cut releases #0 with xrelease_first_main_session and saves
+// continuation the key step of td-patch 0004 is skipped; the preparation, during which nothing is delayed and the bot
+// gets its updates as usual, sets xfirst_main_session and ends only after xfirst_main_session_idle received after its
+// answer, and only then the ClientManager delays getUpdates and the Client pauses the delivery; the cut releases #0 with xrelease_first_main_session and saves
 // and copies the database only after its answer, when the session is published for the next instance; a cancel resets
 // xfirst_main_session, so that a new #0 of the instance continues the released one; every start resets it, because the
 // database of the next instance is a copy, in which #0 was excluded
@@ -2194,31 +2195,50 @@ void test_first_session_calls(const char *client_source_path) {
         "if (session_count < 2) {", "if (is_session_continuation_enabled()) {",
         "\"Skip temporary key for the next TDLib instance of bot \"",
         "\": the next instance continues the first main session\"",
-        "metrics_->on_handover_key_step(BotMetrics::KeyStepResult::Skipped);", "is_first_session_handover_ = true;",
-        "return restart_promise_.set_value(td::Unit());", "\"xprepare_successor_key\""},
+        "metrics_->on_handover_key_step(BotMetrics::KeyStepResult::Skipped);",
+        "return prepare_first_session_handover();", "\"xprepare_successor_key\""},
        "the key step isn't skipped with a line and the result skipped, when the next instance continues the main "
        "session #0"},
       {"void Client::prepare_restart(td::Promise<td::Unit> promise) {",
        {"is_hot_restart_ = false;", "is_first_session_handover_ = false;"},
        "a new restart keeps the handover of #0 of the previous one"},
-      {"void Client::restart(double drain_timeout,",
-       {"if (!can_restart()) {", "is_first_session_handover_ = false;", "reset_hot_restart_options(false);",
-        "restart_state_ = RestartState::Pausing;", "is_first_session_requested_ = false;",
-        "is_first_session_idle_ = false;", "if (is_first_session_handover_) {", "\"xfirst_main_session\"",
+      {"void Client::prepare_first_session_handover() {",
+       {"is_first_session_handover_ = true;", "is_first_session_requested_ = false;", "is_first_session_idle_ = false;",
+        "is_relay_clean_ = false;", "restart_deadline_ = td::Time::now() + parameters_->tdlib_restart_drain_timeout_;",
+        "set_timeout_at(restart_deadline_);", "\"xfirst_main_session\"",
         "make_object<td_api::optionValueBoolean>(true)", "&Client::on_first_session_excluded",
-        "\"failed to exclude the first main session: \"", "check_restart();"},
-       "the pause doesn't exclude the main session #0"},
+        "\"failed to exclude the first main session: \""},
+       "the preparation doesn't exclude the main session #0"},
+      // the state Preparing, which cancels the restart at a close of the instance, is kept until restart()
+      {"void Client::check_restart() {",
+       {"if (restart_state_ == RestartState::Preparing) {",
+        "if (is_first_session_handover_ && is_first_session_idle_ && is_relay_clean_) {", "cancel_timeout();",
+        "return restart_promise_.set_value(td::Unit());", "if (td::Time::now() < restart_deadline_) {",
+        "return prepare_hot_restart(-1);", "if (is_first_session_handover_) {",
+        "return cancel_restart(RestartFailReason::DrainTimeout,",
+        "\"the first main session didn't finish its queries in time\"",
+        "\"the relay of updates didn't reach its clean point in time\"",
+        "case RestartState::Pausing:", "long_poll_wakeup(true);"},
+       "the preparation ends without the facts, that #0 is idle and the relay reached its clean point, or the long "
+       "poll "
+       "is woken before it"},
+      {"void Client::restart(double drain_timeout,",
+       {"if (is_first_session_handover_ && restart_state_ == RestartState::Preparing) {",
+        "restart_state_ = RestartState::None;", "if (!can_restart()) {", "is_first_session_handover_ = false;",
+        "reset_hot_restart_options(false);", "restart_state_ = RestartState::Pausing;", "&WebhookActor::pause",
+        "check_restart();"},
+       "the pause doesn't take the prepared state over, or doesn't reset it, when the bot can't be restarted"},
       {"bool Client::can_finish_restart_pause() const {",
        {"(!is_first_session_handover_ || (is_first_session_idle_ && is_relay_clean_));"},
-       "the pause doesn't wait for the facts, that #0 is idle and the relay reached its clean point"},
+       "the pause doesn't check the facts, that #0 is idle and the relay reached its clean point"},
       {"void Client::on_first_session_excluded(",
-       {"if (restart_generation != restart_generation_ || restart_state_ != RestartState::Pausing) {", "return;",
+       {"if (restart_generation != restart_generation_ || restart_state_ != RestartState::Preparing) {", "return;",
         "is_first_session_requested_ = true;"},
        "the answer to xfirst_main_session isn't awaited"},
       {"void Client::on_update(object_ptr<td_api::Object> result) {",
-       {"name == \"xfirst_main_session_idle\" && restart_state_ == RestartState::Pausing && is_first_session_requested_",
-        "->value_", "is_first_session_idle_ = true;", "check_restart();"},
-       "xfirst_main_session_idle doesn't end the pause, or ends it before the answer to xfirst_main_session"},
+       {"name == \"xfirst_main_session_idle\" && restart_state_ == RestartState::Preparing &&",
+        "is_first_session_requested_", "->value_", "is_first_session_idle_ = true;", "check_restart();"},
+       "xfirst_main_session_idle doesn't end the preparation, or ends it before the answer to xfirst_main_session"},
       {"void Client::on_restart_retired(",
        {"is_update_buffering_ = true;", "if (is_first_session_handover_) {", "return do_send_request(",
         "\"xrelease_first_main_session\"", "&Client::on_first_session_released",
@@ -2839,16 +2859,16 @@ void test_query_and_close_calls(const char *client_source_path) {
        {"Close retired TDLib instance of bot ", "need_close_ = true;", "make_object<td_api::close>()"}},
       {"void Client::on_update(object_ptr<td_api::Object> result) {",
        {"bool is_dropped = is_retired_ && is_dropped_by_retirement(*result);"}},
-      // the pause waits for the clean point of the relay; the cut goes on at the answer to network-off
-      {"void Client::restart(double drain_timeout, td::Promise<td::Unit> promise) {",
-       {"is_relay_clean_ = false;", "if (is_first_session_handover_) {", "\"xfirst_main_session\"",
+      // the preparation waits for the clean point of the relay; the cut goes on at the answer to network-off
+      {"void Client::prepare_first_session_handover() {",
+       {"is_relay_clean_ = false;", "\"xfirst_main_session\"",
         "get_test_hook(\"fail_relay_updates\", 0) > 0 ? td::string(256, 'x') : \"xrelay_updates\";",
         "make_object<td_api::setOption>(relay_option, make_object<td_api::optionValueBoolean>(true))",
         "&Client::on_relay_clean,", "\"failed to relay updates: \""}},
       {"bool Client::can_finish_restart_pause() const {",
        {"(!is_first_session_handover_ || (is_first_session_idle_ && is_relay_clean_));"}},
       {"void Client::on_relay_clean(",
-       {"if (restart_generation != restart_generation_ || restart_state_ != RestartState::Pausing ||",
+       {"if (restart_generation != restart_generation_ || restart_state_ != RestartState::Preparing ||",
         "get_test_hook(\"ignore_relay_clean\", 0) > 0) {", "is_relay_clean_ = true;", "check_restart();"}},
       {"void Client::on_restart_network_disabled(td::uint64 restart_generation, bool is_ok) {",
        {"if (is_hot_restart_) {", "return start_hot_retirement();", "restart_state_ = RestartState::Offline;",

@@ -179,6 +179,9 @@ void ClientManager::send(PromisedQueryPtr query) {
       query->set_stat_actor(client_info->stat_.actor_id(&client_info->stat_));
       return query->set_retry_after_error(1, QueryFailReason::RestartQueueFull);
     }
+    if (query->method() == "getupdates") {
+      client_info->delayed_get_updates_count_++;
+    }
     client_info->restart_queries_.push(std::move(query));
     return;
   }
@@ -329,8 +332,9 @@ void ClientManager::check_restarts(double now) {
     if (client_info == nullptr || client_info->restart_state_ == ClientInfo::RestartState::None) {
       restarting_client_id_ = 0;
     } else {
-      if (now > client_info->restart_start_time_ + parameters_->tdlib_restart_drain_timeout_ + MAX_RESTART_DURATION &&
-          !client_info->restart_queries_.empty()) {
+      if (!client_info->restart_queries_.empty() && now > client_info->restart_delay_start_time_ +
+                                                              parameters_->tdlib_restart_drain_timeout_ +
+                                                              MAX_RESTART_DURATION) {
         // must never happen; don't keep connections open forever
         LOG(ERROR) << "Restart of TDLib instance of bot " << get_bot_label(*client_info) << " lasts for "
                    << (now - client_info->restart_start_time_) << " seconds in state "
@@ -465,6 +469,8 @@ void ClientManager::on_restart_prepared(td::uint64 id, td::Result<td::Unit> resu
   }
 
   client_info->restart_state_ = ClientInfo::RestartState::Pausing;
+  client_info->restart_delay_start_time_ = td::Time::now();
+  client_info->delayed_get_updates_count_ = 0;
   send_closure(client_info->client_, &Client::restart, parameters_->tdlib_restart_drain_timeout_,
                td::PromiseCreator::lambda([actor_id = actor_id(this), id](td::Result<td::Unit> result) {
                  send_closure(actor_id, &ClientManager::on_restart_paused, id, std::move(result));
@@ -1123,6 +1129,11 @@ void ClientManager::raw_event(const td::Event::Raw &event) {
     if ((link_token & 1) == info->client_bit_) {
       info->is_client_authorized_ = true;
       if (info->is_restart_uncounted_) {
+        // the new instance answers the delayed getUpdates queries now
+        LOG(WARNING) << "Delayed getUpdates of bot " << get_bot_label(*info) << " for "
+                     << (td::Time::now() - info->restart_delay_start_time_)
+                     << " seconds until the new TDLib instance was authorized; delayed "
+                     << info->delayed_get_updates_count_ << " requests";
         count_finished_restart(info);
       }
     }

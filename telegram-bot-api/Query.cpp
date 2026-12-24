@@ -164,7 +164,8 @@ void Query::send_request_stat() const {
     return;
   }
   send_closure(stat_actor_, &BotStatActor::add_event<ServerBotStat::Request>,
-               ServerBotStat::Request{query_size(), file_count(), files_size(), files_max_size()}, td::Time::now());
+               ServerBotStat::Request{query_size(), file_count(), files_size(), files_max_size(), stat_method_id_},
+               td::Time::now());
 }
 
 void Query::send_response_stat() const {

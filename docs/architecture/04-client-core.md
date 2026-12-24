@@ -379,9 +379,11 @@ Preparing: has_hot_option_error_ -> cancel_restart (P0 error; retried with the b
            otherwise setOption(xprepare_successor_key=true); wait for updateOption
            xsuccessor_key_ready=true received after that answer, or 10 s; on a timeout or an error reset the option;
            state None, P0.ok
-restart (hot): as above, but can_finish_restart_pause() ignores the active request count; with session continuation
-          also setOption(xfirst_main_session) and setOption(xrelay_updates=true), and the pause waits for the facts
-          xfirst_main_session_idle and the answer to xrelay_updates (the clean point of the relay, on_relay_clean)
+           with session continuation instead of the key prepare_first_session_handover: setOption(xfirst_main_session)
+           and setOption(xrelay_updates=true); wait up to drain_timeout for the facts xfirst_main_session_idle and the
+           answer to xrelay_updates (the clean point of the relay, on_relay_clean); nothing is delayed or paused
+           meanwhile; P0.ok, but the state stays Preparing until restart(), so that a close meanwhile cancels as usual
+restart (hot): as above, but can_finish_restart_pause() ignores the active request count
 continue_restart (hot): cut deadline = now + 2 s
 Draining (hot): -> GoingOffline at once; the answer to network-off -> start_hot_retirement at once, no quiet wait ->
 Retiring: setOption(xkeep_temp_auth_keys=true), setOption(xinvoke_without_updates=true); its answer is the cut:

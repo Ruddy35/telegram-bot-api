@@ -11,11 +11,12 @@ TDLib trusts only with the test-only patch handover/0007-test-only-trust-test-rs
 of the harness of handover/ (handover/README.md, "Offline tests"); with another build it is skipped.
 
 The oracle is the one of report 6.2 at the Bot API: every update, which the fake DC pushes, reaches getUpdates exactly
-once by its identity: a message by its chat and identifier, an edit by its chat, identifier and edit date, a callback
-query by its identifier, a chosen inline result by its result identifier, a poll state by its poll, a channel post by
-its channel and identifier. The kinds are a message of the private chat (the common message box), an edit of a message,
-which the next instance never saw, an edit, whose date Telegram hides from users (edit_hide), a callback query, a chosen
-inline result and a poll state (no sequence), a post of a broadcast channel and a message of a supergroup (the PTS of a
+once by its identity, and the identifiers of all updates of a run (update_id) are consecutive and come in their order.
+The identity of a message is its chat and identifier, of an edit its chat, identifier and edit date, of a callback query
+its identifier, of a chosen inline result its result identifier, of a poll state its poll, of a channel post its channel
+and identifier. The kinds are a message of the private chat (the common message box), an edit of a message, which the
+next instance never saw, an edit, whose date Telegram hides from users (edit_hide), a callback query, a chosen inline
+result and a poll state (no sequence), a post of a broadcast channel and a message of a supergroup (the PTS of a
 channel). The test waits only for facts: lines of the fake DC, lines of the log of the server and of TDLib, and updates;
 no check is about time. The steps of a hand-over are held at their boundaries by the fake DC, which holds queries and
 pushes to a session when it has no connection.
@@ -54,6 +55,20 @@ Scenarios (the default is all of them):
   and the bot never has a third main session.
 - cold_start: the server is stopped and started again: a repeated old update with a PTS up to the start PTS isn't
   delivered (the rule S of td-patch 0005, W27), a new one is.
+- slow_query: the fake DC holds the answer to a query in A's main session #0, so that the handover must wait for it. The
+  bot gets its updates meanwhile (v10.3.6 and v10.3.7 delayed getUpdates during the whole wait, up to 10 seconds in
+  production): a long poll of before the restart isn't cut short, updates of every kind are returned and confirmed,
+  while the query is unanswered. Three handovers in a row with different requests of the poller at the end of the wait
+  and in the pause (slow_handover): an unconfirmed update, a broken connection and a repeated request with the old
+  offset; a confirmation by A and one by B; nobody polls. slow_query_two_sessions: the same with session_count 2;
+  slow_query_second_attempt: with a next instance, which fails to start once.
+- slow_query_gap: #0 becomes idle, but the relay isn't clean: updates are delivered until its clean point.
+- slow_query_allowed_updates: getUpdates changes the list of allowed updates, while #0 is waited for.
+- slow_query_webhook: a webhook receives updates, while #0 is waited for; it is deleted and set again meanwhile.
+- webhook_changes: the webhook is changed during the wait and around its end in a series of restarts.
+- cancel_wait: #0 stays busy until the deadline of the wait: a cancel, then a second handover.
+- close_in_wait: the method close and a stop of the server during the wait.
+- random_polls: handovers under random pushes and requests of the poller; CONTINUATION_TEST_SEED is the seed.
 
 With --without-continuation (the test hook disable_session_continuation) only kinds runs: B opens new sessions, A is
 closed with network as before, and nothing is pushed to A's sessions after its close (an update, which Telegram pushes
@@ -64,9 +79,13 @@ Usage:
       [--without-continuation] [--fail-if-skipped] [<scenario> ...]
 --fail-if-skipped makes a build without the test-only patch a failure (test/run_all.sh with a harness build).
 """
+import http.server
+import json
 import os
+import random
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -81,7 +100,9 @@ from testlib import BOT_ID, TOKEN, metric_by_label, metric_sum, wait_for  # noqa
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SCHEME = os.path.join(ROOT, 'td', 'td', 'generate', 'scheme')
 SCENARIOS = ['kinds', 'lifetime', 'cancel_pause', 'cancel_cut', 'relay_refused', 'successor_failure',
-             'successor_takeover', 'two_sessions', 'cold_start']
+             'successor_takeover', 'two_sessions', 'cold_start', 'slow_query', 'slow_query_two_sessions',
+             'slow_query_second_attempt', 'slow_query_gap', 'slow_query_allowed_updates', 'slow_query_webhook',
+             'webhook_changes', 'cancel_wait', 'close_in_wait', 'random_polls']
 USER_CHAT = 5000001
 CHANNEL_CHAT = -1001000000001
 SUPERGROUP_CHAT = -1001000000002
@@ -246,12 +267,29 @@ class Pushes:
 
 
 class Updates:
-    """Receives updates with getUpdates and keeps their identities in their order."""
+    """Receives updates with getUpdates and keeps their identities in their order. An update, which a request with an
+    old offset returns again, must be the same as before and isn't received twice."""
 
     def __init__(self, server):
         self.server = server
         self.offset = 0
         self.received = []
+        self.by_id = {}  # update_id -> identity, in the order of the first receipts
+        self.lock = threading.Lock()
+
+    def record(self, update):
+        with self.lock:
+            ident = identity(update)
+            if update['update_id'] not in self.by_id:
+                self.by_id[update['update_id']] = ident
+                self.received.append(ident)
+            elif self.by_id[update['update_id']] != ident:
+                check(False, 'update_id %d is %s and %s' % (update['update_id'], self.by_id[update['update_id']],
+                                                            ident))
+
+    def confirm(self):
+        """The next request confirms every received update."""
+        self.offset = max(self.by_id) + 1
 
     def fetch(self, timeout=1):
         answer, _ = self.server.api('getUpdates', offset=self.offset, timeout=timeout)
@@ -263,7 +301,7 @@ class Updates:
         assert answer['ok'], answer
         for update in answer['result']:
             self.offset = update['update_id'] + 1
-            self.received.append(identity(update))
+            self.record(update)
 
     def wait(self, expected, timeout=60):
         """Fetches until every expected identity is received; the timeout only ends a test, which makes no
@@ -383,15 +421,20 @@ class Run:
         self.deliver('the barrier messages to %s' % ' '.join(slots))
         self.updates.fetch(0)
 
-    def check_exactly_once(self, expected=None, allowed_duplicates=()):
+    def check_exactly_once(self, expected=None, allowed_duplicates=(), is_ordered=True):
         """Checks the oracle; allowed_duplicates are the documented residue of an emergency path, which may be
-        received twice."""
+        received twice. The identifiers of all updates of the run are consecutive, and the updates were received in
+        their order, unless is_ordered is False, because the poller sent concurrent requests."""
         expected = self.pushes.expected if expected is None else expected
         received = self.updates.received
         duplicates = sorted({x for x in received if received.count(x) > 1 and x not in allowed_duplicates}, key=str)
         residue = sorted({x for x in received if received.count(x) > 1 and x in allowed_duplicates}, key=str)
         unexpected = sorted(set(received) - set(expected), key=str)
         missing = sorted(set(expected) - set(received), key=str)
+        ids = list(self.updates.by_id)
+        ids = ids if is_ordered else sorted(ids)
+        check(ids == list(range(ids[0], ids[0] + len(ids))), '%s: the %d values of update_id are consecutive%s' % (
+            self.name, len(ids), ' and in the order of the receipts' if is_ordered else ''))
         ok = not duplicates and not unexpected and not missing and all(received.count(x) <= 2 for x in residue)
         return check(ok, '%s: getUpdates returns each of the %d pushed updates exactly once%s%s' % (
             self.name, len(expected), '' if not (duplicates or unexpected or missing) else
@@ -920,6 +963,742 @@ def scenario_cold_start(run):
     run.stop()
 
 
+def poll_in_thread(run, **params):
+    """A getUpdates request in a thread; the thread gets the answer and its identities, when it is answered."""
+    def poll():
+        thread.answer = run.server.api('getUpdates', http_timeout=120, **params)[0]
+        thread.identities = [identity(update) for update in thread.answer.get('result') or []]
+        for update in thread.answer.get('result') or []:
+            run.updates.record(update)
+
+    thread = threading.Thread(target=poll, daemon=True)
+    thread.answer = None
+    thread.identities = None
+    thread.start()
+    return thread
+
+
+def send_broken_poll(run, **params):
+    """Sends a getUpdates request over a connection, which the caller closes before the answer is read."""
+    connection = socket.create_connection(('127.0.0.1', run.server.api_port))
+    body = json.dumps(params).encode()
+    connection.sendall(b'POST /bot%s/getUpdates HTTP/1.1\r\nHost: test\r\nContent-Type: application/json\r\n'
+                       b'Content-Length: %d\r\n\r\n%s' % (TOKEN.encode(), len(body), body))
+    return connection
+
+
+def restart_facts(run):
+    """(the state of the restart on the statistics page or None, the number of the delayed requests)"""
+    stats = run.server.stats()
+    return stats.get('tdlib_restart_state'), int(stats.get('tdlib_restart_delayed_query_count', 0))
+
+
+def occupy_first_session(run, slots):
+    """Requests, which the fake DC holds, are in flight in every main session; returns the threads, the first one is the
+    one of #0."""
+    threads = start_held_requests(run, len(slots))
+    while len(threads) < 10 and 'k0' not in [thread.slot for thread in threads]:
+        threads += start_held_requests(run, 1)
+    check('k0' in [thread.slot for thread in threads], '%s: a request is in flight in A\'s #0' % run.name)
+    return sorted(threads, key=lambda thread: thread.slot)
+
+
+def request_restart(run):
+    """Requests a restart, returns the number of the lines of the log before it."""
+    since = len(run.lines(''))
+    # the cooldown applies to requested restarts too, so the request is only noted here
+    check(int(run.server.stats('?restart=%d' % BOT_ID)['tdlib_restart_requested']) == 1,
+          '%s: restart requested' % run.name)
+    return since
+
+
+def lines_since(run, since, text):
+    return [line for line in run.lines('')[since:] if text in line]
+
+
+def wait_line(run, since, text, what=None):
+    return wait_for(lambda: lines_since(run, since, text), 60, what or 'the line "%s"' % text)[0]
+
+
+EXCLUDED = 'Send no new queries to the first main session'
+CLEAN = 'Reach the clean point of the relay of updates of the bot after '
+IDLE = 'The first main session of bot %d has no queries in flight after ' % BOT_ID
+PAUSED = 'Start graceful restart of TDLib instance after '
+CUT = 'to a new TDLib instance: cut in'
+CANCEL = 'Cancel graceful restart of TDLib instance: '
+
+
+def updates_during_wait(run, slots, threads):
+    """The point of the test: #0 of A has a query in flight, whose answer the fake DC holds, and the bot gets its
+    updates as if there was no restart. Every check is about facts, which hold while the query is unanswered. Returns
+    the number of the lines of the log before the restart. v10.3.7 fails: it answered the long poll at the start of the
+    wait and delayed the next ones until its end."""
+    p = run.pushes
+    run.updates.fetch(0)
+    # a long poll, which waits at A since before the restart
+    poll = poll_in_thread(run, offset=run.updates.offset, timeout=50)
+    active = len([thread for thread in threads if thread.is_alive()]) + 1
+    wait_for(lambda: metric_sum(run.server.metrics(), 'tgbotapi_bot_active_requests', bot=BOT_ID) == active, 30,
+             'the long poll')
+    since = request_restart(run)
+    wait_line(run, since, EXCLUDED)
+    wait_line(run, since, CLEAN)
+    p.push('m', 'k1')
+    poll.join(60)
+    check(poll.identities == [p.expected[-1]],
+          '%s: the long poll of before the restart isn\'t cut short: it returns the next update: %s' % (
+              run.name, poll.answer if poll.identities != [p.expected[-1]] else poll.identities))
+    run.updates.confirm()
+    # updates of every kind created during the wait, also in A's #0, which only gets no new queries
+    for round_slots in ([slots[1]], slots):
+        p.push_all(round_slots)
+        run.deliver('while #0 is waited for')
+    run.updates.fetch(0)
+    state, delayed = restart_facts(run)
+    check(threads[0].is_alive() and state == 'preparing' and delayed == 0 and not lines_since(run, since, CANCEL) and
+          not lines_since(run, since, PAUSED) and not lines_since(run, since, IDLE),
+          '%s: getUpdates returned and confirmed all of them, while the request in A\'s #0 was unanswered: state %s, '
+          'delayed %d, %s' % (run.name, state, delayed, text_of(lines_since(run, since, CANCEL))))
+    return since
+
+
+def check_switch_order(run, since, delayed=None):
+    """The order of the facts of a switch: #0 is excluded and idle and the relay is clean, before the delivery is
+    paused; the cut follows; the log names the number of the delayed getUpdates requests."""
+    all_lines = run.lines('')[since:]
+
+    def pos(text):
+        return next((i for i, line in enumerate(all_lines) if text in line), -1)
+
+    order = [pos(EXCLUDED), pos(IDLE), pos(PAUSED), pos(CUT)]
+    check(-1 not in order and order == sorted(order) and -1 < pos(CLEAN) < pos(PAUSED),
+          '%s: the delivery is paused only after #0 is idle and the relay is clean: %s, the clean point %d' % (
+              run.name, order, pos(CLEAN)))
+    waiting = lines_since(run, since, 'Wait for the queries of the first main session of bot ')
+    check(len(waiting) == 1 and re.search(r'active requests: .*\bsendmessage \d', waiting[0]),
+          '%s: the log names the methods of the active requests at the start of the wait: %s' % (
+              run.name, text_of(waiting)))
+    line = wait_line(run, since, 'Delayed getUpdates of bot ')
+    match = re.search(r'for [\d.e+-]+ seconds until the new TDLib instance was authorized; delayed (\d+) requests',
+                      line)
+    check(match and (delayed is None or int(match.group(1)) == delayed),
+          '%s: the log has the number of the delayed getUpdates requests%s: %s' % (
+              run.name, '' if delayed is None else ' (%d)' % delayed, text_of([line])))
+
+
+def finish_overlap(run, slots, since, threads):
+    """The overlap, the close of A and updates after it."""
+    p = run.pushes
+    p.push_all(slots)
+    run.deliver('overlap')
+    check(any(thread.is_alive() for thread in threads), '%s: A still has a request' % run.name)
+    run.dc.send('release')
+    run.dc.wait('released ')
+    for thread in threads:
+        thread.join(30)
+    wait_line(run, since, 'Previous TDLib instance of bot', 'B after the close of A')
+    wait_for(lambda: set(slots) <= run.dc.live_slots(), 30, 'B continues A\'s sessions')
+    p.push_all(slots)
+    run.deliver('after the close of A')
+
+
+def release_first_session(run):
+    run.dc.send('release k0 messages.sendMessage')
+    run.dc.wait('released ')
+
+
+def slow_handover(run, slots, variant):
+    """A handover, whose wait for #0 lasts, until the test has checked the delivery. The variants are the requests of
+    the poller at the end of the wait and in the pause, which the test hook restart_continue_delay_seconds widens, so
+    that they arrive, when the ClientManager delays them, and before the cut:
+    - repeat: A returns updates right before the pause, whose offset isn't confirmed; in the pause a request with the
+      old offset comes over a connection, which is closed before the answer, and the same request again: B returns the
+      same updates with the same identifiers and the ones, which came in the pause, and then confirms them;
+    - confirm: A confirms an offset right before the pause and returns an update, B confirms it with the request, which
+      came in the pause and becomes a long poll at B, and which returns the next update of B;
+    - nobody: nobody polls from the wait until the end of the switch."""
+    p = run.pushes
+    threads = occupy_first_session(run, slots)
+    since = updates_during_wait(run, slots, threads)
+    delayed = 0
+    offset = run.updates.offset
+    other_slots = slots[1:]
+    if variant == 'repeat':
+        p.push_all(other_slots, 'mq')
+        wait_for(lambda: int(run.server.stats().get('pending_update_count', 0)) == 2 * len(other_slots), 30,
+                 'the pending updates')
+        early = poll_in_thread(run, offset=offset, limit=1, timeout=50)
+        early.join(60)
+        check(threads[0].is_alive() and len(early.identities) == 1, '%s: A returned an update right before the pause' %
+              run.name)
+    elif variant == 'confirm':
+        p.push('m', 'k1')
+        run.deliver('A confirms the offset right before the pause')
+    else:
+        p.push_all(slots)
+    release_first_session(run)
+    wait_line(run, since, 'Continue the restart of bot ', 'the pause')
+    poll = None
+    if variant == 'repeat':
+        broken = send_broken_poll(run, offset=offset, timeout=50)
+        wait_for(lambda: restart_facts(run) == ('pausing', 1) or lines_since(run, since, CUT), 30,
+                 'the delayed request')
+        broken.close()
+        poll = poll_in_thread(run, offset=offset, timeout=50)
+        delayed = 2
+    elif variant == 'confirm':
+        poll = poll_in_thread(run, offset=run.updates.offset, timeout=50)
+        delayed = 1
+    if delayed:
+        wait_for(lambda: restart_facts(run)[1] == delayed or lines_since(run, since, CUT), 30, 'the delayed requests')
+        check(restart_facts(run) == ('pausing', delayed) and not lines_since(run, since, CUT),
+              '%s: getUpdates is delayed from the pause on, before the cut: %s' % (run.name, restart_facts(run)))
+    if variant != 'confirm':
+        p.push_all(slots)  # in the pause
+    wait_line(run, since, CUT, 'the switch')
+    wait_for(lambda: set(slots) <= run.dc.live_slots(), 30, 'A online again and B connected')
+    if variant == 'confirm':
+        p.push('m', 'k0')  # to B
+        poll.join(60)
+        check(poll.identities == [p.expected[-1]],
+              '%s: the request of the pause became a long poll of B, which returns the update of B: %s' % (
+                  run.name, poll.answer if poll.identities != [p.expected[-1]] else poll.identities))
+        run.updates.confirm()
+    elif variant == 'repeat':
+        poll.join(60)
+        if run.name == 'slow_query_second_attempt':
+            # the first next instance got the delayed requests and failed: they fail, as any request to an instance,
+            # which is closed, and the poller asks again
+            check(not poll.answer['ok'] and poll.answer['error_code'] in (429, 500),
+                  '%s: the delayed request failed with the first next instance: %s' % (run.name, poll.answer))
+            poll = poll_in_thread(run, offset=offset, timeout=50)
+            poll.join(60)
+        ids = [update['update_id'] for update in poll.answer.get('result') or []]
+        check(ids and ids[0] == offset and poll.identities[0] == early.identities[0],
+              '%s: B returns the unconfirmed update of A again with the same identifier: %s' % (run.name, ids))
+        run.updates.confirm()
+    else:
+        p.push_all(slots)
+    check_switch_order(run, since, delayed)
+    finish_overlap(run, slots, since, threads)
+    check(not lines_since(run, since, CANCEL), '%s: the restart wasn\'t cancelled' % run.name)
+    log('%s: handover "%s" is finished' % (run.name, variant))
+
+
+def finish_slow_run(run, slots):
+    run.barrier(slots)
+    run.check_exactly_once()
+    check(int(run.server.stats().get('pending_update_count', 0)) == 0, '%s: every update is confirmed' % run.name)
+    run.check_common()
+    run.stop()
+
+
+def scenario_slow_query(run):
+    run.start_server()
+    run.wait_ready()
+    slots = ['k0', 'k1', 'k2']
+    run.pushes.push_all(slots)
+    run.deliver('normal phase')
+    for variant in ('repeat', 'confirm', 'nobody'):
+        slow_handover(run, slots, variant)
+    finish_slow_run(run, slots)
+
+
+def scenario_slow_query_two_sessions(run):
+    run.start_server()
+    slots = ['k0', 'k1']
+    wait_for(lambda: [line for line in run.lines('') if 'Receive the update state with PTS ' in line or
+                      'Receive the result of getDifference #' in line], 30, 'the first synchronization of A')
+    wait_for(lambda: set(slots) <= run.dc.live_slots(), 30, 'the main sessions #0 and #1')
+    run.pushes.push_all(slots)
+    run.deliver('normal phase')
+    for variant in ('confirm', 'repeat'):
+        slow_handover(run, slots, variant)
+    finish_slow_run(run, slots)
+
+
+def scenario_slow_query_second_attempt(run):
+    """The first next instance fails to start: the delayed getUpdates requests are answered by the second attempt."""
+    run.start_server()
+    run.wait_ready()
+    slots = ['k0', 'k1', 'k2']
+    run.pushes.push_all(slots)
+    run.deliver('normal phase')
+    slow_handover(run, slots, 'repeat')
+    check(len(run.lines('Create the new TDLib instance of bot ')) == 1,
+          '%s: the next instance was created twice' % run.name)
+    finish_slow_run(run, slots)
+
+
+def scenario_slow_query_gap(run):
+    """The relay isn't clean, because A holds a post after a gap in the PTS of the channel, after #0 became idle:
+    updates are delivered until the clean point too, and nothing is paused before it."""
+    run.start_server()
+    run.wait_ready()
+    p = run.pushes
+    p.push_all(['k1', 'k2'])
+    run.deliver('normal phase')
+    # only #0 is busy, so that getChannelDifference, which fills the gap, is sent in another session
+    threads = occupy_first_session(run, ['k0'])
+    run.dc.send('hold updates.getChannelDifference')
+    p.push('c', 'k1', option='gap')
+    gap = p.expected[-1]
+    event = run.dc.wait('query updates.getChannelDifference ')[1]
+    check(not event.endswith(' k0'), '%s: the difference of the channel is requested in another session: %s' % (
+        run.name, event))
+    since = request_restart(run)
+    wait_line(run, since, EXCLUDED)
+    release_first_session(run)
+    wait_line(run, since, IDLE)
+    threads = start_held_requests(run, 1)  # it keeps A after the switch; #0 gets no new queries
+    check(threads[0].slot != 'k0', '%s: a new query isn\'t sent in #0: %s' % (run.name, threads[0].slot))
+    run.updates.fetch(0)
+    poll = poll_in_thread(run, offset=run.updates.offset, timeout=50)
+    p.push('q', 'k1')
+    poll.join(60)
+    check(poll.identities == [p.expected[-1]], '%s: a long poll returns the next update, while the relay isn\'t clean: '
+                                               '%s' % (run.name, poll.identities))
+    run.updates.confirm()
+    p.push_all(['k0', 'k1', 'k2'], 'mqipg')
+    run.deliver('while the clean point is waited for', [x for x in p.expected if x != gap])
+    state, delayed = restart_facts(run)
+    check(state == 'preparing' and delayed == 0 and not lines_since(run, since, CLEAN) and
+          not lines_since(run, since, PAUSED), '%s: nothing is paused before the clean point: %s' % (run.name, state))
+    run.dc.send('release-query updates.getChannelDifference')
+    run.dc.wait('released ')
+    wait_line(run, since, CUT, 'the switch')
+    check_switch_order(run, since)
+    clean = lines_since(run, since, CLEAN)
+    check('held updates of channels' in clean[0], '%s: the clean point waited for the held post: %s' % (
+        run.name, text_of(clean)))
+    finish_overlap(run, ['k0', 'k1', 'k2'], since, threads)
+    finish_slow_run(run, ['k0', 'k1', 'k2'])
+
+
+def scenario_slow_query_allowed_updates(run):
+    """getUpdates changes the list of allowed updates, while #0 is waited for: the next instance has the new list, also
+    for the copies of the relay, so that it returns none of the chosen inline results and polls, which the old one
+    dropped. (The server handles these kinds at once, so the messages of a barrier come after them.)"""
+    run.start_server()
+    run.wait_ready()
+    p = run.pushes
+    slots = ['k0', 'k1', 'k2']
+    p.push_all(slots)
+    run.deliver('normal phase')
+    threads = occupy_first_session(run, slots)
+    since = request_restart(run)
+    wait_line(run, since, EXCLUDED)
+    wait_line(run, since, CLEAN)
+    run.updates.fetch(0)
+
+    def push_not_allowed():
+        for slot in slots:
+            for kind in 'ip':
+                p.push(kind, slot)
+                p.expected.pop()
+
+    allowed = ['message', 'edited_message', 'channel_post', 'edited_channel_post', 'callback_query']
+    answer = run.server.api('getUpdates', offset=run.updates.offset, allowed_updates=allowed)[0]
+    check(answer['ok'] and threads[0].is_alive() and restart_facts(run) == ('preparing', 0),
+          '%s: the list was changed during the wait: %s' % (run.name, answer))
+    push_not_allowed()
+    p.push_all(slots, 'mqcg')
+    run.deliver('while #0 is waited for')
+    push_not_allowed()
+    release_first_session(run)
+    push_not_allowed()
+    wait_line(run, since, CUT, 'the switch')
+    wait_for(lambda: set(slots) <= run.dc.live_slots(), 30, 'A online again and B connected')
+    push_not_allowed()
+    p.push_all(slots, 'mqcg')
+    run.deliver('overlap')
+    run.dc.send('release')
+    run.dc.wait('released ')
+    wait_line(run, since, 'Previous TDLib instance of bot', 'B after the close of A')
+    wait_for(lambda: set(slots) <= run.dc.live_slots(), 30, 'B continues A\'s sessions')
+    push_not_allowed()
+    run.barrier(slots)
+    answer = run.server.api('getUpdates', offset=run.updates.offset,
+                            allowed_updates=allowed + ['chosen_inline_result', 'poll'])[0]
+    check(answer['ok'] and not answer['result'], '%s: the other kinds are allowed again: %s' % (run.name, answer))
+    p.push_all(slots)
+    run.deliver('after the close of A')
+    finish_slow_run(run, slots)
+
+
+class WebhookReceiver:
+    """The webhook of the bot: records the updates; while its gate is closed, the answers to the server wait."""
+
+    def __init__(self, updates):
+        self.gate = threading.Event()
+        self.gate.set()
+        self.waiting = 0
+        receiver = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = 'HTTP/1.1'
+
+            def do_POST(self):
+                updates.record(json.loads(self.rfile.read(int(self.headers.get('Content-Length', 0)))))
+                receiver.waiting += 1
+                receiver.gate.wait(120)
+                receiver.waiting -= 1
+                self.send_response(200)
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        self.http_server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        self.http_server.daemon_threads = True
+        self.url = 'http://127.0.0.1:%d/hook' % self.http_server.server_address[1]
+        threading.Thread(target=self.http_server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.gate.set()
+        self.http_server.shutdown()
+        self.http_server.server_close()
+
+
+def deliver_by_webhook(run, what):
+    expected = list(run.pushes.expected)
+    ok = True
+    try:
+        wait_for(lambda: set(expected) <= set(run.updates.received), 60, 'the updates')
+    except AssertionError:
+        ok = False
+    run.note_editable()
+    return check(ok, '%s: %s: every pushed update is sent to the webhook%s' % (
+        run.name, what, '' if ok else '; missing %s' % sorted(set(expected) - set(run.updates.received), key=str)))
+
+
+def scenario_slow_query_webhook(run):
+    """A webhook keeps receiving, while #0 is waited for; it can be set and deleted meanwhile, which doesn't cancel the
+    restart (until v10.3.7 it did); the pause waits for the answer of the webhook to the update being sent."""
+    run.start_server()
+    run.wait_ready()
+    p = run.pushes
+    slots = ['k0', 'k1', 'k2']
+    p.push_all(slots)
+    run.deliver('normal phase')
+    receiver = WebhookReceiver(run.updates)
+
+    def call(method, **params):
+        answer = run.server.api(method, **params)[0]
+        check(answer['ok'], '%s: %s: %s' % (run.name, method, answer))
+
+    try:
+        # the webhook is set before the restart
+        run.updates.fetch(0)
+        call('setWebhook', url=receiver.url, max_connections=1)
+        p.push_all(slots)
+        deliver_by_webhook(run, 'normal phase')
+        for number in (1, 2):
+            threads = occupy_first_session(run, slots)
+            since = request_restart(run)
+            wait_line(run, since, EXCLUDED)
+            wait_line(run, since, CLEAN)
+            p.push_all(slots)
+            deliver_by_webhook(run, 'while #0 is waited for')
+            if number == 2:
+                # the webhook is deleted and set again during the wait
+                call('deleteWebhook')
+                p.push_all(slots)
+                run.deliver('the webhook was deleted during the wait')
+                run.updates.fetch(0)
+                call('setWebhook', url=receiver.url, max_connections=1)
+                p.push_all(slots)
+                deliver_by_webhook(run, 'the webhook was set during the wait')
+            check(threads[0].is_alive() and restart_facts(run) == ('preparing', 0) and
+                  not lines_since(run, since, CANCEL) and not lines_since(run, since, PAUSED),
+                  '%s: the webhook received all of them, while the request in A\'s #0 was unanswered: %s' % (
+                      run.name, restart_facts(run)))
+            # the webhook doesn't answer an update, when the pause starts
+            receiver.gate.clear()
+            p.push('m', 'k1')
+            wait_for(lambda: receiver.waiting == 1, 30, 'the update being sent')
+            p.push_all(slots)
+            release_first_session(run)
+            wait_line(run, since, PAUSED)
+            check(restart_facts(run)[0] == 'pausing' and not lines_since(run, since, CUT),
+                  '%s: the pause waits for the answer of the webhook' % run.name)
+            receiver.gate.set()
+            wait_line(run, since, CUT, 'the switch')
+            wait_for(lambda: set(slots) <= run.dc.live_slots(), 30, 'A online again and B connected')
+            check_switch_order(run, since, 0)
+            p.push_all(slots)
+            deliver_by_webhook(run, 'overlap')
+            run.dc.send('release')
+            run.dc.wait('released ')
+            wait_line(run, since, 'Previous TDLib instance of bot', 'B after the close of A')
+            wait_for(lambda: set(slots) <= run.dc.live_slots(), 30, 'B continues A\'s sessions')
+            p.push_all(slots)
+            deliver_by_webhook(run, 'after the close of A')
+            check(not lines_since(run, since, CANCEL), '%s: the restart wasn\'t cancelled' % run.name)
+        call('deleteWebhook')
+    finally:
+        receiver.close()
+    run.updates.offset = max(run.updates.by_id) + 1
+    finish_slow_run(run, slots)
+
+
+def scenario_webhook_changes(run):
+    """The webhook is changed in every restart of a series: during the wait for #0, which doesn't cancel the restart,
+    and at a random moment around the end of the wait, which cancels it, if the change comes in the pause or is still
+    being processed at its start. Whatever comes first, no update is lost or gets another identifier."""
+    rnd = random.Random(int(os.environ.get('CONTINUATION_TEST_SEED', '1')))
+    run.start_server()
+    run.wait_ready()
+    p = run.pushes
+    slots = ['k0', 'k1', 'k2']
+    p.push_all(slots)
+    run.deliver('normal phase')
+    receivers = [WebhookReceiver(run.updates), WebhookReceiver(run.updates)]
+    urls = [receiver.url for receiver in receivers] + ['']
+    outcomes = {}
+    for number in range(8):
+        threads = occupy_first_session(run, ['k0'])
+        since = request_restart(run)
+        wait_line(run, since, EXCLUDED)
+        p.push_all(slots, 'mqicg')
+        # the server allows one change of the webhook in a second
+        wait_for(lambda: run.server.api('setWebhook', url=urls[number % 3], max_connections=1)[0]['ok'], 30,
+                 'the change of the webhook')
+        check(threads[0].is_alive() and restart_facts(run) == ('preparing', 0) and not lines_since(run, since, CANCEL),
+              '%s: a change of the webhook doesn\'t end the wait' % run.name)
+        delay = rnd.uniform(0, 0.03)
+        time.sleep(1.01)
+
+        def change():
+            time.sleep(delay)
+            while not run.server.api('setWebhook', url=urls[(number + 1) % 3], max_connections=1)[0]['ok']:
+                time.sleep(0.1)
+
+        changer = threading.Thread(target=change, daemon=True)
+        changer.start()
+        time.sleep(0.01)
+        release_first_session(run)
+        p.push_all(slots, 'mqicg')
+        failure = 'Failed to restart TDLib instance of bot '
+        wait_for(lambda: lines_since(run, since, CUT) or lines_since(run, since, failure), 60, 'the end of the restart')
+        failed = lines_since(run, since, failure)
+        outcome = re.search(r'\(reason (\w+)\)', failed[0]).group(1) if failed else 'finished'
+        outcomes[outcome] = outcomes.get(outcome, 0) + 1
+        if failed:
+            wait_line(run, since, 'Send queries to the first main session again')
+            wait_line(run, since, 'Stop the relay of updates of the bot: ')
+        else:
+            wait_line(run, since, 'Previous TDLib instance of bot', 'B after the close of A')
+            wait_for(lambda: set(slots) <= run.dc.live_slots(), 30, 'B continues A\'s sessions')
+        changer.join(60)
+        for thread in threads:
+            thread.join(30)
+    check(not set(outcomes) - {'finished', 'not_restartable', 'webhook_changed'},
+          '%s: the outcomes of the restarts: %s' % (run.name, outcomes))
+    wait_for(lambda: run.server.api('deleteWebhook')[0]['ok'], 60, 'deleteWebhook')
+    for receiver in receivers:
+        receiver.close()
+    run.dc.send('release')
+    quick_handover(run, slots)
+    run.barrier(slots)
+    run.check_exactly_once(is_ordered=False)
+    run.check_common()
+    run.stop()
+
+
+def quick_handover(run, slots):
+    """A handover without a held request, while updates are pushed."""
+    p = run.pushes
+    since = request_restart(run)
+    p.push_all(slots)
+    wait_line(run, since, CUT, 'the switch')
+    p.push_all(slots)
+    wait_line(run, since, 'Previous TDLib instance of bot', 'B after the close of A')
+    wait_for(lambda: set(slots) <= run.dc.live_slots(), 30, 'B continues A\'s sessions')
+    p.push_all(slots)
+    run.deliver('a handover after it')
+    check(not lines_since(run, since, CANCEL), '%s: the handover after it wasn\'t cancelled' % run.name)
+
+
+def scenario_cancel_wait(run):
+    """#0 stays busy until the deadline of the wait: the restart is cancelled, a logged failure; the bot gets its
+    updates before, at and after the cancel, #0 gets queries again and the relay is stopped; then a second handover
+    works."""
+    run.start_server()
+    run.wait_ready()
+    p = run.pushes
+    slots = ['k0', 'k1', 'k2']
+    p.push_all(slots)
+    run.deliver('normal phase')
+    threads = occupy_first_session(run, slots)
+    run.updates.fetch(0)
+    # a long poll, which nothing answers before the cancel and which returns the first update after it
+    poll = poll_in_thread(run, offset=run.updates.offset, timeout=50)
+    since = request_restart(run)
+    cancel = wait_line(run, since, CANCEL)
+    check('the first main session didn\'t finish its queries in time' in cancel and threads[0].is_alive() and
+          not lines_since(run, since, PAUSED),
+          '%s: the wait is cancelled by its deadline, a logged failure, before anything is paused: %s' % (
+              run.name, text_of([cancel])))
+    wait_line(run, since, 'Send queries to the first main session again')
+    wait_line(run, since, 'Stop the relay of updates of the bot: ')
+    check(poll.is_alive(), '%s: the long poll isn\'t cut short by the wait and its cancel' % run.name)
+    p.push('m', 'k1')
+    poll.join(60)
+    check(poll.identities == [p.expected[-1]], '%s: it returns the next update: %s' % (run.name, poll.identities))
+    run.updates.confirm()
+    p.push_all(slots)
+    run.deliver('after the cancel')
+    run.dc.send('release')
+    run.dc.wait('released ')
+    for thread in threads:
+        thread.join(30)
+    quick_handover(run, slots)
+    finish_slow_run(run, slots)
+
+
+def scenario_close_in_wait(run):
+    """The method close and then a stop of the server, while #0 is waited for: the restart is cancelled and the relay
+    stopped; the bot, which is created again, delivers every update once, also in a handover after it."""
+    run.start_server()
+    run.wait_ready()
+    p = run.pushes
+    slots = ['k0', 'k1', 'k2']
+    p.push_all(slots)
+    run.deliver('normal phase')
+    for method in ('close', 'stop'):
+        occupy_first_session(run, slots)
+        since = request_restart(run)
+        wait_line(run, since, EXCLUDED)
+        wait_line(run, since, CLEAN)
+        p.push_all(slots)
+        run.deliver('while #0 is waited for')
+        run.updates.fetch(0)
+        # received by A, but not returned by getUpdates before the close; what A receives, when it is closing, a bot can
+        # lose, as in vanilla TDLib: it isn't handed over by close
+        p.push_all(slots, 'mq')
+        wait_for(lambda: int(run.server.stats().get('pending_update_count', 0)) == 2 * len(slots), 30, 'the updates')
+        if method == 'close':
+            answer = run.server.api('close')[0]
+            check(answer['ok'], '%s: close: %s' % (run.name, answer))
+        else:
+            check(run.server.stop() == 0, '%s: the server exits with the code 0' % run.name)
+        check('closing' in wait_line(run, since, CANCEL), '%s: %s cancels the restart' % (run.name, method))
+        # the journal of the relay, which has copies of what A delivered, is erased by the next handover at the latest;
+        # otherwise the callback queries of this wait would be received twice after quick_handover
+        wait_line(run, since, 'Close the relay of updates of the instance: ' if method == 'close' else
+                  'Stop the relay of updates of the bot: ')
+        check(not lines_since(run, since, PAUSED) and not lines_since(run, since, CUT),
+              '%s: nothing was handed over' % run.name)
+        run.dc.send('release')
+        run.dc.wait('released ')
+        if method == 'stop':
+            run.server.start()
+        wait_for(lambda: run.server.api('getMe')[0]['ok'], 60, 'the bot created again')
+        wait_for(lambda: set(slots) <= run.dc.live_slots(), 60, 'the sessions of the new instance')
+        p.push_all(slots)
+        run.deliver('after the bot was created again')
+        quick_handover(run, slots)
+    finish_slow_run(run, slots)
+
+
+def scenario_random_polls(run):
+    """Handovers with a request in flight in #0 for a random time, while updates of random kinds are pushed to random
+    sessions and a poller asks at random moments with random limits and timeouts, repeats requests with the old offset,
+    breaks its connections before or after the answer and sends concurrent requests. The seed is CONTINUATION_TEST_SEED
+    or 1."""
+    seed = int(os.environ.get('CONTINUATION_TEST_SEED', '1'))
+    handover_count = int(os.environ.get('CONTINUATION_TEST_HANDOVERS', '3'))
+    rnd = random.Random(seed)
+    poll_rnd = random.Random(seed + 1000000)
+    run.start_server()
+    run.wait_ready()
+    p = run.pushes
+    slots = ['k0', 'k1', 'k2']
+    # the first posts of the channels alone: an update of a channel older than its first one is one of a cold start
+    p.push_all(['k1'])
+    run.deliver('normal phase')
+    stop = threading.Event()
+    counts = {'answered': 0, 'broken': 0, 'refused': 0}
+    errors = []
+
+    def poll_loop():
+        # the only unconfirmed updates, which a request can repeat, are those of the last answer
+        confirmed = run.updates.offset
+        while not stop.is_set():
+            is_repeated = poll_rnd.random() < 0.2
+            params = {'offset': confirmed if is_repeated else run.updates.offset,
+                      'limit': poll_rnd.choice([1, 2, 5, 100]), 'timeout': poll_rnd.choice([0, 0, 1, 1, 2])}
+            confirmed = params['offset']
+            kind = poll_rnd.random()
+            if kind < 0.25:
+                # the connection is broken at once, after a while or after the answer came, which is lost
+                connection = send_broken_poll(run, **params)
+                connection.settimeout(poll_rnd.choice([0.001, 0.02, 3]))
+                try:
+                    connection.recv(1)
+                except OSError:
+                    pass
+                connection.close()
+                counts['broken'] += 1
+                continue
+            concurrent = poll_in_thread(run, **params) if kind < 0.35 else None
+            answer = run.server.api('getUpdates', **params)[0]
+            if concurrent is not None:
+                concurrent.join(60)
+            if not answer['ok']:
+                # another request of the poller is still active: "terminated by other getUpdates request"
+                counts['refused'] += 1
+                if answer.get('error_code') != 409:
+                    errors.append(answer)
+                continue
+            counts['answered'] += 1
+            for update in answer['result']:
+                run.updates.record(update)
+                run.updates.offset = max(run.updates.offset, update['update_id'] + 1)
+
+    def push_random(count):
+        for _ in range(count):
+            run.note_editable()
+            kind = rnd.choice('mqipcge')
+            if kind != 'e' or p.not_edited():
+                p.push(kind, rnd.choice(slots))
+            time.sleep(rnd.choice([0, 0, 0.001, 0.005, 0.02]))
+
+    poller = threading.Thread(target=poll_loop, daemon=True)
+    poller.start()
+    for number in range(handover_count):
+        push_random(rnd.randrange(1, 20))
+        threads = occupy_first_session(run, slots)
+        since = request_restart(run)
+        wait_line(run, since, EXCLUDED)
+        push_random(rnd.randrange(0, 30))
+        check(threads[0].is_alive() and not lines_since(run, since, PAUSED),
+              '%s: handover %d: nothing is paused, while #0 is waited for' % (run.name, number + 1))
+        release_first_session(run)
+        while not lines_since(run, since, CUT):
+            push_random(1)
+        push_random(rnd.randrange(0, 40))
+        run.dc.send('release')
+        run.dc.wait('released ')
+        while not lines_since(run, since, 'Previous TDLib instance of bot'):
+            push_random(1)
+        push_random(rnd.randrange(0, 10))
+        check(not lines_since(run, since, CANCEL), '%s: handover %d is finished' % (run.name, number + 1))
+    stop.set()
+    poller.join(60)
+    check(not errors and not poller.is_alive(), '%s: seed %d: the poller got only answers and conflicts: %s, %s' % (
+        run.name, seed, counts, errors[:3]))
+    run.deliver('seed %d' % seed)
+    log('random_polls: seed %d: getUpdates was delayed for %s seconds' % (seed, ', '.join(re.findall(
+        r'Delayed getUpdates of bot \d+ for ([\d.e+-]+) seconds', '\n'.join(run.lines('Delayed getUpdates of bot '))))))
+    run.barrier(slots)
+    run.check_exactly_once(is_ordered=False)
+    run.check_common()
+    run.stop()
+
+
 def main():
     args = [arg for arg in sys.argv[1:] if not arg.startswith('--')]
     options = [arg for arg in sys.argv[1:] if arg.startswith('--')]
@@ -946,6 +1725,16 @@ def main():
         'successor_takeover': ('fail_successor_at_query=2', []),
         'two_sessions': ('', []),
         'cold_start': ('', []),
+        'slow_query': ('restart_continue_delay_seconds=3', []),
+        'slow_query_two_sessions': ('restart_continue_delay_seconds=3', []),
+        'slow_query_second_attempt': ('restart_continue_delay_seconds=3,fail_successor_init=1', []),
+        'slow_query_gap': ('', []),
+        'slow_query_allowed_updates': ('', []),
+        'slow_query_webhook': ('', []),
+        'webhook_changes': ('', []),
+        'cancel_wait': ('', ['--tdlib-restart-drain-timeout-seconds=5']),
+        'close_in_wait': ('', []),
+        'random_polls': ('', []),
     }
     failed_scenarios = []
     for name in names:
@@ -954,7 +1743,7 @@ def main():
             continue
         log('run scenario %s %s continuation' % (name, 'with' if with_continuation else 'without'))
         before = len([ok for ok, _ in checks if not ok])
-        run = Run(build_dir, name, with_continuation, hooks, extra, 2 if name == 'two_sessions' else 4)
+        run = Run(build_dir, name, with_continuation, hooks, extra, 2 if name.endswith('two_sessions') else 4)
         finished = False
         try:
             globals()['scenario_' + name](run)

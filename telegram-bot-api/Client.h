@@ -633,6 +633,10 @@ class Client final : public WebhookActor::Callback {
 
   void prepare_hot_restart(int64 session_count);
 
+  // sends no new queries to the main session #0 and starts the relay of updates; the preparation ends, when #0 has no
+  // queries in flight and the relay is clean
+  void prepare_first_session_handover();
+
   void on_successor_key_requested(td::uint64 restart_generation, object_ptr<td_api::Object> result);
 
   // error is the reason of a failed key step for the log
@@ -640,7 +644,7 @@ class Client final : public WebhookActor::Callback {
 
   void on_first_session_excluded(td::uint64 restart_generation, object_ptr<td_api::Object> result);
 
-  // the answer to xrelay_updates in the pause: the clean point of the relay of updates (td-patch 0008)
+  // the answer to xrelay_updates: the clean point of the relay of updates (td-patch 0008)
   void on_relay_clean(td::uint64 restart_generation, object_ptr<td_api::Object> result);
 
   void start_hot_retirement();
@@ -1815,7 +1819,8 @@ class Client final : public WebhookActor::Callback {
   bool clear_tqueue_ = false;
 
   // graceful restart of the TDLib instance
-  //  Preparing: a hot handover is being prepared; requests aren't delayed;
+  //  Preparing: a hot handover is being prepared; requests aren't delayed; if the main session #0 is handed over, it gets
+  //    no new queries, and the state is kept, after it finished its queries and the relay is clean, until restart();
   //  Pausing: getUpdates is answered, the webhook is being paused, active requests are being finished;
   //  Paused: waiting for continue_restart;
   //  Draining: active requests to TDLib are being finished and received updates are being handled;
