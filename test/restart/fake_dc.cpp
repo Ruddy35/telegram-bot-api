@@ -70,8 +70,8 @@
 //                                          instance, which sent them, has an active request; several names can be held
 //   release [<session> [<query name>]]     answers the held queries (with a session, only those sent in it, with a
 //                                          name, only those with it, and the next queries are still held) with the
-//                                          error 400 FAKE_DC_RELEASED, and a held updates.getDifference with its
-//                                          difference: "released <n>"
+//                                          error 400 FAKE_DC_RELEASED, and a held updates.getDifference or
+//                                          updates.getChannelDifference with its difference: "released <n>"
 //   release-query <query name>             the same for the held queries with the name, which isn't held anymore
 //   release-held <query name>              the same, but the next queries with the name are still held
 //   rpush <session> <message>              updateNewMessage of the message of mpush again with its PTS, as Telegram
@@ -80,6 +80,8 @@
 //                                          unknown message) isn't pushed, so that the instance holds the message and
 //                                          fills the gap with updates.getDifference: "mpushed <message> <pts>
 //                                          <session_id>"
+//   cpush-gap, gpush-gap                   cpush and gpush after a gap in the PTS of the channel, which the instance
+//                                          fills with updates.getChannelDifference
 //   quit
 
 #include "handover/fake_dc.h"
@@ -199,7 +201,8 @@ class HandoverDc {
     if (held_names_.count(m.name) != 0) {
       // any query, also updates.getDifference, can be held
       auto pts = m.int_args.empty() ? 0 : m.int_args[0];
-      held_.push_back(Held{m.session_id, m.msg_id, m.name, pts, m.tag == "pts_limit"});
+      auto channel_id = m.long_args.empty() ? 0 : m.long_args[0];
+      held_.push_back(Held{m.session_id, m.msg_id, m.name, pts, m.tag == "pts_limit", channel_id});
       return;
     }
     if (m.name == "auth.bindTempAuthKey" || m.name == "auth.dropTempAuthKeys" || m.name == "bots.setBotCommands") {
@@ -270,9 +273,11 @@ class HandoverDc {
                   : argument.empty() || (query.session_id == session_id && (name.empty() || query.name == name));
           if (is_released) {
             auto date = static_cast<td::int32>(fake_dc::now());
-            released.emplace_back(query, query.name == "updates.getDifference"
-                                             ? difference(query.pts, date, query.is_repair)
-                                             : fake_dc::tl_rpc_error(400, "FAKE_DC_RELEASED"));
+            released.emplace_back(query,
+                                  query.name == "updates.getDifference" ? difference(query.pts, date, query.is_repair)
+                                  : query.name == "updates.getChannelDifference" && channels_.count(query.channel_id)
+                                      ? channel_difference(query.channel_id, query.pts)
+                                      : fake_dc::tl_rpc_error(400, "FAKE_DC_RELEASED"));
           } else {
             kept.push_back(query);
           }
@@ -305,9 +310,9 @@ class HandoverDc {
       do_push(push, false);
       return true;
     }
-    bool is_gap = command == "mpush-gap";
+    bool is_gap = command == "mpush-gap" || command == "cpush-gap" || command == "gpush-gap";
     auto offline_pos = is_gap ? std::string::npos : command.find("-offline");
-    auto kind = is_gap ? std::string("mpush") : command.substr(0, offline_pos);
+    auto kind = is_gap ? command.substr(0, 5) : command.substr(0, offline_pos);
     if (kind.size() != 5 || kind.substr(1) != "push" || std::string("mqeipcg").find(kind[0]) == std::string::npos ||
         (offline_pos != std::string::npos && command.substr(offline_pos) != "-offline")) {
       return false;
@@ -407,7 +412,8 @@ class HandoverDc {
     td::uint64 msg_id;
     std::string name;
     td::int32 pts;  // of updates.getDifference
-    bool is_repair;  // updates.getDifference with pts_limit, see difference
+    bool is_repair;        // updates.getDifference with pts_limit, see difference
+    td::int64 channel_id;  // of updates.getChannelDifference
   };
   std::set<std::string> held_names_;  // see hold
   std::vector<Held> held_;
@@ -679,6 +685,9 @@ class HandoverDc {
         case 'g': {
           auto channel_id = push.kind == 'c' ? CHANNEL_ID : SUPERGROUP_ID;
           auto &channel = channels_[channel_id];
+          if (push.is_gap) {
+            channel.pts++;  // nothing is pushed for this PTS, and getChannelDifference passes it
+          }
           channel.log.push_back({message_id, ++channel.pts, push.flag});
           // updateNewChannelMessage#62ba04d9 message pts pts_count
           body = updates(fake_dc::Tl()

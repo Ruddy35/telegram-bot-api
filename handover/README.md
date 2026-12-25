@@ -455,11 +455,13 @@ need TDLib with `0007` and are built in the build directory of the harness (`bot
 of `handover/` includes the server. `getUpdates` must return every pushed update exactly once by its identity
 (report RC2, 6.7): messages of the private chat, supergroups and channels, edits of messages, which the new instance
 never saw, callback queries, chosen inline results and poll states, pushed at every boundary of the phases, which the
-fake DC holds by facts (a held `getDifference`, a push to a session without a connection, a held request); queries,
+fake DC holds by facts (a held `getDifference`, a push to a session without a connection, a held request, also in the
+main session `#0`, for which the old instance waits, while updates are delivered); queries,
 which the old instance queued, but didn't acknowledge, are dropped by the continued sessions by their `msg_id`; a
 message pushed twice to the old instance and once to the new one is delivered once. More scenarios: the lifetime close
-of an old instance with a held message, the cancel of the pause and of the cut, a refused relay, two failures of the
-new instance and the rule S of a cold start (`python3 test/restart/continuation_test.py <dir> <scenario>`). With
+of an old instance with a held message, the cancel of the wait and of the cut, a refused relay, two failures of the
+new instance, the rule S of a cold start, `getUpdates`, a webhook, its changes, `close` and a shutdown during the wait
+for `#0`, and random requests of a poller (`CONTINUATION_TEST_SEED`) (`python3 test/restart/continuation_test.py <dir> <scenario>`). With
 `--without-continuation` (the test hook `disable_session_continuation`) only the first scenario runs: the old instance
 is closed with its network on, as before the release, and nothing is pushed to its sessions after its close:
 

@@ -15,6 +15,7 @@
 #include "td/utils/Time.h"
 #include "td/utils/TimedStat.h"
 
+#include <map>
 #include <memory>
 #include <mutex>
 
@@ -134,6 +135,7 @@ struct ServerBotStat {
     td::int64 file_count_;
     td::int64 files_size_;
     td::int64 files_max_size_;
+    td::int32 method_id_;
   };
   void on_event(const Request &request) {
     request_count_++;
@@ -193,6 +195,11 @@ class BotStatActor final : public td::Actor {
 
   td::int64 get_active_request_count() const;
 
+  // the number of active requests by the identifier of their method, a result of Client::get_method_stat_id
+  const std::map<td::int32, td::int64> &get_active_methods() const {
+    return active_methods_;
+  }
+
   td::int64 get_active_file_upload_bytes() const;
 
   td::int64 get_active_file_upload_count() const;
@@ -213,6 +220,7 @@ class BotStatActor final : public td::Actor {
   std::shared_ptr<BotMetrics> metrics_;
   double last_activity_timestamp_ = -1e9;
   td::int64 active_request_count_ = 0;
+  std::map<td::int32, td::int64> active_methods_;
   td::int64 active_file_upload_bytes_ = 0;
   td::int64 active_file_upload_count_ = 0;
 
@@ -228,11 +236,16 @@ class BotStatActor final : public td::Actor {
     active_file_upload_count_ -= response.file_count_;
     active_file_upload_bytes_ -= response.files_size_;
     CHECK(active_request_count_ >= 0);
+    auto it = active_methods_.find(response.method_id_);
+    if (it != active_methods_.end() && --it->second == 0) {
+      active_methods_.erase(it);
+    }
     CHECK(active_file_upload_bytes_ >= 0);
   }
 
   void on_event(const ServerBotStat::Request &request) {
     active_request_count_++;
+    active_methods_[request.method_id_]++;
     active_file_upload_count_ += request.file_count_;
     active_file_upload_bytes_ += request.files_size_;
   }

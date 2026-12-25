@@ -36,7 +36,7 @@ are sent by the other sessions; those, which it sent, finish there, because the 
 otherwise; when it has none in flight, its proxy reports it, and TDLib sets `xfirst_main_session_idle` (after the answer to the option, and only for the current
 value of the option: every change of it is numbered). The proxy is created with the current value, under the mutex of
 `NetQueryDispatcher`, which sends the changes; if the main DC has no sessions yet, the fact is reported at once. The
-server sets the option at the start of the pause of a hot handover with session continuation and resets it at a cancel,
+server sets the option in the preparation of a hot handover with session continuation and resets it at a cancel,
 at every start and when the next instance failed to start twice.
 
 The patch `0005` changes behavior of TDLib in four cases: an update of a bot with a new message or an edit, which TDLib
@@ -331,7 +331,7 @@ A session never has two connections at once: it is handed over after its connect
 is destroyed right after it, and the table gives it to one Session only. A message, which the old instance received in
 a session, but didn't process, because it was closing, is dropped by the continued session as a repeat, and the next
 instance gets it from the relay of pushes:
-- The request `xrelay_updates=true` of the old instance of a hot handover (in its pause) turns the relay on: from then on
+- The request `xrelay_updates=true` of the old instance of a hot handover (in its preparation) turns the relay on: from then on
   `Session::on_update` of every session of the instance publishes a copy of every push it parses, in the same step of the
   Session, before its receipt can be acknowledged and whatever the close flag of the instance is, to a journal in the
   process (`td/telegram/net/UpdateRelay.h`, keyed by the option `xupdate_relay_id`, which the server sets to the same
