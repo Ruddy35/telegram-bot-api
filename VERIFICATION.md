@@ -400,7 +400,7 @@ TDLib drops a query, which comes during the first `getDifference` of a cold star
 | W40, W40b: 7 steps in 84 orders | all pass | all fail |
 | R14: 15 checks of the skipped updates | all pass | 14 fail |
 | R14: 5 checks of packets, sessions for files and without continuation | all pass | all pass |
-| `continuation_test.py old_updates`, the real server | 17 checks pass | a callback query, an inline result and a poll state are lost; 9 fail |
+| `continuation_test.py old_updates`, the real server | 17 checks pass | fails at the wait for A's sessions after the cut: the session, to which Telegram sends the updates, is the failed one, which nobody reads |
 | The day run, seeds 1-40 | 40 pass | 31 fail: all of them with old updates; 583 failed sessions, 88 updates with PTS and 23 callback queries lost |
 
 In the 40 seeds of the day run 913 old updates were sent again, after the bot had received them, and none of them was
