@@ -89,6 +89,17 @@
 //                                          <session_id>"
 //   cpush-gap, gpush-gap                   cpush and gpush after a gap in the PTS of the channel, which the instance
 //                                          fills with updates.getChannelDifference
+//   send <message> [postpone] [omit]       the next messages.sendMessage to the user, the channel 1000000001 or the
+//                                          supergroup 1000000002 creates an own message with the identifier and the next
+//                                          PTS: "sent <message> <pts> <session_id>"; the answer is as of the Telegram
+//                                          server, or with postpone the error 500 POSTPONED_TIMEOUT, although the
+//                                          message was created. A query with the random_id of a created message is
+//                                          answered with this message, pts_count 0 and the current PTS: "sent again
+//                                          <message> <pts> <session_id>". updates.getDifference, its repairs and
+//                                          updates.getChannelDifference return an own message with updateMessageID, or
+//                                          don't return it with omit
+//   message-ids <on|off>                   whether the differences return own messages with updateMessageID, as the
+//                                          Telegram server does and as by default
 //   chats                                  from now on the DC knows the chats of ChatIds and answers the queries about them
 //                                          (users.getUsers, messages.getChats, channels.getChannels,
 //                                          contacts.resolveUsername, channels.getParticipant, channels.getParticipants)
@@ -235,6 +246,12 @@ class HandoverDc {
     std::lock_guard<std::mutex> guard(mutex_);
     auto date = static_cast<td::int32>(fake_dc::now());
     std::string answer;
+    if (m.name == "messages.sendMessage" && m.long_args.size() == 2 && create_own_message(m)) {
+      // the message was created, but the query failed
+      answer = fake_dc::tl_rpc_error(500, "POSTPONED_TIMEOUT");
+      dc.send_result_to_session(m.session_id, m.msg_id, answer);
+      return;
+    }
     if (held_names_.count(m.name) != 0) {
       // any query, also updates.getDifference, can be held
       auto pts = m.int_args.empty() ? 0 : m.int_args[0];
@@ -242,7 +259,8 @@ class HandoverDc {
       held_.push_back(Held{m.session_id, m.msg_id, m.name, pts, m.tag == "pts_limit", channel_id, m});
       return;
     }
-    if (are_chats_known_) {
+    answer = send_answer(m);
+    if (answer.empty() && are_chats_known_) {
       answer = chat_answer(m);
     }
     if (!answer.empty()) {
@@ -299,6 +317,25 @@ class HandoverDc {
       std::string name;
       in >> name;
       held_names_.insert(name);
+      return true;
+    }
+    if (command == "send") {
+      OwnMessage own;
+      in >> own.message_id;
+      std::string option;
+      while (in >> option) {
+        own.is_postponed |= option == "postpone";
+        own.is_omitted |= option == "omit";
+      }
+      std::lock_guard<std::mutex> guard(mutex_);
+      next_own_messages_.push_back(own);
+      return true;
+    }
+    if (command == "message-ids") {
+      std::string value;
+      in >> value;
+      std::lock_guard<std::mutex> guard(mutex_);
+      are_message_ids_returned_ = value != "off";
       return true;
     }
     if (command == "chats") {
@@ -361,14 +398,18 @@ class HandoverDc {
                   : argument.empty() || (query.session_id == session_id && (name.empty() || query.name == name));
           if (is_released) {
             auto date = static_cast<td::int32>(fake_dc::now());
-            auto answer = are_chats_known_ ? chat_answer(query.message) : std::string();
-            released.emplace_back(query,
-                                  !answer.empty() ? answer
-                                  : query.name == "updates.getDifference"
-                                      ? difference(query.pts, date, query.is_repair, get_qts(query.message))
-                                  : query.name == "updates.getChannelDifference" && channels_.count(query.channel_id)
-                                      ? channel_difference(query.channel_id, query.pts)
-                                      : fake_dc::tl_rpc_error(400, "FAKE_DC_RELEASED"));
+            auto answer = send_answer(query.message);
+            if (answer.empty() && are_chats_known_) {
+              answer = chat_answer(query.message);
+            }
+            if (answer.empty()) {
+              answer = query.name == "updates.getDifference"
+                           ? difference(query.pts, date, query.is_repair, get_qts(query.message))
+                       : query.name == "updates.getChannelDifference" && channels_.count(query.channel_id)
+                           ? channel_difference(query.channel_id, query.pts)
+                           : fake_dc::tl_rpc_error(400, "FAKE_DC_RELEASED");
+            }
+            released.emplace_back(query, std::move(answer));
           } else {
             kept.push_back(query);
           }
@@ -511,6 +552,18 @@ class HandoverDc {
     bool omit;  // updates.getDifference covers its PTS, but doesn't return it
     td::int32 edit_date = 0;    // an edit of the message
     bool is_deletion = false;  // the update of the PTS, which mpush-gap skips: a deletion of a message, which is unknown
+    td::int64 random_id = 0;   // of an own message of the bot
+  };
+  // a message sent by the bot, see send
+  struct OwnMessage {
+    td::int32 message_id = 0;
+    bool is_postponed = false;
+    bool is_omitted = false;
+    td::int64 channel_id = 0;
+    td::int32 pts = 0;
+    td::int32 date = 0;
+    std::string text;
+    bool is_answered = false;
   };
   struct Channel {
     td::int32 pts = 10;
@@ -542,6 +595,95 @@ class HandoverDc {
   };
   std::set<std::string> held_names_;  // see hold
   std::vector<Held> held_;
+
+  std::vector<OwnMessage> next_own_messages_;     // see send
+  std::map<td::int64, OwnMessage> own_messages_;  // by random_id
+  bool are_message_ids_returned_ = true;          // see message-ids
+
+  // the server creates the message of the first messages.sendMessage with a random_id; returns true, if the query fails
+  // nevertheless; under mutex_
+  bool create_own_message(const fake_dc::WireMessage &m) {
+    auto random_id = m.long_args[1];
+    if (next_own_messages_.empty() || own_messages_.count(random_id) != 0) {
+      return false;
+    }
+    auto own = next_own_messages_.front();
+    next_own_messages_.erase(next_own_messages_.begin());
+    own.channel_id = channels_.count(m.long_args[0]) != 0 ? m.long_args[0] : 0;
+    own.pts = own.channel_id == 0 ? ++state_pts_ : ++channels_[own.channel_id].pts;
+    own.date = static_cast<td::int32>(fake_dc::now());
+    own.text = m.tag;
+    LoggedMessage logged{own.message_id, own.pts, own.is_omitted};
+    logged.random_id = random_id;
+    (own.channel_id == 0 ? pts_log_ : channels_[own.channel_id].log).push_back(logged);
+    own.is_answered = own.is_postponed;
+    own_messages_[random_id] = own;
+    say("sent " + td::to_string(own.message_id) + " " + td::to_string(own.pts) + " " + td::to_string(m.session_id));
+    return own.is_postponed;
+  }
+
+  // the answer to messages.sendMessage with the random_id of a created message, or an empty string, under mutex_: the
+  // first one is updateShortSentMessage in the private chat and updates in a channel; a repeated query gets the message,
+  // which exists already, with pts_count 0 and the current PTS
+  std::string send_answer(const fake_dc::WireMessage &m) {
+    auto it = m.name == "messages.sendMessage" && m.long_args.size() == 2 ? own_messages_.find(m.long_args[1])
+                                                                          : own_messages_.end();
+    if (it == own_messages_.end()) {
+      return std::string();
+    }
+    auto &own = it->second;
+    bool is_repeated = own.is_answered;
+    own.is_answered = true;
+    auto pts = !is_repeated ? own.pts : own.channel_id == 0 ? state_pts_ : channels_[own.channel_id].pts;
+    if (is_repeated) {
+      say("sent again " + td::to_string(own.message_id) + " " + td::to_string(pts) + " " + td::to_string(m.session_id));
+    } else if (own.channel_id == 0) {
+      return fake_dc::tl_short_sent_message(own.message_id, pts, own.date);
+    }
+    // updateNewMessage#1f2b0afd or updateNewChannelMessage#62ba04d9 message pts pts_count
+    auto update = fake_dc::Tl()
+                      .i32(own.channel_id == 0 ? 0x1f2b0afd : 0x62ba04d9)
+                      .raw(own_message(own))
+                      .i32(static_cast<td::uint32>(pts))
+                      .i32(is_repeated ? 0 : 1)
+                      .s;
+    return fake_dc::Tl()
+        .i32(0x74ae4240)
+        .vec({fake_dc::tl_update_message_id(own.message_id, it->first), update})
+        .vec({fake_dc::tl_user(USER_ID), bot_user()})
+        .vec(own.channel_id == 0 ? std::vector<std::string>() : std::vector<std::string>{tl_channel(own.channel_id)})
+        .i32(static_cast<td::uint32>(own.date))
+        .i32(0)
+        .s;
+  }
+
+  // message#7600b9d3 of the bot with the flags out and from_id or, in the broadcast channel, post
+  std::string own_message(const OwnMessage &own) const {
+    bool is_post = own.channel_id == CHANNEL_ID;
+    fake_dc::Tl tl;
+    tl.i32(0x7600b9d3).i32(2u | (is_post ? 1u << 14 : 1u << 8)).i32(0).i32(static_cast<td::uint32>(own.message_id));
+    if (!is_post) {
+      tl.i32(0x59511722).i64(static_cast<td::uint64>(bot_user_id_));
+    }
+    return tl.i32(own.channel_id == 0 ? 0x59511722 : 0xa2a5371e)
+        .i64(static_cast<td::uint64>(own.channel_id == 0 ? USER_ID : own.channel_id))
+        .i32(static_cast<td::uint32>(own.date))
+        .raw(fake_dc::tl_string(own.text))
+        .s;
+  }
+
+  // user#b1b8cc83 of the bot itself: flags access_hash, first_name, self, bot, bot_info_version
+  std::string bot_user() const {
+    return fake_dc::Tl()
+        .i32(0xb1b8cc83)
+        .i32(1u | 2u | 1u << 10 | 1u << 14)
+        .i32(0)
+        .i64(static_cast<td::uint64>(bot_user_id_))
+        .i64(0x1234)
+        .raw(fake_dc::tl_string("Bot"))
+        .i32(1)
+        .s;
+  }
 
   bool are_chats_known_ = false;             // see chats
   std::map<td::int64, std::string> titles_;  // see title
@@ -683,6 +825,8 @@ class HandoverDc {
                                                   .s
                                             : fake_dc::tl_update_delete_messages(1, logged.pts));
           returned += " d";
+        } else if (logged.random_id != 0) {
+          add_own_message(logged, messages, other_updates, returned);
         } else if (logged.edit_date == 0) {
           messages.emplace_back(logged.message_id, message(logged.message_id));
           returned += " " + td::to_string(logged.message_id);
@@ -693,7 +837,7 @@ class HandoverDc {
       }
     }
     auto state_qts = is_repair ? qts : state_qts_;
-    std::vector<std::string> users{fake_dc::tl_user(USER_ID)};
+    std::vector<std::string> users{fake_dc::tl_user(USER_ID), bot_user()};
     for (auto &logged : qts_log_) {
       if (logged.first > qts && !is_repair) {
         other_updates.push_back(fake_dc::tl_update_bot_stopped(logged.second, date_, logged.first));
@@ -716,35 +860,44 @@ class HandoverDc {
     return answer;
   }
 
+  // an own message in a difference
+  void add_own_message(const LoggedMessage &logged, std::vector<std::pair<td::int32, std::string>> &messages,
+                       std::vector<std::string> &other_updates, std::string &returned) {
+    messages.emplace_back(logged.message_id, own_message(own_messages_.at(logged.random_id)));
+    returned += " o" + td::to_string(logged.message_id);
+    if (are_message_ids_returned_) {
+      other_updates.push_back(fake_dc::tl_update_message_id(logged.message_id, logged.random_id));
+    }
+  }
+
   // the answer to updates.getChannelDifference from the PTS of the channel
   std::string channel_difference(td::int64 channel_id, td::int32 pts) {
     auto &channel = channels_[channel_id];
     std::vector<std::pair<td::int32, std::string>> messages;
+    std::vector<std::string> other_updates;
     std::string returned;
     for (auto &logged : channel.log) {
-      if (logged.pts > pts && !logged.omit) {
+      if (logged.pts > pts && !logged.omit && logged.random_id != 0) {
+        add_own_message(logged, messages, other_updates, returned);
+      } else if (logged.pts > pts && !logged.omit) {
         messages.emplace_back(logged.message_id, channel_message(channel_id, logged.message_id));
         returned += " " + td::to_string(logged.message_id);
       }
     }
     // updates.channelDifference#2064674e flags final pts timeout new_messages other_updates chats users, or
     // updates.channelDifferenceEmpty#3e11affb flags final pts timeout; a final difference has a timeout
-    auto answer = channel.pts > pts ? fake_dc::Tl()
-                                          .i32(0x2064674e)
-                                          .i32(3)
-                                          .i32(static_cast<td::uint32>(channel.pts))
-                                          .i32(30)
-                                          .vec(by_message_id(std::move(messages)))
-                                          .vec({})
-                                          .vec({tl_channel(channel_id)})
-                                          .vec({fake_dc::tl_user(USER_ID)})
-                                          .s
-                                    : fake_dc::Tl()
-                                          .i32(0x3e11affb)
-                                          .i32(3)
-                                          .i32(static_cast<td::uint32>(channel.pts))
-                                          .i32(30)
-                                          .s;
+    auto answer = channel.pts > pts
+                      ? fake_dc::Tl()
+                            .i32(0x2064674e)
+                            .i32(3)
+                            .i32(static_cast<td::uint32>(channel.pts))
+                            .i32(30)
+                            .vec(by_message_id(std::move(messages)))
+                            .vec(other_updates)
+                            .vec({tl_channel(channel_id)})
+                            .vec({fake_dc::tl_user(USER_ID), bot_user()})
+                            .s
+                      : fake_dc::Tl().i32(0x3e11affb).i32(3).i32(static_cast<td::uint32>(channel.pts)).i32(30).s;
     say("channel difference " + td::to_string(channel_id) + " " + td::to_string(pts) + " " +
         td::to_string(channel.pts) + returned);
     return answer;
@@ -779,17 +932,22 @@ class HandoverDc {
         .s;
   }
 
-  // channel#d49f34c6 with access_hash, title, chatPhotoEmpty and date, broadcast or a supergroup; the bot is a member
+  // channel#d49f34c6 with access_hash, title, chatPhotoEmpty, date and default_banned_rights without a ban
+  // (chatBannedRights#9f120418 flags until_date), without which TDLib allows no sends, broadcast or a supergroup; the bot
+  // is a member
   std::string tl_channel(td::int64 channel_id) const {
     return fake_dc::Tl()
         .i32(0xd49f34c6)
-        .i32((channel_id == CHANNEL_ID ? 1u << 5 : 1u << 8) | (1u << 13))
+        .i32((channel_id == CHANNEL_ID ? 1u << 5 : 1u << 8) | (1u << 13) | (1u << 18))
         .i32(0)
         .i64(static_cast<td::uint64>(channel_id))
         .i64(0x4321)
         .raw(fake_dc::tl_string(channel_id == CHANNEL_ID ? "Channel" : "Supergroup"))
         .i32(0x37c1011c)
         .i32(static_cast<td::uint32>(date_))
+        .i32(0x9f120418)
+        .i32(0)
+        .i32(0x7fffffff)
         .s;
   }
 

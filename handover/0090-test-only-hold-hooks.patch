@@ -297,7 +297,7 @@ index b0b7263..98558d5 100644
  }
  
 diff --git a/td/telegram/UpdatesManager.cpp b/td/telegram/UpdatesManager.cpp
-index fc486db..7d7a993 100644
+index 8007247..469debe 100644
 --- a/td/telegram/UpdatesManager.cpp
 +++ b/td/telegram/UpdatesManager.cpp
 @@ -127,6 +127,11 @@

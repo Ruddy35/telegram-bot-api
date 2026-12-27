@@ -63,10 +63,10 @@ endif()
 
 # without td-patches 0003 and 0004 TDLib ignores the options of hot handovers, and two instances of a bot would open more
 # main sessions than the Telegram server allows; without 0005 messages skipped after updates.getDifference are lost
-# silently, most of all during hot handovers; without 0008 the new instance of a hot handover doesn't continue the main
-# sessions of the old one, and what the Telegram server kept for them is lost silently, and without its relay the pushes,
-# which the old instance received, but didn't handle, are lost; so changed lines of these
-# patches are checked, as for the patch 0002
+# silently, most of all during hot handovers, and a send, whose query was repeated, can wait for its answer until the
+# next getDifference or forever; without 0008 the new instance of a hot handover doesn't continue the main sessions of
+# the old one, and what the Telegram server kept for them is lost silently, and without its relay the pushes, which the
+# old instance received, but didn't handle, are lost; so changed lines of these patches are checked, as for the patch 0002
 foreach (TD_HANDOVER_CHECK
          "0003-hot-handover-sessions|net/NetQueryDispatcher.cpp|\"xreserved_main_session_count\""
          "0003-hot-handover-sessions|UpdatesManager.cpp|retired_qts_"
@@ -79,6 +79,8 @@ foreach (TD_HANDOVER_CHECK
          "0005-deliver-skipped-messages|MessagesManager.cpp| of them in channels; "
          "0005-deliver-skipped-messages|UpdatesManager.cpp|Receive in the answer to the repair of PTS "
          "0005-deliver-skipped-messages|UpdatesManager.cpp|bool UpdatesManager::is_after_start("
+         "0005-deliver-skipped-messages|MessagesManager.cpp| by a repeated answer with pts_count 0, PTS "
+         "0005-deliver-skipped-messages|UpdatesManager.cpp|update.pts, update.pts, 0,"
          "0008-continue-main-sessions|net/Session.cpp|auth_data_.set_duplicate_checkers("
          "0008-continue-main-sessions|net/TempAuthKeyWatchdog.h|add_used_tmp_auth_key_ids("
          "0008-continue-main-sessions|net/TempAuthKeyWatchdog.h|bool drop_replaced_auth_keys() {"

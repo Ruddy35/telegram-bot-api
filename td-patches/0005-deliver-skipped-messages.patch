@@ -1,12 +1,13 @@
 Patch of TDLib sources: a bot receives a new message, whose update TDLib held and then skipped, because the answer of
 updates.getDifference moved the PTS past the update without returning the message; every such skipped update of a bot
-gets an outcome in the log; a chain of PTS updates, which repeats some PTS and misses others, isn't applied, so that a bot
-doesn't receive a message twice and doesn't lose the update of the missing PTS; getDifference fills the gap instead; the
-answer to the repair of a single missing PTS is processed as an update with the PTS, which the server returned with it,
-also if it is a later one or the answer comes late, so that no message of an answer is lost or received twice. Updates,
-which an instance loses at its close, are logged, and the log lines of updates contain no content of messages. It is
-applied after 0001-memory-object-counts.patch, 0003-hot-handover-sessions.patch and 0004-successor-temp-key.patch, which
-change the same files.
+gets an outcome in the log; a chain of PTS updates, which repeats some PTS and misses others, isn't applied, so that a
+bot doesn't receive a message twice and doesn't lose the update of the missing PTS; getDifference fills the gap
+instead; the answer to the repair of a single missing PTS is processed as an update with the PTS, which the server
+returned with it, also if it is a later one or the answer comes late, so that no message of an answer is lost or
+received twice; a send of a bot ends with the answer to its repeated query, also if this answer has pts_count 0.
+Updates, which an instance loses at its close, are logged, and the log lines of updates contain no content of messages.
+It is applied after 0001-memory-object-counts.patch, 0003-hot-handover-sessions.patch and
+0004-successor-temp-key.patch, which change the same files.
 
 TDLib holds an update with a PTS after a gap (pending, or postponed while getDifference runs) and fills the gap with
 getDifference. If the answer moves the PTS past the held update, UpdatesManager::add_pending_pts_update or
@@ -82,6 +83,30 @@ the bot and both fill gaps with getDifference about once a second.
   state, the last one they can have, until a getDifference, after which each one is decided as a skipped update.
 - A message sent by the bot, whose send TDLib confirmed (updateMessageSendSucceeded), is known, as if it were sent as an
   update, so a skipped copy of it isn't sent as a new outgoing message.
+- A send ends with the answer to its repeated query. If the server answers a send with an error, for example 500
+  POSTPONED_TIMEOUT, although it created the message, TDLib repeats the query with the same random_id, and the server
+  answers with updateMessageID and the message with pts_count 0 and its current PTS, which can be ahead of the PTS of the
+  instance (is_allowed_useless_update of TDLib: "new outgoing messages are received again if random_id coincide"). TDLib
+  confirmed the send, if the PTS of the instance had passed the PTS of the answer (skip_old_pending_pts_update), but
+  dropped the answer elsewhere, so that the send waited until messages.getMessages after the next full getDifference, over
+  an hour in production, or, if the answer was updateShortSentMessage, forever. Now it ends the send in every place:
+  - process_pending_pts_updates, process_postponed_pts_updates and process_all_pending_pts_updates give an update with
+    pts_count 0, which the PTS of the instance reaches, to skip_old_pending_pts_update, as if it came later. The last one
+    applied such an update before, so that an own message, whose send had ended, was sent as a new outgoing message; an
+    update with pts_count 0 without a message, for example a deletion, is useless there as in the other two;
+  - postpone_pts_update, which drops the updates received during the first getDifference of a cold start, confirms the
+    send of a text answered with updateShortSentMessage (updateSentMessage of TDLib), with any pts_count: getDifference
+    doesn't have to return the message, and only this update knows the send;
+  - add_pending_channel_update applies the first update of a channel, whose PTS the instance doesn't know, also with
+    pts_count 0, if it is an awaited message;
+  - process_get_channel_difference_updates keeps a held awaited message also if the difference doesn't contain it, because
+    the channel PTS had passed it before; before, it was dropped as one, which the difference returns.
+  If a bot received its message as a new one, before it knew from updateMessageID that it had sent it, the message, which
+  messages.getMessages returns after getDifference, replaces the unsent message (on_get_message); before, TDLib deleted
+  the unsent message as a missing one, and the send failed, although the message existed. The warning "Confirm the send of
+  <message> in a <private chat|basic group|supergroup|channel> by a repeated answer with pts_count 0, PTS <PTS of the
+  answer>, current PTS <PTS>, from <source>" is logged for every such answer with pts_count 0, which ends a send, within
+  the limit of the lines above; <source> is the place.
 - updates.differenceTooLong, after which TDLib never receives the updates between the old and the new PTS, is logged
   as the warning "Receive differenceTooLong from PTS <a> to <b> with session_count = <n>" if session_count > 1; TDLib
   logs it as an error only if session_count <= 1.
@@ -110,10 +135,10 @@ Other lines are changed to name messages by their server identifiers instead of 
 The patch is applied automatically by CMake. See td-patches/README.md.
 
 diff --git a/td/telegram/MessagesManager.cpp b/td/telegram/MessagesManager.cpp
-index fd3cc31..c453da5 100644
+index fd3cc31..8ec441b 100644
 --- a/td/telegram/MessagesManager.cpp
 +++ b/td/telegram/MessagesManager.cpp
-@@ -4254,6 +4254,163 @@ bool MessagesManager::is_allowed_useless_update(const tl_object_ptr<telegram_api
+@@ -4254,6 +4254,191 @@ bool MessagesManager::is_allowed_useless_update(const tl_object_ptr<telegram_api
    return false;
  }
  
@@ -129,6 +154,42 @@ index fd3cc31..c453da5 100644
 +  unlogged_count = 0;
 +  known_channel_count = 0;
 +  unlogged_channel_count = 0;
++}
++
++// td-patch 0005: at most 20 lines a second are logged; the lines, which aren't, are counted
++bool MessagesManager::can_log_skipped_update(bool is_channel) {
++  auto now = Time::now();
++  if (now >= skipped_update_line_window_end_) {
++    skipped_update_line_window_end_ = now + 1;
++    skipped_update_line_count_ = 0;
++  }
++  if (++skipped_update_line_count_ > 20) {
++    skipped_update_unlogged_count_++;
++    if (is_channel) {
++      skipped_update_unlogged_channel_count_++;
++    }
++    return false;
++  }
++  return true;
++}
++
++// td-patch 0005: the Telegram server answers a repeated query, whose message it has already created, with the message
++// with pts_count 0 and its current PTS; the line shows, where such an answer has ended the send
++void MessagesManager::log_repeated_answer(MessageFullId message_full_id, int32 new_pts, int32 old_pts, int32 pts_count,
++                                          const char *source) {
++  auto dialog_id = message_full_id.get_dialog_id();
++  auto dialog_type = dialog_id.get_type();
++  if (pts_count != 0 || !message_full_id.get_message_id().is_server() ||
++      !can_log_skipped_update(dialog_type == DialogType::Channel)) {
++    return;
++  }
++  LOG(WARNING) << "Confirm the send of " << message_full_id.get_message_id() << " in a "
++               << (dialog_type == DialogType::User                         ? "private chat"
++                   : dialog_type == DialogType::Chat                       ? "basic group"
++                   : td_->dialog_manager_->is_broadcast_channel(dialog_id) ? "channel"
++                                                                           : "supergroup")
++               << " by a repeated answer with pts_count 0, PTS " << new_pts << ", current PTS " << old_pts << ", from "
++               << source;
 +}
 +
 +// td-patch 0005: the edit date of a message, or 0, if it wasn't edited
@@ -246,16 +307,8 @@ index fd3cc31..c453da5 100644
 +    result = added_message_full_id == message_full_id ? "added" : "not added";
 +  }
 +
-+  // the other outcomes are logged one by one, at most 20 lines a second; the lines, which aren't, are counted
-+  if (now >= skipped_update_line_window_end_) {
-+    skipped_update_line_window_end_ = now + 1;
-+    skipped_update_line_count_ = 0;
-+  }
-+  if (++skipped_update_line_count_ > 20) {
-+    skipped_update_unlogged_count_++;
-+    if (is_channel) {
-+      skipped_update_unlogged_channel_count_++;
-+    }
++  // the other outcomes are logged one by one
++  if (!can_log_skipped_update(is_channel)) {
 +    log_summary_if_due();
 +    return true;
 +  }
@@ -277,7 +330,11 @@ index fd3cc31..c453da5 100644
  void MessagesManager::skip_old_pending_pts_update(tl_object_ptr<telegram_api::Update> &&update, int32 new_pts,
                                                    int32 old_pts, int32 pts_count, const char *source) {
    LOG(DEBUG) << "Skip old update with PTS = " << new_pts << ", current PTS = " << old_pts;
-@@ -4277,6 +4434,9 @@ void MessagesManager::skip_old_pending_pts_update(tl_object_ptr<telegram_api::Up
+@@ -4274,17 +4459,22 @@ void MessagesManager::skip_old_pending_pts_update(tl_object_ptr<telegram_api::Up
+       if (added_message_full_id != message_full_id) {
+         LOG(ERROR) << "Failed to add an awaited " << message_full_id << " from " << source;
+       }
++      log_repeated_answer(added_message_full_id, new_pts, old_pts, pts_count, source);
        return;
      }
    }
@@ -287,7 +344,27 @@ index fd3cc31..c453da5 100644
    if (update->get_id() == updateSentMessage::ID) {
      auto update_sent_message = static_cast<updateSentMessage *>(update.get());
      if (being_sent_messages_.count(update_sent_message->random_id_) > 0) {
-@@ -5756,6 +5916,10 @@ void MessagesManager::add_pending_channel_update(DialogId dialog_id, tl_object_p
+       // apply the sent message anyway even if it could have been deleted or edited already
+       delete_messages_from_updates({update_sent_message->message_id_}, false);
+-      on_send_message_success(update_sent_message->random_id_, update_sent_message->message_id_,
+-                              update_sent_message->date_, update_sent_message->ttl_period_, FileId(),
+-                              "process old updateSentMessage");
++      auto sent_message_full_id = on_send_message_success(
++          update_sent_message->random_id_, update_sent_message->message_id_, update_sent_message->date_,
++          update_sent_message->ttl_period_, FileId(), "process old updateSentMessage");
++      log_repeated_answer(sent_message_full_id, new_pts, old_pts, pts_count, source);
+       return;
+     }
+     return;
+@@ -5741,6 +5931,7 @@ void MessagesManager::add_pending_channel_update(DialogId dialog_id, tl_object_p
+           if (added_message_full_id.get_message_id() == MessageId()) {
+             LOG(ERROR) << "Failed to add an awaited " << message_id << " in " << dialog_id << " from " << source;
+           }
++          log_repeated_answer(added_message_full_id, new_pts, old_pts, pts_count, source);
+           promise.set_value(Unit());
+           return;
+         }
+@@ -5756,6 +5947,10 @@ void MessagesManager::add_pending_channel_update(DialogId dialog_id, tl_object_p
            return;
          }
        }
@@ -298,7 +375,31 @@ index fd3cc31..c453da5 100644
  
        LOG_IF(WARNING, new_pts == old_pts && pts_count == 0 && !is_allowed_useless_update(update))
            << "Receive from " << source << " useless channel update " << oneline(to_string(update));
-@@ -10467,6 +10631,11 @@ void MessagesManager::tear_down() {
+@@ -5790,12 +5985,22 @@ void MessagesManager::add_pending_channel_update(DialogId dialog_id, tl_object_p
+     CHECK(old_pts + pts_count == new_pts);  // the update can be applied
+   }
+ 
+-  if (d == nullptr || pts_count > 0) {
++  // td-patch 0005: the first update of a channel can be the answer to a repeated send with pts_count 0
++  MessageId awaited_message_id;
++  if (pts_count == 0 && update->get_id() == telegram_api::updateNewChannelMessage::ID) {
++    auto message_id = MessageId::get_message_id(
++        static_cast<const telegram_api::updateNewChannelMessage *>(update.get())->message_, false);
++    if (update_message_ids_.count(dialog_id, message_id) > 0) {
++      awaited_message_id = message_id;
++    }
++  }
++  if (d == nullptr || pts_count > 0 || awaited_message_id.is_valid()) {
+     if (!process_channel_update(std::move(update)) &&
+         channel_get_difference_retry_timeout_.has_timeout(dialog_id.get())) {
+       promise.set_value(Unit());
+       return;
+     }
++    log_repeated_answer({dialog_id, awaited_message_id}, new_pts, d == nullptr ? 0 : d->pts, pts_count, source);
+     LOG_CHECK(!running_get_channel_difference(dialog_id)) << '"' << active_get_channel_differences_[dialog_id] << '"';
+   } else {
+     LOG_IF(INFO, update->get_id() != dummyUpdate::ID)
+@@ -10467,6 +10672,11 @@ void MessagesManager::tear_down() {
  }
  
  void MessagesManager::hangup() {
@@ -310,7 +411,25 @@ index fd3cc31..c453da5 100644
    postponed_channel_updates_.clear();
  
    if (!G()->use_message_database()) {
-@@ -25709,6 +25878,8 @@ void MessagesManager::send_update_new_message(const Dialog *d, const Message *m)
+@@ -11948,9 +12158,14 @@ MessageFullId MessagesManager::on_get_message(MessageInfo &&message_info, const
+     if (!from_update && message_id.is_server()) {
+       if (message_id <= d->last_new_message_id || td_->auth_manager_->is_bot()) {
+         if (get_message_force(d, message_id, "receive missed unsent message not from update") != nullptr) {
+-          LOG(ERROR) << "New " << old_message_id << "/" << message_id << " in " << dialog_id << " from " << source
+-                     << " has identifier less than last_new_message_id = " << d->last_new_message_id;
+-          return MessageFullId();
++          if (!td_->auth_manager_->is_bot()) {
++            LOG(ERROR) << "New " << old_message_id << "/" << message_id << " in " << dialog_id << " from " << source
++                       << " has identifier less than last_new_message_id = " << d->last_new_message_id;
++            return MessageFullId();
++          }
++          // td-patch 0005: a bot received the message as a new one, before it knew from updateMessageID that it is the
++          // sent one; it replaces the unsent message, which would be deleted otherwise, so that the send would fail
++          delete_message(d, message_id, false, &need_update_dialog_pos, "receive an awaited message again");
+         }
+         // if there is no message yet, then it is likely was missed because of a server bug and is being repaired via
+         // get_message_from_server from after_get_difference
+@@ -25709,6 +25924,8 @@ void MessagesManager::send_update_new_message(const Dialog *d, const Message *m)
    CHECK(d != nullptr);
    CHECK(m != nullptr);
    CHECK(d->is_update_new_chat_sent);
@@ -319,7 +438,7 @@ index fd3cc31..c453da5 100644
    send_closure(
        G()->td(), &Td::send_update,
        td_api::make_object<td_api::updateNewMessage>(get_message_object(d->dialog_id, m, "send_update_new_message")));
-@@ -26985,7 +27156,8 @@ void MessagesManager::send_update_message_send_succeeded(Dialog *d, MessageId ol
+@@ -26985,7 +27202,8 @@ void MessagesManager::send_update_message_send_succeeded(Dialog *d, MessageId ol
    CHECK(m != nullptr);
    CHECK(d != nullptr);
    CHECK(d->is_update_new_chat_sent);
@@ -329,7 +448,7 @@ index fd3cc31..c453da5 100644
    m->thumbnail_file_upload_ids.clear();
    if (m->paid_message_star_count > 0) {
      td_->star_manager_->add_pending_owned_star_count(m->paid_message_star_count, true);
-@@ -27056,6 +27228,7 @@ void MessagesManager::send_update_message_ephemeral_content(DialogId dialog_id,
+@@ -27056,6 +27274,7 @@ void MessagesManager::send_update_message_ephemeral_content(DialogId dialog_id,
  
  void MessagesManager::send_update_message_edited(DialogId dialog_id, const Message *m) {
    CHECK(m != nullptr);
@@ -337,8 +456,41 @@ index fd3cc31..c453da5 100644
    cancel_dialog_action(dialog_id, m);
    auto edit_date = get_message_shown_edit_date(m);
    send_closure(G()->td(), &Td::send_update,
+@@ -34999,7 +35218,13 @@ void MessagesManager::process_get_channel_difference_updates(
+     }
+   }
+ 
+-  // extract awaited sent messages, which were edited or deleted after that
++  // extract awaited sent messages, which were edited or deleted after that; td-patch 0005: or which the difference
++  // doesn't contain, because the channel PTS has already passed them: the held update is the answer to a repeated send
++  auto is_received_message = [&new_messages](MessageId message_id) {
++    return any_of(new_messages, [message_id](const auto &message) {
++      return MessageId::get_message_id(message, false) == message_id;
++    });
++  };
+   auto postponed_updates_it = postponed_channel_updates_.find(dialog_id);
+   struct AwaitedMessage {
+     tl_object_ptr<telegram_api::Message> message;
+@@ -35016,13 +35241,16 @@ void MessagesManager::process_get_channel_difference_updates(
+       }
+ 
+       auto update = std::move(it->second.update);
++      auto update_pts_count = it->second.pts_count;
+       auto promise = std::move(it->second.promise);
+       updates.erase(it);
+ 
+       if (update->get_id() == telegram_api::updateNewChannelMessage::ID) {
+         auto update_new_channel_message = static_cast<telegram_api::updateNewChannelMessage *>(update.get());
+         auto message_id = MessageId::get_message_id(update_new_channel_message->message_, false);
+-        if (update_message_ids_.count(dialog_id, message_id) > 0 && changed_message_ids.count(message_id) > 0) {
++        if (update_message_ids_.count(dialog_id, message_id) > 0 && awaited_messages.count(message_id) == 0 &&
++            (changed_message_ids.count(message_id) > 0 || !is_received_message(message_id))) {
++          log_repeated_answer({dialog_id, message_id}, update_pts, new_pts, update_pts_count, "channel difference");
+           changed_message_ids.erase(message_id);
+           AwaitedMessage awaited_message;
+           awaited_message.message = std::move(update_new_channel_message->message_);
 diff --git a/td/telegram/MessagesManager.h b/td/telegram/MessagesManager.h
-index 06bcffb..6350d28 100644
+index 06bcffb..85ac0e8 100644
 --- a/td/telegram/MessagesManager.h
 +++ b/td/telegram/MessagesManager.h
 @@ -1251,6 +1251,11 @@ class MessagesManager final : public Actor {
@@ -353,13 +505,20 @@ index 06bcffb..6350d28 100644
  
      mutable uint64 send_message_log_event_id = 0;
  
-@@ -3319,6 +3324,21 @@ class MessagesManager final : public Actor {
+@@ -3319,6 +3324,28 @@ class MessagesManager final : public Actor {
    MessageHashMap<MessageId> update_message_ids_;  // new_message_id -> temporary_id
    FlatHashMap<EphemeralMessageFullId, MessageId, EphemeralMessageFullIdHash> update_ephemeral_message_ids_;
  
 +  // td-patch 0005: decides a skipped new message or edit of a bot by its identity; returns false for other updates
 +  bool skip_old_bot_message_update(tl_object_ptr<telegram_api::Update> &update, int32 new_pts, int32 old_pts,
 +                                   bool is_channel, const char *source);
++
++  // td-patch 0005: limits the lines about skipped updates; counts a line, which must not be logged
++  bool can_log_skipped_update(bool is_channel);
++
++  // td-patch 0005: logs the send, which an answer with pts_count 0 has confirmed; does nothing for another answer
++  void log_repeated_answer(MessageFullId message_full_id, int32 new_pts, int32 old_pts, int32 pts_count,
++                           const char *source);
 +
 +  // td-patch 0005: skipped messages and edits of a bot since the last summary, which aren't logged one by one: known
 +  // ones, and the lines about the other ones, which weren't logged, because at most 20 of them are logged a second;
@@ -592,7 +751,7 @@ index 4cb107b..b139c14 100644
    if (stop_cnt_ == 0) {
      LOG(INFO) << "Stop Td";
 diff --git a/td/telegram/UpdatesManager.cpp b/td/telegram/UpdatesManager.cpp
-index 5c15f68..8029df6 100644
+index 5c15f68..f7d8473 100644
 --- a/td/telegram/UpdatesManager.cpp
 +++ b/td/telegram/UpdatesManager.cpp
 @@ -106,8 +106,10 @@
@@ -924,7 +1083,20 @@ index 5c15f68..8029df6 100644
        LOG(ERROR) << "Receive " << oneline(to_string(difference_ptr)) << " for request with PTS = " << pts - 1
                   << ", but have pending " << oneline(to_string(pending_pts_updates_.begin()->update))
                   << " with PTS = " << pending_pts_updates_.begin()->pts;
-@@ -3424,8 +3607,78 @@ void UpdatesManager::process_qts_update(tl_object_ptr<telegram_api::Update> &&up
+@@ -3180,6 +3363,12 @@ size_t UpdatesManager::get_pending_pts_update_count() {
+ void UpdatesManager::postpone_pts_update(tl_object_ptr<telegram_api::Update> &&update, int32 pts, int32 pts_count,
+                                          double receive_time, Promise<Unit> &&promise) {
+   if (!can_postpone_updates() || (pts_count > 1 && td_->option_manager_->get_option_integer("session_count") <= 1)) {
++    if (update->get_id() == updateSentMessage::ID) {
++      // td-patch 0005: the only answer to a send isn't dropped at a cold start: nothing else can end the send, if
++      // getDifference doesn't return the message with updateMessageID
++      td_->messages_manager_->skip_old_pending_pts_update(std::move(update), pts, get_pts(), pts_count,
++                                                          "postpone_pts_update");
++    }
+     return promise.set_value(Unit());
+   }
+   postponed_pts_updates_.emplace(std::move(update), pts, pts_count, receive_time, std::move(promise));
+@@ -3424,10 +3613,88 @@ void UpdatesManager::process_qts_update(tl_object_ptr<telegram_api::Update> &&up
    promise.set_value(Unit());
  }
  
@@ -1001,9 +1173,20 @@ index 5c15f68..8029df6 100644
 +    return;
 +  }
    for (auto &update : pending_pts_updates_) {
-     td_->messages_manager_->process_pts_update(std::move(update.update));
+-    td_->messages_manager_->process_pts_update(std::move(update.update));
++    if (update.pts_count > 0) {
++      td_->messages_manager_->process_pts_update(std::move(update.update));
++    } else {
++      // td-patch 0005: the server answers a repeated send with the message, which it has already created, with
++      // pts_count 0 and its current PTS; the PTS of the instance has reached that PTS now, so the update is handled as
++      // the same answer, which comes later: the send still waits for the message, or the message is known
++      td_->messages_manager_->skip_old_pending_pts_update(std::move(update.update), update.pts, update.pts, 0,
++                                                          "process_all_pending_pts_updates");
++    }
      update.promise.set_value(Unit());
-@@ -3508,6 +3761,10 @@ void UpdatesManager::process_postponed_pts_updates() {
+   }
+ 
+@@ -3508,11 +3775,19 @@ void UpdatesManager::process_postponed_pts_updates() {
        break;
      }
      CHECK(old_pts == new_pts - pts_count);
@@ -1014,6 +1197,25 @@ index 5c15f68..8029df6 100644
  
      while (update_it != last_update_it) {
        if (update_it->pts_count > 0) {
+         applied_update_count++;
+         td_->messages_manager_->process_pts_update(std::move(update_it->update));
++      } else {
++        // td-patch 0005: see process_all_pending_pts_updates
++        td_->messages_manager_->skip_old_pending_pts_update(std::move(update_it->update), update_it->pts,
++                                                            update_it->pts, 0, "process_postponed_pts_updates");
+       }
+       update_it->promise.set_value(Unit());
+       update_it = postponed_pts_updates_.erase(update_it);
+@@ -3568,6 +3843,9 @@ void UpdatesManager::process_pending_pts_updates() {
+       }
+     } else {
+       LOG(INFO) << "Skip because of pts_count == 0 " << to_string(update.update);
++      // td-patch 0005: see process_all_pending_pts_updates
++      td_->messages_manager_->skip_old_pending_pts_update(std::move(update.update), update.pts, update.pts, 0,
++                                                          "process_pending_pts_updates");
+     }
+     update.promise.set_value(Unit());
+     pending_pts_updates_.erase(update_it);
 diff --git a/td/telegram/UpdatesManager.h b/td/telegram/UpdatesManager.h
 index 3cfd148..c0bafda 100644
 --- a/td/telegram/UpdatesManager.h

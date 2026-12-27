@@ -404,7 +404,14 @@ with PTS from <a> to <b> in <function>, which repeat <n> PTS: ... and miss <n> P
 getDifference` and fills the gap with `getDifference`. The update in the answer to the repair of a missing PTS is
 processed under its own PTS, which the server returns with it, also if the answer comes late, because it can be the only
 copy; if it is a later update, TDLib logs `Receive in the answer to the repair of PTS <PTS> the update with PTS <PTS>:
-...`. v10.3.5 and v10.3.6 rejected such answers (`Reject repair of PTS ...`) and lost their messages. The old instance of a hot handover logs
+...`. v10.3.5 and v10.3.6 rejected such answers (`Reject repair of PTS ...`) and lost their messages. A request, which
+sends a message, ends with the answer of Telegram to the repeated query: if Telegram created the message, but answered
+the first query with an error, for example 500 `POSTPONED_TIMEOUT`, TDLib repeats the query, and dropped its answer,
+which has `pts_count` 0, in some orders of the surrounding updates, so that the request wasn't answered until the next
+`getDifference`, up to 70 minutes in production, or at all (until v10.3.8, a defect of vanilla TDLib). Every such answer,
+which ends a send, is logged as `Confirm the send of server message <id> in a <private chat|basic group|supergroup|channel>
+by a repeated answer with pts_count 0, PTS <PTS>, current PTS <PTS>, from <source>`; the line needs no action. The old
+instance of a hot handover logs
 the updates, which it loses at its close, without their content: `Drop pushed <kind> of <n>: ... after close from
 session with auth key <id>` for a push after `Td::clear` and `Drop held updates at close with current PTS <PTS>: ...`
 for updates held in a gap ([td-patches/README.md](td-patches/README.md)). With the option `xcontinue_main_sessions`
@@ -781,8 +788,8 @@ every boundary of the phases, which the fake DC holds by facts (a held `getDiffe
 relay, a held query keeps the main session `#0` busy, a push waits until a session has no connection in the cut or after the close, a held request keeps the old
 instance). Its scenarios also cover the delivery by `getUpdates` and by a webhook, while the queries of `#0` are waited for,
 requests of the poller at every boundary of the switch, the lifetime of the old instance, the cancel of the wait and of
-the cut, `close` and a shutdown during the wait, a refused relay, two failures of the new instance, the rule S of a cold start and answers
-of TDLib between the cut and the commit ([VERIFICATION.md](VERIFICATION.md)). `log-tag-test` checks
+the cut, `close` and a shutdown during the wait, a refused relay, two failures of the new instance, the rule S of a cold start, answers
+of TDLib between the cut and the commit and sent messages in every phase ([VERIFICATION.md](VERIFICATION.md)). `log-tag-test` checks
 td-patch 0009 (see Log messages).
 
 The offline tests can't reproduce the traffic of real Telegram servers and downloading and sending of files; check

@@ -386,7 +386,7 @@ class DayRun {
         others.push_back(tl_update(*u, true));
       }
       if (u->kind == 'o') {  // updateMessageID
-        others.push_back(Tl().i32(0x4e90bfd6).i32(static_cast<uint32>(u->id)).i64(static_cast<uint64>(u->random_id)).s);
+        others.push_back(tl_update_message_id(static_cast<int32>(u->id), u->random_id));
       }
     }
     return Tl()

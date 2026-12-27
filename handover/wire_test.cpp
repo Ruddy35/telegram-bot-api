@@ -1,16 +1,16 @@
 // Offline end-to-end test of td-patch 0003 (hot handover sessions) and td-patch 0005 (skipped new messages, inexact
 // chains of PTS updates, repairs of a single PTS and the lines about updates lost at close, S11-S16; the decision of
-// skipped messages and edits by their identity, S17; the matrix of the answers to a repair, S18) through the real TDLib
-// code, without network.
+// skipped messages and edits by their identity, S17; the matrix of the answers to a repair, S18; the matrix of the
+// answers to a repeated send, S19) through the real TDLib code, without network.
 //
 // A fake DC listens as a local SOCKS5 proxy. The proxy is written into the database of a TDLib instance together
 // with fake permanent keys (as test/restart/fake_auth.cpp does) and, optionally, the option session_count and saved
 // temporary keys. The fake DC decodes the obfuscated transport, decrypts every MTProto message with the known keys
 // and records the chain of wrappers of each query. It never answers, so nothing checked here depends on a server:
-// only what TDLib sends and logs; S10-S18 answer and push exactly what the checks need. Run it twice: linked with the
+// only what TDLib sends and logs; S10-S19 answer and push exactly what the checks need. Run it twice: linked with the
 // patched libtdcore all checks must pass; linked with the unpatched one (--expect-unpatched) all baseline checks must
-// pass and all checks of the patches must fail. Without td-patch 0005 only the checks of the patch in S11-S18 fail
-// (WIRE_TEST_ONLY=S11,S12,S13,S14,S15,S16,S17,S18 with --expect-unpatched passes).
+// pass and all checks of the patches must fail. Without td-patch 0005 only the checks of the patch in S11-S19 fail
+// (WIRE_TEST_ONLY=S11,S12,S13,S14,S15,S16,S17,S18,S19 with --expect-unpatched passes).
 //
 // Usage: wire_test <work dir> <path to telegram_api.tl> <path to mtproto_api.tl> [--expect-unpatched]
 
@@ -64,6 +64,7 @@
 #include <set>
 #include <sstream>
 #include <thread>
+#include <tuple>
 
 namespace {
 
@@ -193,9 +194,16 @@ class Driver {
       } else if (response.object->get_id() == td_api::updateNewMessage::ID) {
         auto &update = static_cast<td_api::updateNewMessage &>(*response.object);
         new_messages_.emplace_back(response.client_id, update.message_->id_);
+        if (update.message_->content_ != nullptr && update.message_->content_->get_id() == td_api::messageVideo::ID) {
+          last_video_file_id_ = static_cast<td_api::messageVideo &>(*update.message_->content_).video_->video_->id_;
+        }
       } else if (response.object->get_id() == td_api::updateMessageSendSucceeded::ID) {
         auto &update = static_cast<td_api::updateMessageSendSucceeded &>(*response.object);
         sent_messages_.emplace_back(response.client_id, update.message_->id_);
+      } else if (response.object->get_id() == td_api::updateMessageSendFailed::ID) {
+        auto &update = static_cast<td_api::updateMessageSendFailed &>(*response.object);
+        send_errors_[std::make_tuple(response.client_id, update.message_->chat_id_, update.old_message_id_)] =
+            PSTRING() << update.error_->code_ << ' ' << update.error_->message_;
       } else if (response.object->get_id() == td_api::updateDeleteMessages::ID) {
         auto &update = static_cast<td_api::updateDeleteMessages &>(*response.object);
         if (update.is_permanent_) {
@@ -242,6 +250,17 @@ class Driver {
     return result;
   }
 
+  // the error of updateMessageSendFailed of the message with the temporary identifier, or an empty string
+  string send_error(int client, int64 chat_id, int64 old_message_id) const {
+    auto it = send_errors_.find(std::make_tuple(client, chat_id, old_message_id));
+    return it == send_errors_.end() ? string() : it->second;
+  }
+
+  // the file of the last received message with a video
+  int32 last_video_file_id() const {
+    return last_video_file_id_;
+  }
+
   // the number of permanent deletions of the message, of which the client was told by updateDeleteMessages
   size_t deleted_message_count(int client, int64 message_id) const {
     size_t result = 0;
@@ -276,6 +295,8 @@ class Driver {
   std::map<int, int32> auth_state_;
   vector<std::pair<int, int64>> new_messages_;
   vector<std::pair<int, int64>> sent_messages_;
+  std::map<std::tuple<int, int64, int64>, string> send_errors_;
+  int32 last_video_file_id_ = 0;
   vector<std::pair<int, int64>> deleted_messages_;
   vector<std::pair<int, int64>> edited_messages_;
   vector<std::pair<int, int64>> callback_queries_;
@@ -954,6 +975,849 @@ void run_repair_matrix(const string &work_dir) {
         "in " + str(cases.size() - bad_count) + " of " + str(cases.size()) +
             " cases the bot receives every update of the server once, the send of an own message is confirmed once, an "
             "own message isn't new, and the PTS is the last one");
+}
+
+// ---------------------------------------------------------------- S19: the matrix of the answers to a repeated send
+// The bot sends a video (messages.sendMedia) or a text (messages.sendMessage) from the PTS B. The fake DC creates the
+// message X with the PTS B+1, but answers 500 POSTPONED_TIMEOUT; NetQueryDelayer repeats the query with the same
+// random_id in 1 second, and the server answers with the message, which it already has. Messages of the user have the
+// PTS B+2, B+3, B+4 and B+5. An answer is one of
+// N<p>/<c>  updates with updateMessageID and updateNewMessage with the PTS B+p and pts_count c: c is 0 in the answer to
+//           a repeat ("new outgoing messages are received again if random_id coincide", is_allowed_useless_update), and
+//           p is the state of the server at that moment, which can be ahead of the PTS of the client
+// S<p>/<c>  the same as updateShortSentMessage, for a text
+// E<code>   the error RANDOM_ID_DUPLICATE
+// and a script is an order of events:
+// 2 .. 5    the push of the message of the user with the PTS B+2 .. B+5; m the push of X without updateMessageID
+// d         the push of a deletion of 2 messages with the PTS B+4 and pts_count 2 instead of 3 and 4
+// |         the wait for the repeated query; A the answer to it
+// D         updatesTooLong and the wait for the request of the full getDifference
+// F<p><v>   the answer to the full getDifference with everything up to the PTS B+p; X is in it (=), is in it with
+//           updateMessageID (+), or isn't in it (-); F<p><v>s is the same as updates.differenceSlice
+// r, R<v>   the wait for the request of the repair of the PTS B+1 and the answer to it with X
+// C         at the start of the script: the instance has just started cold, and its first getDifference, during which a
+//           bot keeps no updates (can_postpone_updates), isn't answered yet
+// F<p>~ is an answer with updateMessageID, but without X. After the script the push of a message with the PTS B+6 proves,
+// that the client handled everything before it.
+// The same in a supergroup with its own PTS, a new one for every case: the messages are updateNewChannelMessage, D is
+// updateChannelTooLong, F the answer to updates.getChannelDifference, and the client doesn't know the PTS of the
+// supergroup before the script or, if the script begins with K, knows the PTS B.
+struct SendCase {
+  string family;
+  string answer;
+  string script;
+  bool is_channel = false;
+};
+
+vector<SendCase> get_send_cases() {
+  vector<SendCase> cases;
+  // all orders of the events
+  auto get_orders = [](vector<string> events) {
+    std::sort(events.begin(), events.end());
+    vector<string> result;
+    do {
+      string script;
+      for (auto &event : events) {
+        script += ' ' + event;
+      }
+      result.push_back(script);
+    } while (std::next_permutation(events.begin(), events.end()));
+    return result;
+  };
+  auto add = [&](const string &family, const vector<string> &answers, const vector<string> &prefixes,
+                 const vector<string> &scripts, bool is_channel = false) {
+    for (auto &answer : answers) {
+      for (auto &prefix : prefixes) {
+        for (auto &script : scripts) {
+          cases.push_back({family, answer, prefix + script, is_channel});
+        }
+      }
+    }
+  };
+  const vector<string> all_answers{"N1/1", "N1/0", "N2/0", "N3/0", "N4/0"};
+  const vector<string> passed{"D F1- |", "m |", "D F1= |"};
+  // the client passed the PTS of X before the answer, because getDifference filled the gap, as in production
+  for (auto &prefix : passed) {
+    string name = prefix[0] == 'm'   ? "passed by the push of X"
+                  : prefix[4] == '-' ? "passed by getDifference without X"
+                                     : "passed by getDifference with X";
+    add("1 " + name, all_answers, {prefix}, get_orders({"A", "2", "3", "4"}));
+  }
+  add("1 passed by getDifference without X, 4 pushes", {"N2/0", "N3/0", "N4/0"}, {"D F1- |"},
+      get_orders({"A", "2", "3", "4", "5"}));
+  add("2 sent before the answer", {"N1/1", "N3/0"}, {"| D F1+"}, get_orders({"A", "2", "3", "4"}));
+  // the gap at the PTS of X is still open
+  add("3 gap at X, its push comes", all_answers, {"|"}, get_orders({"A", "m", "2", "3"}));
+  add("4 gap at X, the answer fills it", {"N1/1"}, {"|"}, get_orders({"A", "2", "3"}));
+  add("4 gap at X, getDifference fills it", {"N1/0", "N2/0", "N3/0"}, {"|"}, [&] {
+    vector<string> scripts;
+    for (auto &order : get_orders({"A", "2", "3"})) {
+      for (auto fill : {"F3-", "F3=", "F3+"}) {
+        scripts.push_back(order + ' ' + fill);
+      }
+    }
+    return scripts;
+  }());
+  auto get_repair_scripts = [](const vector<string> &orders) {
+    vector<string> scripts;
+    for (auto &order : orders) {
+      for (auto fill : {"R=", "R+"}) {
+        scripts.push_back(order.substr(0, order.find('R')) + fill + order.substr(order.find('R') + 1));
+      }
+    }
+    return scripts;
+  };
+  add("5 gap at X, the repair fills it", {"N1/1", "N1/0", "N2/0", "N3/0"}, {"|"},
+      get_repair_scripts({" 2 R A 3", " 2 R 3 A", " 2 3 R A", " 2 r A R 3", " 2 3 r A R"}));
+  add("5 gap at X, the repair fills it", {"N1/0", "N2/0", "N3/0"}, {"|"},
+      get_repair_scripts({" 2 A R 3", " A 2 R 3", " 2 3 A R", " A 2 3 R"}));
+  // getDifference runs
+  for (string state : {"1", "2", "3"}) {
+    add("6 getDifference runs", {"N1/1", "N1/0", "N2/0", "N3/0"}, {"| D", "D F1- | D"},
+        get_orders({"A", "2", "3", "F" + state + "-"}));
+  }
+  for (string state : {"2", "3"}) {
+    add("7 getDifference runs, differenceSlice", {"N2/0", "N3/0", "N4/0"}, {"D F1- | D"},
+        get_orders({"A", "2", "3", "F" + state + "-s"}));
+  }
+  // the PTS of the answer is inside of the range of another update
+  add("7 a deletion of 2 messages", {"N2/0", "N3/0", "N4/0"}, {"D F1- |", "m |"}, get_orders({"A", "2", "d", "5"}));
+  for (string fill : {"F2-", "F2-s"}) {
+    add("7 a deletion of 2 messages, getDifference runs", {"N2/0", "N3/0", "N4/0"}, {"D F1- | D"},
+        get_orders({"A", "2", "d", fill}));
+  }
+  // updateShortSentMessage
+  add("8 text, passed", {"S1/1", "S1/0", "S2/0", "S3/0", "S4/0"}, {"D F1- |", "m |"}, get_orders({"A", "2", "3", "4"}));
+  add("8 text, gap at X, the answer fills it", {"S1/1"}, {"|"}, get_orders({"A", "2", "3"}));
+  add("8 text, gap at X", {"S1/0", "S3/0"}, {"|"}, [&] {
+    auto scripts = get_orders({"A", "2", "3"});
+    for (auto &script : scripts) {
+      script += " F3-";
+    }
+    return scripts;
+  }());
+  add("8 text, getDifference runs", {"S1/1", "S2/0", "S3/0"}, {"D F1- | D"}, get_orders({"A", "2", "3", "F2-"}));
+  add("9 other answers", {"E400", "E500"}, {"D F1- |"}, {" A 2 3 4", " 2 3 4 A"});
+  // the server still creates the message and answers RANDOM_ID_DUPLICATE; the repair or getDifference brings X
+  add("9 RANDOM_ID_DUPLICATE, then X", {"E500"}, {"|"},
+      {" 2 A R+ 3", " 2 R+ A 3", " A 2 3 R+", " A 2 3 F3+", " 2 F2+ A 3"});
+  // the end of the first getDifference of a cold start
+  for (bool is_text : {false, true}) {
+    add(is_text ? "10 cold start, text" : "10 cold start",
+        is_text ? vector<string>{"S1/1", "S1/0", "S2/0"} : vector<string>{"N1/1", "N1/0", "N2/0"}, {"C |"},
+        {" A F0- 2 3", " A F1- 2 3", " A F1+ 2 3", " A F2- 3", " 2 A F0- 3", " 2 A F2- 3"});
+  }
+  // getDifference tells, which message the send created, but doesn't return it; TDLib asks for the message 1 second later
+  add("11 updateMessageID alone, X known", {"N1/1"}, {"m |", "D F1= |"}, {" D F2~ 3", " D F1~ 2 3", " D F2~ A 3"});
+  add("11 updateMessageID alone, X unknown", {"N1/1"}, {"D F1- |"}, {" D F2~ 3", " D F2~ A 3"});
+  // a supergroup
+  const vector<string> channel_answers{"N1/1", "N1/0", "N2/0", "N3/0"};
+  add("12 supergroup, the first update", channel_answers, {"|"}, get_orders({"A", "2", "3"}), true);
+  add("13 supergroup, passed", channel_answers, {"K D F1- |", "K m |", "K D F1= |"}, get_orders({"A", "2", "3", "4"}),
+      true);
+  add("14 supergroup, gap at X, its push comes", channel_answers, {"K |"}, get_orders({"A", "m", "2", "3"}), true);
+  // a difference, which ends below the PTS of the held answer, isn't here: TDLib drops the answer then, as vanilla TDLib
+  // does (VERIFICATION.md, "The answers to repeated sends")
+  for (string state : {"2", "3"}) {
+    add("15 supergroup, getChannelDifference runs", {"N1/1", "N1/0", "N2/0"}, {"K | D", "K D F1- | D"},
+        get_orders({"A", "2", "3", "F" + state + "-"}), true);
+  }
+  add("15 supergroup, getChannelDifference with X runs", {"N1/1", "N1/0", "N2/0", "N3/0"}, {"K | D"},
+      get_orders({"A", "2", "3", "F3+"}), true);
+  return cases;
+}
+
+class SendRunner {
+ public:
+  struct Result {
+    string outcome;
+    string bad;    // what is wrong besides the time of the outcome
+    string place;  // where the answer to the repeat confirmed the send, from the line of the log
+  };
+
+  SendRunner(const string &work_dir, const string &name) : work_dir_(work_dir), name_(name) {
+  }
+  ~SendRunner() {
+    close();
+  }
+
+  Result run(const SendCase &c) {
+    bool is_cold = c.script[0] == 'C';
+    if (!is_open_ || ++case_count_ > 25 || is_cold) {
+      close();
+      open(is_cold);
+      if (!is_open_) {
+        return {"NO INSTANCE", " the instance isn't ready", string()};
+      }
+    }
+    Result result;
+    result.outcome = do_run(c, result);
+    if (!result.bad.empty() || result.outcome.find("never") != string::npos) {
+      close();
+    }
+    return result;
+  }
+
+ private:
+  static constexpr int64 USER_ID = 5000001;
+
+  string work_dir_;
+  string name_;
+  Driver driver_;
+  Instance inst_;
+  bool is_open_ = false;
+  int instance_count_ = 0;
+  int case_count_ = 0;
+  int connection_ = 0;       // of the pushes
+  int last_connection_ = 0;  // of the last push or answer
+  int32 base_ = 0;           // the PTS of the client before the case; it is the identifier of the last message too
+  int32 server_pts_ = 0;     // the state of the server
+  int32 date_ = 0;
+  int32 open_date_ = 0;
+  int64 channel_id_ = 0;  // of the supergroup of the case, or 0
+  int32 common_pts_ = 0;  // the PTS of the common box, which a case with a supergroup doesn't change
+  bool is_text_ = false;
+  bool has_deletion_ = false;
+  bool ok_ = true;
+  int64 random_id_ = 0;
+  string answer_;
+  std::set<uint64> answered_;     // the queries, which the fake DC answered
+  int own_difference_count_ = 0;  // the full getDifference, which the script doesn't have
+
+  static string user() {
+    return tl_user(USER_ID);
+  }
+  static string bot() {
+    return Tl().i32(0xb1b8cc83).i32(1 | 2 | 1024 | 16384).i32(0).i64(123456).i64(0x1234).raw(tl_string("Bot")).i32(1).s;
+  }
+  static string video() {  // messageMediaDocument, document, documentAttributeVideo, documentAttributeFilename
+    double duration = 5;
+    return Tl()
+        .i32(0x52d8ccd9)
+        .i32(1 | 64)
+        .i32(0x8fd4c4d8)
+        .i32(0)
+        .i64(0x7001)
+        .i64(0x55)
+        .raw(tl_string("ref"))
+        .i32(1700000000)
+        .raw(tl_string("video/mp4"))
+        .i64(1000000)
+        .i32(2)
+        .vec({Tl().i32(0x43c57c48).i32(2).raw(raw_bytes(&duration, 8)).i32(320).i32(240).s,
+              Tl().i32(0x15590068).raw(tl_string("video.mp4")).s})
+        .s;
+  }
+  // channel#d49f34c6 of the supergroup with access_hash, title, chatPhotoEmpty, date and default_banned_rights without
+  // a ban (chatBannedRights#9f120418 flags until_date), without which TDLib allows no sends; the bot is a member
+  vector<string> chats() const {
+    if (channel_id_ == 0) {
+      return {};
+    }
+    return {Tl().i32(0xd49f34c6)
+                .i32((1u << 8) | (1u << 13) | (1u << 18))
+                .i32(0)
+                .i64(static_cast<uint64>(channel_id_))
+                .i64(0x4321)
+                .raw(tl_string("Supergroup"))
+                .i32(0x37c1011c)
+                .i32(static_cast<uint32>(date_))
+                .i32(0x9f120418)
+                .i32(0)
+                .i32(0x7fffffff)
+                .s};
+  }
+  string updates(const vector<string> &list) const {
+    return Tl().i32(0x74ae4240).vec(list).vec({user(), bot()}).vec(chats()).i32(static_cast<uint32>(date_)).i32(0).s;
+  }
+  // updateNewMessage or updateNewChannelMessage
+  string new_message(const string &message, int32 pts, int32 pts_count = 1) const {
+    return Tl()
+        .i32(channel_id_ == 0 ? 0x1f2b0afd : 0x62ba04d9)
+        .raw(message)
+        .i32(static_cast<uint32>(pts))
+        .i32(static_cast<uint32>(pts_count))
+        .s;
+  }
+  string own_message(int32 id) const {
+    auto peer = channel_id_ == 0 ? Tl().i32(0x59511722).i64(static_cast<uint64>(USER_ID)).s
+                                 : Tl().i32(0xa2a5371e).i64(static_cast<uint64>(channel_id_)).s;
+    return Tl()
+        .i32(0x7600b9d3)
+        .i32(2 | 256 | (is_text_ ? 0 : 512))
+        .i32(0)
+        .i32(static_cast<uint32>(id))
+        .i32(0x59511722)
+        .i64(123456)
+        .raw(peer)
+        .i32(static_cast<uint32>(date_))
+        .raw(tl_string(is_text_ ? "secret text" : ""))
+        .raw(is_text_ ? string() : video())
+        .s;
+  }
+  string user_message(int32 id) const {
+    if (channel_id_ == 0) {
+      return tl_message(id, USER_ID, date_, "secret text");
+    }
+    return Tl()  // with from_id
+        .i32(0x7600b9d3)
+        .i32(256)
+        .i32(0)
+        .i32(static_cast<uint32>(id))
+        .i32(0x59511722)
+        .i64(static_cast<uint64>(USER_ID))
+        .i32(0xa2a5371e)
+        .i64(static_cast<uint64>(channel_id_))
+        .i32(static_cast<uint32>(date_))
+        .raw(tl_string("secret text"))
+        .s;
+  }
+  string update_message_id() const {
+    return tl_update_message_id(base_ + 1, random_id_);
+  }
+  int64 chat_id() const {
+    return channel_id_ == 0 ? USER_ID : -1000000000000ll - channel_id_;
+  }
+  size_t count(int32 id) const {
+    return driver_.new_message_count(inst_.client, static_cast<int64>(id) << 20);
+  }
+  size_t sent() const {
+    return driver_.sent_message_count(inst_.client, static_cast<int64>(base_ + 1) << 20);
+  }
+
+  void open(bool is_cold) {
+    date_ = static_cast<int32>(td::Clocks::system());
+    open_date_ = date_;
+    auto name = name_ + "-" + td::to_string(++instance_count_);
+    auto dir = work_dir_ + "/" + name;
+    // as in production: TDLib keeps no update with pts_count above 1 during getDifference, if session_count is below 2
+    auto keys = tmp_keys_for({"SessionProxy:2:main#0", "SessionProxy:2:main#1"}, 0x7300000001);
+    create_fake_db(dir, 2, keys, 1);  // the real port of the fake DC is set by open_instance
+    with_pmc(dir, [&](auto &pmc, auto &config) {
+      pmc.set("updates.pts", "99");
+      pmc.set("updates.qts", "50");
+      pmc.set("updates.date", td::to_string(date_ - 10));
+    });
+    inst_ = open_instance(driver_, work_dir_, name, 2, keys, {}, false, dir);
+    auto &dc = *inst_.dc;
+    dc.set_auto_service(true);
+    vector<WireMessage> wire;
+    auto *first = wait_query(driver_, dc, wire, "updates.getDifference", 0, 10, "");
+    is_open_ = true;
+    if (!inst_.ready || first == nullptr) {
+      close();
+      return;
+    }
+    connection_ = first->connection;
+    answered_ = {first->msg_id};
+    auto message = Tl().i32(0x7600b9d3)
+                       .i32(512)
+                       .i32(0)
+                       .i32(100)
+                       .i32(0x59511722)
+                       .i64(static_cast<uint64>(USER_ID))
+                       .i32(static_cast<uint32>(date_))
+                       .raw(tl_string(""))
+                       .raw(video())
+                       .s;
+    if (is_cold) {  // the next part of getDifference isn't answered
+      dc.send_result(connection_, first->msg_id,
+                     tl_difference_slice({message}, {user(), bot()}, tl_updates_state(100, 50, date_)));
+    } else {
+      dc.send_result(connection_, first->msg_id, tl_difference_empty(date_, 1));
+      dc.send_push(connection_, tl_updates({tl_update_new_message(message, 100)}, date_, {user(), bot()}));
+    }
+    base_ = 100;
+    common_pts_ = 100;
+    channel_id_ = 0;
+    case_count_ = 0;
+    if (!wait([&] { return count(100) == 1; })) {
+      close();
+    }
+  }
+
+  void close() {
+    if (!is_open_) {
+      return;
+    }
+    is_open_ = false;
+    driver_.send(inst_.client, td_api::make_object<td_api::close>());
+    driver_.wait_auth_state(inst_.client, td_api::authorizationStateClosed::ID, 15);
+    inst_.dc->stop();
+    if (std::getenv("WIRE_TEST_DUMP") != nullptr) {
+      for (auto &line : get_log(inst_.client, inst_.start)) {
+        std::printf("  | %s", line.text.c_str());
+      }
+    }
+    td::rmrf(inst_.dir).ignore();
+  }
+
+  bool wait(const std::function<bool()> &condition, double timeout = 10) {
+    auto end = now() + timeout;
+    while (!condition() && now() < end) {
+      driver_.pump(0.01);
+    }
+    return condition();
+  }
+
+  // the events of the script must be handled in its order: an event on the other connection waits for the previous one
+  void keep_order(int connection) {
+    if (connection != last_connection_) {
+      driver_.pump(0.03);
+      last_connection_ = connection;
+    }
+  }
+
+  void push(const string &update) {
+    keep_order(connection_);
+    ok_ &= inst_.dc->send_push(connection_, updates({update}));
+  }
+
+  // updates.channelDifferenceEmpty: flags final timeout, pts, timeout
+  static string tl_channel_difference_empty(int32 pts) {
+    return Tl().i32(0x3e11affb).i32(3).i32(static_cast<uint32>(pts)).i32(30).s;
+  }
+
+  // everything of the server between the PTS
+  string difference(bool is_slice, int32 from_pts, int32 to_pts, char own) const {
+    if (from_pts >= to_pts && own != '~') {
+      return channel_id_ == 0 ? tl_difference_empty(date_, 1) : tl_channel_difference_empty(td::max(from_pts, to_pts));
+    }
+    vector<string> messages;
+    vector<string> updates;
+    for (int32 pts = td::max(from_pts, base_) + 1; pts <= to_pts; pts++) {
+      if (has_deletion_ && (pts == base_ + 3 || pts == base_ + 4)) {
+        continue;  // the deletion is only pushed
+      }
+      if (pts != base_ + 1) {
+        messages.push_back(user_message(pts));
+      } else if (own == '=' || own == '+') {
+        messages.push_back(own_message(pts));
+      }
+    }
+    if (own == '+' || own == '~') {
+      updates.push_back(update_message_id());
+    }
+    if (channel_id_ != 0) {  // updates.channelDifference: flags final timeout, pts, timeout
+      return Tl()
+          .i32(0x2064674e)
+          .i32(3)
+          .i32(static_cast<uint32>(to_pts))
+          .i32(30)
+          .vec(messages)
+          .vec(updates)
+          .vec(chats())
+          .vec({user(), bot()})
+          .s;
+    }
+    return Tl()
+        .i32(is_slice ? 0xa8fb1981 : 0x00f49ca0)
+        .vec(messages)
+        .vec({})
+        .vec(updates)
+        .vec({})
+        .vec({user(), bot()})
+        .raw(tl_updates_state(to_pts, 50, date_))
+        .s;
+  }
+
+  // the first unanswered query; the difference of a supergroup of a former case has no news
+  const WireMessage *find_query(vector<WireMessage> &wire, const string &name, const char *tag, double since = 0) {
+    wire = inst_.dc->messages();
+    for (auto &m : wire) {
+      if (!m.is_query || m.name != name || m.tag != tag || m.time < since || answered_.count(m.msg_id) != 0) {
+        continue;
+      }
+      if (name == "updates.getChannelDifference" && m.long_args.at(0) != channel_id_) {
+        answer(m, tl_channel_difference_empty(m.int_args.at(0)));
+        continue;
+      }
+      return &m;
+    }
+    return nullptr;
+  }
+
+  void answer(const WireMessage &query, const string &result) {
+    answered_.insert(query.msg_id);
+    keep_order(query.connection);
+    ok_ &= inst_.dc->send_result(query.connection, query.msg_id, result);
+  }
+
+  void answer_send(const WireMessage &query) {
+    if (answer_[0] == 'E') {
+      answer(query, tl_rpc_error(td::to_integer<int32>(answer_.substr(1)), "RANDOM_ID_DUPLICATE"));
+    } else {
+      auto pts = base_ + (answer_[1] - '0');
+      auto pts_count = answer_[3] - '0';
+      server_pts_ = td::max(server_pts_, pts);
+      answer(query, answer_[0] == 'S'
+                        ? tl_short_sent_message(base_ + 1, pts, date_, pts_count)
+                        : updates({update_message_id(), new_message(own_message(base_ + 1), pts, pts_count)}));
+    }
+  }
+
+  // the request of the difference of the box of the case
+  const WireMessage *find_difference(vector<WireMessage> &wire) {
+    return find_query(wire, channel_id_ == 0 ? "updates.getDifference" : "updates.getChannelDifference", "");
+  }
+
+  // the server without a script
+  void serve() {
+    vector<WireMessage> wire;
+    if (auto *query = find_difference(wire)) {
+      own_difference_count_++;
+      answer(*query, difference(false, query->int_args.at(0), server_pts_, '-'));
+    }
+    if (channel_id_ != 0) {
+      if (auto *query = find_query(wire, "updates.getDifference", "")) {
+        answer(*query, tl_difference_empty(date_, 1));
+      }
+    }
+    if (auto *query = find_query(wire, channel_id_ == 0 ? "messages.getMessages" : "channels.getMessages", "")) {
+      vector<string> messages;
+      for (auto id : query->int_args) {
+        messages.push_back(id == base_ + 1 ? own_message(id) : user_message(id));
+      }
+      Tl tl;
+      if (channel_id_ == 0) {
+        tl.i32(0x1d73e7ea);  // messages.messages: messages topics chats users
+      } else {
+        tl.i32(0xc776ba4e).i32(0).i32(static_cast<uint32>(server_pts_)).i32(1);  // messages.channelMessages: pts, count
+      }
+      answer(*query, tl.vec(messages).vec({}).vec(chats()).vec({user(), bot()}).s);
+    }
+    if (answer_ == "E500") {
+      if (auto *query = find_query(wire, "messages.sendMedia", "")) {
+        answer_send(*query);
+      }
+    }
+  }
+
+  // the first update of the supergroup of the case: the bot knows it, but not its PTS
+  bool open_channel(bool is_pts_known) {
+    // a supergroup and identifiers of messages, which no other case has
+    static std::atomic<int32> channel_count{0};
+    auto number = ++channel_count;
+    channel_id_ = 1000000000 + number;
+    base_ = 1000 + 10 * number;
+    ok_ = true;
+    last_connection_ = 0;
+    if (is_pts_known) {
+      push(new_message(user_message(base_), base_));
+      return ok_ && wait([&] { return count(base_) == 1; });
+    }
+    // a message made in the first seconds after a cold start is an old one, if the channel PTS has passed it
+    // (UpdatesManager::is_after_start)
+    ok_ &= wait([&] { return static_cast<int32>(td::Clocks::system()) > open_date_ + 3; });
+    date_ = static_cast<int32>(td::Clocks::system());
+    ok_ &= inst_.dc->send_push(connection_, updates({}));
+    return ok_ && wait([&] {
+             auto chat = driver_.call(inst_.client, td_api::make_object<td_api::getChat>(chat_id()));
+             return chat != nullptr && chat->get_id() == td_api::chat::ID;
+           });
+  }
+
+  string do_run(const SendCase &c, Result &result) {
+    auto &bad = result.bad;
+    auto &dc = *inst_.dc;
+    is_text_ = c.answer[0] == 'S' || c.is_channel;
+    if (c.is_channel && !open_channel(c.script[0] == 'K')) {
+      bad = " the supergroup isn't known";
+      return "NO SEND";
+    }
+    has_deletion_ = c.script.find('d') != string::npos;
+    answer_ = c.answer;
+    ok_ = true;
+    server_pts_ = base_ + 1;
+    auto start_time = now();
+    auto x = base_ + 1;
+    auto text = td_api::make_object<td_api::formattedText>(is_text_ ? "secret text" : "",
+                                                           vector<td_api::object_ptr<td_api::textEntity>>());
+    td_api::object_ptr<td_api::InputMessageContent> content;
+    if (is_text_) {
+      content = td_api::make_object<td_api::inputMessageText>(std::move(text), nullptr, false);
+    } else {
+      auto input_video = td_api::make_object<td_api::inputVideo>();
+      input_video->video_ = td_api::make_object<td_api::inputFileId>(driver_.last_video_file_id());
+      content = td_api::make_object<td_api::inputMessageVideo>(std::move(input_video), std::move(text), false, nullptr,
+                                                               false);
+    }
+    auto message = driver_.call(inst_.client, td_api::make_object<td_api::sendMessage>(
+                                                  chat_id(), nullptr, nullptr, nullptr, nullptr, std::move(content)));
+    if (message == nullptr || message->get_id() != td_api::message::ID) {
+      bad = " sendMessage failed: " + (message == nullptr ? string("no answer") : td::oneline(to_string(message)));
+      return "NO SEND";
+    }
+    auto old_message_id = static_cast<td_api::message &>(*message).id_;
+    const char *method = is_text_ ? "messages.sendMessage" : "messages.sendMedia";
+    const char *tag = is_text_ ? "secret text" : "";
+    vector<WireMessage> wire;
+    const WireMessage *query = nullptr;
+    auto wait_send = [&] {
+      return wait([&] { return (query = find_query(wire, method, tag)) != nullptr; });
+    };
+    if (!wait_send() || query->long_args.size() != 2) {
+      bad = " no query of the send";
+      return "NO SEND";
+    }
+    random_id_ = query->long_args[1];
+    answer(*query, tl_rpc_error(500, "POSTPONED_TIMEOUT"));
+    WireMessage repeat;
+    int32 given_own_count = 0;  // the copies of X, which the bot can receive as a new message
+    bool is_answered = false;
+    own_difference_count_ = 0;
+
+    for (auto &token : td::full_split(c.script, ' ')) {
+      if (token == "K") {
+        continue;
+      } else if (token == "C") {
+        ok_ &= wait([&] { return find_difference(wire) != nullptr; });
+      } else if (token == "|") {
+        if (!wait_send() || query->long_args.size() != 2 || query->long_args[1] != random_id_) {
+          bad += " no repeat with the same random_id;";
+          return "NO SEND";
+        }
+        repeat = *query;
+        connection_ = repeat.connection;
+      } else if (token == "A") {
+        answer_send(repeat);
+        is_answered = true;
+      } else if (token == "D") {
+        if (channel_id_ != 0) {  // updateChannelTooLong#108d941f flags channel_id
+          push(Tl().i32(0x108d941f).i32(0).i64(static_cast<uint64>(channel_id_)).s);
+        } else {
+          keep_order(connection_);
+          ok_ &= dc.send_push(connection_, tl_updates_too_long());
+        }
+        ok_ &= wait([&] { return find_difference(wire) != nullptr; });
+      } else if (token[0] == 'F') {
+        ok_ &= wait([&] { return (query = find_difference(wire)) != nullptr; });
+        if (!ok_) {
+          break;
+        }
+        auto pts = base_ + (token[1] - '0');
+        server_pts_ = td::max(server_pts_, pts);
+        // a bot receives any message of getDifference as a new one, also if it has the message; a cold start of a bot
+        // drops the updates, which getDifference repeats
+        given_own_count += (token[2] == '=' && !is_answered) || (token[2] == '+' && c.script[0] == 'C' && is_text_);
+        answer(*query, difference(token.size() > 3, query->int_args.at(0), pts, token[2]));
+      } else if (token == "r" || token[0] == 'R') {
+        ok_ &= wait(
+            [&] { return (query = find_query(wire, "updates.getDifference", "pts_limit", start_time)) != nullptr; });
+        if (!ok_) {
+          break;
+        }
+        if (token == "r") {
+          continue;
+        }
+        given_own_count += token[1] == '=' && !is_answered;
+        answer(*query, difference(true, base_, x, token[1]));
+      } else if (token == "m") {
+        given_own_count += !is_answered;
+        push(new_message(own_message(x), x));
+      } else if (token == "d") {  // updateDeleteMessages
+        server_pts_ = td::max(server_pts_, base_ + 4);
+        push(Tl().i32(0xa20db0e5).vec({Tl().i32(1).s, Tl().i32(2).s}).i32(static_cast<uint32>(base_ + 4)).i32(2).s);
+      } else {
+        auto pts = base_ + (token[0] - '0');
+        server_pts_ = td::max(server_pts_, pts);
+        push(new_message(user_message(pts), pts));
+      }
+    }
+    if (!ok_) {
+      bad += " a wrong exchange with the fake DC;";
+      return "WRONG SCRIPT";
+    }
+
+    // what the script didn't push is pushed late, then the barrier
+    auto pushed_events = ' ' + c.script + ' ';
+    vector<int32> user_ids;
+    for (int32 pts = base_ + 2; pts <= base_ + 6; pts++) {
+      if (has_deletion_ && (pts == base_ + 3 || pts == base_ + 4)) {
+        continue;
+      }
+      user_ids.push_back(pts);
+      if (pushed_events.find(PSTRING() << ' ' << pts - base_ << ' ') == string::npos) {
+        server_pts_ = td::max(server_pts_, pts);
+        push(new_message(user_message(pts), pts));
+      }
+    }
+    auto is_delivered = [&] {
+      serve();
+      return std::all_of(user_ids.begin(), user_ids.end(), [&](int32 id) { return count(id) > 0; });
+    };
+    if (!wait(is_delivered)) {
+      bad += " LOST a message of the user;";
+    }
+    for (int i = 0; i < 3; i++) {  // a repeat or the end of the send needs an event, which is already on its way
+      serve();
+      driver_.pump(0.01);
+    }
+    auto log = get_log(inst_.client, start_time);
+    auto error = [&] {
+      return driver_.send_error(inst_.client, chat_id(), old_message_id);
+    };
+    auto is_finished = [&] {
+      serve();
+      return sent() > 0 || !error().empty();
+    };
+    string outcome;
+    if (sent() > 0) {
+      outcome = own_difference_count_ == 0 ? "at once" : "after own getDifference";
+    } else if (error().empty() && (answer_[0] == 'E' || count_log(log, {"Schedule getDifference in"}) > 0) &&
+               wait(is_finished, answer_ == "E500" ? 60 : 5) && sent() > 0) {
+      outcome = "after own scheduled getDifference";
+    } else if (error().empty() &&
+               (c.script.find(" A F") != string::npos || c.script.find('~') != string::npos ||
+                own_difference_count_ > 0) &&
+               wait(is_finished, 1.5) && sent() > 0) {
+      outcome = "restored in 1 second";
+    } else if (!error().empty()) {
+      outcome = "failed: " + error();
+    } else {
+      dc.send_push(connection_, tl_updates_too_long());
+      if (wait(is_finished, 4)) {
+        outcome = sent() > 0 ? "ONLY AFTER THE NEXT getDifference" : "failed: " + error();
+      } else if (driver_.deleted_message_count(inst_.client, old_message_id) > 0) {
+        outcome = "never: DELETED at the next getDifference";
+      } else {
+        outcome = "never";
+      }
+    }
+
+    if (sent() > 1) {
+      bad += PSTRING() << " the send is confirmed x" << sent() << ";";
+    }
+    if (count(x) > static_cast<size_t>(td::min(given_own_count, 1))) {
+      bad += PSTRING() << " the own message is new x" << count(x) << ";";
+    }
+    for (auto id : user_ids) {
+      if (count(id) > 1) {
+        bad += PSTRING() << " REPEATED " << id - base_ << " (x" << count(id) << ");";
+      }
+    }
+    for (auto &line : find_log(get_log(inst_.client, start_time), {"[ 1]"})) {
+      auto text = line.text.substr(0, 250);
+      std::replace(text.begin(), text.end(), '\n', ' ');
+      bad += " an error in the log: " + text;
+    }
+    // the line, which shows that the answer to the repeat confirmed the send
+    auto lines = find_log(get_log(inst_.client, start_time), {"Confirm the send of "});
+    for (auto &line : lines) {
+      string expected = PSTRING() << "Confirm the send of server message " << x << " in a "
+                                  << (channel_id_ == 0 ? "private chat" : "supergroup")
+                                  << " by a repeated answer with pts_count 0, PTS "
+                                  << (answer_[0] == 'E' ? 0 : base_ + answer_[1] - '0') << ", current PTS ";
+      if (line.text.find(expected) == string::npos || line.text.find("secret") != string::npos) {
+        bad += " a wrong line: " + line.text;
+      }
+      result.place = line.text.substr(line.text.rfind(", from ") + 7);
+      result.place = result.place.substr(0, result.place.find('\n'));
+    }
+    // only the answer can confirm a message, which the PTS of the client passed before it, and which no difference
+    // returns after it
+    bool is_repeated_answer = answer_[0] != 'E' && answer_[3] == '0';
+    auto body = c.script.substr(c.is_channel && c.script[0] == 'K' ? 2 : 0);
+    bool is_only_by_answer = is_repeated_answer && (body[0] == 'D' || body[0] == 'm') &&
+                             body.find('+') == string::npos && body.find('~') == string::npos && sent() > 0 &&
+                             outcome.find("getDifference") == string::npos && outcome != "restored in 1 second";
+    if (lines.size() > (is_repeated_answer ? 1u : 0u) || (is_only_by_answer && lines.empty())) {
+      bad += PSTRING() << ' ' << lines.size() << " lines about the confirmed send;";
+    }
+    if (channel_id_ != 0) {
+      channel_id_ = 0;
+      base_ = common_pts_;
+    } else {
+      base_ += 6;
+      common_pts_ = base_;
+    }
+    return outcome;
+  }
+};
+
+void run_send_matrix(const string &work_dir) {
+  auto cases = get_send_cases();
+  auto only = std::getenv("WIRE_TEST_SEND_CASE");  // the number of a case
+  auto thread_env = std::getenv("WIRE_TEST_SEND_THREADS");
+  size_t thread_count =
+      thread_env == nullptr ? 40 : td::to_integer<size_t>(string(thread_env));  // the cases mostly wait
+  vector<SendRunner::Result> results(cases.size());
+  vector<std::thread> threads;
+  std::atomic<size_t> next_case{0};
+  for (size_t i = 0; i < (only == nullptr ? thread_count : 1); i++) {
+    threads.emplace_back([&, i] {
+      SendRunner runner(work_dir, "s19-" + str(i + 1));
+      while (true) {
+        auto n = next_case++;
+        if (n >= cases.size()) {
+          break;
+        }
+        if (only == nullptr || td::to_integer<size_t>(string(only)) == n + 1) {
+          results[n] = runner.run(cases[n]);
+        }
+      }
+    });
+  }
+  for (auto &thread : threads) {
+    thread.join();
+  }
+
+  std::map<std::pair<string, string>, std::map<string, int>> table;
+  std::map<string, int> places;  // where the answers confirmed the sends
+  size_t late_count = 0;
+  size_t bad_count = 0;
+  bool is_verbose = std::getenv("WIRE_TEST_SEND_VERBOSE") != nullptr || only != nullptr;
+  for (size_t i = 0; i < cases.size(); i++) {
+    auto &c = cases[i];
+    auto &result = results[i];
+    if (result.outcome.empty()) {
+      continue;
+    }
+    table[{c.family, c.answer}][result.outcome]++;
+    if (!result.place.empty()) {
+      places[result.place]++;
+    }
+    bool is_late = c.answer[0] == 'E' && c.script.find('+') == string::npos
+                       ? result.outcome.find("failed") != 0
+                       : result.outcome != "at once" && result.outcome != "after own getDifference" &&
+                             result.outcome != "restored in 1 second";
+    late_count += is_late;
+    bad_count += !result.bad.empty();
+    if (is_late || !result.bad.empty() || is_verbose) {
+      std::printf("  %s %d %s, %s:%s%s: %s;%s\n", is_late || !result.bad.empty() ? "BAD" : "ok ",
+                  static_cast<int>(i + 1), c.family.c_str(), c.answer.c_str(), c.script[0] == ' ' ? "" : " ",
+                  c.script.c_str(), result.outcome.c_str(), result.bad.c_str());
+    }
+  }
+  for (auto &row : table) {
+    std::printf("  %-42s %-5s", row.first.first.c_str(), row.first.second.c_str());
+    for (auto &outcome : row.second) {
+      std::printf("  %s: %d;", outcome.first.c_str(), outcome.second);
+    }
+    std::printf("\n");
+  }
+  string place_counts;
+  bool has_every_place = true;
+  for (auto place : {"process_pending_pts_updates", "process_postponed_pts_updates", "process_all_pending_pts_updates",
+                     "postpone_pts_update", "channel difference"}) {
+    has_every_place &= places.count(place) != 0;
+  }
+  for (auto &place : places) {
+    place_counts += (place_counts.empty() ? "" : ", ") + place.first + " x" + str(place.second);
+  }
+  if (only == nullptr) {
+    check('P', has_every_place,
+          "every place of TDLib, where an answer with pts_count 0 confirms a send, was reached and logged: " +
+              place_counts);
+  }
+  check('P', late_count == 0,
+        "in " + str(cases.size() - late_count) + " of " + str(cases.size()) +
+            " cases the answer to the repeat ends the send without another getDifference");
+  check(
+      'P', bad_count == 0,
+      "in " + str(cases.size() - bad_count) + " of " + str(cases.size()) +
+          " cases the send is confirmed at most once, the own message isn't new, every message of the user is received "
+          "once, and TDLib logs no error");
 }
 
 int main(int argc, char **argv) {
@@ -2669,6 +3533,14 @@ int main(int argc, char **argv) {
         "whose PTS is the missing one or a later one, and every order of the answer and the other copies of X (the fake "
         "DC answers as the Telegram server does)\n");
     run_repair_matrix(work_dir);
+  }
+
+  // ------------------------------------------------------------------ S19
+  if (want("S19")) {
+    std::printf(
+        "S19 td-patch 0005: a send, which Telegram answers with 500 POSTPONED_TIMEOUT after it created the message: "
+        "the matrix of the answers to the repeated query and of the orders of the surrounding updates\n");
+    run_send_matrix(work_dir);
   }
 
   std::printf("baseline: %d passed, %d failed; patch: %d passed, %d failed\n", baseline_passed, baseline_failed,

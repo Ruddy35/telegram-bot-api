@@ -82,6 +82,13 @@ Scenarios (the default is all of them):
   test/restart/hold_read.cpp. Every answer is the same as without a handover, and the updates, which come with them, are
   delivered once. Until v10.3.8 the server kept every update until the commit, but not the answers, so that a CHECK of
   an answer about an unknown chat crashed it. cut_answers_cancel: the same, and the cut is cancelled.
+- sends: the bot sends messages to the user and to a supergroup in every phase: while the first getDifference of a cold
+  start isn't answered, in the normal phase, with the answers in flight at the cut, in the overlap and after the close
+  of A. The fake DC creates every message at once, but answers a part of the queries with the error 500
+  POSTPONED_TIMEOUT, as Telegram does, and the query, which TDLib repeats, with the message with pts_count 0; the
+  differences return the messages with updateMessageID, then without it. Every request returns its message, and every
+  message is created once. Until v10.3.8 the request in the first getDifference and the first one to the supergroup
+  weren't answered.
 
 With --without-continuation (the test hook disable_session_continuation) only kinds runs: B opens new sessions, A is
 closed with network as before, and nothing is pushed to A's sessions after its close (an update, which Telegram pushes
@@ -117,7 +124,7 @@ SCENARIOS = ['kinds', 'lifetime', 'cancel_pause', 'cancel_cut', 'relay_refused',
              'successor_takeover', 'two_sessions', 'cold_start', 'slow_query', 'slow_query_two_sessions',
              'slow_query_second_attempt', 'slow_query_gap', 'slow_query_allowed_updates', 'slow_query_webhook',
              'webhook_changes', 'cancel_wait', 'close_in_wait', 'random_polls', 'old_updates', 'cut_answers',
-             'cut_answers_cancel']
+             'cut_answers_cancel', 'sends']
 USER_CHAT = 5000001
 CHANNEL_CHAT = -1001000000001
 SUPERGROUP_CHAT = -1001000000002
@@ -501,14 +508,14 @@ class Run:
             shutil.rmtree(self.work, ignore_errors=True)
 
 
-def start_held_requests(run, count=3):
+def start_held_requests(run, count=3, first_user=USER_CHAT):
     """Requests held by the fake DC keep A online after the switch: requests to different chats are in flight in the
     main sessions with the fewest queries; returns the threads with their slots."""
     run.dc.send('hold messages.sendMessage')
     threads = []
     held = []
     for i in range(count):
-        threads.append(threading.Thread(target=lambda chat_id=5000001 + i: held.append(run.server.api(
+        threads.append(threading.Thread(target=lambda chat_id=first_user + i: held.append(run.server.api(
             'sendMessage', chat_id=chat_id, text='held', http_timeout=120)[0]), daemon=True))
         threads[-1].start()
         _, event = run.dc.wait('query messages.sendMessage ')
@@ -1023,12 +1030,12 @@ def restart_facts(run):
     return stats.get('tdlib_restart_state'), int(stats.get('tdlib_restart_delayed_query_count', 0))
 
 
-def occupy_first_session(run, slots):
+def occupy_first_session(run, slots, first_user=USER_CHAT):
     """Requests, which the fake DC holds, are in flight in every main session; returns the threads, the first one is the
     one of #0."""
-    threads = start_held_requests(run, len(slots))
+    threads = start_held_requests(run, len(slots), first_user)
     while len(threads) < 10 and 'k0' not in [thread.slot for thread in threads]:
-        threads += start_held_requests(run, 1)
+        threads += start_held_requests(run, 1, first_user)
     check('k0' in [thread.slot for thread in threads], '%s: a request is in flight in A\'s #0' % run.name)
     return sorted(threads, key=lambda thread: thread.slot)
 
@@ -1937,6 +1944,107 @@ def scenario_cut_answers_cancel(run):
     cut_answers(run, True)
 
 
+class Send:
+    """A request sendMessage, whose message the fake DC creates."""
+
+    def __init__(self, run, chat_id, options='', what=''):
+        self.run = run
+        self.chat_id = chat_id
+        self.what = '%s: a message to %s %s%s' % (
+            run.name, 'the user' if chat_id == USER_CHAT else 'the supergroup', what, ', ' + options if options else '')
+        # Telegram numbers all messages of a message box, so the detector of missing messages sees no gap
+        kind = 'm' if chat_id == USER_CHAT else 'g'
+        self.message_id = run.pushes.next_id[kind]
+        run.pushes.next_id[kind] += 1
+        self.text = 'text %d' % self.message_id
+        self.answer = None
+        run.dc.send(('send %d %s' % (self.message_id, options)).strip())
+        self.thread = threading.Thread(target=self.request, daemon=True)
+        self.thread.start()
+        run.dc.wait('sent %d ' % self.message_id)
+
+    def request(self):
+        self.answer = self.run.server.api('sendMessage', chat_id=self.chat_id, text=self.text, http_timeout=60)[0]
+
+    def finish(self):
+        """The request is answered; the timeout only ends a test, which makes no progress."""
+        self.thread.join(20)
+        result = (self.answer or {}).get('result') or {}
+        check(result.get('message_id') == self.message_id and result.get('text') == self.text and
+              result.get('chat', {}).get('id') == self.chat_id,
+              '%s is returned to the request%s' % (self.what, '' if result else ': %s' % self.answer))
+
+
+def scenario_sends(run):
+    slots = ['k0', 'k1', 'k2']
+    p = run.pushes
+    chats = [USER_CHAT, SUPERGROUP_CHAT]
+    run.start_server()
+    run.wait_ready()
+    p.push('m', 'k1')
+    run.deliver('before the cold start')
+    run.updates.fetch(0)
+    check(run.server.stop() == 0, '%s: the server was stopped' % run.name)
+    run.dc.send('chats')  # the fake DC knows the supergroup, when the bot asks for it
+    run.dc.send('hold updates.getDifference')
+    run.dc.claim_all('query updates.getDifference ')
+    line_count = len(run.lines(''))
+    run.start_server()
+    run.dc.wait('query updates.getDifference ')
+    # the answer of Telegram is the only one, which can end the send: getDifference doesn't return the message
+    send = Send(run, USER_CHAT, 'omit', 'during the first getDifference')
+    send.finish()
+    run.dc.send('release-query updates.getDifference')
+    run.dc.wait('released ')
+    run.wait_ready(line_count)
+    since = len(run.lines(''))
+    send = Send(run, SUPERGROUP_CHAT, 'postpone', 'whose PTS isn\'t known')
+    send.finish()
+    lines = lines_since(run, since, 'Confirm the send of server message ')
+    check(len(lines) == 1 and re.search(
+        r'Confirm the send of server message %d in a supergroup by a repeated answer with pts_count 0, PTS \d+, '
+        r'current PTS 0, from ' % send.message_id, lines[0]),
+          '%s: the log shows, that the repeated answer ended the send: %s' % (run.name, text_of(lines)))
+    for options in ('', 'postpone'):
+        for chat_id in chats:
+            Send(run, chat_id, options, 'in the normal phase').finish()
+            p.push_all(slots, 'mg')
+    run.deliver('normal phase')
+    count = len([event for event in run.dc.events if event[1].startswith('sent again ')])
+    check(count == 3, '%s: TDLib repeated the %d postponed queries' % (run.name, count))
+
+    # the answers are in flight at the cut: the messages exist, but A gets the answers only after the switch
+    threads = occupy_first_session(run, slots, USER_CHAT + 1)
+    since = request_restart(run)
+    wait_line(run, since, EXCLUDED)
+    sends = [Send(run, chat_id, '', 'with the answer in flight at the cut') for chat_id in chats]
+    release_first_session(run)
+    wait_line(run, since, CUT, 'the switch')
+    p.push_all(slots, 'mg')
+    run.dc.send('release-query messages.sendMessage')
+    run.dc.wait('released ')
+    for send in sends:
+        send.finish()
+    for thread in threads:
+        thread.join(30)
+    # B, whose getDifference and the repairs of whose PTS return the messages of both instances
+    for options in ('postpone', ''):
+        for chat_id in chats:
+            Send(run, chat_id, options, 'in the overlap').finish()
+            p.push_all(slots, 'mg')
+    run.deliver('overlap')
+    wait_line(run, since, 'Previous TDLib instance of bot', 'B after the close of A')
+    run.dc.send('message-ids off')
+    for options in ('postpone', ''):
+        for chat_id in chats:
+            Send(run, chat_id, options, 'after the close of A').finish()
+            p.push_all(['k0'], 'mg')
+    run.barrier(slots)
+    run.check_exactly_once()
+    run.check_common()
+    run.stop()
+
+
 def main():
     args = [arg for arg in sys.argv[1:] if not arg.startswith('--')]
     options = [arg for arg in sys.argv[1:] if arg.startswith('--')]
@@ -1978,6 +2086,7 @@ def main():
         'cut_answers': ('restart_continue_delay_seconds=1,cut_timeout_seconds=60', ['-v', '3']),
         'cut_answers_cancel': ('restart_continue_delay_seconds=1,cut_timeout_seconds=3,ignore_database_saved=1',
                                ['-v', '3']),
+        'sends': ('', []),
     }
     two_session_scenarios = ('two_sessions', 'cut_answers', 'cut_answers_cancel')
     failed_scenarios = []

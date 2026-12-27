@@ -157,7 +157,8 @@ struct WireMessage {
   int wrap_count = 0;
   bool parse_error = false;
   vector<int64> long_args;  // except_auth_keys of auth.dropTempAuthKeys; the channel of updates.getChannelDifference
-  vector<int32> int_args;   // pts, date and qts of updates.getDifference; pts of updates.getChannelDifference
+  vector<int32> int_args;   // pts, date and qts of updates.getDifference; pts of updates.getChannelDifference; the
+                            // identifiers of messages.getMessages and channels.getMessages
   uint64 msg_id = 0;
   uint64 session_id = 0;
   string tag;  // lang_code of bots.setBotCommands, which the tests use to identify their queries; "pts_limit" for
@@ -276,9 +277,22 @@ inline string tl_string(const string &x) {  // short TL strings only
 inline string tl_user(int64 user_id) {  // user#b1b8cc83 with access_hash and first_name only
   return Tl().i32(0xb1b8cc83).i32(3).i32(0).i64(static_cast<uint64>(user_id)).i64(0x1234).raw(tl_string("User")).s;
 }
-inline string tl_short_sent_message(int32 message_id, int32 pts, int32 date) {  // updateShortSentMessage, out
-  return Tl().i32(0x9015e101).i32(2).i32(static_cast<uint32>(message_id)).i32(static_cast<uint32>(pts)).i32(1)
-      .i32(static_cast<uint32>(date)).s;
+// updateMessageID: the Telegram server returns every message of the bot in updates.getDifference, in the answer to the
+// repair of one PTS and in updates.getChannelDifference together with it (a production log: 17415 of 18836 answers to
+// repairs have a message and this update), so a fake server does it too, unless a test is about its absence
+inline string tl_update_message_id(int32 message_id, int64 random_id) {
+  return Tl().i32(0x4e90bfd6).i32(static_cast<uint32>(message_id)).i64(static_cast<uint64>(random_id)).s;
+}
+// updateShortSentMessage, out
+inline string tl_short_sent_message(int32 message_id, int32 pts, int32 date, int32 pts_count = 1) {
+  return Tl()
+      .i32(0x9015e101)
+      .i32(2)
+      .i32(static_cast<uint32>(message_id))
+      .i32(static_cast<uint32>(pts))
+      .i32(static_cast<uint32>(pts_count))
+      .i32(static_cast<uint32>(date))
+      .s;
 }
 // message#7600b9d3 from the user in the private chat with the bot, without optional fields: flags, flags2, id,
 // peer_id, date, message
@@ -1747,11 +1761,45 @@ class FakeDc {
           }
           if (message.name == "messages.sendMessage") {  // flags:# peer:InputPeer reply_to:flags.0? message:string
             auto flags = parser.fetch_int();
-            if (static_cast<uint32>(parser.fetch_int()) == 0xdde8a54c && (flags & 1) == 0) {  // inputPeerUser
+            auto peer = static_cast<uint32>(parser.fetch_int());
+            if ((peer == 0xdde8a54c || peer == 0x27bcbbfc) && (flags & 1) == 0) {  // inputPeerUser, inputPeerChannel
               message.long_args.push_back(parser.fetch_long());
               parser.fetch_long();
               message.tag = static_cast<td::TlParser &>(parser).fetch_string<string>();
               message.long_args.push_back(parser.fetch_long());  // random_id
+            }
+          }
+          // flags:# peer:InputPeer reply_to:flags.0? media:InputMedia message:string random_id:long
+          if (message.name == "messages.sendMedia") {
+            auto flags = parser.fetch_int();
+            auto peer = static_cast<uint32>(parser.fetch_int());
+            if ((peer == 0xdde8a54c || peer == 0x27bcbbfc) && (flags & 1) == 0) {  // inputPeerUser, inputPeerChannel
+              auto peer_id = parser.fetch_long();
+              parser.fetch_long();
+              // inputMediaDocument without optional fields, inputDocument id:long access_hash:long file_reference:bytes
+              if (static_cast<uint32>(parser.fetch_int()) == 0xa8763ab5 && (parser.fetch_int() & 27) == 0 &&
+                  static_cast<uint32>(parser.fetch_int()) == 0x1abfb575) {
+                parser.fetch_long();
+                parser.fetch_long();
+                static_cast<td::TlParser &>(parser).fetch_string<td::Slice>();
+                message.tag = static_cast<td::TlParser &>(parser).fetch_string<string>();
+                message.long_args = {peer_id, parser.fetch_long()};  // random_id
+              }
+            }
+          }
+          // id:Vector<InputMessage>, in channels.getMessages after channel:InputChannel
+          if (message.name == "messages.getMessages" ||
+              (message.name == "channels.getMessages" && static_cast<uint32>(parser.fetch_int()) == 0xf35aec28)) {
+            if (message.name == "channels.getMessages") {
+              message.long_args.push_back(parser.fetch_long());
+              parser.fetch_long();
+            }
+            parser.fetch_int();
+            auto n = parser.fetch_int();
+            for (int i = 0; i < n && !parser.get_error(); i++) {
+              if (static_cast<uint32>(parser.fetch_int()) == 0xa676a322) {  // inputMessageID id:int
+                message.int_args.push_back(parser.fetch_int());
+              }
             }
           }
           if (message.name == "users.getUsers") {  // id:Vector<InputUser>

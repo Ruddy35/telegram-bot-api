@@ -116,11 +116,13 @@ docker run --rm --entrypoint continuation-test handover-harness:latest /data/con
 ```
 
 `handover/run_tests.sh offline` runs all five. Expected: the wire test of td-patches 0003 and 0005 (real TDLib against a
-fake DC; S11-S18 check td-patch 0005, which decides a skipped message or edit by its identity, doesn't apply a chain of
+fake DC; S11-S19 check td-patch 0005, which decides a skipped message or edit by its identity, doesn't apply a chain of
 PTS updates, which repeats some PTS and misses others, processes the answer to the repair of a single PTS under the PTS
-of its update (S18: every kind of update in every order of the answer and its other copies), and logs the outcome of
+of its update (S18: every kind of update in every order of the answer and its other copies), ends a send with the answer
+to its repeated query (S19: 3195 orders of the answer and of the surrounding updates; `WIRE_TEST_SEND_THREADS` is the
+number of the instances, which run them, 40 by default), and logs the outcome of
 every skipped update and the updates lost at the close of an instance without their content, and without which only
-their 66 checks of the patch fail) ends with `baseline: 73 passed, 0 failed; patch: 82 passed, 0 failed` and `ALL OK
+their 69 checks of the patch fail) ends with `baseline: 73 passed, 0 failed; patch: 85 passed, 0 failed` and `ALL OK
 (patched TDLib)`; the successor-key test of td-patch 0004 (real TDLib against a fake DC
 that runs the server side of the MTProto key exchange with a test RSA key, generated at every run, which TDLib trusts
 only with the test-only patch 0007 and the environment variable `XTEST_RSA_PUBLIC_KEY`; for the keys it creates the fake
@@ -485,9 +487,10 @@ which the old instance queued, but didn't acknowledge, are dropped by the contin
 message pushed twice to the old instance and once to the new one is delivered once. More scenarios: the lifetime close
 of an old instance with a held message, the cancel of the wait and of the cut, a refused relay, two failures of the
 new instance, the rule S of a cold start, `getUpdates`, a webhook, its changes, `close` and a shutdown during the wait
-for `#0`, random requests of a poller (`CONTINUATION_TEST_SEED`), and the answers of TDLib to 13 kinds of requests between
+for `#0`, random requests of a poller (`CONTINUATION_TEST_SEED`), the answers of TDLib to 13 kinds of requests between
 the cut and the commit or a cancel (`cut_answers`, `cut_answers_cancel`: the preloaded library `restart-test-hold-read`
-holds the thread, which read them) (`python3 test/restart/continuation_test.py <dir> <scenario>`). With
+holds the thread, which read them), and sent messages in every phase, whose queries Telegram answers with an error,
+although it created the messages (`sends`) (`python3 test/restart/continuation_test.py <dir> <scenario>`). With
 `--without-continuation` (the test hook `disable_session_continuation`) only the first scenario runs: the old instance
 is closed with its network on, as before the release, and nothing is pushed to its sessions after its close:
 

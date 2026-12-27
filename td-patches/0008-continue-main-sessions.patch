@@ -288,10 +288,10 @@ index eb50e2b..8b08fca 100644
      virtual void on_message_ack(MessageId message_id) = 0;
      virtual Status on_message_result_ok(MessageId message_id, BufferSlice packet, size_t original_size) = 0;
 diff --git a/td/telegram/MessagesManager.cpp b/td/telegram/MessagesManager.cpp
-index c453da5..6b81abe 100644
+index 8ec441b..8ecf61c 100644
 --- a/td/telegram/MessagesManager.cpp
 +++ b/td/telegram/MessagesManager.cpp
-@@ -34871,7 +34871,14 @@ void MessagesManager::set_channel_pts(Dialog *d, int32 new_pts, const char *sour
+@@ -34917,7 +34917,14 @@ void MessagesManager::set_channel_pts(Dialog *d, int32 new_pts, const char *sour
        }
      }
      if (need_persistent_channel_pts(d->dialog_id)) {
@@ -307,7 +307,7 @@ index c453da5..6b81abe 100644
      }
    } else if (new_pts < d->pts) {
      LOG(ERROR) << "Receive wrong PTS " << new_pts << " in " << d->dialog_id << " from " << source << ". Current PTS is "
-@@ -35634,8 +35641,25 @@ void MessagesManager::on_get_channel_difference(DialogId dialog_id, int32 reques
+@@ -35689,8 +35696,25 @@ void MessagesManager::on_get_channel_difference(DialogId dialog_id, int32 reques
    after_get_channel_difference(dialog_id, true);
  }
  
@@ -333,7 +333,7 @@ index c453da5..6b81abe 100644
    LOG_CHECK(!running_get_channel_difference(dialog_id)) << '"' << active_get_channel_differences_[dialog_id] << '"';
  
    auto log_event_it = get_channel_difference_to_log_event_id_.find(dialog_id);
-@@ -35668,6 +35692,20 @@ void MessagesManager::after_get_channel_difference(DialogId dialog_id, bool succ
+@@ -35723,6 +35747,20 @@ void MessagesManager::after_get_channel_difference(DialogId dialog_id, bool succ
          add_pending_channel_update(dialog_id, std::move(update), update_pts, update_pts_count, std::move(promise),
                                     "apply postponed channel updates", true);
        } else {
@@ -355,7 +355,7 @@ index c453da5..6b81abe 100644
        }
        if (updates.size() != old_size || running_get_channel_difference(dialog_id)) {
 diff --git a/td/telegram/MessagesManager.h b/td/telegram/MessagesManager.h
-index 6350d28..4ede962 100644
+index 85ac0e8..f974025 100644
 --- a/td/telegram/MessagesManager.h
 +++ b/td/telegram/MessagesManager.h
 @@ -962,6 +962,13 @@ class MessagesManager final : public Actor {
@@ -372,7 +372,7 @@ index 6350d28..4ede962 100644
    void try_update_dialog_pos(DialogId dialog_id);
  
    void force_create_dialog(DialogId dialog_id, const char *source, bool expect_no_access = false,
-@@ -3379,6 +3386,8 @@ class MessagesManager final : public Actor {
+@@ -3386,6 +3393,8 @@ class MessagesManager final : public Actor {
  
    FlatHashSet<DialogId, DialogIdHash> loaded_dialogs_;  // dialogs loaded from database, but not added to dialogs_
    FlatHashSet<DialogId, DialogIdHash> failed_to_load_dialogs_;
@@ -638,7 +638,7 @@ index 5272a52..d79fee6 100644
  
    bool can_ignore_background_updates() const {
 diff --git a/td/telegram/UpdatesManager.cpp b/td/telegram/UpdatesManager.cpp
-index 8029df6..fc486db 100644
+index f7d8473..8007247 100644
 --- a/td/telegram/UpdatesManager.cpp
 +++ b/td/telegram/UpdatesManager.cpp
 @@ -50,6 +50,8 @@
@@ -1302,7 +1302,7 @@ index 8029df6..fc486db 100644
  void UpdatesManager::on_pending_updates_processed(Result<Unit> result, Promise<Unit> promise) {
    being_processed_updates_--;
    promise.set_result(std::move(result));
-@@ -3697,6 +4187,8 @@ void UpdatesManager::process_all_pending_pts_updates() {
+@@ -3711,6 +4201,8 @@ void UpdatesManager::process_all_pending_pts_updates() {
    set_pts(accumulated_pts_, "process_all_pending_pts_updates")
        .set_value(Unit());  // TODO can't set until updates are stored on persistent storage
    drop_all_pending_pts_updates();
@@ -1311,7 +1311,7 @@ index 8029df6..fc486db 100644
  }
  
  void UpdatesManager::drop_all_pending_pts_updates() {
-@@ -3797,6 +4289,9 @@ void UpdatesManager::process_postponed_pts_updates() {
+@@ -3815,6 +4307,9 @@ void UpdatesManager::process_postponed_pts_updates() {
  }
  
  void UpdatesManager::process_pending_pts_updates() {
@@ -1321,7 +1321,7 @@ index 8029df6..fc486db 100644
    if (pending_pts_updates_.empty()) {
      return;
    }
-@@ -3855,6 +4350,9 @@ void UpdatesManager::process_pending_pts_updates() {
+@@ -3876,6 +4371,9 @@ void UpdatesManager::process_pending_pts_updates() {
  }
  
  void UpdatesManager::process_pending_seq_updates() {
@@ -1331,7 +1331,7 @@ index 8029df6..fc486db 100644
    if (!pending_seq_updates_.empty()) {
      LOG(DEBUG) << "Trying to process " << pending_seq_updates_.size() << " pending seq updates";
      // must not return, because in case of seq overflow there are no pending seq updates
-@@ -3883,7 +4381,12 @@ void UpdatesManager::process_pending_seq_updates() {
+@@ -3904,7 +4402,12 @@ void UpdatesManager::process_pending_seq_updates() {
          LOG(ERROR) << "Receive updates with seq_begin = " << seq_begin << ", seq_end = " << seq_end
                     << ", but seq = " << seq_;
        }
@@ -1345,7 +1345,7 @@ index 8029df6..fc486db 100644
      }
      pending_seq_updates_.erase(update_it);
    }
-@@ -3912,6 +4415,9 @@ void UpdatesManager::process_pending_seq_updates() {
+@@ -3933,6 +4436,9 @@ void UpdatesManager::process_pending_seq_updates() {
  }
  
  void UpdatesManager::process_pending_qts_updates() {
