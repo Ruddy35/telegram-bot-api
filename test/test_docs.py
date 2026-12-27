@@ -51,7 +51,7 @@ class DocsTest(unittest.TestCase):
         # options of restart-test-fake-dc (test/restart/fake_dc.cpp) and of test/restart/continuation_test.py
         options |= {'handover', 'without-continuation'}
         # options of continuation-test (handover/continuation_test.cpp)
-        options |= {'only', 'day-seeds', 'day-hours', 'day-drop-own-key'}
+        options |= {'only', 'day-seeds', 'day-hours', 'day-drop-own-key', 'day-old-share'}
         options |= {'recursive', 'build', 'target', 'git', 'dry-run'}  # 'diff --git' is a header of patches
         options |= {'name', 'stop-timeout', 'build-arg', 'env-file'}  # options of docker
         for doc in DOCS:

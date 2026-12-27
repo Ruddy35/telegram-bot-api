@@ -1,5 +1,5 @@
-// The wire level of report RC2, 6.6: the scenarios W1-W39 (and the variants W1b, W1c, W3b, W11b, W18b, W23b, W26b,
-// W31b, W32b, W32c, W35b, W35c, W36b, W36c, W36d, W37b, W37c, W38b, W38c),
+// The wire level of report RC2, 6.6: the scenarios W1-W40 (and the variants W1b, W1c, W3b, W11b, W18b, W23b, W26b,
+// W31b, W32b, W32c, W35b, W35c, W36b, W36c, W36d, W37b, W37c, W38b, W38c, W40b),
 // each played in every order of its held events, with the real TDLib against the fake DC (included by
 // continuation_test.cpp, --only=orders or --only=W1,...); each one fails under a mutation of the mechanism, which it
 // covers (VERIFICATION.md, "The wire level of hot handovers: a killing mutation per scenario").
@@ -319,6 +319,7 @@ struct Bot {
   td::unique_ptr<Instance> b;
   td::unique_ptr<Instance> b2;
   std::set<uint64> taken;  // the held events taken by steps
+  bool continue_sessions = true;
 
   Bot(Driver &driver, Context &context, const string &name) : driver(driver) {
     bot = next_orders_bot++;
@@ -370,7 +371,7 @@ struct Bot {
   }
 
   vector<Opt> options(bool is_successor) const {
-    auto result = start_options(is_successor, true);
+    auto result = start_options(is_successor, continue_sessions);
     result.push_back({"xupdate_relay_id", 'i', relay_id});
     return result;
   }
@@ -401,6 +402,27 @@ struct Bot {
       ok &= S[i] != 0;
     }
     return ok;
+  }
+  // every main session of A makes a query outside of invokeWithoutUpdates, as in a bot, which works for some time, so
+  // that the server sends the updates of its key to it (FakeDc::update_session)
+  bool query_in_all_sessions() {
+    for (int i = 0; i < 100; i++) {
+      if (std::all_of(K, K + 3, [&](uint64 key_id) { return dc->update_session(key_id) != 0; })) {
+        return true;
+      }
+      // queries sent at once spread over the main sessions
+      vector<uint64> requests;
+      for (int j = 0; j < 3; j++) {
+        vector<td_api::object_ptr<td_api::botCommand>> commands;
+        commands.push_back(td_api::make_object<td_api::botCommand>("c" + td::to_string(3 * i + j), "command", false));
+        requests.push_back(
+            driver.send(a->client, td_api::make_object<td_api::setCommands>(nullptr, string(), std::move(commands))));
+      }
+      for (auto request : requests) {
+        driver.wait_response(request, 15);
+      }
+    }
+    return false;
   }
   // the start of the relay; answered at the clean point
   bool relay_on() {
@@ -3563,6 +3585,142 @@ void w39(Run &run, Context &context) {
 }  // namespace
 
 // the scenarios of the all-orders driver; only: the names to run ("orders" or empty: all)
+// ---------------------------------------------------------------- W40: old updates, which the server sends again
+// The updates, which A received in S_i, and whose acknowledgements were lost: a message, a callback query and a chosen
+// inline result with the identifier. They are old: TDLib received 2100 newer updates in the session since then, more
+// than the 1000-2000 msg_ids, which it remembers. The server sends them again on every new connection of the session,
+// until they are acknowledged.
+struct OldUpdates {
+  uint64 key_id = 0;
+  uint64 session_id = 0;
+  vector<uint64> msg_ids;
+  vector<string> bodies;
+
+  bool are_acked(Bot &bot) const {
+    return std::all_of(msg_ids.begin(), msg_ids.end(), [&](uint64 msg_id) { return bot.dc->is_acked(msg_id); });
+  }
+};
+// newer updates of the session, which change nothing, and a callback query with the identifier behind them; returns,
+// whether the instance handled all of them
+bool send_newer_updates(Bot &bot, Instance &instance, uint64 key_id, uint64 session_id, int64 query_id,
+                        bool is_single = false) {
+  return bot.dc->send_newer_updates(key_id, session_id, 2100, tl_updates({}, bot.server->date), is_single) &&
+         bot.dc->push_to_session(key_id, session_id, bot.server->callback_query(query_id)) != 0 &&
+         bot.driver.wait([&] { return bot.driver.callback_query_count(instance.client, query_id) == 1; }, 20);
+}
+bool create_old_updates(Bot &bot, int i, int32 id, OldUpdates &old) {
+  auto &dc = *bot.dc;
+  old.key_id = bot.K[i];
+  old.session_id = bot.S[i];
+  auto message = bot.server->new_message(id, false);
+  bot.server->assign_message(id, old.key_id);
+  old.bodies = {message, bot.server->callback_query(id), inline_result(*bot.server, id)};
+  for (auto &body : old.bodies) {
+    old.msg_ids.push_back(dc.push_to_session(old.key_id, old.session_id, body, true));
+  }
+  auto result = "ir" + td::to_string(id);
+  bot.wait_delivered({{'m', id}, {'q', id}});
+  wait_other(bot, {result.c_str()});
+  // the acknowledgements of the first copies come with those of the newer updates, and are lost
+  if (!send_newer_updates(bot, *bot.a, old.key_id, old.session_id, 100000 + id) ||
+      !bot.driver.wait([&] { return old.are_acked(bot); }, 15)) {
+    return false;
+  }
+  for (auto msg_id : old.msg_ids) {
+    dc.find_acks(msg_id);  // of the next copies
+  }
+  return true;
+}
+// new updates of the key of S_i: the server chooses the session (FakeDc::push_update)
+bool push_new_updates(Bot &bot, int i, int32 id) {
+  auto message = bot.server->new_message(id, false);
+  bot.server->assign_message(id, bot.K[i]);
+  bool ok = true;
+  for (auto &body : {message, bot.server->callback_query(id), inline_result(*bot.server, id)}) {
+    ok &= bot.dc->push_update(bot.K[i], body) != 0;
+  }
+  return ok;
+}
+
+// S_1 (W40) or #0 (W40b) has old updates: the re-send of its outbox (H9) comes in every phase of a handover, before the
+// relay, in its overlap, on the connection, which A opens at the cut, on the one of B, or after the close of A, and new
+// updates of the same key come before or after it, in every order (the incident of v10.3.7: the re-send at the cut,
+// then new updates). The old ones are acknowledged and skipped, no instance delivers them again; the session goes on, so
+// that every new update is delivered once. Vanilla TDLib fails the session: the retired A opens another one, which gets
+// no updates, because all its queries are wrapped in invokeWithoutUpdates, and the server goes on sending the updates of
+// the key to the failed one, where nobody reads them (TM93); with TM95 the old ones are delivered twice
+void w40(Run &run, Context &context, int i) {
+  Bot bot(run.driver, context, i == 0 ? "w40b" : "w40");
+  bot.use_real_key_rules();
+  if (!run.check(bot.start_a() && bot.query_in_all_sessions(), "A didn't start")) {
+    return;
+  }
+  auto &driver = run.driver;
+  OldUpdates old;
+  if (!run.check(create_old_updates(bot, i, 400, old), "A didn't receive the updates, which become old")) {
+    return;
+  }
+  bot.dc->hold_resends(true);
+  auto from = log_size();
+  bool is_carried = false;
+  vector<Step> steps;
+  steps.push_back(action_step("relay on", {}, [&] { run.check(bot.relay_on(), "xrelay_updates failed"); }));
+  steps.push_back(action_step("cut", {"relay on"}, [&] { run.check(bot.cut(), "the cut failed"); }));
+  steps.push_back(action_step(
+      "B starts", {"cut"}, [&] { bot.start_b_async(bot.b, bot.dir + "-b"); },
+      [&] { return bot.is_ready(bot.b) && bot.subscribed(bot.b); }));
+  steps.push_back(action_step(
+      "A closes", {"B starts"},
+      [&] {
+        run.check(is_ok(driver.call(bot.b->client, set_option({"xsuccessor_authorized", 'b'}))), "B isn't authorized");
+        bot.close_async(*bot.a);
+      },
+      [&] { return bot.is_closed(bot.a); }));
+  steps.push_back(action_step("B grows", {"A closes"}, [&] { bot.grow(*bot.b); }));
+  // done, when the client acknowledged them, or failed the session (vanilla TDLib); between two connections of the
+  // session nothing is sent, until the next one
+  steps.push_back(action_step(
+      "re-send (H9)", {},
+      [&] {
+        is_carried = bot.server->any_live({bot.S[i]});
+        bot.dc->hold_resends(false);
+        if (bot.dc->held_resend_count() > 0) {
+          bot.dc->release_resends();
+        } else if (is_carried) {
+          bot.dc->close_connection(bot.K[i], bot.S[i]);
+        }
+      },
+      [&] { return !is_carried || old.are_acked(bot) || !lines_since(from, 0, {"Receive too old"}).empty(); }));
+  steps.back().timeout = 15;  // an ordinary acknowledgement leaves within 30 seconds (ACK_DELAY)
+  steps.push_back(action_step("new updates", {}, [&] {
+    run.check(push_new_updates(bot, i, 401), "no session receives the updates of the key");
+  }));
+  if (!run.play(steps)) {
+    return;
+  }
+  bool is_failed = !lines_since(from, 0, {"Session failed"}).empty();  // the run failed, only its text can change
+  driver.wait(
+      [&] {
+        string counts;
+        return bot.count(bot.a.get(), 'm', 401) + bot.count(bot.b.get(), 'm', 401) != 0 &&
+               bot.count(bot.a.get(), 'q', 401) + bot.count(bot.b.get(), 'q', 401) != 0 &&
+               other_total(bot, "ir401", counts) != 0 && old.are_acked(bot);
+      },
+      is_failed ? 3 : 20);
+  bool are_acked = old.are_acked(bot) && !in_outbox(bot, old.key_id, old.session_id, old.msg_ids[0]);
+  run.check(bot.close_all(), "an instance didn't close");
+  for (auto id : {400, 401}) {
+    bot.once(run, 'm', id);
+    bot.once(run, 'q', id);
+    once_other(run, bot, "ir" + td::to_string(id));
+  }
+  run.check(are_acked, "the old updates weren't acknowledged: the server sends them again on every new connection");
+  run.check(lines_since(from, 0, {"Skip too old pushed updates of 1: "}).size() >= old.msg_ids.size(),
+            "an old update wasn't logged");
+  run.check(lines_since(from, 0, {"Session failed"}).empty() && lines_since(from, 0, {"Receive too old"}).empty(),
+            "a session failed");
+}
+
 void run_all_orders(const TestRsaKey &rsa, int64 fingerprint, const string &work_dir, const string &only) {
   Driver driver(true);
   Context context{rsa, fingerprint, work_dir};
@@ -3806,6 +3964,14 @@ void run_all_orders(const TestRsaKey &rsa, int64 fingerprint, const string &work
       {"W39", "the answer to an own query fills the gap, while the gate waits",
        [&](Run &run) {
          w39(run, context);
+       }},
+      {"W40", "old updates, which the server sends again in S_1, and new updates, in every phase of a handover",
+       [&](Run &run) {
+         w40(run, context, 1);
+       }},
+      {"W40b", "old updates, which the server sends again in #0, and new updates, in every phase of a handover",
+       [&](Run &run) {
+         w40(run, context, 0);
        }},
   };
   for (auto &scenario : scenarios) {

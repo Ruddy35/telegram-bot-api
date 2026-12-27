@@ -254,6 +254,11 @@ with the same labels, unless its range was forgotten earlier because of the limi
 missing counters. The first message after the start of the bot on the server only sets the starting number, so losses
 before it aren't detected.
 
+An old update, which Telegram sends again, and which TDLib skips (`Skip too old pushed ...`,
+[RESTARTS.md](RESTARTS.md#session-continuation)), doesn't reach the server, so it changes no metric: if the bot
+received the message before, nothing is missing; if it never did, its number was counted as missing 60 seconds after a
+later message, and it isn't recovered. The PTS and the number of the message in the line tell, which message it was.
+
 A number from the starting number to the highest received one, which isn't in an open or a declared range, that is,
 which the detector received before, is counted in `tgbotapi_bot_repeated_messages_total` and
 `tgbotapi_repeated_messages_total` by the current `phase` (below). During the `overlap` of a hot handover most messages

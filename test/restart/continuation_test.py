@@ -69,6 +69,12 @@ Scenarios (the default is all of them):
 - cancel_wait: #0 stays busy until the deadline of the wait: a cancel, then a second handover.
 - close_in_wait: the method close and a stop of the server during the wait.
 - random_polls: handovers under random pushes and requests of the poller; CONTINUATION_TEST_SEED is the seed.
+- old_updates: the bot received a message, a callback query and a chosen inline result in every main session, but
+  Telegram didn't get the acknowledgements, and then so many newer ones, that TDLib doesn't remember them. Telegram sends
+  them again on every new connection: at the cut to A's #1 and #2, and to B's #0. They are skipped and logged, the
+  sessions go on, and the updates of the overlap and after the close of A are delivered. In v10.3.8 A failed both
+  sessions and opened new ones, which get no updates, and Telegram went on sending the updates to the failed ones: they
+  were lost.
 
 With --without-continuation (the test hook disable_session_continuation) only kinds runs: B opens new sessions, A is
 closed with network as before, and nothing is pushed to A's sessions after its close (an update, which Telegram pushes
@@ -102,7 +108,7 @@ SCHEME = os.path.join(ROOT, 'td', 'td', 'generate', 'scheme')
 SCENARIOS = ['kinds', 'lifetime', 'cancel_pause', 'cancel_cut', 'relay_refused', 'successor_failure',
              'successor_takeover', 'two_sessions', 'cold_start', 'slow_query', 'slow_query_two_sessions',
              'slow_query_second_attempt', 'slow_query_gap', 'slow_query_allowed_updates', 'slow_query_webhook',
-             'webhook_changes', 'cancel_wait', 'close_in_wait', 'random_polls']
+             'webhook_changes', 'cancel_wait', 'close_in_wait', 'random_polls', 'old_updates']
 USER_CHAT = 5000001
 CHANNEL_CHAT = -1001000000001
 SUPERGROUP_CHAT = -1001000000002
@@ -188,11 +194,12 @@ class FakeDc:
                 return result
 
     def sessions(self):
-        """Returns [(slot, session_id, is_live, outbox size)]."""
+        """Returns [(slot, session_id, is_live, outbox size)]; is_live: the session has a connection, and the updates of
+        its key are sent to it."""
         result = []
         for line in self.lines('sessions', 'sessions end'):
-            _, slot, session_id, live, outbox = line.split()
-            result.append((slot, int(session_id), live == '1', int(outbox)))
+            _, slot, session_id, live, outbox, is_chosen = line.split()
+            result.append((slot, int(session_id), live == '1' and is_chosen == '1', int(outbox)))
         return result
 
     def live_slots(self):
@@ -389,11 +396,22 @@ class Run:
         wait_for(lambda: [line for line in self.lines('')[line_count:] if get_tag(line) == TAG_A and (
             'Receive the update state with PTS ' in line or 'Receive the result of getDifference #' in line)], 30,
                  'the first synchronization of A')
-        wait_for(lambda: {'k0', 'k1', 'k2'} <= self.dc.live_slots(), 30, 'the main sessions #0-#2')
+        self.wait_new_sessions(['k0', 'k1', 'k2'])
         self.sessions_a = {}
         for slot, sid, live, _ in self.dc.sessions():
             if slot in ('k0', 'k1', 'k2') and live:
                 self.sessions_a[slot] = sid
+
+    def wait_new_sessions(self, slots):
+        """Waits until the instance uses its main sessions. If the bot had other sessions with their keys before, for
+        example until a stop of the server, Telegram goes on sending the updates of a key to the former session, until
+        the new one makes its first query (handover/fake_dc.h), so the bot sends requests, as every working bot does."""
+        def is_ready():
+            if set(slots) <= self.dc.live_slots():
+                return True
+            self.server.api('setMyCommands', commands=json.dumps([{'command': 'test', 'description': 'test'}]))
+            return False
+        wait_for(is_ready, 60, 'the main sessions %s' % ' '.join(slots))
 
     def lines(self, text):
         return server_lines(self.server, text)
@@ -829,7 +847,7 @@ def scenario_successor_failure(run):
     wait_for(lambda: [line for line in run.lines('')[line_count:] if
                       'Receive the update state with PTS ' in line or 'Receive the result of getDifference #' in line],
              30, 'the first synchronization of the new instance')
-    wait_for(lambda: {'k0', 'k1', 'k2'} <= run.dc.live_slots(), 30, 'the sessions of the new instance')
+    run.wait_new_sessions(['k0', 'k1', 'k2'])
     p.push_all(['k0', 'k1', 'k2'], 'mqipcg')
     run.deliver('after the bot was created again')
     run.barrier(['k0', 'k1', 'k2'])
@@ -882,7 +900,7 @@ def scenario_successor_takeover(run):
     wait_for(lambda: [line for line in run.lines('')[line_count:] if
                       'Receive the update state with PTS ' in line or 'Receive the result of getDifference #' in line],
              30, 'the first synchronization of the new instance')
-    wait_for(lambda: {'k0', 'k1', 'k2'} <= run.dc.live_slots(), 30, 'the sessions of the new instance')
+    run.wait_new_sessions(['k0', 'k1', 'k2'])
     p.push_all(['k0', 'k1', 'k2'], 'mq')
     run.deliver('after the bot was created again')
     run.barrier(['k0', 'k1', 'k2'])
@@ -1593,10 +1611,14 @@ def scenario_close_in_wait(run):
               '%s: nothing was handed over' % run.name)
         run.dc.send('release')
         run.dc.wait('released ')
+        created = len(run.lines(''))
         if method == 'stop':
             run.server.start()
         wait_for(lambda: run.server.api('getMe')[0]['ok'], 60, 'the bot created again')
-        wait_for(lambda: set(slots) <= run.dc.live_slots(), 60, 'the sessions of the new instance')
+        # at a cold start vanilla TDLib drops the updates, which it receives during its first getDifference
+        wait_for(lambda: lines_since(run, created, 'Receive the update state with PTS ') +
+                 lines_since(run, created, 'Receive the result of getDifference #'), 60, 'the first synchronization')
+        run.wait_new_sessions(slots)
         p.push_all(slots)
         run.deliver('after the bot was created again')
         quick_handover(run, slots)
@@ -1699,6 +1721,59 @@ def scenario_random_polls(run):
     run.stop()
 
 
+def scenario_old_updates(run):
+    slots = ['k0', 'k1', 'k2']
+    run.start_server()
+    run.wait_ready()
+    p = run.pushes
+    for slot in slots:
+        for kind in 'mqi':
+            p.push(kind, slot, option='lose_acks')
+    run.deliver('the updates, which Telegram sends again later')
+    old = list(p.expected)
+    for slot in slots:
+        run.dc.send('newer ' + slot)
+        run.dc.wait('newer sent ')
+    run.barrier(slots)
+    before = {slot: session_id for slot, session_id, _, _ in run.dc.sessions() if slot in slots}
+    threads = start_held_requests(run)
+    run.server.stats('?restart=%d' % BOT_ID)
+    release_first_session_request(run, threads)
+    wait_for(lambda: run.lines('to a new TDLib instance: cut in'), 30, 'the switch')
+
+    def skipped(tag):
+        return [line for line in run.lines('Skip too old pushed updates of 1: ') if get_tag(line) == tag]
+    # or, in a server without the fix, the failures of the sessions
+    wait_for(lambda: len(skipped(TAG_A) + skipped(TAG_B)) >= len(old) or run.lines('Session failed: '), 60,
+             'the old updates on the new connections')
+    wait_for(lambda: set(slots) <= run.dc.live_slots(), 30, 'A online again and B connected')
+    p.push_all(slots, 'mqipcg')
+    run.deliver('overlap')
+    run.dc.send('release')
+    wait_for(lambda: run.lines('Previous TDLib instance of bot'), 60, 'B after the close of A')
+    p.push_all(slots, 'mqipcg')
+    run.deliver('after the close of A')
+    run.barrier(slots)
+    run.check_exactly_once()
+    check(len(skipped(TAG_A)) == 6 and len(skipped(TAG_B)) == 3,
+          'old_updates: A skipped the old updates of #1 and #2, and B those of #0, each of them once: %s' %
+          text_of(skipped(TAG_A) + skipped(TAG_B)))
+    texts = ' '.join(text_of(skipped(TAG_A)))
+    check(all(texts.count(kind) == 2 for kind in ('updateNewMessage with server message ', 'updateBotCallbackQuery ',
+                                                 'updateBotInlineSend ')) and str(USER_CHAT) not in texts,
+          'old_updates: they are logged with their type, without the user')
+    check(not run.lines('Session failed: '), 'old_updates: no session failed')
+    after = {slot: session_id for slot, session_id, _, _ in run.dc.sessions() if slot in slots}
+    check(before == after and len(before) == 3, 'old_updates: the bot still has its three sessions: %s' % after)
+    closes = [line for line in run.lines(' main session_id ') if get_tag(line) == TAG_A and ' too old, ' in line]
+    check(len([line for line in closes if ', 3 too old, ' in line]) == 2,
+          'old_updates: the lines about the close of #1 and #2 have the number of them: %s' % text_of(closes))
+    for thread in threads:
+        thread.join(30)
+    run.check_common()
+    run.stop()
+
+
 def main():
     args = [arg for arg in sys.argv[1:] if not arg.startswith('--')]
     options = [arg for arg in sys.argv[1:] if arg.startswith('--')]
@@ -1735,6 +1810,7 @@ def main():
         'cancel_wait': ('', ['--tdlib-restart-drain-timeout-seconds=5']),
         'close_in_wait': ('', []),
         'random_polls': ('', []),
+        'old_updates': ('', []),
     }
     failed_scenarios = []
     for name in names:

@@ -255,6 +255,14 @@ without it, `[continue]` checks with it.
   `getDifference`, and Q1300, sent in a container with the next seq to A's own S_1, reaches the bot once; Q1301 with the
   seq after it is the fact, that A handled S_1 so far. Then A's next `getDifference` is held, Q1302 is sent to S_1
   meanwhile, and the answer has its seq: the query reaches the bot once too, although S_1 continues nothing (TM57).
+* R14 (td-patch 0008, 2026-12-27): updates, which are too old for the session: A received a message, a callback query and
+  a chosen inline result in S_1, their acknowledgements were lost, and 2100 newer updates came. The server sends the
+  three again on the next connection: they are acknowledged at once, skipped and logged with the type, the time and the
+  PTS, but without the content and the user; on the connection after it they don't come again. The same three, one, which
+  was never delivered, and new updates in one container, in one of gzipped messages and in a gzipped one: every new one is
+  delivered once. 600 old updates at once: one `msgs_ack`, at most 20 lines, all of them in the line about the close. A
+  packet, whose own `msg_id` is old, still fails the session, and a repeated one is ignored; an old update still fails a
+  session of an instance without `xcontinue_main_sessions` (also of a user) and a session for files.
 * C10, B grows while A is alive and offline: A hands over nothing, and A reconnects its sessions; C10b, A closes with
   its network on, and B grows as soon as A handed over S_1. In every scenario no session has two live connections at
   once.
@@ -264,7 +272,7 @@ without it, `[continue]` checks with it.
   sessions only.
 
 The wire level of report RC2, 6.6 (`handover/all_orders.h`, run by `continuation-test` with the other scenarios, or
-alone with `--only=orders` or `--only=W1,W12,...`): the scenarios W1-W39 (and W1b, W1c, W3b, W11b, W18b, W23b, W26b, W31b, W32b, W32c, W35b, W35c, W36b, W36c, W36d, W37b, W37c, W38b, W38c), each
+alone with `--only=orders` or `--only=W1,W12,...`): the scenarios W1-W40 (and W1b, W1c, W3b, W11b, W18b, W23b, W26b, W31b, W32b, W32c, W35b, W35c, W36b, W36c, W36d, W37b, W37c, W38b, W38c, W40b), each
 played in every order of its held events. The hold points of `0090-test-only-hold-hooks.patch` keep an event of TDLib, as if it were
 still in flight, until the test releases it: H1a and H1b, a push in a Session before and after its publication in the
 relay; H2, the path from Td to UpdatesManager (an option); H3s and H3r, the send of a relay marker by the proxy of the
@@ -289,11 +297,11 @@ after any of them). The orders explored (2026-12-22): W1 8, W1b 8, W1c 3, W2 12,
 W8 3, W9 7, W10 12, W11 3, W11b 2, W12 12, W13 10, W14 10, W15 40, W16 5, W17 8, W18 12, W18b 18, W19 6, W20 3, W21 12,
 W22 12, W23 8, W23b 6, W24 15, W25 6, W26 3, W26b 5, W27 2, W28 2, W29 1, W30 2, W31 3, W31b 3, W32 2, W32b 6, W32c 3, W33 6, W34 6; on
 2026-12-23 W35 6, W35b 6, W35c 6, W36 12, W36b 5, W36c 6, W36d 6, W37 1, W37b 1, W37c 1, W38 24, W38b 24,
-W38c 6, W39 3: 430 runs (the whole `continuation-test` with them in about 11 minutes; an order, in which a closing Session acknowledges a push only after `ACK_DELAY`, waits for it). The pushes, which only the relay brings to
+W38c 6, W39 3; on 2026-12-27 W40 42, W40b 42: 514 runs (the whole `continuation-test` with them in about 12 minutes; an order, in which a closing Session acknowledges a push only after `ACK_DELAY`, waits for it). The pushes, which only the relay brings to
 the next instance, are omitted by the `getDifference` of the fake DC, so the relay is needed for them. Every scenario has a
 mutation of TDLib, which it kills (VERIFICATION.md, "The wire level of hot handovers: a killing mutation per scenario",
 lists which scenario kills which and in how many orders): TM1, TM4-TM8, TM10-TM24, TM34, TM40-TM49, TM50,
-TM51, TM52c, TM53, TM54, TM54b, TM55, TM56-TM60, TM66-TM77, TM79, TM80-TM83 and TM85. Under ThreadSanitizer every scenario passes; its reports (4 to 8 in a run of all scenarios) are two data races
+TM51, TM52c, TM53, TM54, TM54b, TM55, TM56-TM60, TM66-TM77, TM79, TM80-TM83, TM85 and TM93-TM95. Under ThreadSanitizer every scenario passes; its reports (4 to 8 in a run of all scenarios) are two data races
 of vanilla TDLib at the close of an instance, which neither td-patches nor hooks touch, and which are harmless by
 the code (round 3 of the final verification; `handover-test` checks these facts of the sources, so that an update of
 TDLib, which changes one of them, fails it, and the source mutations SM1-SM6 are killed):
@@ -356,6 +364,19 @@ of the missing PTS, whose identifier is greater than 382; W38b: the only copy of
 every order, and the test closes A as soon as it reaches the clean point, which therefore waits for its repair. W38c: the
 answers to the repairs come first, and the message is pushed too. W39: the answer to a query of A itself
 (`messages.sendMessage`) fills a gap of two PTS, which TDLib doesn't repair, while the gate waits for the clean point.
+
+W40 and W40b (2026-12-27) are about old updates, which the server sends again: a message, a callback query and a chosen
+inline result, which A received in S_1 (W40) or in its `#0` (W40b) before 2100 newer updates. The re-send of the outbox
+comes in every phase of a whole handover (before the relay, in its overlap, on the connection opened at the cut, on the
+one of B, after the close of A), and new updates of the same key come before or after it, in all 42 orders. The new ones
+go to the session, which the server chooses (`FakeDc::push_update`): of the sessions of a key the one, whose last query
+outside of `invokeWithoutUpdates` came last, whether a client reads it or not. This rule of the production logs is new
+in the fake DC. A push of the older scenarios names its session; a run with a probe in `push_to_session` shows, that it
+is the one, which the rule chooses, or the only one of its key, in all of them but C7, which pushes one update to the
+session of the closed A, and W31b, which pushes to a new session of B before its first query; both are the subject of
+their scenario. So the rule changes none of the older scenarios and none of their mutations. It changed the day run and the fake DC of `test/restart/`, which chose the session with the last client message or the
+newest connection, that is, the one, which a retired instance opens instead of a failed one: that hid the defect of
+v10.3.8.
 
 Round 3 of the final verification added three checks. W26b: the next instance B isn't authorized at once, so it
 requests every `getDifference` from the QTS of the cut state; the bot-stopped update QTS 52 comes to its `S_0` in a QTS
@@ -434,7 +455,8 @@ the lifetime) is the normal close of `kinds`.
 **The day run** (`handover/day_run.h`, 2026-12-23): `continuation-test <work dir> <telegram_api.tl> <mtproto_api.tl>
 --day-seeds=<seed>[,<seed>...] [--day-hours=26]` runs a bot for more than a day of the clock of TDLib, so that every main
 session renews its temporary key, with random updates, messages of the bot, lost connections, forgotten sessions and six
-hot handovers. The other scenarios of `continuation-test` aren't run then, because the day run moves the clock of the
+hot handovers, before and during which the server sends old updates again (`--day-old-share=<0-1>` sets their part
+instead of the seed). The other scenarios of `continuation-test` aren't run then, because the day run moves the clock of the
 process (`td::Time::jump_in_future`, and the system clock by the `clock_gettime` of the program). A seed takes about 75
 seconds, mostly waiting, and 120 MB, so a dozen of them can run at the same time on 4 cores. The seed decides everything,
 which the test does, but not the interleaving of the threads of TDLib and of the fake DC. Every violation is printed with

@@ -445,6 +445,19 @@ continue, also when a key is renewed during a hot handover
 ([VERIFICATION.md](VERIFICATION.md#the-renewal-of-the-temporary-keys)). As in every TDLib, an update, which the server
 assigns to the former session in the 0.1 seconds between the renewal and this request, can be lost.
 
+Telegram sends an update again on every new connection of its session, until TDLib acknowledges it, and at the cut the
+old instance opens all its connections anew. In production some of these updates were 15 to 50 minutes old. A session
+remembers the last 1000 to 2000 updates, which it received, so whether an older one is new, isn't known, and vanilla
+TDLib fails the session then (`Receive too old update ...`). Until v10.3.8 the old instance opened another session
+instead, whose queries, as all of a retired instance, are wrapped in `invokeWithoutUpdates`, so Telegram went on
+sending the updates to the failed session, where nobody read them: messages came back only by repairs of missing PTS, and
+callback queries not at all (one confirmed loss of a message in 27 hot handovers of v10.3.7). Now a main session, which
+can be continued, acknowledges such an update at once, so that Telegram doesn't send it again, skips it, handles the
+rest of its packet and goes on; every one is logged (`Skip too old pushed <update> created at <date> ...`) and counted in
+the line about the close of the session. An old packet still fails the session, as the protection against replayed
+packets requires, and so does an old update in every other session: for files, without session continuation, of a user
+([VERIFICATION.md](VERIFICATION.md#old-updates-which-telegram-sends-again)).
+
 The new instance keeps the update state, which it loaded, as the cut state: it neither saves it nor confirms QTS beyond
 it, until its Client is authorized (`Keep the saved update state with PTS <PTS> and QTS <QTS> until the instance is
 authorized`), and until then it copies its own pushes to the relay too; the journal of the relay is kept, also after
@@ -611,6 +624,8 @@ message"):
 | `<n> more pushes dropped after close by TDLib instances of this thread weren't logged` (td-patch 0005) | More such pushes, which the limit of 20 lines a second didn't log |
 | `Drop the result of updates.getDifference after close` (td-patch 0005) | The updates of this `getDifference` are received again by the next instance |
 | `Drop held updates at close ...` (td-patch 0005) | A loss of each listed message, unless another instance has it. With session continuation the relay copied every push, which the old instance received, to the new instance, which delivers the held messages from the copies; look them up by their numbers in the lines of the new instance. Without the relay only the `getDifference` of the next instance can return them, which isn't guaranteed: the analysis of v10.3.5 (report RC2, 3.4 and 5.6) refuted the earlier statement "alone not a loss" |
+| `Skip too old pushed <kind> of <n>: <update> created at <date>, <t> seconds ago, from main session with auth key <id>` (td-patch 0008) | Telegram sent an update again, which is older than all updates, which the session remembers; it was acknowledged and skipped. Whether the bot received it, when it came first, isn't known (at least 2 of the 6 of production were repeats). If it never came before, it is lost: a query for good, a message, unless `getDifference` returned it. The line has the type and the PTS of the update, but not its content; at most 20 lines a second (`; <n> earlier skipped pushes weren't logged`), and `<n> too old` in the line `Close ... main session_id` counts all of them |
+| `Session failed: <reason>` (TDLib) | TDLib opens another session. What Telegram sends to the failed one meanwhile is lost, as by vanilla TDLib; if it happens in the old instance after the cut, all updates of its key until the close of the instance. Since the release after v10.3.8 an old update isn't a reason anymore |
 | `Continued session_id <id> was created anew by the server ...` (td-patch 0008) | The server forgot the session with what it kept for it: its updates without a sequence are lost; messages come with `getDifference` |
 | `Don't continue session_id <id> ...` and `Give up continued session_id <id> ...` (td-patch 0008) | The session isn't continued or is given up, so what the server kept for it is lost, as without continuation |
 | `Close retired TDLib instance of bot <id> ..., because of the lifetime limit` | The old instance was closed with unhandled work, a failure; what it dropped is logged by `Dropped ... while closing`; the pushes it received were copied, but an update from the result of its own request, which TDLib held, can be lost (report RC2, K5) |
@@ -660,8 +675,18 @@ message"):
   TDLib isn't changed, so there a callback query in such a container can still be lost, as by vanilla TDLib (the losses
   `@gap` of the exhaustive model). It is rare: at least 97 of 100 callback queries of a production bot came without a
   seq, and a `getDifference` can't pass those (its seq grew by 2 095, while it received 93 328 callback queries, logs of
-  10.5 hours of 2026-12-19; est.: one query in a container). The same rule in normal work is a deferred option
-  ([test/handover/model/README.md](test/handover/model/README.md), "The race in normal work").
+  10.5 hours of 2026-12-19; est.: one query in a container). In 48 hours of the logs of v10.3.4-v10.3.7 TDLib filled 37
+  gaps of the seq by a `getDifference`, about 18 a day, each of exactly 101 numbers: the seq of Telegram jumps, and the
+  update without a sequence, which comes with the new number, waits for the missing ones, until the `getDifference`
+  passes it. Of the 10 of v10.3.6 3 came in a hot handover and were delivered, 7 were dropped; their type isn't logged.
+  Old updates, which Telegram sends again, neither cause nor prevent it
+  ([VERIFICATION.md](VERIFICATION.md#old-updates-which-telegram-sends-again)). The same rule in normal work is a
+  deferred option ([test/handover/model/README.md](test/handover/model/README.md), "The race in normal work").
+* An update, which Telegram never sent before and sends for the first time, when it is older than the last 1000 to 2000
+  updates of the session, is skipped and logged (`Skip too old pushed ...`, [Session continuation](#session-continuation)),
+  because TDLib can't tell it from one, which the bot received. v10.3.8 and vanilla TDLib lose it too, together with the
+  updates after it. Whether Telegram ever does this, isn't known: at least 2 of the 6 old updates of the production logs
+  were repeats.
 * During the overlap the new instance can deliver the `edited_message` of a message, before the old instance delivers
   the message itself as `message`, if the edit reaches the new instance first (K1 of the exhaustive model; v10.3.5
   behaves the same, and delivering only through the new instance after the commit doesn't remove it, test/handover/model).

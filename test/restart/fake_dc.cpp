@@ -38,11 +38,14 @@
 //   callback <query>           updateBotCallbackQuery of the user with the query identifier on the message 5 to the
 //                              session of the last query: "pushed callback <query>"
 //   hold <query name>          the queries with the name aren't answered anymore
-// Commands with --handover; <session> is k<n> for the newest session of the temporary key of the main session #n or
-// s for the newest session of a key created by the key exchange (the key of the new instance):
-//   mpush <session> <message> [omit]      updateNewMessage of a new incoming message with the next PTS, which
+// Commands with --handover; <session> is k<n> for the session of the temporary key of the main session #n or s for the
+// one of a key created by the key exchange (the key of the new instance): of the sessions of the key it is the one, to
+// which the server sends the updates, whose last query outside of invokeWithoutUpdates came last (handover/fake_dc.h):
+//   mpush <session> <message> [omit|lose_acks]
+//                                          updateNewMessage of a new incoming message with the next PTS, which
 //                                          updates.getDifference returns, unless omit; to the session, queued if it has
-//                                          no live connection: "mpushed <message> <pts> <session_id>"
+//                                          no live connection: "mpushed <message> <pts> <session_id>"; lose_acks: see
+//                                          qpush
 //   qpush <session> <query> [lose_acks]   updateBotCallbackQuery with the query identifier; with lose_acks its
 //                                          acknowledgements are lost, so the session sends it again on every new
 //                                          connection: "qpushed <query> <session_id>"
@@ -51,8 +54,11 @@
 //                                          PTS, which updates.getDifference returns as an other update, unless omit:
 //                                          "epushed <message> <edit_date> <pts> <session_id>"; with hide the date of
 //                                          the edit is hidden (the flag edit_hide of the message)
-//   ipush <session> <result>               updateBotInlineSend, a chosen inline result r<result> of the user without a
+//   ipush <session> <result> [lose_acks]   updateBotInlineSend, a chosen inline result r<result> of the user without a
 //                                          sequence: "ipushed <result> <session_id>"
+//   newer <session>                        2100 newer updates, which change nothing, so that the updates pushed before
+//                                          them are older than all, which the session remembers; from now on their
+//                                          acknowledgements aren't lost: "newer sent <session_id>"
 //   ppush <session> <poll>                 updateMessagePoll with the poll <poll> and its results, a poll state
 //                                          without a sequence: "ppushed <poll> <session_id>"
 //   cpush <session> <post> [omit]          updateNewChannelMessage of a post of the broadcast channel 1000000001 with
@@ -62,8 +68,9 @@
 //                                          "gpushed <message> <channel pts> <session_id>"
 //   mpush-offline, qpush-offline, ...      the same, when the session has no live connection anymore:
 //                                          "mpushed ..." or "qpushed ..." and so on with "offline" at the end
-//   sessions                               "session <k<n>|s|-> <session_id> <live 0|1> <outbox size>" for each session,
-//                                          then "sessions end"
+//   sessions                               "session <k<n>|s|-> <session_id> <live 0|1> <outbox size> <pushes 0|1>" for
+//                                          each session, the last number tells, whether the pushes go to it, then
+//                                          "sessions end"
 //   events                                 "event <kind> <k<n>|s|-> <session_id> <value>" for each session event since
 //                                          the last command, then "events end"
 //   hold <query name>                      the queries with the name aren't answered until release, so that the
@@ -234,7 +241,8 @@ class HandoverDc {
     if (command == "sessions") {
       for (auto &info : dc_.sessions()) {
         say("session " + get_slot(info.key_id) + " " + td::to_string(info.session_id) + " " +
-            (info.is_live ? "1" : "0") + " " + td::to_string(info.unacked.size()));
+            (info.is_live ? "1" : "0") + " " + td::to_string(info.unacked.size()) +
+            (find_session(get_slot(info.key_id)).second == info.session_id ? " 1" : " 0"));
       }
       say("sessions end");
       return true;
@@ -295,6 +303,33 @@ class HandoverDc {
       say("released " + td::to_string(released.size()));
       return true;
     }
+    if (command == "newer") {
+      std::string slot;
+      in >> slot;
+      auto session = find_session(slot);
+      if (!dc_.send_newer_updates(session.first, session.second, 2100, fake_dc::tl_updates({}, date_))) {
+        say("push failed: no live session " + slot);
+        return true;
+      }
+      // the acknowledgements of the first copies come with those of the newer updates
+      std::vector<td::uint64> msg_ids;
+      {
+        std::lock_guard<std::mutex> guard(mutex_);
+        for (auto &lost : lost_ack_msg_ids_) {
+          if (lost.first == session.second) {
+            msg_ids.push_back(lost.second);
+          }
+        }
+      }
+      for (auto msg_id : msg_ids) {
+        for (int i = 0; i < 6000 && !dc_.is_acked(msg_id); i++) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        dc_.find_acks(msg_id);
+      }
+      say("newer sent " + td::to_string(session.second));
+      return true;
+    }
     if (command == "rpush") {
       // the message of mpush again with its PTS
       Push push;
@@ -325,7 +360,8 @@ class HandoverDc {
       in >> push.edit_date;
     }
     in >> option;
-    push.flag = option == (push.kind == 'q' ? "lose_acks" : "omit");
+    push.flag = option == "omit";
+    push.is_ack_lost = option == "lose_acks";
     if (push.kind == 'e' && option == "hide") {
       std::lock_guard<std::mutex> guard(mutex_);
       hidden_edit_dates_.insert(push.edit_date);
@@ -380,7 +416,8 @@ class HandoverDc {
     char kind = 'm';  // the first letter of the command
     td::int64 id = 0;
     td::int32 edit_date = 0;
-    bool flag = false;    // omit or lose_acks
+    bool flag = false;         // omit
+    bool is_ack_lost = false;  // lose_acks
     bool is_gap = false;  // mpush-gap
     td::uint64 key_id = 0;
     td::uint64 session_id = 0;
@@ -407,6 +444,8 @@ class HandoverDc {
   std::map<td::int64, Channel> channels_{{CHANNEL_ID, Channel()}, {SUPERGROUP_ID, Channel()}};
   std::vector<Push> pending_;
   size_t reported_event_count_ = 0;
+  std::vector<std::pair<td::uint64, td::uint64>>
+      lost_ack_msg_ids_;  // (session_id, msg_id) of the pushes with lose_acks
   struct Held {
     td::uint64 session_id;
     td::uint64 msg_id;
@@ -615,13 +654,15 @@ class HandoverDc {
     return key_id == 0 || (key_id >= fake_dc::main_key_id(1) && key_id <= fake_dc::main_key_id(5)) ? "-" : "s";
   }
 
-  // (key_id, session_id) of the session, which used the key last
+  // (key_id, session_id) of the session, to which the server sends the updates of the key; if no session of the key made
+  // a query outside of invokeWithoutUpdates, the one, which used the key last
   std::pair<td::uint64, td::uint64> find_session(const std::string &slot) {
     std::pair<td::uint64, td::uint64> result{0, 0};
-    int connection = -1;
+    std::pair<td::uint64, int> last{0, -1};
     for (auto &info : dc_.sessions()) {
-      if (get_slot(info.key_id) == slot && info.connection > connection) {
-        connection = info.connection;
+      std::pair<td::uint64, int> current{info.last_update_query, info.connection};
+      if (get_slot(info.key_id) == slot && current > last) {
+        last = current;
         result = {info.key_id, info.session_id};
       }
     }
@@ -704,13 +745,14 @@ class HandoverDc {
           UNREACHABLE();
       }
     }
-    auto msg_id = dc_.push_to_session(push.key_id, push.session_id, body);
+    auto msg_id = dc_.push_to_session(push.key_id, push.session_id, body, push.is_ack_lost);
     if (msg_id == 0) {
       say("push failed: unknown session " + push.slot);
       return;
     }
-    if (push.kind == 'q' && push.flag) {
-      dc_.lose_acks(msg_id);
+    if (push.is_ack_lost) {
+      std::lock_guard<std::mutex> guard(mutex_);
+      lost_ack_msg_ids_.emplace_back(push.session_id, msg_id);
     }
     say(event + " " + td::to_string(push.session_id) + (is_offline ? " offline" : ""));
   }

@@ -2,7 +2,8 @@ Patch of TDLib sources: the next TDLib instance of a bot in the same process con
 instance with their session_id, so that it receives what the Telegram server kept for them, instead of opening new
 sessions, and the request xrelease_first_main_session, which hands over the main session #0 of a running instance at
 the cut of a hot handover, and the relay of pushes between the instances of a bot in the process (step 3 of the
-report RC2 of 2026-12-20); and a sensor of the updates of every main session. It is applied after
+report RC2 of 2026-12-20); a main session acknowledges and skips an update older than all updates, which it remembers,
+instead of failing; and a sensor of the updates of every main session. It is applied after
 0003-hot-handover-sessions.patch, 0004-successor-temp-key.patch and 0005-deliver-skipped-messages.patch, outside their
 changed lines and their context, so it also applies without them, and after the test-only patches 0006 and 0007 of
 handover/, which change other lines.
@@ -216,21 +217,30 @@ index 4f24e7b..4c16162 100644
      use_pfs_ = use_pfs;
    }
 diff --git a/td/mtproto/SessionConnection.cpp b/td/mtproto/SessionConnection.cpp
-index 9c1e702..531283a 100644
+index 9c1e702..b08a99a 100644
 --- a/td/mtproto/SessionConnection.cpp
 +++ b/td/mtproto/SessionConnection.cpp
-@@ -553,18 +553,29 @@ Status SessionConnection::on_slice_packet(const MsgInfo &info, Slice packet) {
+@@ -553,18 +553,37 @@ Status SessionConnection::on_slice_packet(const MsgInfo &info, Slice packet) {
    // It is an update... I hope.
    status = auth_data_->check_update(info.message_id);
    auto recheck_status = auth_data_->recheck_update(info.message_id);
 +  auto &counters = auth_data_->update_counters;  // td-patch 0008
++  // td-patch 0008: vanilla TDLib fails the session, if an update is too old
++  auto is_skipped =
++      status.is_error() && status.code() == 2 && callback_->on_too_old_update(info.message_id, as_buffer_slice(packet));
    if (recheck_status.is_error() && recheck_status.code() == 2) {
+-    LOG(WARNING) << "Receive very old " << get_update_description() << ": " << status << ' ' << recheck_status;
 +    counters.very_old++;
-     LOG(WARNING) << "Receive very old " << get_update_description() << ": " << status << ' ' << recheck_status;
++    LOG_IF(WARNING, !is_skipped) << "Receive very old " << get_update_description() << ": " << status << ' '
++                                 << recheck_status;
    }
    if (status.is_error()) {
      if (status.code() == 2) {
 +      counters.too_old++;
++      if (is_skipped) {
++        force_ack();  // now, so that the server doesn't send the update again on the next connection
++        return Status::OK();
++      }
        LOG(WARNING) << "Receive too old " << get_update_description() << ": " << status;
        callback_->on_session_failed(Status::Error("Receive too old update"));
        return status;
@@ -250,7 +260,7 @@ index 9c1e702..531283a 100644
      return callback_->on_update(as_buffer_slice(packet));
    }
 diff --git a/td/mtproto/SessionConnection.h b/td/mtproto/SessionConnection.h
-index eb50e2b..e29ced5 100644
+index eb50e2b..8b08fca 100644
 --- a/td/mtproto/SessionConnection.h
 +++ b/td/mtproto/SessionConnection.h
 @@ -85,6 +85,11 @@ class SessionConnection final
@@ -265,6 +275,18 @@ index eb50e2b..e29ced5 100644
    Slice get_debug_str() const {
      return raw_connection_ == nullptr ? Slice() : raw_connection_->extra().debug_str;
    }
+@@ -109,6 +114,11 @@ class SessionConnection final
+     virtual Status on_pong(double ping_time, double pong_time, double current_time) = 0;
+ 
+     virtual Status on_update(BufferSlice packet) = 0;
++    // td-patch 0008: an update older than all updates, which the session remembers; if the callback returns true, it is
++    // acknowledged and skipped, otherwise the session fails
++    virtual bool on_too_old_update(MessageId message_id, BufferSlice packet) {
++      return false;
++    }
+ 
+     virtual void on_message_ack(MessageId message_id) = 0;
+     virtual Status on_message_result_ok(MessageId message_id, BufferSlice packet, size_t original_size) = 0;
 diff --git a/td/telegram/MessagesManager.cpp b/td/telegram/MessagesManager.cpp
 index c453da5..6b81abe 100644
 --- a/td/telegram/MessagesManager.cpp
@@ -504,7 +526,7 @@ index 0000000..8d94e63
 +
 +}  // namespace td
 diff --git a/td/telegram/Td.cpp b/td/telegram/Td.cpp
-index b139c14..9ce5235 100644
+index b139c14..775c2b1 100644
 --- a/td/telegram/Td.cpp
 +++ b/td/telegram/Td.cpp
 @@ -64,6 +64,7 @@
@@ -515,7 +537,7 @@ index b139c14..9ce5235 100644
  #include "td/telegram/NotificationManager.h"
  #include "td/telegram/NotificationSettingsManager.h"
  #include "td/telegram/OnlineManager.h"
-@@ -585,6 +586,20 @@ void Td::on_update(telegram_api::object_ptr<telegram_api::Updates> updates, uint
+@@ -585,6 +586,44 @@ void Td::on_update(telegram_api::object_ptr<telegram_api::Updates> updates, uint
    }
  }
  
@@ -533,10 +555,34 @@ index b139c14..9ce5235 100644
 +  updates_manager_->on_new_main_session();
 +}
 +
++// the update is logged without its content; at most 20 lines a second on a thread, which TDLib instances share: the next
++// line tells, how many weren't logged, and the line about the close of every main session has the number of its updates
++void Td::on_too_old_update(telegram_api::object_ptr<telegram_api::Updates> updates, uint64 auth_key_id, int32 date) {
++  constexpr int32 MAX_LINES = 20;
++  static TD_THREAD_LOCAL double window_end_time;
++  static TD_THREAD_LOCAL int32 line_count;
++  static TD_THREAD_LOCAL int32 unlogged_count;
++  auto now = Time::now();
++  if (now >= window_end_time) {
++    window_end_time = now + 1;
++    line_count = 0;
++  }
++  if (++line_count > MAX_LINES) {
++    unlogged_count++;
++    return;
++  }
++  auto description = updates == nullptr ? string("unparsed updates") : PSTRING() << DroppedPush{updates.get()};
++  LOG(WARNING) << "Skip too old pushed " << description << " created at " << date << ", " << G()->unix_time() - date
++               << " seconds ago, from main session with auth key " << auth_key_id
++               << (unlogged_count > 0 ? PSTRING() << "; " << unlogged_count << " earlier skipped pushes weren't logged"
++                                      : string());
++  unlogged_count = 0;
++}
++
  void Td::on_result(NetQueryPtr query) {
    query->debug("Td: received from DcManager");
    VLOG(net_query) << "Receive result of " << query;
-@@ -779,6 +794,25 @@ void Td::dec_actor_refcnt() {
+@@ -779,6 +818,25 @@ void Td::dec_actor_refcnt() {
  
  void Td::on_closed() {
    close_flag_ = 5;
@@ -562,7 +608,7 @@ index b139c14..9ce5235 100644
    send_update(
        td_api::make_object<td_api::updateAuthorizationState>(td_api::make_object<td_api::authorizationStateClosed>()));
    dec_stop_cnt();
-@@ -977,6 +1011,11 @@ void Td::close_impl(bool destroy_flag) {
+@@ -977,6 +1035,11 @@ void Td::close_impl(bool destroy_flag) {
    state_ = State::Close;
    close_flag_ = 1;
    G()->set_close_flag();
@@ -575,16 +621,18 @@ index b139c14..9ce5235 100644
    updates_manager_->timeout_expired();  // save PTS and QTS
  
 diff --git a/td/telegram/Td.h b/td/telegram/Td.h
-index 5272a52..7313104 100644
+index 5272a52..d79fee6 100644
 --- a/td/telegram/Td.h
 +++ b/td/telegram/Td.h
-@@ -151,6 +151,10 @@ class Td final : public Actor {
+@@ -151,6 +151,12 @@ class Td final : public Actor {
  
    void on_update(telegram_api::object_ptr<telegram_api::Updates> updates, uint64 auth_key_id);
  
 +  // td-patch 0008: a main session with the auth key continues a session of a closed instance of the bot
 +  void on_continued_session(uint64 auth_key_id);
 +  void on_new_main_session();
++  // td-patch 0008: a main session skipped an update created at the date
++  void on_too_old_update(telegram_api::object_ptr<telegram_api::Updates> updates, uint64 auth_key_id, int32 date);
 +
    void on_result(NetQueryPtr query);
  
@@ -1613,7 +1661,7 @@ index fee9548..3905159 100644
    void update_session_count();
    void destroy_auth_keys(Promise<> promise);
 diff --git a/td/telegram/net/Session.cpp b/td/telegram/net/Session.cpp
-index 49a7bed..542331e 100644
+index 49a7bed..c59c947 100644
 --- a/td/telegram/net/Session.cpp
 +++ b/td/telegram/net/Session.cpp
 @@ -10,10 +10,12 @@
@@ -2128,7 +2176,7 @@ index 49a7bed..542331e 100644
    if (is_main_) {
      LOG(DEBUG) << "Sending updatesTooLong to force getDifference";
      BufferSlice packet(4);
-@@ -876,6 +1271,12 @@ Status Session::on_update(BufferSlice packet) {
+@@ -876,10 +1271,29 @@ Status Session::on_update(BufferSlice packet) {
      last_success_timestamp_ = Time::now();
    }
    last_activity_timestamp_ = Time::now();
@@ -2141,7 +2189,24 @@ index 49a7bed..542331e 100644
    callback_->on_update(std::move(packet), auth_data_.get_auth_key().id());
    return Status::OK();
  }
-@@ -891,6 +1292,12 @@ Status Session::on_message_result_ok(mtproto::MessageId message_id, BufferSlice
+ 
++// td-patch 0008: the server sends an update again on every new connection, until it is acknowledged. Whether an update
++// older than all updates, which the session remembers, was received before, isn't known, so it is skipped, as the
++// documentation of MTProto says. A new session instead of this one, as in vanilla TDLib, would lose the updates, which
++// the server goes on sending to this one. A too old packet still fails the session.
++bool Session::on_too_old_update(mtproto::MessageId message_id, BufferSlice packet) {
++  if (!can_continue()) {
++    return false;
++  }
++  callback_->on_too_old_update(std::move(packet), auth_data_.get_auth_key().id(),
++                               static_cast<int32>(message_id.get() >> 32));
++  return true;
++}
++
+ Status Session::on_message_result_ok(mtproto::MessageId message_id, BufferSlice packet, size_t original_size) {
+   last_success_timestamp_ = Time::now();
+ 
+@@ -891,6 +1305,12 @@ Status Session::on_message_result_ok(mtproto::MessageId message_id, BufferSlice
      LOG(DEBUG) << "Drop result to " << message_id << tag("original_size", original_size)
                 << tag("response_tl", format::as_hex(response_tl_id));
  
@@ -2154,7 +2219,7 @@ index 49a7bed..542331e 100644
      if (original_size > 16 * 1024) {
        dropped_size_ += original_size;
        if (dropped_size_ > (256 * 1024)) {
-@@ -1428,6 +1835,7 @@ void Session::on_handshake_ready(Result<unique_ptr<mtproto::AuthKeyHandshake>> r
+@@ -1428,6 +1848,7 @@ void Session::on_handshake_ready(Result<unique_ptr<mtproto::AuthKeyHandshake>> r
          on_auth_key_updated();
        } else {
          auth_data_.set_tmp_auth_key(handshake->release_auth_key());
@@ -2163,12 +2228,16 @@ index 49a7bed..542331e 100644
            registered_temp_auth_key_ = TempAuthKeyWatchdog::register_auth_key_id(auth_data_.get_tmp_auth_key().id());
          }
 diff --git a/td/telegram/net/Session.h b/td/telegram/net/Session.h
-index 9b49fa9..7dd1db8 100644
+index 9b49fa9..e8414f9 100644
 --- a/td/telegram/net/Session.h
 +++ b/td/telegram/net/Session.h
-@@ -64,12 +64,26 @@ class Session final
+@@ -63,13 +63,30 @@ class Session final
+     virtual void on_tmp_auth_key_updated(mtproto::AuthKey auth_key) = 0;
      virtual void on_server_salt_updated(vector<mtproto::ServerSalt> server_salts) = 0;
      virtual void on_update(BufferSlice &&update, uint64 auth_key_id) = 0;
++    // td-patch 0008: an update created at the date, which the Session skipped as too old
++    virtual void on_too_old_update(BufferSlice &&update, uint64 auth_key_id, int32 date) {
++    }
      virtual void on_result(NetQueryPtr net_query) = 0;
 +    // td-patch 0008: the number of pushed updates, which the callback failed to parse
 +    virtual uint32 get_unparsed_update_count() const {
@@ -2194,7 +2263,7 @@ index 9b49fa9..7dd1db8 100644
  
    void send(NetQueryPtr &&query);
  
-@@ -179,6 +193,22 @@ class Session final
+@@ -179,6 +196,22 @@ class Session final
    std::shared_ptr<AuthDataShared> shared_auth_data_;
    bool close_flag_ = false;
  
@@ -2217,7 +2286,7 @@ index 9b49fa9..7dd1db8 100644
    static constexpr double ACTIVITY_TIMEOUT = 60 * 5;
    static constexpr size_t MAX_INFLIGHT_QUERIES = 1024;
  
-@@ -225,6 +255,12 @@ class Session final
+@@ -225,9 +258,16 @@ class Session final
    void on_new_session_created(uint64 unique_id, mtproto::MessageId first_message_id) final;
    void on_session_failed(Status status) final;
  
@@ -2230,6 +2299,10 @@ index 9b49fa9..7dd1db8 100644
    void on_container_sent(mtproto::MessageId container_message_id, vector<mtproto::MessageId> message_ids) final;
  
    Status on_update(BufferSlice packet) final;
++  bool on_too_old_update(mtproto::MessageId message_id, BufferSlice packet) final;
+ 
+   void on_message_ack(mtproto::MessageId message_id) final;
+   Status on_message_result_ok(mtproto::MessageId message_id, BufferSlice packet, size_t original_size) final;
 diff --git a/td/telegram/net/SessionMultiProxy.cpp b/td/telegram/net/SessionMultiProxy.cpp
 index 7238bb5..5c5051f 100644
 --- a/td/telegram/net/SessionMultiProxy.cpp
@@ -2313,7 +2386,7 @@ index 36a9519..be769a8 100644
  
  }  // namespace td
 diff --git a/td/telegram/net/SessionProxy.cpp b/td/telegram/net/SessionProxy.cpp
-index 7b83a7a..24f791f 100644
+index 7b83a7a..5f11b63 100644
 --- a/td/telegram/net/SessionProxy.cpp
 +++ b/td/telegram/net/SessionProxy.cpp
 @@ -84,6 +84,9 @@ class SessionCallback final : public Session::Callback {
@@ -2326,10 +2399,21 @@ index 7b83a7a..24f791f 100644
    }
  
    void on_result(NetQueryPtr query) final {
-@@ -93,12 +96,26 @@ class SessionCallback final : public Session::Callback {
+@@ -93,12 +96,37 @@ class SessionCallback final : public Session::Callback {
      G()->net_query_dispatcher().dispatch(std::move(query));
    }
  
++  void on_too_old_update(BufferSlice &&update, uint64 auth_key_id, int32 date) final {
++    // only for the log line of Td, so an error is ignored
++    TlBufferParser parser(&update);
++    auto updates = telegram_api::Updates::fetch(parser);
++    parser.fetch_end();
++    if (parser.get_error() != nullptr) {
++      updates = nullptr;
++    }
++    send_closure_later(G()->td(), &Td::on_too_old_update, std::move(updates), auth_key_id, date);
++  }
++
 +  uint32 get_unparsed_update_count() const final {
 +    return unparsed_update_count_;
 +  }
@@ -2353,7 +2437,7 @@ index 7b83a7a..24f791f 100644
  };
  
  SessionProxy::SessionProxy(unique_ptr<Callback> callback, std::shared_ptr<AuthDataShared> shared_auth_data,
-@@ -260,6 +277,16 @@ void SessionProxy::update_mtproto_header() {
+@@ -260,6 +288,16 @@ void SessionProxy::update_mtproto_header() {
  void SessionProxy::on_closed() {
  }
  
@@ -2370,7 +2454,7 @@ index 7b83a7a..24f791f 100644
  void SessionProxy::close_session(const char *source) {
    LOG(INFO) << "Close session from " << source;
    send_closure(std::move(session_), &Session::close);
-@@ -314,7 +341,7 @@ void SessionProxy::open_session(bool force) {
+@@ -314,7 +352,7 @@ void SessionProxy::open_session(bool force) {
        name,
        make_unique<SessionCallback>(actor_shared(this, session_generation_), dc_id, allow_media_only_, is_media_, hash),
        auth_data_, raw_dc_id, int_dc_id, is_primary_, is_main_, use_pfs_, persist_tmp_auth_key_, is_cdn_,

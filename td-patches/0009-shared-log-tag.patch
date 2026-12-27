@@ -22,10 +22,10 @@ messages"); without a tag nothing visible changed. The patch is applied automati
 td-patches/README.md.
 
 diff --git a/td/telegram/Td.cpp b/td/telegram/Td.cpp
-index 9ce5235..c657e1a 100644
+index 775c2b1..b0b7263 100644
 --- a/td/telegram/Td.cpp
 +++ b/td/telegram/Td.cpp
-@@ -825,6 +825,10 @@ void Td::dec_stop_cnt() {
+@@ -849,6 +849,10 @@ void Td::dec_stop_cnt() {
    stop_cnt_--;
    if (stop_cnt_ == 0) {
      LOG(INFO) << "Stop Td";
@@ -37,7 +37,7 @@ index 9ce5235..c657e1a 100644
      stop();
    }
 diff --git a/td/telegram/net/Session.cpp b/td/telegram/net/Session.cpp
-index 542331e..9c9790f 100644
+index c59c947..8df937d 100644
 --- a/td/telegram/net/Session.cpp
 +++ b/td/telegram/net/Session.cpp
 @@ -299,11 +299,20 @@ class GenAuthKeyActor final : public Actor {

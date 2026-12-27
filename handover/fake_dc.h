@@ -39,6 +39,16 @@
 // key with the transport error -404, so that TDLib creates a new key; set_time_offset() moves the clock of the server for
 // the msg_ids of the sessions of a key; send_result_and_bad_msg_to_session() answers a query and fails it in one
 // container.
+//
+// The measured rules of the server about pushed updates (VERIFICATION.md, "Old updates, which the server sends again"):
+// - the updates assigned to a key go to one of its sessions: the one, whose last query outside of invokeWithoutUpdates
+//   came last (update_session(), push_update()), whether a client still reads this session or not. So a session, which a
+//   retired instance opened instead of a failed one, gets none: all its queries are wrapped, and the server goes on
+//   sending the updates to the failed session. Whether auth.bindTempAuthKey counts, isn't known; here it does;
+// - an update without an acknowledgement, which the server knows (lose_acks), or never sent before (queue_to_session),
+//   is sent on every new connection of its session, however old it is. send_newer_updates() sends so many newer updates,
+//   which change nothing, that TDLib, which remembers the msg_ids of the last 1000-2000 updates of a session, takes it
+//   for a too old one.
 #pragma once
 
 #include "td/telegram/net/Proxy.h"
@@ -196,6 +206,7 @@ struct SessionInfo {
   size_t unsent = 0;         // the queued messages of the outbox, which were never sent
   uint64 last_msg_id = 0;    // the last accepted client message
   int32 last_seq_no = 0;
+  uint64 last_update_query = 0;  // the number of the last query outside of invokeWithoutUpdates, see update_session
 };
 
 // TL serialization of server messages
@@ -531,19 +542,112 @@ class FakeDc {
   // a content-related server message in a session known to the fake DC, e.g. a pushed update: it is sent at once on
   // the live connection of the session, or queued until the next connection of the session; returns its msg_id, 0 if
   // the session is unknown
-  uint64 push_to_session(uint64 key_id, uint64 session_id, const string &body) {
+  uint64 push_to_session(uint64 key_id, uint64 session_id, const string &body, bool is_ack_lost = false) {
     std::lock_guard<std::mutex> guard(session_mutex_);
     auto it = sessions_.find({key_id, session_id});
     if (it == sessions_.end() || !session_send(it->first, it->second, body, false, true)) {
       return 0;
     }
-    return it->second.outbox.back().msg_id;
+    auto msg_id = it->second.outbox.back().msg_id;
+    if (is_ack_lost) {
+      lost_ack_msg_ids_.insert(msg_id);
+    }
+    return msg_id;
+  }
+  // the session of the key, which receives the updates of the key: the one, whose last query outside of
+  // invokeWithoutUpdates came last; 0 if there is none
+  uint64 update_session(uint64 key_id) {
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    uint64 result = 0;
+    uint64 last_update_query = 0;
+    for (auto &it : sessions_) {
+      if (it.first.first == key_id && it.second.last_update_query > last_update_query) {
+        last_update_query = it.second.last_update_query;
+        result = it.first.second;
+      }
+    }
+    return result;
+  }
+  // a pushed update of the key, sent in the session, which the server chooses; returns its msg_id, 0 if there is none
+  uint64 push_update(uint64 key_id, const string &body) {
+    auto session_id = update_session(key_id);
+    return session_id == 0 ? 0 : push_to_session(key_id, session_id, body);
+  }
+  // a pushed update, which the server creates now, but doesn't send, until the session arrives on another connection
+  uint64 queue_to_session(uint64 key_id, uint64 session_id, const string &body) {
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    auto it = sessions_.find({key_id, session_id});
+    if (it == sessions_.end()) {
+      return 0;
+    }
+    auto &session = it->second;
+    auto msg_id = next_msg_id(false, key_id);
+    session.outbox.push_back({msg_id, 2 * session.content_count++ + 1, body, false});
+    return msg_id;
+  }
+  // `count` newer updates with the body, which the server doesn't keep, so that it never sends them again: in containers
+  // of 500, or each one in its own packet, so that the client forgets the msg_ids of the older packets too
+  bool send_newer_updates(uint64 key_id, uint64 session_id, int count, const string &body, bool is_single = false) {
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    auto it = sessions_.find({key_id, session_id});
+    if (it == sessions_.end()) {
+      return false;
+    }
+    auto &session = it->second;
+    bool is_sent = true;
+    while (count > 0 && is_sent) {
+      auto size = is_single ? 1 : std::min(count, 500);
+      count -= size;
+      vector<ContainedMessage> messages(static_cast<size_t>(size), ContainedMessage{0, body, false});
+      is_sent = is_single ? write_to_session(it->first, session.connection, next_msg_id(false, key_id),
+                                             2 * session.content_count++ + 1, body)
+                          : write_container(it->first, session, std::move(messages));
+    }
+    return is_sent;
+  }
+  // one container with messages, which the server doesn't keep; a message with a msg_id is an old one
+  struct ContainedMessage {
+    uint64 msg_id = 0;  // 0: a new message
+    string body;
+    bool is_gzipped = false;
+  };
+  bool send_container(uint64 key_id, uint64 session_id, vector<ContainedMessage> messages, bool is_gzipped = false) {
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    auto it = sessions_.find({key_id, session_id});
+    return it != sessions_.end() && write_container(it->first, it->second, std::move(messages), is_gzipped);
+  }
+  // a packet with the msg_id (0: a new one) and one message, which the server doesn't keep
+  bool send_packet(uint64 key_id, uint64 session_id, uint64 msg_id, const string &body) {
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    auto it = sessions_.find({key_id, session_id});
+    if (it == sessions_.end()) {
+      return false;
+    }
+    auto &session = it->second;
+    return write_to_session(it->first, session.connection, msg_id == 0 ? next_msg_id(false, key_id) : msg_id,
+                            2 * session.content_count++ + 1, body);
+  }
+  // the msg_id of the next server message of the key: a test sends a packet with it later
+  uint64 create_msg_id(uint64 key_id) {
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    return next_msg_id(false, key_id);
   }
   // the acknowledgements of the message are lost, so that it stays in the outbox and is sent again on every new
   // connection of its session, as if the client never acknowledged it before its connection closed
   void lose_acks(uint64 msg_id) {
     std::lock_guard<std::mutex> guard(session_mutex_);
     lost_ack_msg_ids_.insert(msg_id);
+  }
+  // whether a msgs_ack of the client had the message, also one, whose acknowledgements are lost
+  bool is_acked(uint64 msg_id) {
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    return acked_msg_ids_.count(msg_id) != 0;
+  }
+  // the following acknowledgements of the message count again
+  void find_acks(uint64 msg_id) {
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    lost_ack_msg_ids_.erase(msg_id);
+    acked_msg_ids_.erase(msg_id);
   }
   // H9 of report RC2, 6.6: while acks are held, a msgs_ack of a client is kept, as if it were still on its way, and
   // applied, when the test releases it (release_acks in the order of arrival)
@@ -676,6 +780,7 @@ class FakeDc {
       }
       info.last_msg_id = it.second.last_msg_id;
       info.last_seq_no = it.second.last_seq_no;
+      info.last_update_query = it.second.last_update_query;
       result.push_back(std::move(info));
     }
     return result;
@@ -723,6 +828,7 @@ class FakeDc {
     uint64 last_msg_id = 0;        // the last accepted client message
     int32 last_seq_no = 0;
     uint64 last_query_msg_id = 0;  // the last accepted content-related client message, see on_msgs_state_req
+    uint64 last_update_query = 0;  // see SessionInfo
   };
   enum class Relevance { Any, Content, NotContent };
   std::atomic<bool> session_layer_{false};
@@ -731,6 +837,8 @@ class FakeDc {
   vector<SessionEvent> session_events_;
   std::map<SessionKey, int32> rejected_sessions_;  // the code of bad_msg_notification for every client message
   std::set<uint64> lost_ack_msg_ids_;              // see lose_acks
+  std::set<uint64> acked_msg_ids_;                 // see is_acked
+  uint64 update_query_count_ = 0;                  // the queries outside of invokeWithoutUpdates
   std::map<uint64, int32> time_offsets_;           // key id -> seconds added to the time of the server msg_ids
   bool hold_acks_ = false;                         // see hold_acks
   vector<std::pair<SessionKey, std::set<uint64>>> held_acks_;
@@ -885,6 +993,25 @@ class FakeDc {
     return true;
   }
 
+  // a container of messages, which don't get into the outbox
+  bool write_container(const SessionKey &key, ServerSession &session, vector<ContainedMessage> messages,
+                       bool is_gzipped = false) {
+    auto gzip = [](const string &body) {
+      return Tl().i32(0x3072cfa1).raw(tl_bytes(td::gzencode(body, 10).as_slice().str())).s;
+    };
+    Tl container;
+    container.i32(0x73f1f8dc).i32(static_cast<uint32>(messages.size()));
+    for (auto &message : messages) {
+      auto body = message.is_gzipped ? gzip(message.body) : message.body;
+      container.i64(message.msg_id == 0 ? next_msg_id(false, key.first) : message.msg_id);
+      container.i32(static_cast<uint32>(2 * session.content_count++ + 1))
+          .i32(static_cast<uint32>(body.size()))
+          .raw(body);
+    }
+    return write_to_session(key, session.connection, next_msg_id(false, key.first), 2 * session.content_count,
+                            is_gzipped ? gzip(container.s) : container.s);
+  }
+
   // a client message of the session arrived on the connection
   void attach_session(int id, const SessionKey &key, uint64 first_msg_id, uint64 salt) {
     std::lock_guard<std::mutex> guard(session_mutex_);
@@ -1008,6 +1135,7 @@ class FakeDc {
     }
     std::lock_guard<std::mutex> guard(session_mutex_);
     SessionKey key{base.key_id, base.session_id};
+    acked_msg_ids_.insert(acked.begin(), acked.end());
     if (hold_acks_) {
       add_session_event("ack_held", base.connection, 0, key, acked.empty() ? 0 : *acked.begin(),
                         static_cast<int32>(acked.size()));
@@ -1515,6 +1643,13 @@ class FakeDc {
     }
     message.is_query = true;
     parse_query(td::BufferSlice(body), message);
+    if (session_layer_ && message.wrap_count == 0) {
+      std::lock_guard<std::mutex> guard(session_mutex_);
+      auto it = sessions_.find({base.key_id, base.session_id});
+      if (it != sessions_.end()) {
+        it->second.last_update_query = ++update_query_count_;
+      }
+    }
     if (auto_service_) {
       send_message(base.connection, Tl().i32(0x62d6b459).vec({Tl().i64(msg_id).s}).s, false, false);  // msgs_ack
     }
