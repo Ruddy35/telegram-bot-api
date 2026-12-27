@@ -70,7 +70,8 @@ echo "=== repeated and recovered messages, which TDLib gives the server, through
 python3 test/restart/repeated_message_test.py "$build"
 
 if [ -n "$harness" ]; then
-  cmake --build "$harness" --target telegram-bot-api restart-test-fake-dc wire-test continuation-test successor-key-test
+  cmake --build "$harness" --target telegram-bot-api restart-test-fake-dc restart-test-hold-read wire-test \
+    continuation-test successor-key-test
   scheme=td/td/generate/scheme
   work=$(mktemp -d)
   echo "=== the wire: real TDLib against the fake DC with the session layer (td-patches 0005 and 0008; handover/README.md)"

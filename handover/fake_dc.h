@@ -182,6 +182,7 @@ struct SessionEvent {
   // "queue": a content-related message (msg_id) was queued, because the session had no live connection;
   // "ack": msgs_ack removed value messages from the outbox;
   // "bad_msg": a client message (msg_id) was ignored and answered with bad_msg_notification (value: the error code);
+  // "state": the answer to msgs_state_req about the client message msg_id (value: 2 or 3 not received, 4 received);
   // "forget": the server forgot the session and value messages of its outbox;
   // "ack_held", "resend_held": the hold point H9 of report RC2, 6.6 (FakeDc::hold_acks, FakeDc::hold_resends) keeps a
   //   msgs_ack (msg_id: its first acknowledged message) or the re-send of the outbox of a session (value: the number of
@@ -535,6 +536,23 @@ class FakeDc {
     return result;
   }
 
+  // the port of the client of the latest connection of the session, 0 if there is none
+  int client_port(uint64 key_id, uint64 session_id) {
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    auto it = sessions_.find({key_id, session_id});
+    auto connection = it == sessions_.end() ? nullptr : get_connection(it->second.connection);
+    if (connection == nullptr) {
+      return 0;
+    }
+    std::lock_guard<std::mutex> write_guard(connection->write_mutex);
+    sockaddr_in addr;
+    socklen_t len = sizeof(addr);
+    if (!connection->has_session || getpeername(connection->fd, reinterpret_cast<sockaddr *>(&addr), &len) != 0) {
+      return 0;
+    }
+    return ntohs(addr.sin_port);
+  }
+
   // the MTProto session layer of a server (see the comment at the top of the file); set it before start()
   void set_session_layer(bool session_layer) {
     session_layer_ = session_layer;
@@ -827,7 +845,7 @@ class FakeDc {
     vector<OutboxMessage> outbox;  // content-related messages, which the client didn't acknowledge, by msg_id
     uint64 last_msg_id = 0;        // the last accepted client message
     int32 last_seq_no = 0;
-    uint64 last_query_msg_id = 0;  // the last accepted content-related client message, see on_msgs_state_req
+    std::set<uint64> query_msg_ids;  // the accepted content-related client messages, see on_msgs_state_req
     uint64 last_update_query = 0;  // see SessionInfo
   };
   enum class Relevance { Any, Content, NotContent };
@@ -1095,15 +1113,16 @@ class FakeDc {
     session.last_msg_id = msg_id;
     session.last_seq_no = seq_no;
     if (relevance == Relevance::Content) {
-      session.last_query_msg_id = msg_id;
+      session.query_msg_ids.insert(msg_id);
     }
     return true;
   }
 
   // msgs_state_req msg_ids:Vector<long>, which TDLib sends for its queries of unknown state on a new connection, after
   // the connection, which carried them, was closed: answered with msgs_state_info req_msg_id:long info:string, as a
-  // server does: 4 (received) for a message up to the last query received in the session, whose answer is in the outbox
-  // or comes later, 3 (not received, the msg_id is too high) for another one, which the client then sends again
+  // server does: 4 (received) for a query received in the session, whose answer is in the outbox or comes later, 2 (not
+  // received) for one, which was lost with the closed connection, while a later one was received on the new connection,
+  // and 3 (not received, the msg_id is too high) for another one; the client then sends it again
   void on_msgs_state_req(const WireMessage &base, uint64 msg_id, td::Slice body) {
     if (!session_layer_ || body.size() < 12 || td::as<uint32>(body.begin() + 4) != 0x1cb5c415) {
       return;
@@ -1118,7 +1137,13 @@ class FakeDc {
     string info;
     for (uint32 i = 0; i < count && 12 + 8 * (i + 1) <= body.size(); i++) {
       auto asked = td::as<uint64>(body.begin() + 12 + 8 * i);
-      info += static_cast<char>(asked <= it->second.last_query_msg_id ? 4 : 3);
+      auto &received = it->second.query_msg_ids;
+      info += static_cast<char>(received.count(asked) != 0                        ? 4
+                                : !received.empty() && asked < *received.rbegin() ? 2
+                                                                                  : 3);
+    }
+    for (size_t i = 0; i < info.size(); i++) {
+      add_session_event("state", base.connection, 0, key, td::as<uint64>(body.begin() + 12 + 8 * i), info[i]);
     }
     session_send(key, it->second, Tl().i32(0x04deb57d).i64(msg_id).raw(tl_bytes(info)).s, true, false);
   }
@@ -1737,6 +1762,40 @@ class FakeDc {
                 message.long_args.push_back(parser.fetch_long());
                 parser.fetch_long();
               }
+            }
+          }
+          if (message.name == "contacts.resolveUsername") {  // flags:# username:string
+            parser.fetch_int();
+            message.tag = static_cast<td::TlParser &>(parser).fetch_string<string>();
+          }
+          if (message.name == "messages.getChats") {  // id:Vector<long>
+            parser.fetch_int();
+            auto n = parser.fetch_int();
+            for (int i = 0; i < n && !parser.get_error(); i++) {
+              message.long_args.push_back(parser.fetch_long());
+            }
+          }
+          if (message.name == "channels.getChannels") {  // id:Vector<InputChannel>
+            parser.fetch_int();
+            auto n = parser.fetch_int();
+            for (int i = 0; i < n && !parser.get_error(); i++) {
+              if (static_cast<uint32>(parser.fetch_int()) == 0xf35aec28) {  // inputChannel channel_id access_hash
+                message.long_args.push_back(parser.fetch_long());
+                parser.fetch_long();
+              }
+            }
+          }
+          if (message.name == "channels.getParticipants" &&  // channel:InputChannel ...
+              static_cast<uint32>(parser.fetch_int()) == 0xf35aec28) {
+            message.long_args.push_back(parser.fetch_long());
+            parser.fetch_long();
+          }
+          if (message.name == "channels.getParticipant" &&  // channel:InputChannel participant:InputPeer
+              static_cast<uint32>(parser.fetch_int()) == 0xf35aec28) {
+            message.long_args.push_back(parser.fetch_long());
+            parser.fetch_long();
+            if (static_cast<uint32>(parser.fetch_int()) == 0xdde8a54c) {  // inputPeerUser user_id access_hash
+              message.long_args.push_back(parser.fetch_long());
             }
           }
           if (message.name == "auth.dropTempAuthKeys") {

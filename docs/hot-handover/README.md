@@ -68,6 +68,7 @@ Deviations of the release after v10.3.4, which continues the main sessions:
 | V30 | — | The review of v10.3.7: with session continuation V1 reserves no main session of a bot with `session_count` 2. B takes A's `#0` over instead of opening one more, so A and B together stay within 2; with the reserve A opened `#1` only for the pause, B didn't continue it, and what Telegram assigned to it, until its key was dropped, was lost. The reset of `xkeep_temp_auth_keys` causes the postponed `auth.dropTempAuthKeys` instead of a poll | `test/restart/continuation_test.py two_sessions`; `continuation-test` W37c; VERIFICATION.md, "The review of v10.3.7" |
 | V31 | — | The delivery during the wait for `#0` (after v10.3.7): the exclusion of `#0`, the start of the relay and the wait for both facts are a part of Preparing, in which nothing is delayed, and not of Pausing, whose start delays `getUpdates` and pauses the webhook. The facts and the cut are the same: v10.3.6 added the wait to the pause, which lasted for milliseconds before, so updates waited for the slowest query of `#0`, up to 10 seconds in production | VERIFICATION.md, "The delivery during the wait for the main session `#0`"; `test/restart/continuation_test.py slow_query` and the scenarios after it |
 | V32 | — | An update older than all updates, which a main session remembers, doesn't fail the session (after v10.3.8): it is acknowledged at once, skipped and logged. At the cut the old instance opens its connections anew, Telegram sends its unacknowledged updates again, and the session, which TDLib opened instead of the failed one, got no updates, while Telegram went on sending them to the failed one | One confirmed loss of a message in 27 handovers of v10.3.7; [VERIFICATION.md](../../VERIFICATION.md#old-updates-which-telegram-sends-again). Not adopted: to process the old update by its identity (it saves nothing at the ages of production), a new temporary key after a failure (it loses more, if a session fails right before the cut), `destroy_session` and one session for all updates (they need live tests) |
+| V33 | Every TDLib update after S is buffered until the commit (sections 5.1, 6.1) | Only the updates with QTS, which the gate of A drops after the commit, are buffered (after v10.3.8). A handles the others at once, because it handles them after the commit and after a cancel anyway | TDLib sends the updates about a chat or a user before the answer, which needs them, and the answers weren't buffered: an answer about an unknown chat between S and the commit failed a `CHECK`, and the process crashed (once in 27 handovers of v10.3.8 in production); [VERIFICATION.md](../../VERIFICATION.md#answers-of-tdlib-in-the-cut). Not adopted: a queue of the updates and the answers (it delays every answer, also until the deadline of 2 s before a cancel) |
 
 Not adopted: a client opt-in for bots with `session_count < 2`; V16 applies the flag to them instead (the production
 bot has `session_count = 20`, measured `evidence/live-2026-12-07/console/prod-stage0-20261207-214201.out`).
@@ -221,7 +222,7 @@ t1  A Paused -> ClientManager Draining (ALL requests held) -> A.continue_restart
     A: wait until now >= max(network-off answer, last TDLib update) + 0.1 s          [quiet: no update mid-processing]
     A: setOption(xkeep_temp_auth_keys=true); setOption(xinvoke_without_updates=true)
        TDLib hook (0003): save the delayed PTS/QTS now, stop saving, cap the acknowledged QTS at the saved value
-       == the xinvoke answer is the cut S; from now on A buffers every TDLib update ==
+       == the xinvoke answer is the cut S; from now on A buffers every TDLib update ==          [V33: only with QTS]
     A: setDatabaseEncryptionKey("")  (binlog barrier)
     A, file-GC scheduler: copy td.binlog -> the other slot (tmp + fsync + rename), size/mtime check (redo once)
     A, file-GC scheduler: write dir_/db (tmp + fsync + rename + dir fsync)  == COMMIT ==
@@ -394,7 +395,8 @@ Reused unchanged:
 **I2.** Updates and results reach the Client through one ordered callback stream (code `Client.cpp` TdCallback → send_closure_later).
 
 - Every update received before the answer is pre-cut and is handled normally by A. Its PTS/QTS are in the copy, so B does not refetch it. Items still in Client queues finish after the network is back.
-- Every update after the answer is post-cut. It is buffered until the commit and then gated.
+- Every update after the answer is post-cut. It is buffered until the commit and then gated. (V33: only the updates with
+  QTS are buffered, because only their delivery depends on the commit; A handles the others at once.)
 
 The quiet period rules out an update whose processing in TDLib straddles S (mailbox race, est.).
 

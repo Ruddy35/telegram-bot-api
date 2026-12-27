@@ -55,6 +55,7 @@ test/run_all.sh <build dir> [<harness build dir>]   # all tests below except the
 | The Docker image passes options from environment variables and works | The entrypoint with a fake server; the real server started by the entrypoint; a container of the image | `test/test_docker.py` | Pass |
 | During a hot handover updates are delivered, while the main session `#0` of the old instance has queries in flight, by `getUpdates` and by a webhook; only the cut and the start of the new instance delay them, and no update is lost, repeated under another `update_id` or skipped, whatever the poller does at the boundaries of the switch (v10.3.6 brought a pause for the whole wait, up to 10 seconds in production, which no test covered) | The fake DC holds the answer to a query in `#0`, for which the handover waits; the real server and real TDLib deliver updates of every kind meanwhile; the requests of the poller at every boundary, failures, cancels and changes of the webhook; random polls with seeds; mutations ("The delivery during the wait for the main session `#0`" below) | `continuation_test.py <harness build> slow_query slow_query_two_sessions slow_query_second_attempt slow_query_gap slow_query_allowed_updates slow_query_webhook webhook_changes cancel_wait close_in_wait random_polls`; `handover-test` (the order of the calls) | Pass (2026-12-24); v10.3.7 fails |
 | An update older than all updates, which a main session remembers, and which Telegram sends again on a new connection, mostly at the cut of a hot handover, is acknowledged at once and skipped, and the session goes on, so no later update is lost; nothing is delivered twice; an old packet, sessions for files and sessions without continuation fail as before. In v10.3.8 the session failed, and what Telegram went on sending to it was lost ([below](#old-updates-which-telegram-sends-again)) | The production order and every other order of the re-send, of new updates and of the steps of a handover, with the measured rule of the server, which session gets the updates of a key; single and packed updates, a flood, the packets; the real server; the day run with old updates | `continuation-test ... --only=R14,W40,W40b`; `continuation_test.py <harness build> old_updates`; `continuation-test ... --day-seeds=1,2,3,4`; the mutations TM93-TM99; `guard_check.sh` (the 0008 of v10.3.8 fails) | Pass (2026-12-27): 84 orders, 40 seeds of the day run; v10.3.8 fails all 84 orders, the end-to-end test and 31 of 40 seeds; 7 of 7 mutations are killed |
+| Between the cut and the commit of a hot handover, or its cancel, the old instance handles the answers of TDLib after the updates, which they need, so an answer about a chat or a user, which the instance didn't know, or whose title or name has just changed, is the same as without a handover, and every update is delivered once. Until v10.3.8 the instance kept all updates, but not the answers: such an answer failed a `CHECK` and crashed the server ([below](#answers-of-tdlib-in-the-cut)) | The answers to 13 kinds of requests and an update of every kind in one window between the cut and the commit or a cancel, with the real server and real TDLib: a preloaded library holds the thread, which read the answers from the socket, before the network was disabled, so the server isn't changed for the test; checks of the source of `Client::on_update` | `test/restart/continuation_test.py <harness build>/bot-api cut_answers cut_answers_cancel`; `handover-test` | Pass (2026-12-27): 90 checks; with the condition of v10.3.8 both scenarios crash at `Check chat_info != nullptr` and `handover-test` fails; without the buffer `my_chat_member` is delivered twice after the commit |
 | Documentation describes the code | All declared metrics are documented; all documented options and environment variables exist | `test/test_docs.py` | Pass |
 
 ## The wire level of hot handovers: a killing mutation per scenario
@@ -433,6 +434,39 @@ hours of v10.3.6 3 fell in a hot handover and were processed, 7 were dropped, no
 v10.3.8 to save one of them, the jump must come within about a second after a session failed: est. 0.8 jumps an hour,
 4 failures in 66 handovers, 1 case in 70 000 handovers. So no order of events was found, in which the change makes
 production worse, and the rule of normal work wasn't changed (the owner's decision).
+
+## Answers of TDLib in the cut
+
+**The crash of v10.3.8.** A production server aborted at `Check chat_info != nullptr` in the callback of `getChat`, 15.7
+milliseconds after the start of the pause of a hot handover, one of 27. From the cut the old instance kept every update
+except `updateAuthorizationState` until the commit, because the commit decides, who delivers some of them. The answers of
+TDLib were handled at once. TDLib sends `updateNewChat` and `updateUser` before the answer, which mentions the chat or
+the user, so an answer about a chat, which the instance didn't know, found an empty cache. New requests wait from the cut
+on, but an answer, which a Session read from its socket, before its network was disabled, can reach the server later, and
+an upload delayed by `Client::on_cmd` sends its first query to TDLib whenever its delay ends. The defect is as old as the
+hot handover (v10.3.1). Without a crash the same window gave wrong answers with the code 200: `getChatAdministrators` with
+an empty name, `getChatMember` with the former name, an edited message with the former text.
+
+**The change.** `Client::on_update` keeps only the updates, for which the commit decides something: those with QTS, which
+the old instance drops after it, because the new one receives them (`is_dropped_by_retirement`). The old instance handles
+all others after the commit and after a cancel, with the same deduplication, so there is nothing to wait for. No answer
+needs an update with QTS: only `updateBusinessConnection` fills a cache, and `getBusinessConnection` asks TDLib for an
+unknown connection.
+
+**The tests.** `cut_answers` and `cut_answers_cancel` (`test/restart/continuation_test.py`) have the queries of 13
+requests in flight at the cut: `sendChatAction` about an unknown user, basic group, supergroup, `@channel` and `@bot` and
+about a supergroup with a new title, `sendMessage`, `getChat` by identifier and by username, `copyMessage`,
+`getUserProfilePhotos`, `getChatAdministrators` with an unknown creator and `getChatMember` of a renamed user.
+`test/restart/hold_read.cpp` holds the thread of the Sessions right after `read`, until TDLib was told to release the main
+session `#0`, as if the thread was preempted there, so TDLib gives all answers between the cut and the end of the cut.
+Every answer must be the one of the same request about another chat without a handover, and `getUpdates` must return each
+update once, also `my_chat_member` with QTS.
+
+| Server | Result |
+|---|---|
+| With the change | 90 of 90 checks |
+| The condition of v10.3.8 | both scenarios: `Check chat_info != nullptr`; `handover-test` fails |
+| No buffer | `cut_answers`: `my_chat_member` twice; `handover-test` fails |
 
 ## A day of a bot
 

@@ -76,6 +76,13 @@ Scenarios (the default is all of them):
   sessions and opened new ones, which get no updates, and Telegram went on sending the updates to the failed ones: they
   were lost.
 
+- cut_answers: requests of the bot about chats and users, which the instance doesn't know yet, or whose title or name has
+  just changed, are in flight at the cut, and TDLib, which read the answers of Telegram before its network was disabled,
+  gives them to the server after the cut, before the commit: the thread, which read them, is held by
+  test/restart/hold_read.cpp. Every answer is the same as without a handover, and the updates, which come with them, are
+  delivered once. Until v10.3.8 the server kept every update until the commit, but not the answers, so that a CHECK of
+  an answer about an unknown chat crashed it. cut_answers_cancel: the same, and the cut is cancelled.
+
 With --without-continuation (the test hook disable_session_continuation) only kinds runs: B opens new sessions, A is
 closed with network as before, and nothing is pushed to A's sessions after its close (an update, which Telegram pushes
 to them then, is lost; continuation-test C7 shows it).
@@ -85,6 +92,7 @@ Usage:
       [--without-continuation] [--fail-if-skipped] [<scenario> ...]
 --fail-if-skipped makes a build without the test-only patch a failure (test/run_all.sh with a harness build).
 """
+import http.client
 import http.server
 import json
 import os
@@ -108,7 +116,8 @@ SCHEME = os.path.join(ROOT, 'td', 'td', 'generate', 'scheme')
 SCENARIOS = ['kinds', 'lifetime', 'cancel_pause', 'cancel_cut', 'relay_refused', 'successor_failure',
              'successor_takeover', 'two_sessions', 'cold_start', 'slow_query', 'slow_query_two_sessions',
              'slow_query_second_attempt', 'slow_query_gap', 'slow_query_allowed_updates', 'slow_query_webhook',
-             'webhook_changes', 'cancel_wait', 'close_in_wait', 'random_polls', 'old_updates']
+             'webhook_changes', 'cancel_wait', 'close_in_wait', 'random_polls', 'old_updates', 'cut_answers',
+             'cut_answers_cancel']
 USER_CHAT = 5000001
 CHANNEL_CHAT = -1001000000001
 SUPERGROUP_CHAT = -1001000000002
@@ -336,6 +345,8 @@ def identity(update):
         return 'chosen_inline_result', update['chosen_inline_result']['result_id']
     if 'poll' in update:
         return 'poll', update['poll']['id']
+    if 'my_chat_member' in update:
+        return 'my_chat_member', update['my_chat_member']['chat']['id']
     return 'other', update['update_id']
 
 
@@ -373,15 +384,16 @@ class Run:
         self.hooks = hooks
         self.args = ['--tdlib-restart-hot-handover', '--tdlib-restart-cooldown-seconds=1'] + list(args) + (
             ['-v', os.environ['CONTINUATION_TEST_VERBOSITY']] if 'CONTINUATION_TEST_VERBOSITY' in os.environ else [])
+        self.env = {}  # additional variables of the environment of the server
         self.server = None
         self.updates = None
         self.pushes = Pushes(self.dc)
         self.sessions_a = {}
 
     def start_server(self):
+        env = {'XTEST_RSA_PUBLIC_KEY': self.public_key, 'TELEGRAM_BOT_API_TEST_HOOKS': self.hooks}
         self.server = testlib.Server(os.path.join(self.build_dir, 'telegram-bot-api'), self.work, self.args,
-                                     env={'XTEST_RSA_PUBLIC_KEY': self.public_key,
-                                          'TELEGRAM_BOT_API_TEST_HOOKS': self.hooks})
+                                     env=dict(env, **self.env))
         self.server.start()
         if self.updates is None:
             self.updates = Updates(self.server)
@@ -1774,6 +1786,157 @@ def scenario_old_updates(run):
     run.stop()
 
 
+# the first identifiers of the chats, which the fake DC knows (fake_dc.cpp, ChatIds)
+UNKNOWN_USER, UNKNOWN_BOT, UNKNOWN_GROUP, UNKNOWN_SUPERGROUP, UNKNOWN_CHANNEL = 6000000000, 7000000000, 8000000, \
+    1100000000, 1200000000
+
+
+def chat_id_of(ident):
+    """The identifier of the chat in the Bot API."""
+    if ident >= UNKNOWN_USER:
+        return ident
+    return -ident if ident < UNKNOWN_SUPERGROUP else -1000000000000 - ident
+
+
+# the requests of cut_answers: (the query of TDLib, whose answer comes in the window, the method, the parameters by the
+# identifier, the identifier, what the instance knows before it: nothing, the chat, or the chat before its new title)
+CUT_REQUESTS = [
+    ('users.getUsers', 'sendChatAction', lambda i: {'chat_id': i, 'action': 'typing'}, UNKNOWN_USER + 100, None),
+    ('messages.getChats', 'sendChatAction', lambda i: {'chat_id': -i, 'action': 'typing'}, UNKNOWN_GROUP + 100, None),
+    ('channels.getChannels', 'sendChatAction', lambda i: {'chat_id': chat_id_of(i), 'action': 'typing'},
+     UNKNOWN_SUPERGROUP + 100, None),
+    ('channels.getChannels', 'sendMessage', lambda i: {'chat_id': chat_id_of(i), 'text': 'text'},
+     UNKNOWN_SUPERGROUP + 120, None),
+    ('channels.getChannels', 'getChat', lambda i: {'chat_id': chat_id_of(i)}, UNKNOWN_CHANNEL + 100, None),
+    ('contacts.resolveUsername', 'sendChatAction', lambda i: {'chat_id': '@name%d' % i, 'action': 'typing'},
+     UNKNOWN_SUPERGROUP + 140, None),
+    ('contacts.resolveUsername', 'sendChatAction', lambda i: {'chat_id': '@name%dbot' % i, 'action': 'typing'},
+     UNKNOWN_BOT + 100, None),
+    ('contacts.resolveUsername', 'getChat', lambda i: {'chat_id': '@name%d' % i}, UNKNOWN_USER + 120, None),
+    ('channels.getChannels', 'copyMessage', lambda i: {'chat_id': USER_CHAT, 'from_chat_id': chat_id_of(i),
+                                                       'message_id': 1}, UNKNOWN_CHANNEL + 120, None),
+    ('users.getUsers', 'getUserProfilePhotos', lambda i: {'user_id': i}, UNKNOWN_USER + 140, None),
+    ('channels.getParticipants', 'getChatAdministrators', lambda i: {'chat_id': chat_id_of(i)},
+     UNKNOWN_SUPERGROUP + 160, 'chat'),
+    ('contacts.resolveUsername', 'sendChatAction', lambda i: {'chat_id': '@name%d' % i, 'action': 'typing'},
+     UNKNOWN_SUPERGROUP + 189, 'title'),
+    ('channels.getParticipant', 'getChatMember', lambda i: {'chat_id': SUPERGROUP_CHAT, 'user_id': i},
+     UNKNOWN_USER + 160, 'title')]
+
+
+def cut_answers(run, is_cancelled):
+    """All answers of CUT_REQUESTS and an update of every kind in one window between the cut and the commit. The bot has
+    two main sessions, so that all queries are sent in #1, while #0 is excluded."""
+    run.env = {'LD_PRELOAD': os.path.join(run.build_dir, 'librestart-test-hold-read.so'),
+               'RESTART_TEST_HOLD_READ': run.work}
+    run.start_server()
+    wait_for(lambda: [line for line in run.lines('') if get_tag(line) == TAG_A and (
+        'Receive the update state with PTS ' in line or 'Receive the result of getDifference #' in line)], 30,
+             'the first synchronization of A')
+    run.wait_new_sessions(['k0', 'k1'])
+    p = run.pushes
+    p.push('m', 'k1')
+    run.deliver('normal phase')
+    run.dc.send('chats')
+
+    def ask(method, params):
+        try:
+            return run.server.api(method, **params)[0]
+        except (OSError, http.client.HTTPException) as e:
+            return {'ok': False, 'description': 'the server closed the connection: %r' % e}
+
+    def normalize(answer, ident):
+        # the creator of a supergroup is known from its identifier (fake_dc.cpp, chat_answer)
+        return json.dumps(answer, sort_keys=True).replace(str(UNKNOWN_USER + 500000 + ident % 100000), 'CREATOR').replace(
+            str(ident), 'ID')
+
+    # the answers without a handover: the same requests about other chats
+    expected = []
+    for number, (query, method, get_params, ident, known) in enumerate(CUT_REQUESTS):
+        for i in (ident, ident + 10):
+            if known is not None:
+                check(ask('sendChatAction', {'chat_id': chat_id_of(i), 'action': 'typing'})['ok'],
+                      '%s: the instance knows %d' % (run.name, i))
+            if known == 'title':
+                run.dc.send('title %d New%d' % (i, i))
+                run.dc.wait('titled %d' % i)
+        expected.append(normalize(ask(method, get_params(ident + 10)), ident + 10))
+    threads = occupy_first_session(run, ['k0', 'k1'])
+    since = request_restart(run)
+    wait_line(run, since, EXCLUDED)
+    for query in sorted({request[0] for request in CUT_REQUESTS}):
+        run.dc.send('hold %s' % query)
+        run.dc.claim_all('query %s ' % query)
+    answers = {}
+    requests = []
+    for number, (query, method, get_params, ident, _) in enumerate(CUT_REQUESTS):
+        requests.append(threading.Thread(target=lambda number=number, method=method, params=get_params(ident):
+                                         answers.__setitem__(number, ask(method, params)), daemon=True))
+        requests[-1].start()
+        event = run.dc.wait('query %s ' % query)[1]
+        check(event.endswith(' k1'), '%s: the query of %s about %d is in flight in A\'s #1' % (run.name, method, ident))
+    release_first_session(run)
+    wait_line(run, since, 'Continue the restart of bot ')
+    run.dc.send('port k1')
+    port = run.dc.wait('port k1 ')[1].split()[-1]
+    with open(os.path.join(run.work, 'arm.tmp'), 'w') as f:
+        f.write(port)
+    os.rename(os.path.join(run.work, 'arm.tmp'), os.path.join(run.work, 'arm'))
+    # an update of every kind, the first message of a supergroup and a new user among them, then the answers
+    stopped_user = UNKNOWN_USER + 1
+    run.dc.send('kpush k1 %d 1' % stopped_user)
+    run.dc.wait('kpushed ')
+    p.push_all(['k1'], 'mgqipc')
+    p.expected.append(('my_chat_member', stopped_user))
+    run.dc.send('bpush k1 %d' % stopped_user)
+    run.dc.wait('bpushed ')
+    run.dc.send('release k1')
+    run.dc.wait('released ')
+    wait_for(lambda: os.path.exists(os.path.join(run.work, 'held')), 30, 'the held thread of the Sessions')
+    # sent by the server, when it got the cut
+    cut_line = 'name = "xrelease_first_main_session"'
+    wait_line(run, since, cut_line)
+    open(os.path.join(run.work, 'go'), 'w').close()
+    end_line = CANCEL if is_cancelled else CUT
+    wait_for(lambda: lines_since(run, since, end_line) or run.server.proc.poll() is not None, 30, 'the end of the cut')
+    failed = run.lines('Check `')
+    if not check(not failed and run.server.proc.poll() is None, '%s: the server works: %s' % (run.name, failed[:1])):
+        return
+    lines = run.lines('')[since:]
+    cut = next(i for i, line in enumerate(lines) if cut_line in line)
+    end = next(i for i, line in enumerate(lines) if end_line in line)
+    count = len([line for line in lines[cut:end] if re.search(r'Sending result for request \d+: (?!ok )', line)])
+    check(count >= len(CUT_REQUESTS), '%s: TDLib gave %d answers to the server between the cut and its end' % (
+        run.name, count))
+    for thread in requests:
+        thread.join(30)
+    for number, (query, method, _, ident, _) in enumerate(CUT_REQUESTS):
+        answer = normalize(answers.get(number), ident)
+        check(answer == expected[number], '%s: the answer to %s about %d after %s is the one without a handover%s' % (
+            run.name, method, ident, query, '' if answer == expected[number] else ': %s, expected %s' % (
+                answer, expected[number])))
+    run.dc.send('release')
+    for thread in threads:
+        thread.join(30)
+    if not is_cancelled:
+        wait_for(lambda: run.lines('Previous TDLib instance of bot'), 60, 'B after the close of A')
+    slots = ['k0', 'k1']
+    run.wait_new_sessions(slots)
+    p.push_all(slots, 'mgqipc')
+    run.barrier(slots)
+    run.check_exactly_once()
+    run.check_common()
+    run.stop()
+
+
+def scenario_cut_answers(run):
+    cut_answers(run, False)
+
+
+def scenario_cut_answers_cancel(run):
+    cut_answers(run, True)
+
+
 def main():
     args = [arg for arg in sys.argv[1:] if not arg.startswith('--')]
     options = [arg for arg in sys.argv[1:] if arg.startswith('--')]
@@ -1811,7 +1974,12 @@ def main():
         'close_in_wait': ('', []),
         'random_polls': ('', []),
         'old_updates': ('', []),
+        # the log of TDLib shows the order of its answers and of the steps of the cut
+        'cut_answers': ('restart_continue_delay_seconds=1,cut_timeout_seconds=60', ['-v', '3']),
+        'cut_answers_cancel': ('restart_continue_delay_seconds=1,cut_timeout_seconds=3,ignore_database_saved=1',
+                               ['-v', '3']),
     }
+    two_session_scenarios = ('two_sessions', 'cut_answers', 'cut_answers_cancel')
     failed_scenarios = []
     for name in names:
         hooks, extra = settings[name]
@@ -1819,7 +1987,7 @@ def main():
             continue
         log('run scenario %s %s continuation' % (name, 'with' if with_continuation else 'without'))
         before = len([ok for ok, _ in checks if not ok])
-        run = Run(build_dir, name, with_continuation, hooks, extra, 2 if name.endswith('two_sessions') else 4)
+        run = Run(build_dir, name, with_continuation, hooks, extra, 2 if name.endswith(two_session_scenarios) else 4)
         finished = False
         try:
             globals()['scenario_' + name](run)

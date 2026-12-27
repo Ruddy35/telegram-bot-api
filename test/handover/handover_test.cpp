@@ -1886,14 +1886,17 @@ void test_message_gap_calls(const char *client_source_path) {
 
   auto on_update = get_function_source(client, "void Client::on_update(object_ptr<td_api::Object> result) {");
   CHECK_TEST(
-      has_in_order(on_update, {"pending_updates_.push_back", "if (is_update_buffering_", "pending_updates_.push_back",
-                               "bool is_dropped = is_retired_ && is_dropped_by_retirement(*result);",
-                               "auto repeat_mark = track_message_id(*result, is_dropped);", "if (is_dropped) {",
-                               "retired_dropped_update_counts_[result->get_id()]++;", "return;",
-                               "switch (result->get_id())", "case td_api::updateNewMessage::ID: {",
-                               "add_new_message(std::move(update->message_), false, repeat_mark);", "break;"}),
-      "Client::on_update doesn't pass every update to track_message_id at the gate of the old instance, or doesn't "
-      "pass the repeat mark of a new message");
+      has_in_order(on_update,
+                   {"pending_updates_.push_back", "if (is_update_buffering_ && is_dropped_by_retirement(*result)) {",
+                    "pending_updates_.push_back", "return;",
+                    "bool is_dropped = is_retired_ && is_dropped_by_retirement(*result);",
+                    "auto repeat_mark = track_message_id(*result, is_dropped);", "if (is_dropped) {",
+                    "retired_dropped_update_counts_[result->get_id()]++;", "return;", "switch (result->get_id())",
+                    "case td_api::updateNewMessage::ID: {",
+                    "add_new_message(std::move(update->message_), false, repeat_mark);", "break;"}),
+      "Client::on_update keeps other updates between the cut and the commit than those, which the commit gives to the "
+      "new instance, so that an answer of TDLib is handled before the updates, which it needs, or doesn't pass every "
+      "update to track_message_id at the gate of the old instance, or doesn't pass the repeat mark of a new message");
   auto track = get_function_source(client,
                                    "Client::RepeatMark Client::track_message_id(const td_api::Object &update, bool "
                                    "is_dropped) {");

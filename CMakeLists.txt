@@ -230,6 +230,9 @@ target_include_directories(restart-test-fake-dc PRIVATE $<BUILD_INTERFACE:${CMAK
 target_include_directories(restart-test-fake-dc SYSTEM PRIVATE ${OPENSSL_INCLUDE_DIR})
 # the key exchange with a test RSA key of test/restart/continuation_test.py
 target_link_libraries(restart-test-fake-dc PRIVATE tdcore tdmtproto tddb tdnet tdutils ${OPENSSL_CRYPTO_LIBRARY})
+# holds a thread of the server between two steps of a hot handover: test/restart/continuation_test.py
+add_library(restart-test-hold-read MODULE EXCLUDE_FROM_ALL test/restart/hold_read.cpp)
+target_link_libraries(restart-test-hold-read PRIVATE ${CMAKE_DL_LIBS})
 
 # verification of memory accounting: test/heap/heap_sampler_test.cpp
 add_executable(heap-sampler-test EXCLUDE_FROM_ALL test/heap/heap_sampler_test.cpp telegram-bot-api/HeapSampler.cpp)

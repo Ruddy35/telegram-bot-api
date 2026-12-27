@@ -126,8 +126,8 @@ that runs the server side of the MTProto key exchange with a test RSA key, gener
 only with the test-only patch 0007 and the environment variable `XTEST_RSA_PUBLIC_KEY`; for the keys it creates the fake
 DC accepts only the server salt of the key exchange and answers another salt with `bad_server_salt`, as a server does)
 ends with `baseline: 25 passed, 0 failed; patch: 38 passed, 0 failed` and `ALL OK (patched TDLib)`; the continuation
-test of td-patch 0008 (and of the main session `#0` of td-patches 0003 and 0008) ends with `baseline: 116 passed, 0
-failed; today: 14 passed, 0 failed; continuation: 164 passed, 0 failed` and `ALL OK` (below); `selftest: ALL OK (0 failed)`;
+test of td-patch 0008 (and of the main session `#0` of td-patches 0003 and 0008) ends with `baseline: 122 passed, 0
+failed; today: 14 passed, 0 failed; continuation: 181 passed, 0 failed` and `ALL OK` (below); `selftest: ALL OK (0 failed)`;
 the dry run prints `dryrun: PASS ...` lines, `dryrun: 0 failed checks` and `RESULT: PASS`, with lines like
 
 ```
@@ -163,8 +163,10 @@ of a server (`FakeDc::set_session_layer` of `fake_dc.h`; without it the fake DC 
 pair (key, session_id) a server `seq_no` and an outbox of content-related messages until `msgs_ack`, a queue for
 messages to a session without a connection, the re-send of the outbox with the original `msg_id`s on the next
 connection of the session, `new_session_created` for an unknown or forgotten session, `bad_msg_notification` 16, 32,
-34 and 35 for a client's bad `msg_id` or `seq_no`, `msgs_state_info` for `msgs_state_req` (a query, whose connection
-closed before the fake DC read it, is "not received", so that TDLib sends it again, as with a server), and a record of
+34 and 35 for a client's bad `msg_id` or `seq_no`, `msgs_state_info` for `msgs_state_req` (only a query, which the fake DC
+read, is "received"; one, whose connection closed before, is "not received", also when a later query came first on the
+next connection, so that TDLib sends it again, as with a server; until 2026-12-27 it was "received" then, and TDLib
+waited for its answer forever), and a record of
 two live connections of one session (the `AUTH_KEY_DUPLICATED` case, a failure of any test). `getDifference` is answered from a log of new messages, whose omit
 mode passes the PTS of a message without returning it, as Telegram's answers sometimes do.
 
@@ -483,17 +485,19 @@ which the old instance queued, but didn't acknowledge, are dropped by the contin
 message pushed twice to the old instance and once to the new one is delivered once. More scenarios: the lifetime close
 of an old instance with a held message, the cancel of the wait and of the cut, a refused relay, two failures of the
 new instance, the rule S of a cold start, `getUpdates`, a webhook, its changes, `close` and a shutdown during the wait
-for `#0`, and random requests of a poller (`CONTINUATION_TEST_SEED`) (`python3 test/restart/continuation_test.py <dir> <scenario>`). With
+for `#0`, random requests of a poller (`CONTINUATION_TEST_SEED`), and the answers of TDLib to 13 kinds of requests between
+the cut and the commit or a cancel (`cut_answers`, `cut_answers_cancel`: the preloaded library `restart-test-hold-read`
+holds the thread, which read them) (`python3 test/restart/continuation_test.py <dir> <scenario>`). With
 `--without-continuation` (the test hook `disable_session_continuation`) only the first scenario runs: the old instance
 is closed with its network on, as before the release, and nothing is pushed to its sessions after its close:
 
 ```
-cmake --build <harness build dir> --target telegram-bot-api restart-test-fake-dc
+cmake --build <harness build dir> --target telegram-bot-api restart-test-fake-dc restart-test-hold-read
 python3 test/restart/continuation_test.py <harness build dir>/bot-api
 python3 test/restart/continuation_test.py <harness build dir>/bot-api --without-continuation
 ```
 
-`test/run_all.sh <build dir> <harness build dir>` builds both targets and `wire-test`, `continuation-test` and
+`test/run_all.sh <build dir> <harness build dir>` builds these targets and `wire-test`, `continuation-test` and
 `successor-key-test` in the harness build, runs these three and both commands with `--fail-if-skipped`, so a build
 without `0007` fails instead of being skipped. The image of `handover/Dockerfile`
 doesn't contain the server, so `handover/run_tests.sh offline` doesn't run it; with the build directory of the server

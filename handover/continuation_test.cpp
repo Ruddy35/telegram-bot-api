@@ -3788,6 +3788,32 @@ int main(int argc, char **argv) {
              "the server forgot the session with its outbox; the next message got new_session_created again");
     c2->close();
     c3->close();
+
+    // msgs_state_req about two queries, which the server read, one, which was lost between them with its connection,
+    // and one, which wasn't sent yet
+    const uint64 S2 = S + 1;
+    auto c4 = td::make_unique<RawClient>(server->port, RAW_KEY, raw_key);
+    vector<uint64> asked{next_id(), next_id(), next_id(), next_id()};
+    c4->send(S2, asked[0], 1, query);
+    wait_for([&] { return server->session(RAW_KEY, S2).last_msg_id == asked[0]; }, 5);
+    c4->close();
+    auto c5 = td::make_unique<RawClient>(server->port, RAW_KEY, raw_key);
+    c5->send(S2, asked[2], 3, query);
+    vector<string> items;
+    for (auto msg_id : asked) {
+      items.push_back(Tl().i64(msg_id).s);
+    }
+    c5->send(S2, next_id(), 5, Tl().i32(0xda69fb52).vec(items).s);
+    wait_for([&] { return server->events("state", S2).size() == asked.size(); }, 5);
+    vector<int32> states;
+    for (auto &event : server->events("state", S2)) {
+      states.push_back(event.value);
+    }
+    baseline(
+        states == vector<int32>{4, 2, 4, 3},
+        "msgs_state_info says \"received\" only for the queries, which the server read, also if a later one than the "
+        "lost query arrived first on the new connection");
+    c5->close();
     dc.stop();
   }
 

@@ -258,7 +258,11 @@ accepts the options, whose names begin with `x`, without checks except that a na
    cancelled, and nothing is restarted: the old instance saves its update state and receives updates again, and the bot
    works as before; its new main session `#0` continues the released one, so nothing the Telegram server kept for it
    is lost. The copy runs on a thread without long tasks; once started, it isn't interrupted, so the deadline is
-   checked when it starts and before the pointer is written.
+   checked when it starts and before the pointer is written. Until the commit or the cancel the old instance keeps only
+   the updates of the QTS sequence, which the commit gives to the new instance (see Drain); it handles all other updates
+   and the answers of TDLib at once and in their order.
+   (Until v10.3.8 it kept all updates, but not the answers of TDLib: an answer about a chat or a user, which the instance
+   didn't know yet, crashed the server.)
 4. **Switch.** A new instance opens the copy, restores the webhook, starts with one main session and receives the
    updates after the cut. Telegram delivers each update of a bot through one of its active main sessions, which it
    chooses randomly ("each update will be delivered via only one of the currently active sessions, chosen randomly",
@@ -777,7 +781,8 @@ every boundary of the phases, which the fake DC holds by facts (a held `getDiffe
 relay, a held query keeps the main session `#0` busy, a push waits until a session has no connection in the cut or after the close, a held request keeps the old
 instance). Its scenarios also cover the delivery by `getUpdates` and by a webhook, while the queries of `#0` are waited for,
 requests of the poller at every boundary of the switch, the lifetime of the old instance, the cancel of the wait and of
-the cut, `close` and a shutdown during the wait, a refused relay, two failures of the new instance and the rule S of a cold start ([VERIFICATION.md](VERIFICATION.md)). `log-tag-test` checks
+the cut, `close` and a shutdown during the wait, a refused relay, two failures of the new instance, the rule S of a cold start and answers
+of TDLib between the cut and the commit ([VERIFICATION.md](VERIFICATION.md)). `log-tag-test` checks
 td-patch 0009 (see Log messages).
 
 The offline tests can't reproduce the traffic of real Telegram servers and downloading and sending of files; check
