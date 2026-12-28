@@ -505,12 +505,13 @@ isn't the state of the step.
   failed copy, with the group before the cancel, right after it or around it;
 - **the next instance**: requests, which wait for its authorization, with and without the updates about their objects
   before it, and requests before it is connected, after it and after the old instance was closed. It gets the updates
-  with QTS, which the old instance received after the cut, and the copies of the relay, before its authorization or
-  after it.
+  with QTS, which the old instance received after the cut, before its authorization or after it, and the copies of all
+  others from the relay in the same way or not at all: an update from the answer to a request has no copy, and without
+  session continuation there is no relay.
 
 **What must be right.** The answer is the one of the same request without a handover; no expected answer is written by
-hand. The bot gets every update once with the same content, by `getUpdates` or by the webhook. Every request is
-answered, the server lives and exits with 0.
+hand. The bot gets every update once with the same content, by `getUpdates` or by the webhook. TDLib gets the same
+requests. Every request is answered, the server lives and exits with 0.
 
 **What makes it complete.** The test reads the methods, the classes of handlers, the updates of `Client::on_update` and
 the types of updates of the Bot API from `Client.cpp`, the updates from `td_api.tl`, and the instantiations of the
@@ -526,11 +527,11 @@ python3 test/handover/order/order_test.py <build dir>/order-test-server    # ALL
 
 | Program | Result |
 |---|---|
-| With the change | 129 424 runs in 160 handovers, all right; 101 s on 4 cores, which other work used too, 196 s of CPU |
+| With the change | 133 110 runs in 164 handovers, all right; 142 s on 4 cores, which other work used too, 184 s of CPU |
 | The same with ASAN and UBSAN | all right, no report |
 | The condition of v10.3.8 | the CHECKs of `chat_info`, `user_info`, the title and `accepted_gift_types` in lines 1657, 1702, 7389, 7436, 7437 and 7547 of `Client.cpp`; former names, the former text of an edited message, a stopped poll, which is open |
 | `updatePollAnswer`, `updateBusinessConnection` or `updateChatMember` isn't dropped by the old instance | 440, 440 and 492 runs, in which the bot gets the update twice |
-| `updateUserFullInfo` is dropped by the old instance | the CHECK of `accepted_gift_types` |
+| Each of the 41 updates, which the old instance handles, is on the list of the dropped ones (only the runs, which begin in the step `cut`) | 39 fail; the bot can't see, that `updateConnectionState` and the clock in `updateOption` come late |
 | The next instance handles the updates of before its authorization, when it is connected | the CHECK of `chat_info` in the next instance |
 | No buffer in the cut; the old instance drops nothing after the commit | 2064 and 6072 runs with an update twice |
 | A cancel forgets the kept updates | 1648 runs with a lost update |

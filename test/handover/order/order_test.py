@@ -212,12 +212,16 @@ class Worker:
 
     @staticmethod
     def get_items(kind, case, state, group, first, last, is_own):
-        """With what the next instance gets from TDLib: at its start or later."""
+        """With what the next instance gets from TDLib, before its authorization or later. A push, which the old instance
+        gets after the relay started, is copied, but an update from the answer to one of its requests isn't, and without
+        session continuation there is no relay: then only the old instance can deliver it."""
         copies = [None]
         if kind == 'commit' and is_own and case.bot_api is not None:
             names = list(STEPS)
             if names.index(last) >= names.index(FIRST_REPEATED_STEP if case.has_qts else FIRST_COPIED_STEP):
                 copies = [UNAUTHORIZED, CONNECTED]
+                if not case.has_qts and last not in ('closing', 'dying'):
+                    copies.append(None)
         return [Item(case, state, group, first, last, copy) for copy in copies]
 
     def get_webhook_plan(self):
@@ -335,7 +339,7 @@ class Worker:
             key = (item.case.name, item.state, item.group)
             if item.state == 'new' or is_next:
                 key = (item.case.name, 'new', None)
-            answer, updates, _ = self.references[key]
+            answer, updates, groups = self.references[key]
             self.counts['runs'] += 1
             if run.answer != answer:
                 self.fail('%s: %s' % (kind, run.get_name()), 'a wrong answer: ' + compare(run.answer, answer))
@@ -344,6 +348,9 @@ class Worker:
             elif run.updates != updates:
                 self.fail('%s: %s' % (kind, run.get_name()), 'the bot got %s instead of %s' % (
                     describe(run.updates), describe(updates)))
+            elif item.copy is None and item.last not in LAST_STEPS and sorted(run.groups) != sorted(groups):
+                self.fail('%s: %s' % (kind, run.get_name()), 'the server and TDLib did %s instead of %s' % (
+                    ', '.join(sorted(map(get_class, run.groups))), ', '.join(sorted(map(get_class, groups)))))
 
     def on_crash(self, kind, error):
         """Reports the run, whose event the server couldn't handle: the first one, whose mark didn't come back."""
