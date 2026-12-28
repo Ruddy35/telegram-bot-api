@@ -675,6 +675,8 @@ message"):
   what Telegram sends to it until the close. It was never seen in the logs of v10.3.5 to v10.3.7. Closed connections
   don't give a session up, as up to v10.3.8
   ([VERIFICATION.md](VERIFICATION.md#closed-connections-of-a-continued-session)).
+* As in vanilla TDLib, what Telegram queued for a session, whose connection is closed, is lost, if the session replaces
+  its temporary key before its next connection: messages come by `getDifference`, callback queries don't.
 * An update without an identifier (a chosen inline result, a poll state, a custom event), which the Telegram server
   routes to two sessions, can be delivered twice or, if both copies also go through the relay, three times: the
   deduplication skips the copy of the other instance once, and a repeat of the same content can't be told from a new
@@ -735,7 +737,8 @@ message"):
   records of other bots).
 * As in vanilla TDLib, `auth.dropTempAuthKeys` can meet the replacement of a key: if a session replaces its temporary key,
   while the request, which was made before, is on its way, the Telegram server drops the new key, and the session creates
-  one more. If the request itself waited for this session, and the server also drops the key, with which the request came
+  one more, when it notices that: once in a test after 30 seconds, and the requests, which waited for it, were answered
+  only then. If the request itself waited for this session, and the server also drops the key, with which the request came
   (it isn't documented), the session gets new keys again and again, because TDLib sends the same request again in it (est.:
   1 of 100 000 renewals and handovers; the day run shows it with `--day-drop-own-key`,
   [VERIFICATION.md](VERIFICATION.md#a-day-of-a-bot)). The log then has `Update auth key in session_id <id>` for one
