@@ -469,6 +469,85 @@ update once, also `my_chat_member` with QTS.
 | The condition of v10.3.8 | both scenarios: `Check chat_info != nullptr`; `handover-test` fails |
 | No buffer | `cut_answers`: `my_chat_member` twice; `handover-test` fails |
 
+## The order test
+
+`cut_answers` gives 13 kinds of answers to the server in one step of a handover. `test/handover/order/order_test.py`
+gives it every kind of answers and updates in every step, so that no CHECK and no cache of `Client.cpp` depends on their
+order in a handover without a failed test.
+
+**How it works.** The server uses only `td::ClientActor` of TDLib. The target `order-test-server` is linked from the
+object files of `telegram-bot-api` and from `test/handover/order/fake_client_actor.cpp`, a `ClientActor` without TDLib,
+which passes every request to the test and gets every answer and update from it. So the tested code is the one of the
+server, and the orders are exact: the test puts the answer, which ends a step, and the events after it into the mailbox
+of the `Client` together. Markers between the events come back with the state of the `Client`; the test fails, if it
+isn't the state of the step.
+
+| File | What it does |
+|---|---|
+| `fake_client_actor.cpp` | The seam; also tells the class of the handler, which waits for an answer, by its vtable |
+| `generate_json.cpp` | Writes the conversion of answers and updates from JSON by the generator of TDLib |
+| `tl_schema.py` | Reads `td_api.tl` and builds an object of any type with its fields |
+| `fake_tdlib.py` | The objects of a case in an old and a new version, and what TDLib answers |
+| `cases.py` | 241 requests for all methods and handlers, and 40 updates |
+| `stand.py` | The server, its fake TDLib and the steps of a handover |
+| `order_test.py` | The plan, the comparison and the completeness |
+
+**What is tested.** What TDLib does for a request is a group: updates and the answer, or a last update, for example
+`updateMessageSendSucceeded`. A run holds one group, until the handover comes to a step:
+
+- **the steps of the old instance**: after each answer in the preparation, while the webhook is paused, in the pause,
+  before the network is off, after each of the answers of the retirement, during the copy, after the commit, after the
+  requests go to the next instance; an update also at the clean point of the relay and while the instance is closed;
+- **the updates in one step and the answer in a later one**, for a case of every class of handlers and for every update;
+- **three states**: the first updates about the objects; updates, which change every object, which the server knows; an
+  error;
+- **the ends**: the commit and eight cancels, seven by a request of the handover, which TDLib refuses, and one by a
+  failed copy, with the group before the cancel, right after it or around it;
+- **the next instance**: requests, which wait for its authorization, with and without the updates about their objects
+  before it, and requests before it is connected, after it and after the old instance was closed. It gets the updates
+  with QTS, which the old instance received after the cut, before its authorization or after it, and the copies of all
+  others from the relay in the same way or not at all: an update from the answer to a request has no copy, and without
+  session continuation there is no relay.
+
+**What must be right.** The answer is the one of the same request without a handover; no expected answer is written by
+hand. The bot gets every update once with the same content, by `getUpdates` or by the webhook. TDLib gets the same
+requests. Every request is answered, the server lives and exits with 0.
+
+**What makes it complete.** The test reads the methods, the classes of handlers, the updates of `Client::on_update` and
+the types of updates of the Bot API from `Client.cpp`, the updates from `td_api.tl`, and the instantiations of the
+handlers, 268 now, from the symbols of the program. One, which wasn't handled in every step of every kind of handover,
+and which isn't on a list in `order_test.py` with the reason, fails the test with its name. The updates, which the
+server ignores, are built from `td_api.tl` and sent too. For every update, which changes an object, some answer must be
+wrong without it: otherwise the test couldn't notice that the update comes too late.
+
+```
+cmake --build <build dir> --target order-test-server
+python3 test/handover/order/order_test.py <build dir>/order-test-server    # ALL ORDERS ARE RIGHT
+```
+
+| Program | Result |
+|---|---|
+| With the change | 133 110 runs in 164 handovers, all right, in 69 s on 4 free cores |
+| The same with ASAN and UBSAN, everything except `tdcore` | all right, no report, in 177 s |
+| The condition of v10.3.8 | the CHECKs of `chat_info`, `user_info`, the title and `accepted_gift_types` in lines 1657, 1702, 7389, 7436, 7437 and 7547 of `Client.cpp`; former names, the former text of an edited message, a stopped poll, which is open |
+| `updatePollAnswer`, `updateBusinessConnection` or `updateChatMember` isn't dropped by the old instance | 440, 440 and 492 runs, in which the bot gets the update twice |
+| Each of the 41 updates, which the old instance handles, is on the list of the dropped ones (only the runs, which begin in the step `cut`) | 39 fail; the bot can't see, that `updateConnectionState` and the clock in `updateOption` come late |
+| The next instance handles the updates of before its authorization, when it is connected | the CHECK of `chat_info` in the next instance |
+| No buffer in the cut; the old instance drops nothing after the commit | 2064 and 6072 runs with an update twice |
+| A cancel forgets the kept updates | 1648 runs with a lost update |
+| A new method, handler, update and type of updates without a case | the test fails with the name of each |
+
+The build with the sanitizers is a separate one: `cmake -DTELEGRAM_BOT_API_HEAP_SAMPLING=OFF
+"-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=undefined"`, because the accounting of memory
+replaces the allocator, and `ASAN_OPTIONS=detect_leaks=0` for `cmake --build`, because the generators of TDLib don't free
+their memory. CMake builds `tdcore` for the target too, although the program doesn't use it, and GCC 13 needs more than
+40 minutes for each of `FileManager.cpp` and `MessagesManager.cpp` with these flags. So the build above has only the
+other libraries and the object files of the target, linked with the same flags by hand.
+
+**What it doesn't test.** That TDLib sends the updates about an object before the answer, which mentions it, is an
+assumption of the fake TDLib. A second copy of the database, a next instance, which fails to start, and a handover
+without session continuation are tested by `hot_handover_test.py` and `continuation_test.py`.
+
 ## The answers to repeated sends
 
 **The hanging requests** (production logs of v10.3.5 to v10.3.8). Requests `sendVideo` weren't answered for minutes, three
