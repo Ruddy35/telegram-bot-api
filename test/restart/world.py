@@ -18,6 +18,8 @@ Modes:
 - day: the clock of the server and of Telegram runs up to 60 times faster and slower during a handover, so that every
   main session renews its temporary key at the time, when TDLib does it, 2 minutes before it expires. The saved keys
   have random ages, so also a run of 2 hours has renewals.
+In both the connections of random sessions are closed often, several times in a minute for each session, as in a bad
+network; a server up to v10.3.8 gives a continued session up after 3 of them, so it needs `losses=2`.
 
 A seed decides, what Telegram and the clients do and which options a run has (--local with a webhook for the second
 bot, or uploads, which the server delays, and getUpdates for both). It doesn't control the threads, so a seed repeats
@@ -110,8 +112,8 @@ STORM = dict(
     skipped_repair=0.05,  # the share of the repairs, which leave out such an update
     seq=0.05,            # the share of the callback queries with a seq
     lost_answer=0.004,   # the share of the answers, whose connection is lost
-    closes=0.5,          # connections closed in a second
-    losses=2,            # lost connections of a session in a minute; see Key.can_lose_connection
+    closes=3.0,          # connections closed in a second
+    losses=100,          # lost connections of a session in a minute; see Key.can_lose_connection
     forgets=0.08,        # sessions forgotten in a second
     old=0.08,            # times in a second, when some updates become old
     renewals=6,          # the main sessions of a bot, whose keys are renewed during the run

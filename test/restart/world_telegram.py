@@ -150,8 +150,9 @@ class Key:
         self.lost = []  # the times, when Telegram closed the connection of the session
 
     def can_lose_connection(self, max_count):
-        """The next instance gives up a session, which it continued, after 3 connection errors in a minute, with the
-        updates, which the server keeps for it (RESTARTS.md, "Session continuation"), so there are at most 2."""
+        """A session can lose its connection as often as it happens. The limit is for a server up to v10.3.8, which gives
+        a continued session up after 3 closed connections in a minute, with the updates, which Telegram keeps for it or
+        sends to it later: such a server needs losses=2 (VERIFICATION.md, "Closed connections of a continued session")."""
         self.lost = [t for t in self.lost if t > time.time() - 60]
         return len(self.lost) < max_count
 
