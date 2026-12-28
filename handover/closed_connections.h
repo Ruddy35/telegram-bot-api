@@ -48,7 +48,10 @@ class ContinuedBot {
     // the queries of the test wait for the event "a"
     bot.server->extra = [this](FakeDc &, const WireMessage &m) {
       if (m.name != "bots.setBotCommands") {
-        return false;
+        if (holds_other_queries_) {
+          other_queries_.push_back(m);
+        }
+        return holds_other_queries_;
       }
       pending_[m.session_id].push_back(m.msg_id);
       return true;
@@ -82,12 +85,32 @@ class ContinuedBot {
            hand_over(nullptr, before_growth);
   }
 
+  // TDLib makes queries of its own, for example auth.dropTempAuthKeys every 5 seconds, and an answer to one of them
+  // shows that the server accepts the session as well, so they wait during the sequences of C17
+  void hold_other_queries(bool is_held) {
+    if (is_held) {
+      check(driver.wait([&] { return bot.runs_no_get_difference(*bot.a); }, 15), "a getDifference didn't end");
+    }
+    vector<WireMessage> queries;
+    {
+      std::lock_guard<std::mutex> guard(bot.server->mutex);
+      holds_other_queries_ = is_held;
+      if (!is_held) {
+        queries.swap(other_queries_);
+      }
+    }
+    for (auto &m : queries) {
+      bot.server->handle(dc, m, false);
+    }
+  }
+
   // a hot handover to the next instance, which continues all three main sessions; in_overlap: while both instances run
   // and the old one has S_1 and S_2 yet; before_growth: after the old one handed S_1 and S_2 over
   bool hand_over(const std::function<void()> &in_overlap = nullptr,
                  const std::function<void()> &before_growth = nullptr) {
     bot.dir = base_dir_ + "-" + td::to_string(++handover_count);
     auto from = log_size();
+    hold_other_queries(false);
     bool ok = answer_all() && bot.relay_on() && bot.cut();
     bot.start_b_async(bot.b, bot.dir + "-b");
     ok = ok && driver.wait([&] { return bot.is_ready(bot.b) && bot.subscribed(bot.b); }, 15) &&
@@ -138,14 +161,7 @@ class ContinuedBot {
           if (pending_count(i) != 0) {
             return true;
           }
-          if (sent_queries_ <= asked_queries()) {  // the previous ones arrived in other sessions
-            vector<td_api::object_ptr<td_api::botCommand>> commands;
-            commands.push_back(
-                td_api::make_object<td_api::botCommand>("c" + td::to_string(next_id_++), "command", false));
-            requests_.push_back(driver.send(
-                client(), td_api::make_object<td_api::setCommands>(nullptr, string(), std::move(commands))));
-            sent_queries_++;
-          }
+          send_query();  // the previous ones arrived in other sessions
           return false;
         },
         15);
@@ -207,8 +223,8 @@ class ContinuedBot {
   }
   // the lines of the running instance about the closed connections of the session since the index of the log
   size_t closed_count(size_t from, int i) {
-    // [Error : 0 : Connection closed] or [PosixError : Broken pipe : 32 : ...]; its code is equal to that of the refusal
-    // "msg_seqno too low", so a refusal can't be told by the code of the error
+    // [Error : 0 : Connection closed] or [PosixError : Broken pipe : 32 : ...], whose code is equal to that of the
+    // refusal "msg_seqno too low", so a refusal can't be told by the code of the error
     auto name = "Session:2:main#" + td::to_string(i) + "]";
     return lines_since(from, client(), {name, "pending requests was closed: ["}).size();
   }
@@ -286,9 +302,10 @@ class ContinuedBot {
                  td::to_string(old_connection[i]) + " and is " + td::to_string(connection(i)) + "]";
       }
       check(false, state + " delivered " + td::to_string(delivered.size()) + " of " + td::to_string(pushed.size()) +
-                       ", answered " + td::to_string(received_answers_) + " of " + td::to_string(answers_));
+                       ", answered " + td::to_string(received_answers_) + " of " + td::to_string(answers_) +
+                       (bot.runs_no_get_difference(*bot.a) ? "" : ", a getDifference runs"));
       if (std::getenv("XTEST_PRINT_LOG") != nullptr) {
-        for (auto &line : lines_since(from, client(), {})) {
+        for (auto &line : lines_since(from - std::min<size_t>(from, 1000), client(), {})) {
           std::printf("    %s\n", line.c_str());
         }
       }
@@ -306,6 +323,32 @@ class ContinuedBot {
         15);
     bot.S[i] = first_of(generated_sessions(bot.K[i], since));
     return check(ok && bot.S[i] != 0, "a given up session has no replacement");
+  }
+
+  // makes the chosen sessions acknowledge everything, what they received before, which they do with their next query
+  bool acknowledge(const bool *is_chosen) {
+    std::set<uint64> msg_ids[3];
+    for (int i = 0; i < 3; i++) {
+      if (is_chosen[i]) {
+        for (auto msg_id : bot.server->session(bot.K[i], bot.S[i]).unacked) {
+          msg_ids[i].insert(msg_id);
+        }
+      }
+    }
+    return check(driver.wait(
+                     [&] {
+                       for (int i = 0; i < 3; i++) {
+                         for (auto msg_id : bot.server->session(bot.K[i], bot.S[i]).unacked) {
+                           if (msg_ids[i].count(msg_id) != 0) {
+                             send_query();
+                             return false;
+                           }
+                         }
+                       }
+                       return true;
+                     },
+                     35),
+                 "a new session acknowledged nothing");
   }
 
   // every update once, and never two live connections of one session
@@ -329,6 +372,8 @@ class ContinuedBot {
   string base_dir_;
   int64 next_id_ = 1000;
   std::map<uint64, vector<uint64>> pending_;  // under the mutex of the server: session_id -> the queries without answer
+  bool holds_other_queries_ = false;          // under the mutex of the server
+  vector<WireMessage> other_queries_;         // under the mutex of the server
   vector<uint64> requests_;                   // the requests without a response
   size_t sent_queries_ = 0;
   size_t answers_ = 0;
@@ -337,6 +382,16 @@ class ContinuedBot {
   int refusal_count_ = 0;
   size_t play_start_ = 0;  // the size of the log at the start of the last play()
 
+  // a query of the bot, if the previous ones arrived in some session
+  void send_query() {
+    if (sent_queries_ <= asked_queries()) {
+      vector<td_api::object_ptr<td_api::botCommand>> commands;
+      commands.push_back(td_api::make_object<td_api::botCommand>("c" + td::to_string(next_id_++), "command", false));
+      requests_.push_back(
+          driver.send(client(), td_api::make_object<td_api::setCommands>(nullptr, string(), std::move(commands))));
+      sent_queries_++;
+    }
+  }
   size_t pending_count(int i) {
     std::lock_guard<std::mutex> guard(bot.server->mutex);
     return pending_[bot.S[i]].size();
@@ -461,17 +516,20 @@ void run_silent_connections(Driver &driver, Context context) {
     }
     return result;
   };
-  // TDLib doesn't wait before the next connection, because the network type is set again
-  for (int last = COUNT + 1; ok && left() != 0;) {
-    auto count = left();
-    if (count == last) {
-      driver.pump(0.02);
-      set_network(driver, *run.bot.a, true);
-    }
-    last = count;
-    driver.pump(0.02);
-    ok = run.check(now() < from_time + 60, "the connections weren't lost");
-  }
+  // TDLib opens the next connection without a delay, because the network type is set again
+  int last = 0;
+  ok = ok && run.check(driver.wait(
+                           [&] {
+                             auto count = left();
+                             if (count != 0 && count == last) {
+                               driver.pump(0.02);
+                               set_network(driver, *run.bot.a, true);
+                             }
+                             last = count;
+                             return count == 0;
+                           },
+                           60),
+                       "the connections weren't lost");
   set_network(driver, *run.bot.a, true);
   ok = ok && run.check(driver.wait([&] { return run.all_live() && run.all_delivered(); }, 30),
                        "a session has no connection again");
@@ -572,6 +630,7 @@ void run_event_sequences(Driver &driver, Context context, size_t length) {
   auto t_start = now();
   ContinuedBot run(driver, context, "c17");
   bool ok = run.start();
+  run.hold_other_queries(true);
   size_t next_word = 0;
   size_t given_up_count = 0;
   double max_age = 0;
@@ -601,10 +660,12 @@ void run_event_sequences(Driver &driver, Context context, size_t length) {
       }
       // the replacements of the given up sessions are continued by the next instance
       ok = run.hand_over();
+      run.hold_other_queries(true);
       std::fill(is_replaced, is_replaced + 3, false);
       continue;
     }
     auto t_step = now();
+    bool is_restarted = false;
     ok = run.play(step);
     for (int i = 0; ok && i < 3; i++) {
       if (step[i] == ' ') {
@@ -619,14 +680,41 @@ void run_event_sequences(Driver &driver, Context context, size_t length) {
       if (ok && is_expected) {
         ok = run.take_replacement(i, t_step);
         is_replaced[i] = true;
+        is_restarted = true;
         pos[i] = word[i].size();
         given_up_count++;
         max_age = std::max(max_age, now() - run.continued_at);
       }
     }
+    if (ok && is_restarted) {
+      // a new session starts a getDifference, which can go through the other sessions, so their sequences begin again
+      // after it; an update, which comes in the new session after new_session_created, is delivered after its end
+      run.hold_other_queries(false);
+      for (int i = 0; i < 3; i++) {
+        if (is_replaced[i]) {
+          run.push(i);
+        }
+      }
+      ok = run.check(driver.wait([&] { return run.all_delivered(); }, 15), "an update of a new session didn't come");
+      // new_session_created comes again on every connection and starts another getDifference, until it is acknowledged,
+      // which the next query of the new session does
+      ok = ok && run.acknowledge(is_replaced);
+      run.hold_other_queries(true);
+      step = "   ";
+      for (int i = 0; i < 3; i++) {
+        if (!is_replaced[i] && pos[i] != word[i].size()) {
+          step[i] = 'a';
+          pos[i] = 0;
+          refusals[i] = 0;
+        }
+      }
+      ok = ok && run.play(step);
+    }
   }
+  run.hold_other_queries(false);
   ok = run.check_updates() && ok;
-  fix(ok && next_word == words.size() && (given_up_count != 0) == (length >= 3),
+  bool is_complete = next_word == words.size() && (given_up_count != 0) == (length >= 3);
+  fix(ok && is_complete,
       "C17: " + td::to_string(next_word) + " of " + td::to_string(words.size()) + " sequences, " +
           td::to_string(given_up_count) + " given up sessions, the last ones " +
           td::to_string(static_cast<int>(max_age)) + " seconds after their continuation, " +
