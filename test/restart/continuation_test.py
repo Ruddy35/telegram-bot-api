@@ -1273,6 +1273,9 @@ def scenario_slow_query_gap(run):
     run.start_server()
     run.wait_ready()
     p = run.pushes
+    # the first posts of the channels alone: an update of a channel older than its first one is one of a cold start
+    p.push_all(['k1'], 'cg')
+    run.deliver('the first posts')
     p.push_all(['k1', 'k2'])
     run.deliver('normal phase')
     # only #0 is busy, so that getChannelDifference, which fills the gap, is sent in another session
@@ -1296,8 +1299,12 @@ def scenario_slow_query_gap(run):
     check(poll.identities == [p.expected[-1]], '%s: a long poll returns the next update, while the relay isn\'t clean: '
                                                '%s' % (run.name, poll.identities))
     run.updates.confirm()
-    p.push_all(['k0', 'k1', 'k2'], 'mqipg')
-    run.deliver('while the clean point is waited for', [x for x in p.expected if x != gap])
+    p.push_all(['k0', 'k1', 'k2'], 'mqip')
+    for slot in ['k0', 'k1', 'k2']:
+        # one after another: posts of the supergroup, which the threads of a busy machine handled in another order, would
+        # wait for a getChannelDifference, and this test holds it
+        p.push('g', slot)
+        run.deliver('while the clean point is waited for, %s' % slot, [x for x in p.expected if x != gap])
     state, delayed = restart_facts(run)
     check(state == 'preparing' and delayed == 0 and not lines_since(run, since, CLEAN) and
           not lines_since(run, since, PAUSED), '%s: nothing is paused before the clean point: %s' % (run.name, state))
