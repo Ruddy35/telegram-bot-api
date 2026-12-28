@@ -122,7 +122,7 @@ of its update (S18: every kind of update in every order of the answer and its ot
 to its repeated query (S19: 8408 orders of the answer and of the surrounding updates in private chats, supergroups and
 channels, for single messages, albums, forwards and edits, at a cold start and in both instances of a hot handover;
 `WIRE_TEST_SEND_THREADS` is the number of the instances, which run them, 50 by default, and `WIRE_TEST_SEND_FAMILY` a part
-of the names of the orders to run; two known defects of TDLib are reported there and aren't failures), and logs the
+of the names of the orders to run; a known defect of TDLib is reported there and isn't a failure), and logs the
 outcome of every skipped update and the updates lost at the close of an instance without their content, and without
 which only their 70 checks of the patch fail) ends with `baseline: 73 passed, 0 failed; patch: 86 passed, 0 failed` and
 `ALL OK (patched TDLib)`; the successor-key test of td-patch 0004 (real TDLib against a fake DC

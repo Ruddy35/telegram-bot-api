@@ -1049,7 +1049,7 @@ struct SendCase {
   string script;
   char chat = 'u';  // u: private chat, s: supergroup, c: broadcast channel
   char kind = 'm';  // m: one message, a: album, f: forward of two messages, e: edit
-  // the order can hang or fail with the present TDLib code (VERIFICATION.md): it is reported, but isn't a failure
+  // the order can fail with the present TDLib code (VERIFICATION.md): it is reported, but isn't a failure
   bool is_known_defect = false;
 
   bool is_channel() const {
@@ -1170,12 +1170,12 @@ vector<SendCase> get_send_cases() {
   }
   add("15 supergroup, getChannelDifference with X runs", {"N1/1", "N1/0", "N2/0", "N3/0"}, {"K | D"},
       get_orders({"A", "2", "3", "F3+"}), 's');
-  // the difference ends below the PTS of the held answer: MessagesManager::after_get_channel_difference drops it, as
-  // vanilla TDLib does, if another getChannelDifference starts
+  // the difference ends below the PTS of the held answer, and another one starts: vanilla TDLib drops the answer in
+  // MessagesManager::after_get_channel_difference then
   add("15 supergroup, the difference ends below", {"N2/0", "N3/0"}, {"K | D", "K D F1- | D"},
-      get_orders({"A", "2", "3", "F1-"}), 's', 'm', true);
+      get_orders({"A", "2", "3", "F1-"}), 's');
   add("15 supergroup, the difference ends below", {"N3/0"}, {"K | D", "K D F1- | D"},
-      get_orders({"A", "2", "3", "F2-"}), 's', 'm', true);
+      get_orders({"A", "2", "3", "F2-"}), 's');
   add("16 supergroup, updateMessageID alone", {"N1/1", "N1/0", "N2/0"}, {"K m |", "K D F1= |", "K D F1- |"},
       {" D F2~ A 3", " D F1~ A 2 3", " D A F2~ 3"}, 's');
   add("17 channel, the first update", channel_answers, {"|"}, get_orders({"A", "2", "3"}), 'c');
@@ -1245,9 +1245,9 @@ vector<SendCase> get_send_cases() {
   add("33 supergroup, album, getChannelDifference with X or Y runs", {"L2/1", "L2/0", "N2/0", "N3/0"}, {"K | D"},
       get_orders({"A", "3", "F3+"}), 's', 'a');
   add("34 supergroup, album, the difference ends below", {"L2/0", "N2/0"}, {"K | D"},
-      get_orders({"A", "3", "4", "F1-"}), 's', 'a', true);
+      get_orders({"A", "3", "4", "F1-"}), 's', 'a');
   add("34 supergroup, album, the difference ends below", {"N3/0"}, {"K | D", "K D F1- | D", "K D F2- | D"},
-      get_orders({"A", "3", "4", "F2-"}), 's', 'a', true);
+      get_orders({"A", "3", "4", "F2-"}), 's', 'a');
   add("35 channel, album", {"L2/1", "L2/0", "N2/0", "N3/0", "P2/1"}, {"|", "K D F1- |"}, get_orders({"A", "3", "4"}),
       'c', 'a');
 
@@ -2497,7 +2497,7 @@ void run_send_matrix(const string &work_dir) {
   std::map<string, int> places;  // where the answers confirmed the sends
   size_t late_count = 0;
   size_t bad_count = 0;
-  std::map<string, std::pair<int, int>> known_defects;  // of a family: the orders, which hang or fail, and all of them
+  std::map<string, std::pair<int, int>> known_defects;  // of a family: the orders, which fail, and all of them
   size_t strict_count = 0;
   size_t known_count = 0;
   size_t known_bad_count = 0;
@@ -2522,9 +2522,7 @@ void run_send_matrix(const string &work_dir) {
       counts.first += is_late;
       counts.second++;
       known_count++;
-      known_bad_count +=
-          !result.bad.empty() || (is_late && result.outcome.find("ONLY AFTER THE NEXT getDifference") == string::npos &&
-                                  result.outcome != "failed: 400 MESSAGE_NOT_MODIFIED");
+      known_bad_count += !result.bad.empty() || (is_late && result.outcome != "failed: 400 MESSAGE_NOT_MODIFIED");
     } else {
       strict_count++;
       late_count += is_late;
@@ -2567,15 +2565,15 @@ void run_send_matrix(const string &work_dir) {
           " cases the send is confirmed at most once, the own message isn't new, every message of the user is received "
           "once, and TDLib logs no error");
   for (auto &defect : known_defects) {
-    std::printf("  known defect, not a failure of the test: %s: %d of %d cases hang or fail\n", defect.first.c_str(),
+    std::printf("  known defect, not a failure of the test: %s: %d of %d cases fail\n", defect.first.c_str(),
                 defect.second.first, defect.second.second);
   }
   if (known_count != 0) {
     check(
         'P', known_bad_count == 0,
         "in " + str(known_count - known_bad_count) + " of " + str(known_count) +
-            " cases of the known defects a send ends at the latest with the next getDifference, an edit gets the error "
-            "MESSAGE_NOT_MODIFIED at the worst, and nothing else is wrong");
+            " cases of the known defect an edit gets the error MESSAGE_NOT_MODIFIED at the worst, and nothing else is "
+            "wrong");
   }
 }
 

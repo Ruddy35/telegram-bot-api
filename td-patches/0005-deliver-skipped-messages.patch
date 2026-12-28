@@ -100,7 +100,9 @@ the bot and both fill gaps with getDifference about once a second.
   - add_pending_channel_update applies the first update of a channel, whose PTS the instance doesn't know, also with
     pts_count 0, if it is an awaited message;
   - process_get_channel_difference_updates keeps a held awaited message also if the difference doesn't contain it, because
-    the channel PTS had passed it before; before, it was dropped as one, which the difference returns.
+    the channel PTS had passed it before; before, it was dropped as one, which the difference returns;
+  - after_get_channel_difference keeps the held updates of a chat, if the first of them has pts_count 0, as it did for
+    pts_count 1, when the difference ended below its PTS and another one starts.
   If a bot received its message as a new one, before it knew from updateMessageID that it had sent it, the message, which
   messages.getMessages returns after getDifference, replaces the unsent message (on_get_message); before, TDLib deleted
   the unsent message as a missing one, and the send failed, although the message existed. The warning "Confirm the send of
@@ -135,7 +137,7 @@ Other lines are changed to name messages by their server identifiers instead of 
 The patch is applied automatically by CMake. See td-patches/README.md.
 
 diff --git a/td/telegram/MessagesManager.cpp b/td/telegram/MessagesManager.cpp
-index fd3cc31..8ec441b 100644
+index fd3cc31..3a6cc67 100644
 --- a/td/telegram/MessagesManager.cpp
 +++ b/td/telegram/MessagesManager.cpp
 @@ -4254,6 +4254,191 @@ bool MessagesManager::is_allowed_useless_update(const tl_object_ptr<telegram_api
@@ -489,6 +491,19 @@ index fd3cc31..8ec441b 100644
            changed_message_ids.erase(message_id);
            AwaitedMessage awaited_message;
            awaited_message.message = std::move(update_new_channel_message->message_);
+@@ -35498,9 +35726,10 @@ void MessagesManager::after_get_channel_difference(DialogId dialog_id, bool succ
+         promise.set_value(Unit());
+       }
+       if (updates.size() != old_size || running_get_channel_difference(dialog_id)) {
+-        if (success && update_pts - 10000 < pts && update_pts_count == 1) {
++        if (success && update_pts - 10000 < pts && update_pts_count <= 1) {
+           // if getChannelDifference was successful and update PTS is near channel PTS,
+-          // we hope that the update eventually can be applied
++          // we hope that the update eventually can be applied; td-patch 0005: the answer to a repeated send, which has
++          // pts_count 0, too
+           LOG(INFO) << "Can't apply postponed channel updates";
+         } else {
+           // otherwise protect from getChannelDifference repeating calls by dropping postponed updates
 diff --git a/td/telegram/MessagesManager.h b/td/telegram/MessagesManager.h
 index 06bcffb..85ac0e8 100644
 --- a/td/telegram/MessagesManager.h

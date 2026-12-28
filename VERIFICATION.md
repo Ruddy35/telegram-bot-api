@@ -600,11 +600,11 @@ first one to the supergroup aren't answered, and the old instance of the next ha
 | A message, which the bot received as a new one, isn't replaced | S19: 4 orders: the send failed, although the message exists |
 | The line of the log is missing | S19: 1595 orders |
 
-**What can still leave a send waiting** until the next full `getDifference`, as in vanilla TDLib: a `getChannelDifference`,
-which was running, when the answer came, ends below the PTS of the answer, and another one starts
-(`MessagesManager::after_get_channel_difference` drops the held updates then; 16 of 96 orders of an experiment, never seen
-in production); an answer with `updateMessageID`, but without the message, or about an unknown user or chat (not known
-from Telegram). A send, whose query got four errors, ends with an error, although Telegram can have created the message.
+**What can still leave a send waiting**, as in vanilla TDLib: an answer with `updateMessageID`, but without the message, or
+about an unknown user or chat, and `updateShortSentMessage` with `pts_count` 0 in a supergroup (no such answer is known
+from Telegram); a bot, which loses the access to a supergroup or channel, before the held answer is handled (TDLib drops
+the held updates of the chat then, and the send never ends). A send, whose query got four errors, ends with an error,
+although Telegram can have created the message.
 
 **The fake servers** were too kind or wrong until this change, so that no test could show these defects:
 
@@ -644,6 +644,7 @@ sent`.
 | Album in a private chat | 1641 | 31 + 183 | 0 |
 | Forward of two messages in a private chat | 469 | 2 + 87 | 0 |
 | Supergroup: album or forward | 732 | 258 + 0 | 0 |
+| Supergroup: a message or an album, the running `getChannelDifference` ends below the PTS of the answer | 264 | 181 + 0 | 0 |
 | Supergroup: `updateMessageID` alone | 27 | 4 + 0 | 0 |
 | Broadcast channel: a text or an album | 156 | 68 + 0 | 0 |
 | Cold start: album, or a text in a supergroup | 72 | 12 + 0 | 0 |
@@ -652,27 +653,30 @@ sent`.
 | Old instance, supergroup | 116 | 46 + 0 | 0 |
 | Old instance, the next one gets the message first | 288 | 0 + 70 | 0 |
 | Edit, whose repeat returns the edit | 72 | 0 + 0 | 0 |
-| **All** | **4925** | **433 + 454** | **0** |
+| **All** | **5189** | **614 + 454** | **0** |
 
 In a private chat the old instance ends every send without the changes too, because its own timer requests the missing
 updates; it only got superfluous copies of the message. In a supergroup 46 of 116 orders ended only with the next full
-`getDifference` or failed. Clean TDLib knows no hot handover; in the other 3169 new orders 371 ended late or failed
-there, and 320 had a wrong copy or lost a message of the user.
+`getDifference` or failed. Clean TDLib knows no hot handover; in 3169 of the other new orders (all except those, in which
+the difference ends below the PTS) 371 ended late or failed there, and 320 had a wrong copy or lost a message of the user.
 
-**Two defects are left.** Both are in vanilla TDLib, the orders are in the matrix, are reported as `known defect` and
-don't fail the test, as long as the send ends with the next `getDifference` and the edit gets no other error:
+**The difference, which ends below the PTS of the answer.** These orders found one more place: with the first version of the
+changes 49 to 62 of the 264 orders, in which a running `getChannelDifference` ends below the PTS of the answer, ended only
+after the next full `getDifference`. `MessagesManager::after_get_channel_difference` requests the next difference then and
+dropped all held updates, unless the first of them had `pts_count` 1; now it keeps them also for `pts_count` 0. If the
+channel PTS never reached the PTS of the answer, the requests would repeat, as they do for `pts_count` 1 in vanilla TDLib.
+The line `Failed to apply postponed updates of type ...`, which TDLib logs, when it drops them, isn't in the complete logs of
+v10.3.4 to v10.3.7.
 
-- A `getChannelDifference`, which ran, when the answer came, ends below the PTS of the answer: about 55 of 264 orders
-  end only after the next full `getDifference`. `MessagesManager::after_get_channel_difference` requests the next
-  difference and drops all held updates then, unless the first of them has `pts_count` 1. The line `Failed to apply
-  postponed updates of type ...`, which it logs, isn't in the complete logs of v10.3.4 to v10.3.7. With
-  `update_pts_count <= 1` in the condition all 264 orders end in time and the others are as before.
-- An edit, whose first answer is an error, although the server made it, fails with 400 `message is not modified`,
-  because the server answers the repeat with `MESSAGE_NOT_MODIFIED`, which `EditMessageQuery::on_error` takes for a
-  success only for users: 24 of 24 orders. In the metrics and the complete logs of v10.3.5 to v10.3.7 with 259367
-  successful `editMessageReplyMarkup` one edit got a 500 error, and no edit ended with `MESSAGE_NOT_MODIFIED`.
+**One defect is left.** It is in vanilla TDLib, its orders are in the matrix, are reported as `known defect` and don't fail
+the test, as long as the edit gets no other error. An edit, whose first answer is an error, although the server made it,
+fails with 400 `message is not modified`, because the server answers the repeat with `MESSAGE_NOT_MODIFIED`, which
+`EditMessageQuery::on_error` takes for a success only for users: 24 of 24 orders. In the metrics and the complete logs of
+v10.3.5 to v10.3.7 with 259367 successful `editMessageReplyMarkup` one edit got a 500 error, and no edit ended with
+`MESSAGE_NOT_MODIFIED`.
 
-**Mutations** (one place of the changes taken back; the new orders without those of the known defects):
+**Mutations** (one place of the changes taken back; the new orders without the 264, in which the difference ends below the PTS
+of the answer, and without the repeated edits):
 
 | Mutation | New orders, which fail | Former orders |
 |---|---|---|
@@ -683,6 +687,7 @@ don't fail the test, as long as the send ends with the next `getDifference` and 
 | The first update of a channel is dropped | 44 | 6 |
 | The channel difference drops an answer, whose message it doesn't contain | 364 | 240 |
 | The same, but a second held copy of the message isn't told from the first one | 72 | 66 |
+| A channel difference, which ends below the PTS of the answer, drops it | 49 to 62 of the 264 | 0 |
 | A message, which the bot received as a new one, isn't replaced | 8 | 4 |
 | The line of the log is missing | 1211 | 1595 |
 

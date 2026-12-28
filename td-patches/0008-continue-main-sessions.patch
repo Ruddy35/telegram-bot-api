@@ -288,7 +288,7 @@ index eb50e2b..8b08fca 100644
      virtual void on_message_ack(MessageId message_id) = 0;
      virtual Status on_message_result_ok(MessageId message_id, BufferSlice packet, size_t original_size) = 0;
 diff --git a/td/telegram/MessagesManager.cpp b/td/telegram/MessagesManager.cpp
-index 8ec441b..8ecf61c 100644
+index 3a6cc67..cb39edf 100644
 --- a/td/telegram/MessagesManager.cpp
 +++ b/td/telegram/MessagesManager.cpp
 @@ -34917,7 +34917,14 @@ void MessagesManager::set_channel_pts(Dialog *d, int32 new_pts, const char *sour
