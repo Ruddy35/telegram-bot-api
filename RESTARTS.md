@@ -675,6 +675,11 @@ message"):
   what Telegram sends to it until the close. It was never seen in the logs of v10.3.5 to v10.3.7. Closed connections
   don't give a session up, as up to v10.3.8
   ([VERIFICATION.md](VERIFICATION.md#closed-connections-of-a-continued-session)).
+* A stop or a crash of the server and `close` between the commit and the close of the old instance can repeat messages of
+  about the last second after the next start: the old instance delivered them, the new one hadn't applied them yet, so it
+  saved an older PTS, and the memory of the deduplication is lost with the process. In a test with 36 messages a second
+  20 stops at a random moment within 1.5 seconds after the commit repeated 93 messages, and 20 stops without a handover
+  none; a crash repeats messages without a handover, too.
 * As in vanilla TDLib, what Telegram queued for a session, whose connection is closed, is lost, if the session replaces
   its temporary key before its next connection: messages come by `getDifference`, callback queries don't.
 * An update without an identifier (a chosen inline result, a poll state, a custom event), which the Telegram server
