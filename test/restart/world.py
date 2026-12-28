@@ -32,10 +32,11 @@ The oracle. Everything is decided by facts, which the fake server knows:
   file, which was created; the title and the name, which the chat has; an error only if Telegram refused the request.
   No message is created twice, and every created message is the answer of a request. Three limits of TDLib are counted
   apart: a send, which got so many errors, that vanilla TDLib gives up (429 after a total pause of more than 8 seconds,
-  although Telegram may have created the message); an edit, whose first answer was lost with its session, and whose
-  repeated query fails with "message is not modified"; the second edit of a message in one second, which is answered with
-  the former text, if a getDifference went over it; an album, whose messages are answered in the order, in which TDLib
-  confirmed them, if a difference or a repair returned a part of them before the answer;
+  also with the pauses of the earlier sends to the chat, although Telegram may have created the message); an edit, whose
+  first answer was lost with its session, and whose repeated query fails with "message is not modified"; the second edit
+  of a message in one second, which is answered with the former text, if a getDifference went over it; an album, whose
+  messages are answered in the order, in which TDLib confirmed them, if a difference or a repair returned a part of them
+  before the answer;
 - no request stays without an answer after Telegram answered it, and TDLib never drops the answer and restores the
   message by its number after a later getDifference (`Successfully get missing server message`). How long it took, is
   printed; only the bound, with which a request counts as forgotten, is a time: a safety net, which ends the waiting;
@@ -45,8 +46,9 @@ The oracle. Everything is decided by facts, which the fake server knows:
   Updates may be lost only in the documented limits of vanilla TDLib, which are counted apart: the window at the
   replacement of a key, a callback query in a container behind a jump of the seq in normal work, and an old update,
   which the server never sent before (RESTARTS.md, "Limits");
-- messages of a chat come in their order, unless the server left the message out of a difference before, or both
-  instances of a handover delivered them (RESTARTS.md, "Limits"); both are counted;
+- messages of a chat come in their order, unless the server left the message out of a difference before, both instances
+  of a handover delivered them, or the next instance doesn't know the PTS of a channel, which the old one learned after
+  the copy of its database (RESTARTS.md, "Limits"); all are counted;
 - getUpdates returns not later than the bound after its timeout, also at every step of a handover; the longest time is
   printed. The time, in which a busy machine didn't run the test itself, is subtracted.
 
@@ -621,7 +623,7 @@ class Bot:
         if len(sends) > 1:
             return 'the message was sent %d times' % len(sends)
         if not answer['ok']:
-            return self.check_send_error(answer, sends)
+            return self.check_send_error(request, answer, sends)
         if not sends or sends[0].updates is None:
             return 'nothing was sent'
         messages = answer['result'] if isinstance(answer['result'], list) else [answer['result']]
@@ -661,13 +663,28 @@ class Bot:
         send.is_claimed = True
         self.claimed.append(send)
 
-    def check_send_error(self, answer, sends):
+    def inherited_pause(self, request, send):
+        """The longest pause, which a send can get from the earlier ones: TDLib keeps the order of the messages to a
+        chat, and when a query ends after a pause, it adds the pause to the total one of all queries of the same method,
+        which wait behind it (vanilla, SequenceDispatcher.cpp)."""
+        return sum(other.retry_time for other in set(self.telegram.sends.values())
+                   if other is not send and other.peer.chat_id in {chat_id for chat_id, _ in request.send_keys} and
+                   (send is None or other.method == send.method and other.start <= send.start) and
+                   (other.end is None or other.end >= request.start))
+
+    def check_send_error(self, request, answer, sends):
         send = sends[0] if sends else None
         if send is not None and send.refusal is not None and answer['error_code'] == send.refusal[0]:
             return None
         if send is not None and send.is_given_up and answer['error_code'] == 429:
             send.is_claimed = True
             self.limits['sends failed with 429 after the pauses of vanilla TDLib'] += 1
+            return None
+        pause = (send.retry_time if send else 0) + self.inherited_pause(request, send)
+        if answer['error_code'] == 429 and pause > 8:
+            if send is not None:
+                send.is_claimed = send.is_given_up = True
+            self.limits['sends failed with 429 also after the pauses of earlier sends (vanilla TDLib)'] += 1
             return None
         return 'Telegram refused nothing: %s' % ([text for _, text in send.errors] if send else 'no query')
 
@@ -684,7 +701,7 @@ class Bot:
             return None
         if answer['error_code'] == 400 and update.message['id'] not in update.box.messages:
             return None  # deleted meanwhile
-        return self.check_send_error(answer, self.find_sends(request))
+        return self.check_send_error(request, answer, self.find_sends(request))
 
     # ---------------------------------------------------------------- requests
     async def run_client(self, number):
@@ -890,6 +907,15 @@ class Bot:
         return box is not self.telegram.common and (box.first is event or not any(
             later.delivered or later.send is not None for later in box.log[box.after(event.pts):]))
 
+    def is_first_for_next_instance(self, event, came):
+        """Whether the update is the first one, which the bot received in the supergroup or channel, and the old
+        instance of a handover learned the PTS there from the answer to a send. The next instance has the database from
+        before the answer, so it takes the PTS from the update, as TDLib always does with the first one of a channel."""
+        first = event.box.first
+        return event.box is not self.telegram.common and first is not None and first.send is not None and \
+            not any(earlier.box is event.box and now < came for _, earlier, now in self.received) and \
+            any(handover['start'] < (first.send.answer_time or 0) < handover['close'] for handover in self.handovers)
+
     def check_updates(self):
         """The updates, which the bot didn't get, and the order of the messages in the chats, at the end."""
         for event in self.missing_updates():
@@ -932,6 +958,8 @@ class Bot:
                 self.limits['messages out of their order, because Telegram left them out of a difference'] += 1
             elif any(handover['start'] < now and previous[1] < handover['close'] + 1 for handover in self.handovers):
                 self.limits['messages out of their order in a handover'] += 1
+            elif self.is_first_for_next_instance(previous[2], previous[1]):
+                self.limits['messages out of their order, because the next instance did not know the PTS'] += 1
             else:
                 self.violation('order', '%s, created at %.3f, came at %.3f (update_id %d) after message %d, created at '
                                '%.3f, which came at %.3f' % (event.identity, event.time, now, update_id, previous[0],

@@ -728,6 +728,10 @@ message"):
 * During the overlap each instance delivers the messages, which it receives first, so messages of a chat can be
   delivered out of order, by up to about 1 second (est.: both instances fill gaps in the updates with `getDifference`
   about once a second).
+* If the bot sends the first message to a supergroup or channel, which TDLib didn't know, while a hot handover runs, only
+  the old instance learns the PTS of the chat. The new one takes it from the first update, which it receives there, as
+  TDLib always does with an unknown channel, so if the first two messages of the chat come in the wrong order, the bot
+  gets them so; none is lost, because td-patch 0005 delivers the earlier one after the later one.
 * The deduplication keeps a key of every message, which only one instance delivered during the overlap; the keys of
   the old instance are kept after it is closed, until the new instance delivers the same message or for a day, which
   is about 1-2 thousand keys per handover of a busy bot (est.). The keys of poll states, chosen inline results, stopped

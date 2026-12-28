@@ -160,7 +160,8 @@ class Key:
 class Send:
     """The messages, which one request of the bot sends: several ones for an album."""
 
-    def __init__(self, random_ids, peer, items, origins):
+    def __init__(self, method, random_ids, peer, items, origins):
+        self.method = method
         self.random_ids = random_ids
         self.peer = peer
         self.items = items  # [(text, media)]
@@ -172,6 +173,7 @@ class Send:
         self.errors = []
         self.refusal = None  # the error, with which Telegram refused it for good
         self.answer_time = None  # the first answer with the messages
+        self.end = None  # when the last query was answered with the messages, refused or given up
         self.retry_time = 0  # how long TDLib waited before its repeats in all, and the next pause (NetQueryDelayer)
         self.next_retry = 1
         self.is_given_up = False  # TDLib fails such a query of a bot with the error 429
@@ -186,6 +188,8 @@ class Send:
             wait, self.next_retry = self.next_retry, self.next_retry * 2
         self.retry_time += wait
         self.is_given_up = self.retry_time > 8
+        if self.is_given_up:
+            self.end = time.time()
         return error(code, text)
 
 
@@ -826,21 +830,21 @@ class Telegram:
 
     # ---------------------------------------------------------------- sends
     def on_messages_sendMessage(self, q):
-        return self.send(q['peer'], [(q['random_id'], q['message'], None)])
+        return self.send(q['_'], q['peer'], [(q['random_id'], q['message'], None)])
 
     def on_messages_sendMedia(self, q):
-        return self.send(q['peer'], [(q['random_id'], q['message'], self.get_media(q['media'], q['message']))])
+        return self.send(q['_'], q['peer'], [(q['random_id'], q['message'], self.get_media(q['media'], q['message']))])
 
     def on_messages_sendMultiMedia(self, q):
         self.stats['queries of albums'] += 1
-        return self.send(q['peer'], [(item['random_id'], item['message'], self.get_media(item['media'], None))
-                                     for item in q['multi_media']])
+        return self.send(q['_'], q['peer'], [
+            (item['random_id'], item['message'], self.get_media(item['media'], None)) for item in q['multi_media']])
 
     def on_messages_forwardMessages(self, q):
         source = self.peer(q['from_peer'])
         messages = self.box_of(source).messages
         if q['random_id'][0] in self.sends:  # a repeated query, also if the source was deleted meanwhile
-            return self.send(q['to_peer'], [(q['random_id'][0], None, None)])
+            return self.send(q['_'], q['to_peer'], [(q['random_id'][0], None, None)])
         items = []
         origins = []
         for message_id, random_id in zip(q['id'], q['random_id']):
@@ -851,7 +855,7 @@ class Telegram:
             origins.append(None if q.get('drop_author') else {
                 '_': 'messageFwdHeader', 'from_id': message.get('from_id', message['peer_id']),
                 'date': message['date']})
-        return self.send(q['to_peer'], items, origins)
+        return self.send(q['_'], q['to_peer'], items, origins)
 
     def on_messages_uploadMedia(self, q):
         return self.get_media(q['media'], None)
@@ -905,8 +909,9 @@ class Telegram:
         """The answer with the messages: with their own PTS, or as existing ones with the current PTS and pts_count 0.
         """
         box = self.box_of(send.peer)
+        send.end = time.time()
         if send.answer_time is None:
-            send.answer_time = time.time()
+            send.answer_time = send.end
         if not is_repeated and send.peer.kind == 'user' and send.origins is None and len(send.updates) == 1 and \
                 send.items[0][1] is None and self.random.random() < 0.7:
             update = send.updates[0]
@@ -942,12 +947,12 @@ class Telegram:
         self.trace('created %s in %d for random_id %s' % ([update.message['id'] for update in send.updates],
                                                            send.peer.chat_id, send.random_ids))
 
-    async def send(self, input_peer, items, origins=None):
+    async def send(self, method, input_peer, items, origins=None):
         random_id = items[0][0]
         send = self.sends.get(random_id)
         if send is None:
             peer = self.peer(input_peer)
-            send = Send([item[0] for item in items], peer, [item[1:] for item in items], origins)
+            send = Send(method, [item[0] for item in items], peer, [item[1:] for item in items], origins)
             for item in items:
                 assert item[0] not in self.sends
                 self.sends[item[0]] = send
@@ -960,7 +965,7 @@ class Telegram:
         is_first = send.task is None
         if is_first:
             if send.queries == 1 and self.chance('refused') and send.peer.kind == 'user':
-                send.refusal = (403, 'USER_IS_BLOCKED')
+                send.refusal, send.end = (403, 'USER_IS_BLOCKED'), time.time()
                 return error(*send.refusal)
             if self.chance('flood'):
                 is_long = self.random.random() < 0.1
