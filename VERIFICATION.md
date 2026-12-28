@@ -527,8 +527,8 @@ python3 test/handover/order/order_test.py <build dir>/order-test-server    # ALL
 
 | Program | Result |
 |---|---|
-| With the change | 133 110 runs in 164 handovers, all right; 142 s on 4 cores, which other work used too, 184 s of CPU |
-| The same with ASAN and UBSAN | all right, no report |
+| With the change | 133 110 runs in 164 handovers, all right, in 69 s on 4 free cores |
+| The same with ASAN and UBSAN, everything except `tdcore` | all right, no report, in 177 s |
 | The condition of v10.3.8 | the CHECKs of `chat_info`, `user_info`, the title and `accepted_gift_types` in lines 1657, 1702, 7389, 7436, 7437 and 7547 of `Client.cpp`; former names, the former text of an edited message, a stopped poll, which is open |
 | `updatePollAnswer`, `updateBusinessConnection` or `updateChatMember` isn't dropped by the old instance | 440, 440 and 492 runs, in which the bot gets the update twice |
 | Each of the 41 updates, which the old instance handles, is on the list of the dropped ones (only the runs, which begin in the step `cut`) | 39 fail; the bot can't see, that `updateConnectionState` and the clock in `updateOption` come late |
@@ -540,7 +540,9 @@ python3 test/handover/order/order_test.py <build dir>/order-test-server    # ALL
 The build with the sanitizers is a separate one: `cmake -DTELEGRAM_BOT_API_HEAP_SAMPLING=OFF
 "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=undefined"`, because the accounting of memory
 replaces the allocator, and `ASAN_OPTIONS=detect_leaks=0` for `cmake --build`, because the generators of TDLib don't free
-their memory.
+their memory. CMake builds `tdcore` for the target too, although the program doesn't use it, and GCC 13 needs more than
+40 minutes for each of `FileManager.cpp` and `MessagesManager.cpp` with these flags. So the build above has only the
+other libraries and the object files of the target, linked with the same flags by hand.
 
 **What it doesn't test.** That TDLib sends the updates about an object before the answer, which mentions it, is an
 assumption of the fake TDLib. A second copy of the database, a next instance, which fails to start, and a handover
