@@ -361,7 +361,7 @@ class Bot:
     async def create_events(self):
         while not self.run.is_stopping:
             await asyncio.sleep(self.random.expovariate(self.o['events']))
-            if self.telegram.is_ready:
+            if self.telegram.is_ready and not self.run.is_stopping:  # nobody waits for an update created after the end
                 self.telegram.create_event()
 
     async def create_faults(self):
