@@ -549,6 +549,7 @@ void run_strict_server(Driver &driver, Context context) {
   for (int code : {32, 33}) {
     for (bool has_traffic : {false, true}) {
       auto t_start = now();
+      auto log_start = log_size();
       auto S = run.session_id(1);
       auto K = run.bot.K[1];
       ok = ok && run.hand_over(nullptr, [&] { run.dc.reject_session(K, S, code, has_traffic); });
@@ -556,9 +557,10 @@ void run_strict_server(Driver &driver, Context context) {
       auto give_up = "Give up continued session_id " + str(S) + " after 3 refused messages: ";
       ok = ok && run.check(driver.wait(
                                [&] {
-                                 // the updates and pongs come between the refusals
+                                 // the pongs and two updates come between the three refusals; what the server sends
+                                 // after the last one is lost with the session
                                  auto refusals = run.bot.server->events("bad_msg", S, t_start).size();
-                                 if (has_traffic && update_count < refusals && update_count < 3) {
+                                 if (has_traffic && update_count < refusals && update_count < 2) {
                                    run.push(1);
                                    update_count++;
                                  }
@@ -569,12 +571,15 @@ void run_strict_server(Driver &driver, Context context) {
       auto refusals = run.bot.server->events("bad_msg", S, t_start).size();
       set_network(driver, *run.bot.a, true);  // without a delay before the next connection
       ok = ok && run.take_replacement(1, t_start);
+      // exactly the third connection: neither an update nor a pong lets the count begin again
+      auto closed = run.closed_count(log_start, 1);
       ok = ok && run.play("uuu") && run.play("aaa");
-      fix(ok && log_with("Give up continued", t_start).size() == 1 && refusals >= 3,
+      fix(ok && log_with("Give up continued", t_start).size() == 1 && refusals >= 3 && closed == 3 &&
+              update_count == (has_traffic ? 2 : 0),
           "C16: the server ignored the messages of S_1 with bad_msg_notification " + td::to_string(code) +
               (has_traffic ? ", but sent pongs and " + td::to_string(update_count) + " updates" : string()) +
-              ", and it was given up after 3 refusals (the server sent " + td::to_string(refusals) +
-              "); its replacement and the other sessions work" +
+              ", and it was given up with its connection #" + td::to_string(closed) + " (the server refused " +
+              td::to_string(refusals) + " messages); its replacement and the other sessions work" +
               (run.failure.empty() ? string() : ": " + run.failure));
     }
   }
