@@ -166,6 +166,7 @@ struct WireMessage {
   uint64 session_id = 0;
   string tag;  // lang_code of bots.setBotCommands, which the tests use to identify their queries; "pts_limit" for
                // updates.getDifference with pts_limit, which fetches a single missing update (repair_pts_gap)
+  string raw;  // the query without its wrappers, only for the query handler
 };
 
 struct ConnectionLife {
@@ -502,6 +503,13 @@ class FakeDc {
     std::lock_guard<std::mutex> guard(keys_mutex_);
     return created_keys_;
   }
+  // the number of the key exchanges, which began in the last seconds and aren't finished
+  int running_exchange_count(double seconds) {
+    std::lock_guard<std::mutex> guard(keys_mutex_);
+    return static_cast<int>(std::count_if(exchanges_.begin(), exchanges_.end(), [since = now() - seconds](auto &it) {
+      return !it.second->is_finished && it.second->start_time > since;
+    }));
+  }
   void add_key(uint64 id, const string &kind, const string &key) {
     std::lock_guard<std::mutex> guard(keys_mutex_);
     keys_[id] = {kind, key};
@@ -758,6 +766,18 @@ class FakeDc {
     connection->has_session = false;
     return shutdown(connection->fd, SHUT_RDWR) == 0;
   }
+  // the next packet of the client on the connection, which carries the session, is lost: the server closes the connection
+  // instead of reading it, and says "not received" about its queries, if the client asks; returns whether there is one
+  bool lose_next_packet(uint64 key_id, uint64 session_id) {
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    auto it = sessions_.find({key_id, session_id});
+    auto connection = it == sessions_.end() ? nullptr : get_connection(it->second.connection);
+    if (connection == nullptr) {
+      return false;
+    }
+    connection->loses_next_packet = true;
+    return true;
+  }
   // a strict server: from now on every client message of the session is ignored and answered with
   // bad_msg_notification with the code (0: the session is accepted again)
   void reject_session(uint64 key_id, uint64 session_id, int32 code) {
@@ -880,8 +900,12 @@ class FakeDc {
   bool hold_resends_ = false;  // see hold_resends
   vector<SessionKey> held_resends_;
 
-  // the state of a key exchange on a connection
+  // the state of a key exchange, by its server_nonce: a client can go on with it on another connection, for example after
+  // the network was switched off during the exchange
   struct Exchange {
+    double start_time = now();
+    std::atomic<bool> is_finished{false};  // it stays, because the client repeats its last request, if the answer is lost
+    std::mutex mutex;
     td::UInt128 nonce;
     td::UInt128 server_nonce;
     td::UInt256 new_nonce;
@@ -889,6 +913,8 @@ class FakeDc {
     int32 expires_in = 0;
     td::mtproto::DhHandshake dh;
   };
+
+  std::map<string, std::shared_ptr<Exchange>> exchanges_;  // under keys_mutex_
 
   struct Connection {
     int fd = -1;
@@ -900,7 +926,7 @@ class FakeDc {
     uint64 session_id = 0;
     bool has_session = false;
     uint32 seq_no = 0;
-    Exchange exchange;  // used only by the reading thread
+    std::atomic<bool> loses_next_packet{false};
   };
   std::mutex connections_mutex_;
   std::map<int, std::shared_ptr<Connection>> connections_;
@@ -1295,14 +1321,14 @@ class FakeDc {
       return add(std::move(message));
     }
     int dc = td::as<td::int16>(decrypted + 60);
+    auto connection = std::make_shared<Connection>();
     {
-      auto connection = std::make_shared<Connection>();
       connection->fd = fd;
       string reversed(header, 64);
       std::reverse(reversed.begin(), reversed.end());
       connection->output.init(td::Slice(reversed).substr(8, 32), td::Slice(reversed).substr(40, 16));
       std::lock_guard<std::mutex> guard(connections_mutex_);
-      connections_[id] = std::move(connection);
+      connections_[id] = connection;
     }
     while (!stop_) {
       char size_buf[4];
@@ -1315,7 +1341,7 @@ class FakeDc {
         return;
       }
       string packet(size, '\0');
-      if (!read_exact(fd, &packet[0], size)) {
+      if (!read_exact(fd, &packet[0], size) || connection->loses_next_packet) {
         return;
       }
       state.decrypt(packet, packet);
@@ -1495,14 +1521,29 @@ class FakeDc {
     if (connection == nullptr) {
       return;
     }
-    auto &ex = connection->exchange;
     td::TlParser parser(body);
     auto constructor = static_cast<uint32>(parser.fetch_int());
+    std::shared_ptr<Exchange> exchange;
+    if (constructor == 0xbe7e8ef1) {
+      exchange = std::make_shared<Exchange>();
+    } else if (body.size() >= 36) {  // nonce:int128 server_nonce:int128 are the first fields of the other requests
+      std::lock_guard<std::mutex> guard(keys_mutex_);
+      auto it = exchanges_.find(body.substr(20, 16).str());
+      if (it != exchanges_.end()) {
+        exchange = it->second;
+      }
+    }
+    if (exchange == nullptr) {
+      return;
+    }
+    auto &ex = *exchange;
+    std::lock_guard<std::mutex> exchange_guard(ex.mutex);
     if (constructor == 0xbe7e8ef1) {  // req_pq_multi nonce:int128
       ex.nonce = parser.fetch_binary<td::UInt128>();
       td::Random::secure_bytes(ex.server_nonce.raw, sizeof(ex.server_nonce.raw));
       string pq = td::hex_decode("17ED48941A08F981").move_as_ok();  // 0x494C553B * 0x53911073, the documented example
       std::lock_guard<std::mutex> guard(keys_mutex_);
+      exchanges_[raw_bytes(ex.server_nonce.raw, 16)] = exchange;
       send_plain(id, Tl().i32(0x05162463)
                          .raw(raw_bytes(ex.nonce.raw, 16))
                          .raw(raw_bytes(ex.server_nonce.raw, 16))
@@ -1630,6 +1671,7 @@ class FakeDc {
         created_keys_.push_back(created);
         salts_[created.id] = created.salt;
         salt_times_[created.id] = created.time;
+        ex.is_finished = true;
       }
       send_plain(id, Tl().i32(0x3bcbf734)
                          .raw(raw_bytes(ex.nonce.raw, 16))
@@ -1695,7 +1737,10 @@ class FakeDc {
     if (auto_service_) {
       send_message(base.connection, Tl().i32(0x62d6b459).vec({Tl().i64(msg_id).s}).s, false, false);  // msgs_ack
     }
+    auto raw = std::move(message.raw);
+    message.raw.clear();
     add(WireMessage(message));
+    message.raw = std::move(raw);
     if (query_handler_) {
       query_handler_(*this, message);
     }
@@ -1759,6 +1804,7 @@ class FakeDc {
         }
         default:
           message.name = tl_name(id);
+          message.raw = data.as_slice().substr(data.size() - parser.get_left_len() - 4).str();
           if (message.name == "bots.setBotCommands" && parser.fetch_int() == 0x2f6cb2ab) {  // botCommandScopeDefault
             message.tag = static_cast<td::TlParser &>(parser).fetch_string<string>();
           }

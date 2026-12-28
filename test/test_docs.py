@@ -46,7 +46,7 @@ class DocsTest(unittest.TestCase):
         # only options parsed by the tools, so that a literal of a server option in a test doesn't hide a stale document
         for tool in ['verify/latency_ab.py', 'verify/verify_memory_accuracy.py', 'test_docker.py',
                      'handover/model/model_check.py', 'handover/model/handover_model.py',
-                     'handover/order/order_test.py']:
+                     'handover/order/order_test.py', 'restart/world.py']:
             options |= set(re.findall(r"add_argument\('--([a-z][a-z0-9-]+)'", read(os.path.join('test', tool))))
         options |= {'server-arg'}  # option of test/restart/restart_test.py
         # options of restart-test-fake-dc (test/restart/fake_dc.cpp) and of test/restart/continuation_test.py

@@ -235,6 +235,13 @@ target_link_libraries(restart-test-fake-dc PRIVATE tdcore tdmtproto tddb tdnet t
 # holds a thread of the server between two steps of a hot handover: test/restart/continuation_test.py
 add_library(restart-test-hold-read MODULE EXCLUDE_FROM_ALL test/restart/hold_read.cpp)
 target_link_libraries(restart-test-hold-read PRIVATE ${CMAKE_DL_LIBS})
+# the fake Telegram server and the conditions of production of the run of the whole server: test/restart/world.py
+add_executable(restart-test-world-dc EXCLUDE_FROM_ALL test/restart/world_dc.cpp)
+target_include_directories(restart-test-world-dc PRIVATE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>)
+target_include_directories(restart-test-world-dc SYSTEM PRIVATE ${OPENSSL_INCLUDE_DIR})
+target_link_libraries(restart-test-world-dc PRIVATE tdcore tdmtproto tddb tdnet tdutils ${OPENSSL_CRYPTO_LIBRARY})
+add_library(restart-test-world-preload MODULE EXCLUDE_FROM_ALL test/restart/world_preload.cpp)
+target_link_libraries(restart-test-world-preload PRIVATE ${CMAKE_DL_LIBS})
 
 # verification of memory accounting: test/heap/heap_sampler_test.cpp
 add_executable(heap-sampler-test EXCLUDE_FROM_ALL test/heap/heap_sampler_test.cpp telegram-bot-api/HeapSampler.cpp)

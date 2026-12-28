@@ -25,7 +25,8 @@ fi
 cd "$(dirname "$0")/.."
 
 cmake --build "$build" --target telegram-bot-api heap-sampler-test container-test handover-test log-tag-test relay-test \
-  restart-test-fake-auth restart-test-fake-updates restart-test-fake-dc order-test-server
+  restart-test-fake-auth restart-test-fake-updates restart-test-fake-dc order-test-server restart-test-world-dc \
+  restart-test-world-preload
 
 echo "=== td::Container after an overflow of the generation of a slot"
 "$build/container-test"
@@ -71,6 +72,10 @@ echo "=== hot handovers"
 python3 test/restart/hot_handover_test.py "$build"
 echo "=== repeated and recovered messages, which TDLib gives the server, through a fake DC; the log tag of instances"
 python3 test/restart/repeated_message_test.py "$build"
+echo "=== the whole server as in production: two bots with 20 main sessions, random clients, a fake Telegram server, which"
+echo "=== behaves as badly as the real one, and handovers; VERIFICATION.md has the longer runs before a release"
+python3 test/restart/world.py "$build" --mode storm --seconds 30 --seeds 1-4 --parallel 4
+python3 test/restart/world.py "$build" --mode day --hours 1 --seeds 1-2 --parallel 2
 
 if [ -n "$harness" ]; then
   cmake --build "$harness" --target telegram-bot-api restart-test-fake-dc restart-test-hold-read wire-test \
