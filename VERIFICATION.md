@@ -62,7 +62,8 @@ What a release must pass besides that, is in [Before a release](#before-a-releas
 | A request, which sends a message, is answered, as soon as Telegram answers the query, which TDLib repeated after an error, whatever updates surround the answer: also if the answer has `pts_count` 0 and comes in a gap of PTS, during a `getDifference`, as the first update of a channel, during `updates.getChannelDifference`, also one, which doesn't return the message or ends before the answer, or during the first `getDifference` of a cold start; the send is confirmed once, a sent message is never reported as a failed one, and the log shows each such answer. Vanilla TDLib dropped the answer in some orders, and the request waited until the next full `getDifference`, up to 70 minutes in production, or forever ([below](#the-answers-to-repeated-sends)) | The matrix S19 of the wire test: real TDLib against the fake DC, 8408 orders of the answer and of the surrounding pushes, repairs and differences, for messages, albums, forwards and edits, in private chats, supergroups and channels, at a cold start and in both instances of a hot handover; the real server with sent messages in every phase of a hot handover; a mutation of each changed place; `guard_check.sh` with the patch 0005 of v10.3.8 | `wire-test` (`WIRE_TEST_ONLY=S19`); `test/restart/continuation_test.py <harness build>/bot-api sends`; `test/handover/guard_check.sh` | Pass (2026-12-28): 8384 of 8384 orders, 33 checks with the server; without the changes of TDLib 933 orders wait for another `getDifference`, forever or fail, and 553 have a wrong copy or an error; 10 of 10 mutations are killed; the 24 orders of a repeated edit show a defect of vanilla TDLib, which is left ([below](#the-orders-of-albums-forwards-channels-edits-and-handovers)) |
 | No answer and no update of TDLib crashes the server, gives the bot a former name or text or gets lost, at whatever step of a hot handover it comes ([below](#the-order-test)) | The object files of the server with a fake `td::ClientActor`: 241 requests for all methods and 40 updates, each at every step of the handover, with the commit and eight cancels; a new method, handler or update without a case fails the test | `test/handover/order/order_test.py` | Pass (2026-12-28): 133 110 runs in 164 handovers; with the condition of v10.3.8 428 failures, 125 of them crashes |
 | Within the documented limits the server works in the conditions of production: every request gets its right answer once and in time, every update comes once and in the order of its chat, `getUpdates` isn't late, and the process doesn't die, while two bots with 20 main sessions are handed over again and again, their keys are renewed and Telegram answers with errors, late, twice or not at all ([below](#the-whole-server-as-in-production)) | The unchanged binary under random load without a scenario against a fake Telegram server, whose rules were measured in production logs and which knows the right answers; the released versions fail in the ways of their incidents | `test/restart/world.py` | Pass (2026-12-28): 28 storms with 1 185 hot handovers and 290 878 requests, 4 days with the renewal of every key; v10.3.6, v10.3.7 and v10.3.8 fail with every seed |
-| The tests notice, when a fix of the hot handover is taken back ([below](#mutations)) | 24 mutations of one place each, compiled into the programs of the tests | `test/mutations/mutations.py` | Pass (2026-12-28): 24 of 24 are found |
+| A session, which a hot handover continued, stays, however often its connections are closed; it is given up only after the server refused its messages 3 times without an answer to a query of the new Session between them (td-patch 0008) | The real TDLib against the fake DC: 10 closed connections of a healthy session with updates and answers between them, 5 connections without any data, a strict server, and every sequence of 4 events of a session; the whole server with 3 closed connections a second; 7 mutations | `continuation-test` C14-C17; `test/restart/world.py` | Pass (2026-12-28): 1296 of 1296 sequences; no session given up in 1 257 handovers with 52 942 lost connections ([below](#closed-connections-of-a-continued-session)) |
+| The tests notice, when a fix of the hot handover is taken back ([below](#mutations)) | 31 mutations of one place each, compiled into the programs of the tests | `test/mutations/mutations.py` | Pass (2026-12-28): 24 of 24 and 7 of 7 are found |
 | Documentation describes the code | All declared metrics are documented; all documented options and environment variables exist | `test/test_docs.py` | Pass |
 
 ## The wire level of hot handovers: a killing mutation per scenario
@@ -441,6 +442,93 @@ hours of v10.3.6 3 fell in a hot handover and were processed, 7 were dropped, no
 v10.3.8 to save one of them, the jump must come within about a second after a session failed: est. 0.8 jumps an hour,
 4 failures in 66 handovers, 1 case in 70 000 handovers. So no order of events was found, in which the change makes
 production worse, and the rule of normal work wasn't changed (the owner's decision).
+
+## Closed connections of a continued session
+
+**The defect** (td-patch 0008 up to v10.3.8). A continued session was given up after 3 closed connections within 60
+seconds after its continuation, whatever came between them. The rule was for a server, which refuses the state of the
+session, but it also met a healthy session in a bad network. What the server kept for the session was lost; and if it
+happened in the old instance of the next handover, the replacement made only queries in `invokeWithoutUpdates`, so the
+server went on sending the updates to the session, which nobody read. The whole-server run with 3 closed connections a
+second for two bots lost 9, 19 and 32 updates in 3 seeds of 60 seconds. The complete logs of v10.3.5, v10.3.6 (12
+hours) and v10.3.7 have 836 continued sessions, no line `Give up`, no line about a refused `seq_no` and 3 connections
+closed with an error, each of a session, which failed for another reason (an old update). So it never happened there,
+and Telegram accepted the state of every continued session.
+
+**Which event proves what.** A server, which refuses a message, ignores it and answers with `bad_msg_notification`
+(https://core.telegram.org/mtproto/service_messages_about_messages): 32 and 33 for the `seq_no`, 19 for a repeated
+`msg_id`. After these TDLib closes the connection, after 16 and 20 it sends the message again, and after 17 it fails the
+session at once. The server accepted a message of the new Session for certain, when it answers (`rpc_result`, also with
+an error) a query, which this Session sent. Not a proof: an update or a pong, because they don't depend on the `seq_no`
+of the client; the answer to a query of the closed Session; an acknowledgement, because TDLib reports the quick
+acknowledgement of the transport in the same way, and it comes before the message is checked.
+
+| Rule | What it does wrong |
+|---|---|
+| Before: any 3 closed connections within 60 seconds | gives up healthy sessions; after 60 seconds, for example, if the network was down first, a refused session is never given up |
+| Count closed connections, between which the server sent nothing | a network, which fails right after the handover, before anything is received, gives up all main sessions at once; a refused session, to which updates or pongs come between the refusals, is never given up |
+| Count closed connections, reset by an answer to a query of the Session | the same first case; a session without queries has no answer, so 3 closed connections give it up |
+| Never give up after the first answer | the same two cases; a refusal, which begins later, is never answered with a new session |
+| Count refusals only, for ever | three refusals in the whole life of a session give it up, although it worked between them |
+| **Now: count refusals only, reset by an answer to a query of the Session** | see "What remains" |
+
+The number 3 is the former one: a refusal costs only a new connection, and a `seq_no`, which is a little too low, is
+right again after the next messages. The code of the error can't tell a refusal: a connection, which is closed with
+`Broken pipe`, has the code 32 as well (`EPIPE`), so `SessionConnection` reports the refusal itself
+(`Callback::on_message_refused`).
+
+**The tests** (`handover/closed_connections.h`, the scenarios C14 to C17 of `continuation-test`, the real TDLib against
+the fake DC).
+
+| Scenario | What is checked | Result |
+|---|---|---|
+| C14 | 3, 5 and 10 closed connections of all three sessions, with updates and answers between them and the delays of TDLib; 3 more in the old instance during the next handover | the same `session_id`s, 105 updates, each once |
+| C15 | 5 connections of every session at once, on which nothing is received, right after the continuation | the same `session_id`s, the queued updates once |
+| C16 | every message of a session is refused with 32 or 33: at once, alone or with pongs and 2 updates between the refusals, after the first answer; 10 notifications 16 and 20 | given up after 3 refusals, the replacement and the other sessions work; not given up by 16 and 20 |
+| C17 | every sequence of 4 of the 6 events: an answer (true or an error), an answer to a query of the closed Session, an update, a pong, a closed connection, a refusal | 1296 of 1296 as the reference says; 19 sessions given up, 7 handovers, 903 updates, each once |
+
+C17 with 5 events passes too: 7 776 of 7 776 sequences, 228 sessions given up. 3 of its 19 runs said first, that a
+session has no connection after a closed one: the fake DC read the last packet of the closed connection after the first
+one of the next connection and moved the session back to the closed one. The fake DC is corrected; TDLib had got the
+pong on the new connection in the run, whose log was complete.
+
+The reference of C17 is three lines long: count the refusals, begin again at an answer, 3 give the session up. In C16
+the updates come only between the refusals, because what the server sends after the last one is lost with the session.
+
+| Mutation (`test/mutations/mutations.py`) | Killed by |
+|---|---|
+| The former rule (`closed-connection-refusal`) | C14, after the third closed connection |
+| Refusals never give a session up (`refusals-not-counted`) | C16: not given up after 17 connections |
+| An update counts as an answer (`update-is-acceptance`) | C16: given up with the connection #5 instead of #3 |
+| A pong counts as an answer (`pong-is-acceptance`) | C16: not given up after 16 connections |
+| The answer to a query of the closed Session counts (`old-answer-is-acceptance`) | C17 |
+| An answer doesn't count (`acceptance-ignored`) | C17 |
+| An error doesn't count as an answer (`error-is-no-acceptance`) | C17 |
+
+**The whole server.** The mode `storm` of [the whole server](#the-whole-server-as-in-production) closed at most 2
+connections of a session in a minute, because the defect was known; now the default mix closes 3 a second (`closes=3`)
+without a limit (`losses=100`), which lose about 8 times more connections than before.
+
+| Run | With the former rule (0fd479f) | Now |
+|---|---|---|
+| 4 storms of 30 seconds, as in `test/run_all.sh` | 0 of 4 pass, 10 updates lost | 4 of 4 pass |
+| 4 storms of 60 seconds | 0 of 4 pass, 50 updates lost | No update lost; one seed failed with 7 late answers, see below |
+| 28 storms of 300 seconds: 1 257 handovers, 275 916 requests, 52 942 lost connections | not run | No session given up; 26 of 28 pass, the other two show known limits of vanilla TDLib |
+| 4 days (`day`, 24 hours each): 107 handovers, 82 488 requests, 4 028 lost connections | not run | No session given up; 3 of 4 pass, the other one failed by a mistake of the test |
+| The 4 storms of 60 seconds and 12 of 300 seconds with the corrected test, among them the failed seeds; the latter: 571 handovers, 123 155 requests, 22 993 lost connections | not run | All pass |
+
+The four failed seeds aren't of this change. In one storm of 60 seconds a request of `auth.dropTempAuthKeys`, which was
+on its way, dropped a key, which a session had bound 23 ms before; the session noticed it 30 seconds later, and 7 sends
+waited for the `getDifference` in it (RESTARTS.md, "Limits": the request can meet the replacement of a key). In the 28
+storms an album was answered in the order, in which TDLib confirmed its messages; and 2 callback queries were lost,
+because the session replaced its key, while its connection was closed, and the instance closed before the first query
+with the new key, so the test didn't know of the replacement. The test counts these two as the limits now, which they
+are. And in one day the test created an update after its end and didn't wait for it.
+
+**What remains.** A server, which refuses the state of a session by closing the connection without a notification,
+can't be told from a bad network, so the session would have no working connection until the process restarts, as a
+session of vanilla TDLib. Telegram isn't known to do so. And the replacement of a session, which Telegram really refuses
+in the old instance of a handover, gets no updates.
 
 ## Answers of TDLib in the cut
 
@@ -864,7 +952,8 @@ in the window at the replacement of a key; callback queries behind a jump of the
 Telegram never sent before; messages out of their order after a difference left them out, or in a handover; a message of
 a supergroup or channel, which the user edited, before the second instance of a handover received it, and which comes
 again instead of its `edited_message`; an edit, whose first answer was lost with its session, so that its repeated query
-is answered with `MESSAGE_NOT_MODIFIED`; and the second of two edits of a message in one second (below). A run, in which
+is answered with `MESSAGE_NOT_MODIFIED`; the second of two edits of a message in one second, and an album in another
+order (both below). A run, in which
 one of its 22 faults never happened, fails.
 
 **It finds the known defects** without a scenario for them. The same 4 seeds of 60 seconds of the mode `storm`
@@ -881,7 +970,9 @@ one of its 22 faults never happened, fails.
 Three seeds of 2 hours of the mode `day` fail with v10.3.6 as well: 85 replaced keys kept, updates lost up to 46 seconds
 after the replacement of their key.
 
-**The runs of this version** (2026-12-28, 4 cores):
+**The runs of this version** (2026-12-28, 4 cores), before the rule for the closed connections of a continued session was
+changed, so with at most 2 closed connections of a session in a minute; the runs after it, with 8 times more of them, are
+in [their section](#closed-connections-of-a-continued-session):
 
 | Mode | Handovers | Requests | What happened at Telegram | Result |
 |---|---|---|---|---|
@@ -912,8 +1003,9 @@ seconds.
   database has the running request of the old one (13 times in 1 589 handovers; Telegram documents
   `updates.channelDifferenceTooLong` for it). No update was lost by it here, because the old instance still delivers.
 - `sendMediaGroup` returns the messages in the order, in which TDLib confirms them, not in the order of the album. It
-  was seen only after a dropped answer (v10.3.6 to 257ea11) and with a fake server, whose `getDifference`
-  returned a part of an album.
+  was seen after a dropped answer (v10.3.6 to 257ea11), and once in 28 storms with 3 closed connections a second: the
+  answer to the query was lost with its connection, and a repair returned the second message of the album, before the
+  repeated query was answered. The test counts it apart, if a difference or a repair returned a part of the album first.
 - `Result from sendMessage ... was not discarded by PTS` of the level ERROR, if a repair returns the message, whose
   answer TDLib holds with the same PTS; the request is answered once.
 
@@ -955,7 +1047,8 @@ What passes all this, can still fail in production for a reason, which no part o
 which nobody measured, a load, which the clients of the run don't make, or a method, whose answer the run doesn't check
 (["What it can't show"](#the-whole-server-as-in-production)).
 
-The results of this version (2026-12-28):
+The results of this version (2026-12-28) before the change of the rule for the closed connections of a continued session,
+whose own results are in [its section](#closed-connections-of-a-continued-session):
 
 | Check | Result |
 |---|---|
@@ -975,8 +1068,11 @@ must fail, while the same test passes without the change. The sources and the bu
 mutations, which need more, are in the sections above.
 
 ```
-python3 test/mutations/mutations.py <build dir> <harness build dir> --parallel 4   # ALL OK: 24 of 24 mutations are found
+python3 test/mutations/mutations.py <build dir> <harness build dir> --parallel 4   # prints ALL OK
 ```
+
+24 of them ran together, the 7 of the rule, by which a session is given up, in runs of their own; these are in
+[their section](#closed-connections-of-a-continued-session).
 
 The machine must have nothing else to do: a step of an instance, which a test holds, can be missed on a busy one.
 Results of 2026-12-28; the numbers of S19 are the orders of 8384, which end late, never or with an error, or have a
