@@ -97,7 +97,8 @@ foreach (TD_HANDOVER_CHECK
          "0008-continue-main-sessions|MessagesManager.cpp|void MessagesManager::save_kept_channel_pts() {"
          "0008-continue-main-sessions|UpdatesManager.cpp|passed_seqs_.extract("
          "0008-continue-main-sessions|net/HandedOverSessions.h|class HandedOverSessionTable {"
-         "0008-continue-main-sessions|net/Session.cpp|bool Session::on_too_old_update(")
+         "0008-continue-main-sessions|net/Session.cpp|bool Session::on_too_old_update("
+         "0008-continue-main-sessions|net/Session.cpp|void Session::on_message_refused(")
   string(REPLACE "|" ";" TD_HANDOVER_CHECK "${TD_HANDOVER_CHECK}")
   list(GET TD_HANDOVER_CHECK 0 TD_HANDOVER_PATCH)
   list(GET TD_HANDOVER_CHECK 1 TD_HANDOVER_FILE)

@@ -405,7 +405,7 @@ index 98d2796..9eb3dd9 100644
    uint64 get_relay_instance_id();
    void start_processing_old_seq_updates();
 diff --git a/td/telegram/net/Session.cpp b/td/telegram/net/Session.cpp
-index 8df937d..2d4796a 100644
+index ab295e2..0ce3ddd 100644
 --- a/td/telegram/net/Session.cpp
 +++ b/td/telegram/net/Session.cpp
 @@ -51,11 +51,17 @@
@@ -523,7 +523,7 @@ index 8df937d..2d4796a 100644
    LOG(INFO) << "Close session (external)";
    bool is_failed = close_flag_;  // td-patch 0008: set by on_session_failed
    close_flag_ = true;
-@@ -1280,14 +1353,45 @@ Status Session::on_update(BufferSlice packet) {
+@@ -1285,14 +1358,45 @@ Status Session::on_update(BufferSlice packet) {
      last_success_timestamp_ = Time::now();
    }
    last_activity_timestamp_ = Time::now();
@@ -575,7 +575,7 @@ index 8df937d..2d4796a 100644
  }
  
  // td-patch 0008: the server sends an update again on every new connection, until it is acknowledged. Whether an update
-@@ -1941,7 +2045,8 @@ void Session::auth_loop(double now) {
+@@ -1948,7 +2052,8 @@ void Session::auth_loop(double now) {
    if (auth_data_.need_main_auth_key()) {
      create_gen_auth_key_actor(MainAuthKeyHandshake);
    }
@@ -586,7 +586,7 @@ index 8df937d..2d4796a 100644
    }
  }
 diff --git a/td/telegram/net/Session.h b/td/telegram/net/Session.h
-index e8414f9..5a1395a 100644
+index 5f56a81..ebbf07d 100644
 --- a/td/telegram/net/Session.h
 +++ b/td/telegram/net/Session.h
 @@ -204,6 +204,9 @@ class Session final
@@ -599,7 +599,7 @@ index e8414f9..5a1395a 100644
    bool was_created_anew_ = false;
    bool has_pong_ = false;  // the server answered in the Session
    double continued_at_ = 0;
-@@ -267,6 +270,9 @@ class Session final
+@@ -268,6 +271,9 @@ class Session final
    void on_container_sent(mtproto::MessageId container_message_id, vector<mtproto::MessageId> message_ids) final;
  
    Status on_update(BufferSlice packet) final;
