@@ -156,9 +156,12 @@ struct WireMessage {
   vector<string> chain;
   int wrap_count = 0;
   bool parse_error = false;
-  vector<int64> long_args;  // except_auth_keys of auth.dropTempAuthKeys; the channel of updates.getChannelDifference
+  vector<int64> long_args;  // except_auth_keys of auth.dropTempAuthKeys; the channel of updates.getChannelDifference;
+                            // the peer and the random_id of every message of messages.sendMessage, sendMedia,
+                            // sendMultiMedia and forwardMessages
   vector<int32> int_args;   // pts, date and qts of updates.getDifference; pts of updates.getChannelDifference; the
-                            // identifiers of messages.getMessages and channels.getMessages
+                            // identifiers of messages.getMessages, channels.getMessages, messages.forwardMessages and
+                            // messages.editMessage
   uint64 msg_id = 0;
   uint64 session_id = 0;
   string tag;  // lang_code of bots.setBotCommands, which the tests use to identify their queries; "pts_limit" for
@@ -1784,6 +1787,66 @@ class FakeDc {
                 static_cast<td::TlParser &>(parser).fetch_string<td::Slice>();
                 message.tag = static_cast<td::TlParser &>(parser).fetch_string<string>();
                 message.long_args = {peer_id, parser.fetch_long()};  // random_id
+              }
+            }
+          }
+          // flags:# peer:InputPeer reply_to:flags.0? multi_media:Vector<InputSingleMedia>
+          if (message.name == "messages.sendMultiMedia") {
+            auto flags = parser.fetch_int();
+            auto peer = static_cast<uint32>(parser.fetch_int());
+            if ((peer == 0xdde8a54c || peer == 0x27bcbbfc) && (flags & 1) == 0) {  // inputPeerUser, inputPeerChannel
+              message.long_args.push_back(parser.fetch_long());
+              parser.fetch_long();
+              parser.fetch_int();
+              auto n = parser.fetch_int();
+              for (int i = 0; i < n && !parser.get_error(); i++) {
+                // inputSingleMedia without entities, its media is inputMediaDocument, as in messages.sendMedia
+                if (static_cast<uint32>(parser.fetch_int()) != 0x1cc6e91f || parser.fetch_int() != 0 ||
+                    static_cast<uint32>(parser.fetch_int()) != 0xa8763ab5 || (parser.fetch_int() & 27) != 0 ||
+                    static_cast<uint32>(parser.fetch_int()) != 0x1abfb575) {
+                  break;
+                }
+                parser.fetch_long();
+                parser.fetch_long();
+                static_cast<td::TlParser &>(parser).fetch_string<td::Slice>();
+                message.long_args.push_back(parser.fetch_long());  // random_id
+                static_cast<td::TlParser &>(parser).fetch_string<td::Slice>();
+              }
+            }
+          }
+          // flags:# from_peer:InputPeer id:Vector<int> random_id:Vector<long> to_peer:InputPeer
+          if (message.name == "messages.forwardMessages") {
+            parser.fetch_int();
+            auto from_peer = static_cast<uint32>(parser.fetch_int());
+            if (from_peer == 0xdde8a54c || from_peer == 0x27bcbbfc) {  // inputPeerUser, inputPeerChannel
+              parser.fetch_long();
+              parser.fetch_long();
+              parser.fetch_int();
+              auto n = parser.fetch_int();
+              for (int i = 0; i < n && !parser.get_error(); i++) {
+                message.int_args.push_back(parser.fetch_int());
+              }
+              parser.fetch_int();
+              n = parser.fetch_int();
+              message.long_args.push_back(0);
+              for (int i = 0; i < n && !parser.get_error(); i++) {
+                message.long_args.push_back(parser.fetch_long());
+              }
+              auto to_peer = static_cast<uint32>(parser.fetch_int());
+              if (to_peer == 0xdde8a54c || to_peer == 0x27bcbbfc) {
+                message.long_args[0] = parser.fetch_long();
+              }
+            }
+          }
+          if (message.name == "messages.editMessage") {  // flags:# peer:InputPeer id:int message:flags.11?string
+            auto flags = parser.fetch_int();
+            auto peer = static_cast<uint32>(parser.fetch_int());
+            if (peer == 0xdde8a54c || peer == 0x27bcbbfc) {  // inputPeerUser, inputPeerChannel
+              message.long_args.push_back(parser.fetch_long());
+              parser.fetch_long();
+              message.int_args.push_back(parser.fetch_int());
+              if (flags & (1 << 11)) {
+                message.tag = static_cast<td::TlParser &>(parser).fetch_string<string>();
               }
             }
           }

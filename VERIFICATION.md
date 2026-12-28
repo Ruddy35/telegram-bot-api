@@ -536,6 +536,82 @@ from Telegram). A send, whose query got four errors, ends with an error, althoug
   every difference returns it together with `updateMessageID`, as Telegram does: 17415 of 18836 answers to repairs in a
   log of v10.3.6 have a message and one other update. `message-ids off` switches it off for a test.
 
+## The orders of albums, forwards, channels, edits and handovers
+
+(2026-12-28) S19 of the wire test had only videos and texts in private chats and supergroups. It has 8408 orders now,
+5213 of them new, on the real TDLib against the fake DC:
+
+- two messages with one query, X and Y: an album (`messages.sendMultiMedia`) and a forward (`messages.forwardMessages`),
+  whose first answer is an error, although the server created both, only X and Y with the repeat, or only X. The repeat
+  returns both with `pts_count` 0 and the PTS of the server or each with its own PTS; before it the bot got both, one of
+  them or none by a push, by a `getDifference` with them or by one, which passed them;
+- supergroups and broadcast channels: the first update of the chat, X or Y outside of the channel difference, a running
+  `updates.getChannelDifference`, also one, which ends below the PTS of the held answer, and `updateMessageID` alone;
+- the first `getDifference` of a cold start and of the next instance of a hot handover, which keeps the updates;
+- the old instance of a hot handover: it is retired before the repeat (then the repeat is sent in
+  `invokeWithoutUpdates`, which is checked) or after it, gets no push anymore, and only the answer and its own requests
+  can end the send; also with a next instance, which starts from a copy of its database and gets the message, before the
+  old one gets the answer;
+- edits, whose first answer is an error, although the server made them.
+
+For every message the test tells apart: the send ends at once by the answer, after a request, which TDLib makes itself,
+one second after a `getDifference` by `messages.getMessages`, only after the next `getDifference`, never, or with a
+wrong error; a second copy of a sent message, a repeated or lost message of the user, an error in the log and a missing
+line `Confirm the send of ...` are failures too. Y, which the server didn't create, must fail with 400 `Message was not
+sent`.
+
+| New orders | Number | Without the changes (257ea11): late, never or failed + wrong copies or errors | With them |
+|---|---|---|---|
+| Album in a private chat | 1641 | 31 + 183 | 0 |
+| Forward of two messages in a private chat | 469 | 2 + 87 | 0 |
+| Supergroup: album or forward | 732 | 258 + 0 | 0 |
+| Supergroup: `updateMessageID` alone | 27 | 4 + 0 | 0 |
+| Broadcast channel: a text or an album | 156 | 68 + 0 | 0 |
+| Cold start: album, or a text in a supergroup | 72 | 12 + 0 | 0 |
+| Next instance at its start: video, text, album, supergroup | 540 | 12 + 36 | 0 |
+| Old instance, private chat: video, text, album | 812 | 0 + 78 | 0 |
+| Old instance, supergroup | 116 | 46 + 0 | 0 |
+| Old instance, the next one gets the message first | 288 | 0 + 70 | 0 |
+| Edit, whose repeat returns the edit | 72 | 0 + 0 | 0 |
+| **All** | **4925** | **433 + 454** | **0** |
+
+In a private chat the old instance ends every send without the changes too, because its own timer requests the missing
+updates; it only got superfluous copies of the message. In a supergroup 46 of 116 orders ended only with the next full
+`getDifference` or failed. Clean TDLib knows no hot handover; in the other 3169 new orders 371 ended late or failed
+there, and 320 had a wrong copy or lost a message of the user.
+
+**Two defects are left.** Both are in vanilla TDLib, the orders are in the matrix, are reported as `known defect` and
+don't fail the test, as long as the send ends with the next `getDifference` and the edit gets no other error:
+
+- A `getChannelDifference`, which ran, when the answer came, ends below the PTS of the answer: about 55 of 264 orders
+  end only after the next full `getDifference`. `MessagesManager::after_get_channel_difference` requests the next
+  difference and drops all held updates then, unless the first of them has `pts_count` 1. The line `Failed to apply
+  postponed updates of type ...`, which it logs, isn't in the complete logs of v10.3.4 to v10.3.7. With
+  `update_pts_count <= 1` in the condition all 264 orders end in time and the others are as before.
+- An edit, whose first answer is an error, although the server made it, fails with 400 `message is not modified`,
+  because the server answers the repeat with `MESSAGE_NOT_MODIFIED`, which `EditMessageQuery::on_error` takes for a
+  success only for users: 24 of 24 orders. In the metrics and the complete logs of v10.3.5 to v10.3.7 with 259367
+  successful `editMessageReplyMarkup` one edit got a 500 error, and no edit ended with `MESSAGE_NOT_MODIFIED`.
+
+**Mutations** (one place of the changes taken back; the new orders without those of the known defects):
+
+| Mutation | New orders, which fail | Former orders |
+|---|---|---|
+| `process_pending_pts_updates` drops the answer | 20 | 46 |
+| `process_postponed_pts_updates` drops it | 5 | 5 |
+| `process_all_pending_pts_updates` applies it as a new update | 454 | 99 |
+| `postpone_pts_update` drops the answer to a text | 0 | 15 |
+| The first update of a channel is dropped | 44 | 6 |
+| The channel difference drops an answer, whose message it doesn't contain | 364 | 240 |
+| The same, but a second held copy of the message isn't told from the first one | 72 | 66 |
+| A message, which the bot received as a new one, isn't replaced | 8 | 4 |
+| The line of the log is missing | 1211 | 1595 |
+
+Not covered: basic groups (the same PTS as private chats), topics, `updateShortSentMessage` as the answer to a text in a
+channel or a supergroup, which isn't known from Telegram (in an experiment 97 of 168 orders hung), and a bot, which
+loses the access to the channel, before the held answer is handled (vanilla TDLib drops the answer, and the send never
+ends).
+
 ## A day of a bot
 
 The release tests missed the defect of v10.3.6, because no test lived as long as a temporary key. The day run
