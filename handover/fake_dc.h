@@ -1147,6 +1147,9 @@ class FakeDc {
     if (session.connection == id) {
       return;
     }
+    if (id < session.connection && !is_live(id, key)) {
+      return;  // the last packet of a closed connection, which its thread reads after the first one of the next connection
+    }
     auto previous = session.connection;
     if (is_live(previous, key)) {
       add_session_event("duplicate", id, previous, key, first_msg_id, 0);

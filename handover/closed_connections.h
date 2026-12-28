@@ -305,6 +305,12 @@ class ContinuedBot {
                        ", answered " + td::to_string(received_answers_) + " of " + td::to_string(answers_) +
                        (bot.runs_no_get_difference(*bot.a) ? "" : ", a getDifference runs"));
       if (std::getenv("XTEST_PRINT_LOG") != nullptr) {
+        for (auto &life : dc.connection_lives()) {
+          if (life.id >= old_connection[0] - 3) {
+            std::printf("    connection %d of session_id %llu: opened at %.3f, closed at %.3f\n", life.id,
+                        static_cast<unsigned long long>(life.session_id), life.open_time, life.close_time);
+          }
+        }
         for (auto &line : lines_since(from - std::min<size_t>(from, 1000), client(), {})) {
           std::printf("    %s\n", line.c_str());
         }
@@ -634,6 +640,7 @@ void run_event_sequences(Driver &driver, Context context, size_t length) {
   std::fflush(stdout);
   auto t_start = now();
   if (std::getenv("XTEST_PRINT_LOG") != nullptr) {
+    // the way of every connection is printed, if a session doesn't come back
     for (auto tag : {"connections", "dc", "proxy"}) {
       td::ClientManager::execute(td_api::make_object<td_api::setLogTagVerbosityLevel>(tag, 2));
     }
