@@ -258,6 +258,7 @@ class Bot:
         seed = run.seed * 100 + index * 10
         self.random = random.Random(seed)
         self.fault_random = random.Random(seed + 2)
+        self.webhook_random = random.Random(seed + 4)
         self.trace_file = open(os.path.join(run.work, 'trace-%d.txt' % index), 'w')
         self.request_file = open(os.path.join(run.work, 'requests-%d.txt' % index), 'w')
         self.telegram = Telegram(bot_id, run.scheme, self.write_dc, self.o, random.Random(seed + 3), self.violation,
@@ -791,7 +792,7 @@ class Bot:
 
     async def on_webhook(self, reader, writer):
         """The webhook of the bot; it sometimes fails, and the server must send the update again then."""
-        r = random.Random(self.run.seed * 7 + len(self.received_ids))
+        r = self.webhook_random  # one for all connections, so that a connection after a failed one doesn't fail too
         try:
             while True:
                 head = (await reader.readuntil(b'\r\n\r\n')).decode()
