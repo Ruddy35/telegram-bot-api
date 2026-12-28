@@ -1351,7 +1351,7 @@ one of their files, the configuration fails with "TDLib sources don't contain td
 pass with `-DTELEGRAM_BOT_API_APPLY_TD_PATCHES=OFF`, unless the patch 0005 is the one of v10.3.3 (commit 8d8eea1),
 v10.3.4 (commit b5ac5d7), v10.3.5 (commit 5df0847), v10.3.6 (commit a7af5ed), v10.3.8 (commit 25ad0c2) or step 3 of RC2 (commit 20f7627), or the patch 0003 of v10.3.5, or
 the patch 0008 of v10.3.5, of steps 1-4 of RC2, of its review fixes or of round 2 of its final verification (commits
-392f2b7, 11e6d5b, 20f7627, bc7d42d, 6ca5df5, 73f9f8a), or the patch 0008 of v10.3.6 (commit a7af5ed), which fails like a missing one: the CMake guards check strings,
+392f2b7, 11e6d5b, 20f7627, bc7d42d, 6ca5df5, 73f9f8a), or the patch 0008 of v10.3.6 (commit a7af5ed) or of the draft, which gives a continued session up after 3 closed connections (commit 69d3e00), which fails like a missing one: the CMake guards check strings,
 which only the current versions have (the line about a send confirmed by a repeated answer of 0005, the relay line at the close of
 0008, the last attempt of the next instance in `UpdateRelay.h`).
 
