@@ -633,6 +633,11 @@ void run_event_sequences(Driver &driver, Context context, size_t length) {
               length);
   std::fflush(stdout);
   auto t_start = now();
+  if (std::getenv("XTEST_PRINT_LOG") != nullptr) {
+    for (auto tag : {"connections", "dc", "proxy"}) {
+      td::ClientManager::execute(td_api::make_object<td_api::setLogTagVerbosityLevel>(tag, 2));
+    }
+  }
   ContinuedBot run(driver, context, "c17");
   bool ok = run.start();
   run.hold_other_queries(true);

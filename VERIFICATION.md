@@ -5,10 +5,13 @@ command to repeat the check and the result. All tests run without network access
 bytes; kB, MB and GB are 10^3, 10^6 and 10^9 bytes.
 
 ```
-test/run_all.sh <build dir> [<harness build dir>]   # all tests below except the long experiments and guard_check.sh;
-                                                    # with the build of the harness of handover/ also the end-to-end
-                                                    # test of session continuation; prints ALL TESTS PASSED
+test/run_all.sh <build dir> [<harness build dir>]   # all tests below except the long experiments, guard_check.sh and
+                                                    # mutations.py; with the build of the harness of handover/ also the
+                                                    # tests of the real TDLib against the fake DC and the end-to-end test
+                                                    # of session continuation; prints ALL TESTS PASSED
 ```
+
+What a release must pass besides that, is in [Before a release](#before-a-release).
 
 | Claim | Evidence | Command | Result |
 |---|---|---|---|
@@ -56,7 +59,10 @@ test/run_all.sh <build dir> [<harness build dir>]   # all tests below except the
 | During a hot handover updates are delivered, while the main session `#0` of the old instance has queries in flight, by `getUpdates` and by a webhook; only the cut and the start of the new instance delay them, and no update is lost, repeated under another `update_id` or skipped, whatever the poller does at the boundaries of the switch (v10.3.6 brought a pause for the whole wait, up to 10 seconds in production, which no test covered) | The fake DC holds the answer to a query in `#0`, for which the handover waits; the real server and real TDLib deliver updates of every kind meanwhile; the requests of the poller at every boundary, failures, cancels and changes of the webhook; random polls with seeds; mutations ("The delivery during the wait for the main session `#0`" below) | `continuation_test.py <harness build> slow_query slow_query_two_sessions slow_query_second_attempt slow_query_gap slow_query_allowed_updates slow_query_webhook webhook_changes cancel_wait close_in_wait random_polls`; `handover-test` (the order of the calls) | Pass (2026-12-24); v10.3.7 fails |
 | An update older than all updates, which a main session remembers, and which Telegram sends again on a new connection, mostly at the cut of a hot handover, is acknowledged at once and skipped, and the session goes on, so no later update is lost; nothing is delivered twice; an old packet, sessions for files and sessions without continuation fail as before. In v10.3.8 the session failed, and what Telegram went on sending to it was lost ([below](#old-updates-which-telegram-sends-again)) | The production order and every other order of the re-send, of new updates and of the steps of a handover, with the measured rule of the server, which session gets the updates of a key; single and packed updates, a flood, the packets; the real server; the day run with old updates | `continuation-test ... --only=R14,W40,W40b`; `continuation_test.py <harness build> old_updates`; `continuation-test ... --day-seeds=1,2,3,4`; the mutations TM93-TM99; `guard_check.sh` (the 0008 of v10.3.8 fails) | Pass (2026-12-27): 84 orders, 40 seeds of the day run; v10.3.8 fails all 84 orders, the end-to-end test and 31 of 40 seeds; 7 of 7 mutations are killed |
 | Between the cut and the commit of a hot handover, or its cancel, the old instance handles the answers of TDLib after the updates, which they need, so an answer about a chat or a user, which the instance didn't know, or whose title or name has just changed, is the same as without a handover, and every update is delivered once. Until v10.3.8 the instance kept all updates, but not the answers: such an answer failed a `CHECK` and crashed the server ([below](#answers-of-tdlib-in-the-cut)) | The answers to 13 kinds of requests and an update of every kind in one window between the cut and the commit or a cancel, with the real server and real TDLib: a preloaded library holds the thread, which read the answers from the socket, before the network was disabled, so the server isn't changed for the test; checks of the source of `Client::on_update` | `test/restart/continuation_test.py <harness build>/bot-api cut_answers cut_answers_cancel`; `handover-test` | Pass (2026-12-27): 90 checks; with the condition of v10.3.8 both scenarios crash at `Check chat_info != nullptr` and `handover-test` fails; without the buffer `my_chat_member` is delivered twice after the commit |
-| A request, which sends a message, is answered, as soon as Telegram answers the query, which TDLib repeated after an error, whatever updates surround the answer: also if the answer has `pts_count` 0 and comes in a gap of PTS, during a `getDifference`, as the first update of a channel, during `updates.getChannelDifference` without the message or during the first `getDifference` of a cold start; the send is confirmed once, a sent message is never reported as a failed one, and the log shows each such answer. Vanilla TDLib dropped the answer in some orders, and the request waited until the next full `getDifference`, up to 70 minutes in production, or forever ([below](#the-answers-to-repeated-sends)) | The matrix S19 of the wire test: real TDLib against the fake DC, 3195 orders of the answer and of the surrounding pushes, repairs and differences, in the private chat and in supergroups; the real server with sent messages in every phase of a hot handover; a mutation of each changed place; `guard_check.sh` with the patch 0005 of v10.3.8 | `wire-test` (`WIRE_TEST_ONLY=S19`); `test/restart/continuation_test.py <harness build>/bot-api sends`; `test/handover/guard_check.sh` | Pass (2026-12-27): 3195 of 3195 orders, 33 checks with the server; without the changes of TDLib 319 orders wait for another `getDifference`, forever or fail; 9 of 9 mutations are killed |
+| A request, which sends a message, is answered, as soon as Telegram answers the query, which TDLib repeated after an error, whatever updates surround the answer: also if the answer has `pts_count` 0 and comes in a gap of PTS, during a `getDifference`, as the first update of a channel, during `updates.getChannelDifference`, also one, which doesn't return the message or ends before the answer, or during the first `getDifference` of a cold start; the send is confirmed once, a sent message is never reported as a failed one, and the log shows each such answer. Vanilla TDLib dropped the answer in some orders, and the request waited until the next full `getDifference`, up to 70 minutes in production, or forever ([below](#the-answers-to-repeated-sends)) | The matrix S19 of the wire test: real TDLib against the fake DC, 8408 orders of the answer and of the surrounding pushes, repairs and differences, for messages, albums, forwards and edits, in private chats, supergroups and channels, at a cold start and in both instances of a hot handover; the real server with sent messages in every phase of a hot handover; a mutation of each changed place; `guard_check.sh` with the patch 0005 of v10.3.8 | `wire-test` (`WIRE_TEST_ONLY=S19`); `test/restart/continuation_test.py <harness build>/bot-api sends`; `test/handover/guard_check.sh` | Pass (2026-12-28): 8384 of 8384 orders, 33 checks with the server; without the changes of TDLib 933 orders wait for another `getDifference`, forever or fail, and 553 have a wrong copy or an error; 10 of 10 mutations are killed; the 24 orders of a repeated edit show a defect of vanilla TDLib, which is left ([below](#the-orders-of-albums-forwards-channels-edits-and-handovers)) |
+| No answer and no update of TDLib crashes the server, gives the bot a former name or text or gets lost, at whatever step of a hot handover it comes ([below](#the-order-test)) | The object files of the server with a fake `td::ClientActor`: 241 requests for all methods and 40 updates, each at every step of the handover, with the commit and eight cancels; a new method, handler or update without a case fails the test | `test/handover/order/order_test.py` | Pass (2026-12-28): 133 110 runs in 164 handovers; with the condition of v10.3.8 428 failures, 125 of them crashes |
+| Within the documented limits the server works in the conditions of production: every request gets its right answer once and in time, every update comes once and in the order of its chat, `getUpdates` isn't late, and the process doesn't die, while two bots with 20 main sessions are handed over again and again, their keys are renewed and Telegram answers with errors, late, twice or not at all ([below](#the-whole-server-as-in-production)) | The unchanged binary under random load without a scenario against a fake Telegram server, whose rules were measured in production logs and which knows the right answers; the released versions fail in the ways of their incidents | `test/restart/world.py` | Pass (2026-12-28): 28 storms with 1 185 hot handovers and 290 878 requests, 4 days with the renewal of every key; v10.3.6, v10.3.7 and v10.3.8 fail with every seed |
+| The tests notice, when a fix of the hot handover is taken back ([below](#mutations)) | 24 mutations of one place each, compiled into the programs of the tests | `test/mutations/mutations.py` | Pass (2026-12-28): 24 of 24 are found |
 | Documentation describes the code | All declared metrics are documented; all documented options and environment variables exist | `test/test_docs.py` | Pass |
 
 ## The wire level of hot handovers: a killing mutation per scenario
@@ -817,6 +823,191 @@ leaves nothing. That is why `continuation-test --day-seeds=1,2,3,4` in one proce
 instance keeps 3 handed over sessions" from the second seed on: they were the sessions of the bot of the previous seed.
 Now the test allows the records of the former bots, until TDLib logs their expiration, and none after it: in the second
 day all 3 expired.
+
+## The whole server as in production
+
+The defects, which the released versions of the hot handover had since v10.3.1, were found in production, not by their
+tests. The tests above play orders of events, which somebody thought of, against fake servers, which failed every
+request of the bot or answered it at once, and none of them asked, whether each request of a bot gets its right answer.
+`test/restart/world.py` has no scenario. It runs the unchanged binary of a release as in production: two bots with 20
+main sessions each, hot handovers one after another by request and by the memory limit, random clients of the Bot API
+with 18 kinds of requests, updates by `getUpdates` and by a webhook, and a fake Telegram server, which misbehaves as the
+real one does in the production logs. The fake server decides everything itself, so it knows, what really happened, and
+the test compares every answer and every update with it.
+
+| Part | What it is |
+|---|---|
+| `test/restart/world.py` | The clients, the restarts, the oracle and the report; the comment at its top has the whole oracle |
+| `test/restart/world_telegram.py` | The fake Telegram server: chats, messages, PTS, QTS, seq, keys, what a query is answered and when; the comment at its top has the rules |
+| `test/restart/tl_scheme.py` | A codec made from `telegram_api.tl`, so that no answer is written in bytes by hand |
+| `test/restart/world_dc.cpp`, target `restart-test-world-dc` | The MTProto part on `handover/fake_dc.h`: connections, the key exchange, sessions, acknowledgements, salts |
+| `test/restart/world_preload.cpp`, target `restart-test-world-preload` | Preloaded with `LD_PRELOAD`: TDLib trusts the key of the fake server, so the binary needs no test-only patch; a slow disk and busy threads; the fast clock |
+
+**The rules of the fake server** are measured in production logs, or marked as unknown in the comment:
+
+| Rule | Source |
+|---|---|
+| An update belongs to one living key, chosen at random, also to a replaced one, until `auth.dropTempAuthKeys` without it comes, and goes to one session of the key | [The renewal of the temporary keys](#the-renewal-of-the-temporary-keys), [Old updates](#old-updates-which-telegram-sends-again) |
+| `getDifference` leaves out what is assigned to a session or to a request of the bot, whose query isn't answered; a repair returns it with its own PTS | [The answers to repairs](#the-answers-to-repairs) |
+| 500 `POSTPONED_TIMEOUT`, while the work goes on, was lost or is done; 500 `RANDOM_ID_DUPLICATE`; a repeated query gets the existing message with `pts_count` 0 and the current PTS | [The answers to repeated sends](#the-answers-to-repeated-sends) |
+| Updates without an acknowledgement come again on every new connection, also when they are older than all, which the session remembers | [Old updates](#old-updates-which-telegram-sends-again) |
+| `FLOOD_WAIT`, refused and slow requests, lost queries and answers, closed connections, forgotten sessions, jumps of the seq by 101 | Production logs; the rates are higher than there |
+
+**The oracle** decides by facts of the fake server: the process never dies and exits with the code 0; each request gets
+one answer, and it has the message, the text, the file, the title or the name, which Telegram has; no message is sent
+twice, and none without an answer to its request; TDLib never restores a send by the number of its message; every update
+comes once with its text and names, in the order of its chat; no line of the level ERROR. Two bounds are times, as
+safety nets, and the longest time of a run is printed: 10 seconds from the answer of Telegram to the answer of the
+server, and 2 seconds of `getUpdates` after its timeout. The documented limits are counted apart (`documented limits` in
+the report): a send, which fails with 429 after pauses of more than 8 seconds, although the message can exist; updates
+in the window at the replacement of a key; callback queries behind a jump of the seq in normal work; old updates, which
+Telegram never sent before; messages out of their order after a difference left them out, or in a handover; a message of
+a supergroup or channel, which the user edited, before the second instance of a handover received it, and which comes
+again instead of its `edited_message`; an edit, whose first answer was lost with its session, so that its repeated query
+is answered with `MESSAGE_NOT_MODIFIED`; and the second of two edits of a message in one second (below). A run, in which
+one of its 22 faults never happened, fails.
+
+**It finds the known defects** without a scenario for them. The same 4 seeds of 60 seconds of the mode `storm`
+(2026-12-28; production builds, v10.3.8 is a harness build):
+
+| Server | Seeds, which pass | What they found |
+|---|---|---|
+| v10.3.6 (a7af5ed) | 0 of 4 | 64 updates lost, 13 replaced keys kept by TDLib, 25 failed sessions, `getUpdates` 12.3 seconds late, 24 dropped answers to repeated sends, 4 requests without an answer |
+| v10.3.7 (918f910) | 0 of 4 | 2 crashes at `Check chat_info != nullptr`, 24 updates lost, 14 failed sessions, `getUpdates` 6.1 seconds late, 22 dropped answers, 2 requests without an answer |
+| v10.3.8 (25ad0c2) | 0 of 4 | 2 crashes at the same place, 10 failed sessions, 4 updates lost, 31 dropped answers, 3 requests without an answer |
+| The draft of the next release without the changes for the cut and the repeated sends (257ea11) | 0 of 4 | 33 dropped answers, 9 requests without an answer, albums returned in a wrong order; in a former run of these seeds also 2 crashes, at `Check chat_info != nullptr` and at `accepted_gift_types` |
+| This version | 4 of 4 | |
+
+Three seeds of 2 hours of the mode `day` fail with v10.3.6 as well: 85 replaced keys kept, updates lost up to 46 seconds
+after the replacement of their key.
+
+**The runs of this version** (2026-12-28, 4 cores):
+
+| Mode | Handovers | Requests | What happened at Telegram | Result |
+|---|---|---|---|---|
+| `storm`, 28 seeds of 300 seconds with the final test | 1 185 | 290 878 | 215 792 pushed updates, 10 112 `POSTPONED_TIMEOUT`, 4 937 answers with `pts_count` 0, 15 258 queries of albums, 27 877 repairs, 127 012 updates left out of a `getDifference`, 6 393 lost connections, 1 557 old updates, 318 renewals of a key, 247 of them in a handover | No violation |
+| `storm`, 36 seeds of 300 seconds before the last two corrections of the test | 1 589 | 379 071 | 279 613 pushed updates, 12 972 `POSTPONED_TIMEOUT`, 6 260 answers with `pts_count` 0, 19 931 queries of albums, 36 226 repairs, 163 399 updates left out of a `getDifference`, 8 267 lost connections, 2 009 old updates, 412 renewals of a key, 296 of them in a handover | 33 seeds without a violation; the violations of 3 seeds were mistakes of the test (below) |
+| `day`, 4 seeds of 24 hours | 97 | 82 858 | 177 512 pushed updates, 2 978 `POSTPONED_TIMEOUT`, 1 349 answers with `pts_count` 0, 5 211 queries of albums, 4 124 repairs, 4 147 lost connections, 625 old updates, 156 renewals of a key | No violation |
+| `day`, 4 seeds of 6 hours with a webhook and the final test | 37 | 20 905 | 39 863 pushed updates, 797 `POSTPONED_TIMEOUT`, 367 answers with `pts_count` 0, 1 276 queries of albums, 1 061 repairs, 1 064 lost connections, 203 old updates, 152 renewals of a key | No violation |
+
+A storm of 28 seeds takes 40 to 44 minutes on 4 cores, and 4 days take 43 minutes. `test/run_all.sh` runs 4 storms of 30
+seconds and 2 seeds of 1 hour in 3 and a half minutes.
+
+**The violations, which were mistakes of the test:** in 2 seeds an edited message of a supergroup came again instead of
+its `edited_message`, the documented limit above, which the oracle didn't know; in one seed the webhook of the test
+refused every new connection for 220 seconds, and the server dropped 89 callback queries, which it keeps for 150 seconds
+as the original server. Before them, with f0e47da: an update pushed before TDLib had its first state (vanilla TDLib
+drops it), a copy of a message, which the user edited between the request and the query, two sorts of lines and delays
+of a machine without free time, and a connection of a client, which the server closed, because it was idle for 500
+seconds.
+
+**What the run found and what isn't corrected:**
+
+- **The second of two edits in one second is answered with the former text.** Both edits of the message have the same
+  `edit_date`. If the answer to the second one waits behind a gap in the PTS, and a `getDifference` goes over it without
+  returning it, TDLib drops the update of the answer: vanilla TDLib drops every edit, whose PTS was passed, td-patch
+  0005 only one, which isn't newer than the known one by its `edit_date`. The request gets the code 200 with the former
+  text, while Telegram has the new one (once in a storm of 30 seconds; the test counts it apart).
+- The next instance sometimes asks for a `getChannelDifference` from the PTS 1 with the limit 1, because the copied
+  database has the running request of the old one (13 times in 1 589 handovers; Telegram documents
+  `updates.channelDifferenceTooLong` for it). No update was lost by it here, because the old instance still delivers.
+- `sendMediaGroup` returns the messages in the order, in which TDLib confirms them, not in the order of the album. It
+  was seen only after a dropped answer (v10.3.6 to 257ea11) and with a fake server, whose `getDifference`
+  returned a part of an album.
+- `Result from sendMessage ... was not discarded by PTS` of the level ERROR, if a repair returns the message, whose
+  answer TDLib holds with the same PTS; the request is answered once.
+
+**What it can't show.** The real Telegram server is closed, so a rule, which nobody measured, isn't tested; the comments
+name the unknown ones. The run has no stop or crash of the server process, no log out, no lost network, no failed key
+exchange, no business, payment and inline updates, and no files, which the bot downloads. A seed repeats the load, not
+the order of the threads: a failure is explained with its logs (`log.txt` has the lines of the server and of both TDLib
+instances, `trace-<bot>.txt` every query, answer and update of the fake server) and then written as a case of a test,
+which plays exact orders.
+
+## Before a release
+
+The rules come from the incidents, which the tests of the releases didn't show. A release of a change of the hot
+handover or of a td-patch needs all of them:
+
+1. `test/run_all.sh <build dir> <harness build dir>` and `test/handover/guard_check.sh` pass, and the server is built
+   without a warning.
+2. [The order test](#the-order-test) is complete: a new method, handler, update or type of updates has a case or a
+   stated reason. `run_all.sh` fails otherwise.
+3. [The whole server as in production](#the-whole-server-as-in-production) passes 1000 handovers of the mode `storm` and
+   4 days of the mode `day` without a violation, and [the day of a bot](#a-day-of-a-bot) the seeds 1-40:
+
+   ```
+   cmake --build <build dir> --target telegram-bot-api restart-test-world-dc restart-test-world-preload
+   python3 test/restart/world.py <build dir> --seconds 300 --seeds 1-28 --parallel 4          # more than 1000 handovers
+   python3 test/restart/world.py <build dir> --mode day --hours 24 --seeds 1-4 --parallel 4   # 4 days, every key is renewed
+   ```
+
+   Every violation is investigated to its cause. A violation, which is a mistake of the test, is corrected there, and
+   the seeds, which had it, run again.
+4. Every mutation of [test/mutations](#mutations) is found. A new fix adds its mutation there.
+5. ThreadSanitizer reports only the data races of vanilla TDLib, which are named in this document.
+6. After an incident in production first the rule of the Telegram server or the condition, which its logs show, gets
+   into the run of the whole server, and the run of the released version must fail with the violation of the incident;
+   only then the defect is corrected, and the same seeds must pass. A rule, which the logs don't prove, is marked as
+   such.
+
+What passes all this, can still fail in production for a reason, which no part of it has: a rule of the Telegram server,
+which nobody measured, a load, which the clients of the run don't make, or a method, whose answer the run doesn't check
+(["What it can't show"](#the-whole-server-as-in-production)).
+
+The results of this version (2026-12-28):
+
+| Check | Result |
+|---|---|
+| Release build | No warning in the server and in TDLib; 9 in `test/heap/heap_sampler_test.cpp` |
+| `test/run_all.sh` with the harness build | ALL TESTS PASSED in 66 minutes: the wire test 73 and 86 checks, `continuation-test` 122, 14 and 181, `continuation_test.py` 610 and 25, 4 seeds of the day run, the order test 133 110 runs |
+| `guard_check.sh` | 32 cases pass |
+| The whole server | 28 storms with 1 185 handovers and 4 days, no violation |
+| The day of a bot | The seeds 1-40 pass |
+| `mutations.py` | 24 of 24 are found |
+| ThreadSanitizer: R14, W23b, W35, W40, W40b, 7 scenarios of `continuation_test.py`, the 2003 orders of S19 in supergroups, 2 seeds of the day run | Pass; 7 reports, all of the known races of vanilla TDLib: 6 of the close of an instance and 1 of `Session::connection_send_query` ([A day of a bot](#a-day-of-a-bot)) |
+
+## Mutations
+
+`test/mutations/mutations.py` takes the fixes back one by one, as far as one place of one file does it, and shows, that
+the tests notice it: it compiles only the changed file, links the program of the test with it and runs the test, which
+must fail, while the same test passes without the change. The sources and the build directories aren't changed. The
+mutations, which need more, are in the sections above.
+
+```
+python3 test/mutations/mutations.py <build dir> <harness build dir> --parallel 4   # ALL OK: 24 of 24 mutations are found
+```
+
+The machine must have nothing else to do: a step of an instance, which a test holds, can be missed on a busy one.
+Results of 2026-12-28; the numbers of S19 are the orders of 8384, which end late, never or with an error, or have a
+wrong copy:
+
+| Fixed in | What is taken back | Found by |
+|---|---|---|
+| after v10.3.8 | In the cut the old instance keeps every update, also those, which an answer needs (v10.3.1 to v10.3.8) | `order_test.py`: 428 failures, 125 of them crashes, 71 as in production at `Check chat_info != nullptr` |
+| after v10.3.8 | It keeps no update, also none with QTS | `order_test.py`: 2064 runs with an update twice |
+| after v10.3.8 | `process_pending_pts_updates` drops the answer to a repeated send | S19: 66 orders late |
+| after v10.3.8 | `process_postponed_pts_updates` drops it | S19: 10 late |
+| after v10.3.8 | `process_all_pending_pts_updates` applies it as a new update | S19: 1490 with a wrong copy |
+| after v10.3.8 | The answer to a text is dropped during the first `getDifference` | S19: 15 never |
+| after v10.3.8 | The answer is dropped, if it is the first update of a channel | S19: 50 late |
+| after v10.3.8 | The channel difference drops a held answer, whose message it doesn't contain | S19: 769 late or failed |
+| after v10.3.8 | A channel difference, which ends below the PTS of the held answer, drops it | S19: 56 late |
+| after v10.3.8 | A second held copy of the message isn't told from the first one | S19: 138 with an error |
+| after v10.3.8 | A message, which the bot received as a new one, doesn't end its send | S19: 12 failed |
+| after v10.3.8 | The line `Confirm the send of` is missing | S19: 2845 |
+| after v10.3.8 | An update older than all remembered ones fails the session (v10.3.8) | `continuation_test.py old_updates` |
+| v10.3.8 | `getUpdates` is delayed, while the main session `#0` has queries (v10.3.6, v10.3.7) | `continuation_test.py slow_query` |
+| v10.3.8 | The cut doesn't wait for the queries of the main session `#0` | `continuation_test.py slow_query cancel_wait` |
+| v10.3.8 | The cut doesn't wait, until the relay of updates is clean | `continuation_test.py slow_query_gap` |
+| v10.3.7 | The key of a continued session is kept after its renewal | `continuation-test` W35 |
+| v10.3.7 | The answer to a repair, which comes after the gap was closed, is dropped (vanilla TDLib) | S18: 54 of 301 orders |
+| v10.3.7 | The answer to a repair is applied under the requested PTS (vanilla TDLib) | S18: 81 of 301 orders |
+| v10.3.7 | A bot with 2 main sessions leaves one to the next instance (v10.3.6) | `continuation_test.py two_sessions` |
+| v10.3.7 | Every old update of a channel is dropped at a cold start (v10.3.6) | S17 |
+| v10.3.5 | The next instance doesn't continue the main sessions (v10.3.4) | `continuation_test.py kinds` |
+| v10.3.5 | A chain of updates, which repeats a PTS and misses another one, is applied (vanilla TDLib) | S13 |
+| v10.3.3 | A message, which `getDifference` passed without returning it, is dropped (vanilla TDLib) | S11 |
 
 ## Graceful restarts
 

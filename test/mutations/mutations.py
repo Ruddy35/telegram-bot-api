@@ -12,9 +12,9 @@ passes, or whose place isn't in the sources anymore, fails the script.
 
 Usage: mutations.py <build dir> <harness build dir> [--only=<name>,...] [--parallel=<n>] [--logs=<dir>] [--list]
 <build dir> and <harness build dir> are those of test/run_all.sh, with Ninja as the generator and with all targets,
-which it builds. --parallel is the number of the compilers and of the runs of S19 at the same time; the other tests hold the
-steps of an instance and run one after another, so the machine must have nothing else to do. At the end the script
-prints the table in the format of VERIFICATION.md.
+which it builds. --parallel is the number of the compilers and of the runs of S19 at the same time; the other tests hold
+the steps of an instance and run one after another, so the machine must have nothing else to do. At the end the script
+prints a table of the mutations.
 """
 import argparse
 import collections

@@ -39,6 +39,8 @@ The oracle. Everything is decided by facts, which the fake server knows:
   message by its number after a later getDifference (`Successfully get missing server message`). How long it took, is
   printed; only the bound, with which a request counts as forgotten, is a time: a safety net, which ends the waiting;
 - every update reaches the bot exactly once with the text and the names, which it has, and update_id are consecutive.
+  An edit of a message of a supergroup or channel can come as the message again, instead of as edited_message, if the
+  second instance of a handover received the message only after the edit (RESTARTS.md, "Limits"), which is counted apart.
   Updates may be lost only in the documented limits of vanilla TDLib, which are counted apart: the window at the
   replacement of a key, a callback query in a container behind a jump of the seq in normal work, and an old update,
   which the server never sent before (RESTARTS.md, "Limits");
@@ -258,6 +260,7 @@ class Bot:
         seed = run.seed * 100 + index * 10
         self.random = random.Random(seed)
         self.fault_random = random.Random(seed + 2)
+        self.webhook_random = random.Random(seed + 4)
         self.trace_file = open(os.path.join(run.work, 'trace-%d.txt' % index), 'w')
         self.request_file = open(os.path.join(run.work, 'requests-%d.txt' % index), 'w')
         self.telegram = Telegram(bot_id, run.scheme, self.write_dc, self.o, random.Random(seed + 3), self.violation,
@@ -791,7 +794,7 @@ class Bot:
 
     async def on_webhook(self, reader, writer):
         """The webhook of the bot; it sometimes fails, and the server must send the update again then."""
-        r = random.Random(self.run.seed * 7 + len(self.received_ids))
+        r = self.webhook_random  # one for all connections, so that a connection after a failed one doesn't fail too
         try:
             while True:
                 head = (await reader.readuntil(b'\r\n\r\n')).decode()
@@ -826,6 +829,16 @@ class Bot:
             identity += (value.get('edit_date'),)
         return identity, value['chat'], text_of(value), value.get('from')
 
+    def get_edit_of_copy(self, event, update):
+        """The edit, which came as the message instead of as edited_message: the second instance of a handover received a
+        message of a supergroup or channel only after the user edited it (RESTARTS.md, "Limits")."""
+        value = update.get(event.kind)
+        if event.kind not in ('message', 'channel_post') or not event.delivered or event.box is self.telegram.common or \
+                self.handover is None and not any(time.time() < handover['close'] + 1 for handover in self.handovers):
+            return None
+        return self.telegram.by_identity.get(('edited_%s' % event.kind, value['chat']['id'], value['message_id'],
+                                              value.get('edit_date')))
+
     def on_update(self, update):
         now = time.time()
         self.log_request('update %s' % json.dumps(update))
@@ -834,6 +847,10 @@ class Bot:
         self.received_ids[update['update_id']] = identity
         if event is None:
             return self.violation('unexpected update', json.dumps(update)[:500])
+        edit = self.get_edit_of_copy(event, update)
+        if edit is not None:
+            self.limits['edits in a supergroup or channel, which came as the message again in a handover'] += 1
+            identity, event = edit.identity, edit
         event.delivered.append(now)
         self.received.append((update['update_id'], event, now))
         if len(event.delivered) > 1:

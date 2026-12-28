@@ -657,6 +657,10 @@ message"):
   edits of a message with the same type of content in the same second, the second one can be delivered twice or not at
   all. This applies to messages of all chats, since the old instance delivers messages of private chats and basic groups
   too (est. rare: the edit must come within about a second after the message is pushed to one instance).
+* If the bot edits its own message twice in the same second, the answer to the second request can have the former text,
+  although Telegram has the new one: a `getDifference` went over the update of the second edit, which TDLib held in a gap,
+  and TDLib can't tell the two edits by their date. The same happens without restarts, in vanilla TDLib with every edit,
+  which a `getDifference` goes over in this way ([VERIFICATION.md](VERIFICATION.md#the-whole-server-as-in-production)).
 * Without session continuation, that is for a bot with `session_count` 0 or 1, whose sessions use no temporary keys,
   or with `--tdlib-restart-no-session-continuation`, the behaviour of v10.3.4 stays: updates without a sequence
   (callback, inline, shipping and pre-checkout queries, custom events and queries), which Telegram pushed to a main
@@ -666,6 +670,11 @@ message"):
   fewer main sessions since then or the continuation fails
   (`Continued session_id <id> was created anew by the server`, `Don't continue session_id`, `Give up continued
   session_id`; see the table above).
+* A continued session, whose messages Telegram refuses 3 times without an answer to a query between them, is given up
+  (`Give up continued session_id`). What Telegram kept for it is lost, and in the old instance of the next handover also
+  what Telegram sends to it until the close. It was never seen in the logs of v10.3.5 to v10.3.7. Closed connections
+  don't give a session up, as up to v10.3.8
+  ([VERIFICATION.md](VERIFICATION.md#closed-connections-of-a-continued-session)).
 * An update without an identifier (a chosen inline result, a poll state, a custom event), which the Telegram server
   routes to two sessions, can be delivered twice or, if both copies also go through the relay, three times: the
   deduplication skips the copy of the other instance once, and a repeat of the same content can't be told from a new
@@ -792,5 +801,19 @@ the cut, `close` and a shutdown during the wait, a refused relay, two failures o
 of TDLib between the cut and the commit and sent messages in every phase ([VERIFICATION.md](VERIFICATION.md)). `log-tag-test` checks
 td-patch 0009 (see Log messages).
 
-The offline tests can't reproduce the traffic of real Telegram servers and downloading and sending of files; check
-them on test bots with a real load before using restarts in production.
+`test/handover/order/order_test.py` gives the server every kind of answer and update of TDLib at every step of a hot
+handover, with a fake TDLib ([VERIFICATION.md](VERIFICATION.md#the-order-test)). `test/restart/world.py` runs the
+unchanged server with two bots under random load, with the faults of the real Telegram server and one hot handover after
+another, and checks every answer and every update
+([VERIFICATION.md](VERIFICATION.md#the-whole-server-as-in-production)). What a release must pass, is in
+[VERIFICATION.md](VERIFICATION.md#before-a-release):
+
+```
+cmake --build <build dir> --target telegram-bot-api order-test-server restart-test-world-dc restart-test-world-preload
+python3 test/handover/order/order_test.py <build dir>/order-test-server
+python3 test/restart/world.py <build dir> --seconds 300 --seeds 1-4 --parallel 4
+```
+
+The fake Telegram servers of these tests follow the rules, which were measured in production logs; an unknown rule of the
+real server and downloading of files aren't tested, so check restarts on test bots with a real load before using them in
+production.
