@@ -197,13 +197,19 @@ without it, `[continue]` checks with it.
 * C7, the same without the option: today's behaviour: B opens new `session_id`s, which get `new_session_created`;
   Q2, M2 and Q4b are lost, and B's `auth.dropTempAuthKeys` doesn't keep K_1 and K_2.
 * C5, the server forgot S_1 before B grows: "created anew", and `getDifference` returns the message queued for it;
-  C9, a strict server answers every message of S_2 with `bad_msg_notification` 32: "Give up" after 3 connection
-  errors, then a new `session_id`, which works.
+  C9, a strict server answers every message of S_2 with `bad_msg_notification` 32: "Give up" after 3 refused
+  messages, then a new `session_id`, which works.
 * C9b, a strict server answers the continued S_2 at once with `bad_msg_notification` 17: the session fails, and its
   replacement opens a new `session_id`, because the table gives a session to one Session only: the records of S_1 and
   S_2 are erased, when B continues them.
 * C13, the fake DC answers queries of A, which it held, after A's close with 300 KiB each, queued for S_1 and S_2: B
   continues them, acknowledges the answers and keeps the sessions, without `Too many dropped packets` and "Give up".
+* C14-C17 (`closed_connections.h`), what makes a continued session be given up: 10 closed connections of healthy
+  sessions with updates and answers between them and 3 more in the old instance during the next handover (C14), 5
+  connections of every session at once, on which nothing is received (C15), a strict server, which refuses every message
+  of a session at once or after its first answer, alone or with pongs and updates between the refusals (C16), and every
+  sequence of the events of a session up to the length 4, `--closed-length=<n>` for another one (C17). Only C16 and the
+  refusals of C17 give a session up.
 * W23 (report RC2, P6 and 4.12 p. 3): A releases S_0 at the cut and closes; the test moves the clock of the table by
   11 s (`test_shift_handed_over_clock` of `0090`; an event, not a wait, since the review of round 3, F1), past the
   former limit of 10 s of the table, while another bot hands over sessions and syncs its keys, the code which

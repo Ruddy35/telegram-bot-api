@@ -329,9 +329,14 @@ return them. With the patch:
   the connection after 256 KiB of answers to unknown queries, before their acknowledgement goes out, so the server would
   send them again on every connection, until the session is given up. A `new_session_created` of the closed session,
   which it didn't acknowledge, is ignored; a new one is logged as `Continued session_id <id> was created anew by the
-  server ...` (the server forgot the session and its messages; `getDifference` follows). After 3 connection errors
-  within 60 seconds the session fails with `Give up continued session_id <id> after 3 connection errors: <error>`, and a
-  new `session_id` is used.
+  server ...` (the server forgot the session and its messages; `getDifference` follows). The session
+  fails with `Give up continued session_id <id> after 3 refused messages: <error>`, and a new `session_id` is used, only
+  if the server refuses the state of the session, for example its `seq_no`: it ignores a message and answers it with
+  `bad_msg_notification`, after which TDLib closes the connection (`Session::on_message_refused`), 3 times without an
+  answer to a query of the new Session between them. Closed connections don't count, however often they come, because the
+  server keeps the session with its updates; and only the answer to an own query shows that the server accepts the
+  messages of the Session, not an update, a pong or an answer to a query of the closed session (VERIFICATION.md, "Closed
+  connections of a continued session").
 - `auth.dropTempAuthKeys` of `TempAuthKeyWatchdog` keeps exactly the temporary keys in use: those of the running main
   Sessions of all instances of the bot in the process (the table `live_sessions`, which a Session changes in the same
   step as its key, `Session::update_live_session`, and in the same step, in which a session is handed over or
