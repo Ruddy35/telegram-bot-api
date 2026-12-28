@@ -809,6 +809,15 @@ replaced a time limit by a fact or can outlive a handover (`git diff v10.3.5..HE
 Everything else, what the diff adds to an instance, are flags, counters and identifiers of fixed size. The end of the
 first row was the only one, which no test checked over a renewal of the keys.
 
+The first row has a remainder in a process, whose bot is closed and doesn't come back (`close`): the last instance hands
+its sessions over as always, because TDLib can't know that no next one comes, and nothing ends the records before the
+expiration of their keys, at most 24 hours. A record has about 34 KB, nearly all of them the 2100 last `msg_id`s in 33624
+bytes, so a bot with 19 main sessions leaves about 0.65 MB for at most a day, far less than its instance had. `logOut`
+leaves nothing. That is why `continuation-test --day-seeds=1,2,3,4` in one process reported "something is kept: the
+instance keeps 3 handed over sessions" from the second seed on: they were the sessions of the bot of the previous seed.
+Now the test allows the records of the former bots, until TDLib logs their expiration, and none after it: in the second
+day all 3 expired.
+
 ## Graceful restarts
 
 `test/restart/restart_test.py <build dir> [scenario]...` runs a real server for every scenario. Test bots are marked as
