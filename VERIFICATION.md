@@ -515,7 +515,7 @@ without a limit (`losses=100`), which lose about 8 times more connections than b
 | 4 storms of 60 seconds | 0 of 4 pass, 50 updates lost | No update lost; one seed failed with 7 late answers, see below |
 | 28 storms of 300 seconds: 1 257 handovers, 275 916 requests, 52 942 lost connections | not run | No session given up; 26 of 28 pass, the other two show known limits of vanilla TDLib |
 | 4 days (`day`, 24 hours each): 107 handovers, 82 488 requests, 4 028 lost connections | not run | No session given up; 3 of 4 pass, the other one failed by a mistake of the test |
-| The 4 storms of 60 seconds and 12 of 300 seconds with the corrected test, among them the failed seeds; the latter: 571 handovers, 123 155 requests, 22 993 lost connections | not run | All pass |
+| With the corrected test the 4 storms of 60 seconds, the failed day and 12 storms of 300 seconds, among them the failed seeds; the latter: 571 handovers, 123 155 requests, 22 993 lost connections | not run | All pass |
 
 The four failed seeds aren't of this change. In one storm of 60 seconds a request of `auth.dropTempAuthKeys`, which was
 on its way, dropped a key, which a session had bound 23 ms before; the session noticed it 30 seconds later, and 7 sends
@@ -524,6 +524,10 @@ storms an album was answered in the order, in which TDLib confirmed its messages
 because the session replaced its key, while its connection was closed, and the instance closed before the first query
 with the new key, so the test didn't know of the replacement. The test counts these two as the limits now, which they
 are. And in one day the test created an update after its end and didn't wait for it.
+
+The other tests with the changed td-patch: `test/run_all.sh` without the harness build, the wire test (73 and 86 checks),
+`continuation-test` (122, 14 and 193), `continuation_test.py` (610), the seeds 1-8 of the day run in one process and
+`guard_check.sh` pass.
 
 **What remains.** A server, which refuses the state of a session by closing the connection without a notification,
 can't be told from a bad network, so the session would have no working connection until the process restarts, as a
