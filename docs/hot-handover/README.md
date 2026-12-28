@@ -25,7 +25,8 @@ The design was made offline: no token was used, and nothing connected to Telegra
 ### Status: Stage 3 implemented
 
 The Bot API part is implemented behind `--tdlib-restart-hot-handover` (user documentation: `BA/RESTARTS.md`, "Hot
-handover"; tests: `BA/VERIFICATION.md`, "Hot handovers"). The TDLib patches are in `td-patches/`: td-patch 0003
+handover"; tests: `BA/VERIFICATION.md`, "Hot handovers", "The order test" and "The whole server as in production"; what
+a release must pass: "Before a release" there). The TDLib patches are in `td-patches/`: td-patch 0003
 contains the drafts 0003 and 0004 of this document, and td-patch 0004 is the successor key; `BA/td-patches/README.md`
 explains the numbering. Sections 1-11 below are the design v2, from which the implementation deviates as follows.
 

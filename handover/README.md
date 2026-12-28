@@ -504,7 +504,9 @@ python3 test/restart/continuation_test.py <harness build dir>/bot-api --without-
 
 `test/run_all.sh <build dir> <harness build dir>` builds these targets and `wire-test`, `continuation-test` and
 `successor-key-test` in the harness build, runs these three and both commands with `--fail-if-skipped`, so a build
-without `0007` fails instead of being skipped. The image of `handover/Dockerfile`
+without `0007` fails instead of being skipped. `test/mutations/mutations.py <build dir> <harness build dir>` uses both
+builds to take the fixes back one by one ([VERIFICATION.md](../VERIFICATION.md#mutations)); the whole server under
+random load, `test/restart/world.py`, needs only the usual build. The image of `handover/Dockerfile`
 doesn't contain the server, so `handover/run_tests.sh offline` doesn't run it; with the build directory of the server
 (without `0007`) the test reports that it was skipped.
 
