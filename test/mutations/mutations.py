@@ -117,6 +117,41 @@ MUTATIONS = [Mutation(*fields) for fields in [
     ('start-of-channel-ignored', 'v10.3.7', 'Every old update of a channel is dropped at a cold start (v10.3.6)',
      UPDATES, 'bool UpdatesManager::is_after_start(int32 date) const {\n',
      'bool UpdatesManager::is_after_start(int32 date) const {\n  return false;\n', 'wire', 'S17'),
+    ('closed-connection-refusal', 'after v10.3.8', 'A continued session is given up after 3 closed connections within '
+     '60 seconds (v10.3.5 to v10.3.8)', SESSION, '''    if (status.is_error()) {
+      LOG(WARNING) << "Session connection with " ''', '''    static thread_local std::map<uint64, int> error_counts;
+    if (status.is_error() && is_continued_ && !close_flag_ && Time::now() < continued_at_ + 60 &&
+        ++error_counts[auth_data_.get_session_id()] >= 3) {
+      LOG(WARNING) << "Give up continued session_id " << auth_data_.get_session_id() << " after 3 connection errors";
+      on_session_failed(status.clone());
+    }
+    if (status.is_error()) {
+      LOG(WARNING) << "Session connection with " ''', 'continuation', 'C14'),
+    ('refusals-not-counted', 'after v10.3.8', 'A continued session is never given up, if the server refuses it',
+     SESSION, '++refused_message_count_ >= 3', '++refused_message_count_ < 0', 'continuation', 'C16'),
+    ('update-is-acceptance', 'after v10.3.8', 'An update counts as a proof that the server accepts the session',
+     SESSION, '''  last_activity_timestamp_ = Time::now();
+  continue_update(std::move(packet), 0);''', '''  last_activity_timestamp_ = Time::now();
+  refused_message_count_ = 0;
+  continue_update(std::move(packet), 0);''', 'continuation', 'C16'),
+    ('pong-is-acceptance', 'after v10.3.8', 'A pong counts as a proof', SESSION, '  has_pong_ = true;  // td-patch 0008\n',
+     '  has_pong_ = true;  // td-patch 0008\n  refused_message_count_ = 0;\n', 'continuation', 'C16'),
+    ('old-answer-is-acceptance', 'after v10.3.8', 'An answer to a query of the closed Session counts as a proof',
+     SESSION, '    if (is_continued_ && message_id <= continued_message_id_) {\n',
+     '    if (is_continued_ && message_id <= continued_message_id_) {\n      refused_message_count_ = 0;\n',
+     'continuation', 'C17'),
+    ('acceptance-ignored', 'after v10.3.8', 'An answer to a query of the Session does not count as a proof', SESSION,
+     '''  auth_data_.on_api_response();
+  refused_message_count_ = 0;''', '''  auth_data_.on_api_response();
+  refused_message_count_ += 0;''', 'continuation', 'C17'),
+    ('error-is-no-acceptance', 'after v10.3.8', 'An error does not count as an answer', SESSION,
+     '''    return;
+  }
+
+  refused_message_count_ = 0;''', '''    return;
+  }
+
+  refused_message_count_ += 0;''', 'continuation', 'C17'),
     ('sessions-not-continued', 'v10.3.5', 'The next instance does not continue the main sessions (v10.3.4)', CLIENT,
      '  return parameters_->tdlib_restart_hot_handover_ && parameters_->tdlib_restart_session_continuation_ &&',
      '  return false && parameters_->tdlib_restart_session_continuation_ &&', 'server', 'kinds'),

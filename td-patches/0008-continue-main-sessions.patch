@@ -57,9 +57,13 @@ handed over in the process (without it the patch only adds the sensor below):
 - new_session_created for the first message of the closed Session, which it didn't acknowledge, is re-sent by the
   server and ignored. A new one means that the server forgot the session with its messages: the warning "Continued
   session_id <id> was created anew by the server <t> seconds after it was continued", and getDifference as before.
-- After 3 connection errors within 60 seconds after the continuation, for example, if the server refuses the seq_no of
-  the session, the session fails with the warning "Give up continued session_id <id> after 3 connection errors:
-  <error>", and a new session_id is used.
+- If the server refuses the state of the session, for example, its seq_no, it ignores the messages of the client and
+  answers them with bad_msg_notification, after which TDLib closes the connection. After 3 such refusals without an
+  answer to a query of the new Session between them the session fails with the warning "Give up continued session_id
+  <id> after 3 refused messages: <error>", and a new session_id is used. Closed connections aren't counted, however many
+  there are, because the server keeps the session with its updates for the next one. Only an answer (rpc_result) to a
+  query, which the new Session sent, shows that the server accepts its messages: an update, a pong or an answer to a
+  query of the closed Session doesn't.
 - auth.dropTempAuthKeys of TempAuthKeyWatchdog keeps exactly the keys in use: those, which the running main Sessions of
   all instances of the bot in the process use now (a second table, which the Session changes in the same step as its key
   or the record), and those of the handed over sessions, which a Session is still going to continue. So a key is kept also
@@ -217,10 +221,20 @@ index 4f24e7b..4c16162 100644
      use_pfs_ = use_pfs;
    }
 diff --git a/td/mtproto/SessionConnection.cpp b/td/mtproto/SessionConnection.cpp
-index 9c1e702..b08a99a 100644
+index 9c1e702..e836aeb 100644
 --- a/td/mtproto/SessionConnection.cpp
 +++ b/td/mtproto/SessionConnection.cpp
-@@ -553,18 +553,37 @@ Status SessionConnection::on_slice_packet(const MsgInfo &info, Slice packet) {
+@@ -540,6 +540,9 @@ Status SessionConnection::on_slice_packet(const MsgInfo &info, Slice packet) {
+     }
+   });
+   if (is_mtproto_api) {
++    if (status.is_error() && constructor_id == mtproto_api::bad_msg_notification::ID) {
++      callback_->on_message_refused(status);  // td-patch 0008
++    }
+     return status;
+   }
+ 
+@@ -553,18 +556,37 @@ Status SessionConnection::on_slice_packet(const MsgInfo &info, Slice packet) {
    // It is an update... I hope.
    status = auth_data_->check_update(info.message_id);
    auto recheck_status = auth_data_->recheck_update(info.message_id);
@@ -260,7 +274,7 @@ index 9c1e702..b08a99a 100644
      return callback_->on_update(as_buffer_slice(packet));
    }
 diff --git a/td/mtproto/SessionConnection.h b/td/mtproto/SessionConnection.h
-index eb50e2b..8b08fca 100644
+index eb50e2b..26299b6 100644
 --- a/td/mtproto/SessionConnection.h
 +++ b/td/mtproto/SessionConnection.h
 @@ -85,6 +85,11 @@ class SessionConnection final
@@ -275,7 +289,16 @@ index eb50e2b..8b08fca 100644
    Slice get_debug_str() const {
      return raw_connection_ == nullptr ? Slice() : raw_connection_->extra().debug_str;
    }
-@@ -109,6 +114,11 @@ class SessionConnection final
+@@ -103,12 +108,20 @@ class SessionConnection final
+     virtual void on_server_time_difference_updated(bool force) = 0;
+ 
+     virtual void on_new_session_created(uint64 unique_id, MessageId first_message_id) = 0;
++    // td-patch 0008: the server ignored a message, and the connection will be closed
++    virtual void on_message_refused(const Status &status) {
++    }
+     virtual void on_session_failed(Status status) = 0;
+ 
+     virtual void on_container_sent(MessageId container_message_id, vector<MessageId> message_ids) = 0;
      virtual Status on_pong(double ping_time, double pong_time, double current_time) = 0;
  
      virtual Status on_update(BufferSlice packet) = 0;
@@ -1661,7 +1684,7 @@ index fee9548..3905159 100644
    void update_session_count();
    void destroy_auth_keys(Promise<> promise);
 diff --git a/td/telegram/net/Session.cpp b/td/telegram/net/Session.cpp
-index 49a7bed..c59c947 100644
+index 49a7bed..ad85f84 100644
 --- a/td/telegram/net/Session.cpp
 +++ b/td/telegram/net/Session.cpp
 @@ -10,10 +10,12 @@
@@ -2135,21 +2158,7 @@ index 49a7bed..c59c947 100644
    auto raw_connection = current_info_->connection_->move_as_raw_connection();
    Scheduler::unsubscribe_before_close(raw_connection->get_poll_info().get_pollable_fd_ref());
    raw_connection->close();
-@@ -674,6 +1045,13 @@ void Session::on_closed(Status status) {
-       yield();
-     }
-   } else {
-+    if (status.is_error() && is_continued_ && !close_flag_ && Time::now() < continued_at_ + 60 &&
-+        ++continued_error_count_ >= 3) {
-+      // td-patch 0008: the server may refuse the continued state, for example, its seq_no; a new session_id is used
-+      LOG(WARNING) << "Give up continued session_id " << auth_data_.get_session_id() << " after "
-+                   << continued_error_count_ << " connection errors: " << status;
-+      on_session_failed(status.clone());
-+    }
-     if (status.is_error()) {
-       LOG(WARNING) << "Session connection with " << sent_queries_.size() << " pending requests was closed: " << status
-                    << ' ' << current_info_->connection_->get_name();
-@@ -713,9 +1091,26 @@ void Session::on_closed(Status status) {
+@@ -713,9 +1084,26 @@ void Session::on_closed(Status status) {
  
  void Session::on_new_session_created(uint64 unique_id, mtproto::MessageId first_message_id) {
    LOG(INFO) << "New session " << unique_id << " created with first " << first_message_id;
@@ -2176,7 +2185,26 @@ index 49a7bed..c59c947 100644
    if (is_main_) {
      LOG(DEBUG) << "Sending updatesTooLong to force getDifference";
      BufferSlice packet(4);
-@@ -876,10 +1271,29 @@ Status Session::on_update(BufferSlice packet) {
+@@ -744,6 +1132,18 @@ void Session::on_new_session_created(uint64 unique_id, mtproto::MessageId first_
+   }
+ }
+ 
++// td-patch 0008: called before the connection is closed, because the server ignored a message and answered it with a
++// bad_msg_notification. If the server refuses the state, which the Session took over, for example, its seq_no, it refuses
++// the messages on the next connections, too, so a new session_id is used after 3 refusals without an answer to a query
++// of this Session between them. A closed connection isn't a refusal: the server keeps the session with its updates
++void Session::on_message_refused(const Status &status) {
++  if (is_continued_ && !close_flag_ && ++refused_message_count_ >= 3) {
++    LOG(WARNING) << "Give up continued session_id " << auth_data_.get_session_id() << " after "
++                 << refused_message_count_ << " refused messages: " << status;
++    on_session_failed(status.clone());
++  }
++}
++
+ void Session::on_session_failed(Status status) {
+   if (status.is_error()) {
+     LOG(WARNING) << "Session failed: " << status;
+@@ -876,10 +1276,29 @@ Status Session::on_update(BufferSlice packet) {
      last_success_timestamp_ = Time::now();
    }
    last_activity_timestamp_ = Time::now();
@@ -2206,7 +2234,7 @@ index 49a7bed..c59c947 100644
  Status Session::on_message_result_ok(mtproto::MessageId message_id, BufferSlice packet, size_t original_size) {
    last_success_timestamp_ = Time::now();
  
-@@ -891,6 +1305,12 @@ Status Session::on_message_result_ok(mtproto::MessageId message_id, BufferSlice
+@@ -891,6 +1310,12 @@ Status Session::on_message_result_ok(mtproto::MessageId message_id, BufferSlice
      LOG(DEBUG) << "Drop result to " << message_id << tag("original_size", original_size)
                 << tag("response_tl", format::as_hex(response_tl_id));
  
@@ -2219,7 +2247,23 @@ index 49a7bed..c59c947 100644
      if (original_size > 16 * 1024) {
        dropped_size_ += original_size;
        if (dropped_size_ > (256 * 1024)) {
-@@ -1428,6 +1848,7 @@ void Session::on_handshake_ready(Result<unique_ptr<mtproto::AuthKeyHandshake>> r
+@@ -904,6 +1329,7 @@ Status Session::on_message_result_ok(mtproto::MessageId message_id, BufferSlice
+   }
+ 
+   auth_data_.on_api_response();
++  refused_message_count_ = 0;  // td-patch 0008: the server accepted a message of this Session
+   Query &query = it->second;
+   VLOG(net_query) << "Return query result " << query.net_query_;
+ 
+@@ -1000,6 +1426,7 @@ void Session::on_message_result_error(mtproto::MessageId message_id, int error_c
+     return;
+   }
+ 
++  refused_message_count_ = 0;  // td-patch 0008: the server accepted a message of this Session
+   Query &query = it->second;
+   VLOG(net_query) << "Return query error " << query.net_query_;
+ 
+@@ -1428,6 +1855,7 @@ void Session::on_handshake_ready(Result<unique_ptr<mtproto::AuthKeyHandshake>> r
          on_auth_key_updated();
        } else {
          auth_data_.set_tmp_auth_key(handshake->release_auth_key());
@@ -2228,7 +2272,7 @@ index 49a7bed..c59c947 100644
            registered_temp_auth_key_ = TempAuthKeyWatchdog::register_auth_key_id(auth_data_.get_tmp_auth_key().id());
          }
 diff --git a/td/telegram/net/Session.h b/td/telegram/net/Session.h
-index 9b49fa9..e8414f9 100644
+index 9b49fa9..5f56a81 100644
 --- a/td/telegram/net/Session.h
 +++ b/td/telegram/net/Session.h
 @@ -63,13 +63,30 @@ class Session final
@@ -2279,15 +2323,18 @@ index 9b49fa9..e8414f9 100644
 +  bool has_pong_ = false;  // the server answered in the Session
 +  double continued_at_ = 0;
 +  mtproto::MessageId continued_message_id_;  // the last message of the closed Session
-+  int32 continued_error_count_ = 0;
++  int32 refused_message_count_ = 0;  // without an answer to a query of the Session between them
 +  uint32 new_session_created_count_ = 0;
 +  size_t unacknowledged_count_ = 0;  // at the last close of a connection
 +
    static constexpr double ACTIVITY_TIMEOUT = 60 * 5;
    static constexpr size_t MAX_INFLIGHT_QUERIES = 1024;
  
-@@ -225,9 +258,16 @@ class Session final
+@@ -223,11 +256,19 @@ class Session final
+   void on_server_time_difference_updated(bool force) final;
+ 
    void on_new_session_created(uint64 unique_id, mtproto::MessageId first_message_id) final;
++  void on_message_refused(const Status &status) final;
    void on_session_failed(Status status) final;
  
 +  bool can_continue() const;

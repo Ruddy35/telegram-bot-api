@@ -79,7 +79,7 @@ TIME_FREE_TESTS = ['test/restart/hot_handover_test.py', 'test/restart/continuati
                    'test/handover/order/order_test.py', 'test/handover/order/stand.py',
                    'test/handover/relay_test.cpp', 'test/log_tag/log_tag_test.cpp', 'handover/wire_test.cpp',
                    'handover/continuation_test.cpp', 'handover/all_orders.h', 'handover/day_run.h',
-                   'handover/successor_key_test.cpp']
+                   'handover/closed_connections.h', 'handover/successor_key_test.cpp']
 # a quantity of time in the code of a check: the clock, a latency, a duration, an age, a wait or a time of a line
 TIME_QUANTITY = re.compile(r'time\.time\(\)|\bnow\(\)|\bline_time\(|\b\w*(latenc|elapsed|duration|uptime|_age\b|age_seconds|'
                            r'_times?\b|waited|route_seconds|seconds_before)\w*')

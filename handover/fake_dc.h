@@ -38,7 +38,8 @@
 // answers every message of a session with a bad_msg_notification; forget_key() answers every message encrypted with a
 // key with the transport error -404, so that TDLib creates a new key; set_time_offset() moves the clock of the server for
 // the msg_ids of the sessions of a key; send_result_and_bad_msg_to_session() answers a query and fails it in one
-// container.
+// container. refuse_last_message(), send_pong() and lose_connections() are single events of a server or of a bad network
+// (closed_connections.h).
 //
 // The measured rules of the server about pushed updates (VERIFICATION.md, "Old updates, which the server sends again"):
 // - the updates assigned to a key go to one of its sessions: the one, whose last query outside of invokeWithoutUpdates
@@ -778,11 +779,46 @@ class FakeDc {
     connection->loses_next_packet = true;
     return true;
   }
+  // the next connections, whose first packet is encrypted with the key, are closed instead of reading it, the number is
+  // count, so the client gets nothing on them
+  void lose_connections(uint64 key_id, int count) {
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    lost_connections_[key_id] = count;
+  }
+  // the number of the connections, which lose_connections() still has to close
+  int lost_connections_left(uint64 key_id) {
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    return lost_connections_[key_id];
+  }
   // a strict server: from now on every client message of the session is ignored and answered with
-  // bad_msg_notification with the code (0: the session is accepted again)
-  void reject_session(uint64 key_id, uint64 session_id, int32 code) {
+  // bad_msg_notification with the code (0: the session is accepted again); answers_pings: a pong comes before it, so the
+  // client receives something between the refusals
+  void reject_session(uint64 key_id, uint64 session_id, int32 code, bool answers_pings = false) {
     std::lock_guard<std::mutex> guard(session_mutex_);
     rejected_sessions_[{key_id, session_id}] = code;
+    answers_rejected_pings_ = answers_pings;
+  }
+  // the server says once with bad_msg_notification that it ignored the last client message of the session; returns
+  // whether it was sent
+  bool refuse_last_message(uint64 key_id, uint64 session_id, int32 code) {
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    auto it = sessions_.find({key_id, session_id});
+    if (it == sessions_.end()) {
+      return false;
+    }
+    auto &session = it->second;
+    add_session_event("bad_msg", session.connection, 0, it->first, session.last_msg_id, code);
+    auto body = Tl().i32(0xa7eff811).i64(session.last_msg_id).i32(static_cast<uint32>(session.last_seq_no)).i32(code).s;
+    return session_send(it->first, session, body, true, false);
+  }
+  // one more pong for the last ping of the session; returns whether it was sent
+  bool send_pong(uint64 key_id, uint64 session_id) {
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    auto it = sessions_.find({key_id, session_id});
+    return it != sessions_.end() && it->second.last_ping.first != 0 &&
+           session_send(it->first, it->second,
+                        Tl().i32(0x347773c5).i64(it->second.last_ping.first).i64(it->second.last_ping.second).s, true,
+                        false);
   }
   // from now on the msg_ids of the server messages in the sessions of the key are created `offset` seconds later
   void set_time_offset(uint64 key_id, int32 offset) {
@@ -884,6 +920,7 @@ class FakeDc {
     int32 last_seq_no = 0;
     std::set<uint64> query_msg_ids;  // the accepted content-related client messages, see on_msgs_state_req
     uint64 last_update_query = 0;  // see SessionInfo
+    std::pair<uint64, uint64> last_ping;  // the msg_id and the ping_id
   };
   enum class Relevance { Any, Content, NotContent };
   std::atomic<bool> session_layer_{false};
@@ -891,6 +928,8 @@ class FakeDc {
   std::map<SessionKey, ServerSession> sessions_;
   vector<SessionEvent> session_events_;
   std::map<SessionKey, int32> rejected_sessions_;  // the code of bad_msg_notification for every client message
+  bool answers_rejected_pings_ = false;            // see reject_session
+  std::map<uint64, int> lost_connections_;         // see lose_connections
   std::set<uint64> lost_ack_msg_ids_;              // see lose_acks
   std::set<uint64> acked_msg_ids_;                 // see is_acked
   uint64 update_query_count_ = 0;                  // the queries outside of invokeWithoutUpdates
@@ -1003,6 +1042,24 @@ class FakeDc {
     return write_all(connection.fd, frame.data(), frame.size());
   }
 
+  // closes the connection at its first packet, if lose_connections() told it
+  bool is_connection_lost(Connection &connection, uint64 key_id) {
+    {
+      std::lock_guard<std::mutex> guard(connection.write_mutex);
+      if (connection.has_session) {
+        return false;
+      }
+    }
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    auto it = lost_connections_.find(key_id);
+    if (it == lost_connections_.end() || it->second == 0) {
+      return false;
+    }
+    it->second--;
+    shutdown(connection.fd, SHUT_RDWR);
+    return true;
+  }
+
   // ---------------------------------------------------------------- session layer, under session_mutex_
   void add_session_event(const char *kind, int connection, int other_connection, const SessionKey &key, uint64 msg_id,
                          int32 value) {
@@ -1090,6 +1147,9 @@ class FakeDc {
     if (session.connection == id) {
       return;
     }
+    if (id < session.connection && !is_live(id, key)) {
+      return;  // the last packet of a closed connection, which its thread reads after the first one of the next connection
+    }
     auto previous = session.connection;
     if (is_live(previous, key)) {
       add_session_event("duplicate", id, previous, key, first_msg_id, 0);
@@ -1121,7 +1181,8 @@ class FakeDc {
   }
 
   // the checks of a client message by a server; a bad message is ignored and answered with bad_msg_notification
-  bool check_client_message(const WireMessage &base, uint64 msg_id, int32 seq_no, Relevance relevance) {
+  bool check_client_message(const WireMessage &base, uint64 msg_id, int32 seq_no, Relevance relevance,
+                            uint64 ping_id = 0) {
     if (!session_layer_) {
       return true;
     }
@@ -1136,6 +1197,9 @@ class FakeDc {
     auto rejected = rejected_sessions_.find(key);
     if (rejected != rejected_sessions_.end() && rejected->second != 0) {
       code = rejected->second;
+      if (answers_rejected_pings_ && ping_id != 0) {
+        session_send(key, session, Tl().i32(0x347773c5).i64(msg_id).i64(ping_id).s, true, false);
+      }
     } else if (session.last_msg_id != 0 && msg_id <= session.last_msg_id) {
       code = 16;  // msg_id too low
     } else if (session.last_msg_id != 0 && (seq_no < session.last_seq_no ||
@@ -1157,6 +1221,9 @@ class FakeDc {
     session.last_seq_no = seq_no;
     if (relevance == Relevance::Content) {
       session.query_msg_ids.insert(msg_id);
+    }
+    if (ping_id != 0) {
+      session.last_ping = {msg_id, ping_id};
     }
     return true;
   }
@@ -1409,6 +1476,9 @@ class FakeDc {
       return;
     }
     auto connection_state = get_connection(connection);
+    if (connection_state != nullptr && is_connection_lost(*connection_state, base.key_id)) {
+      return;
+    }
     base.session_id = td::as<uint64>(plain.data() + 8);
     uint64 salt = td::as<uint64>(plain.data());
     uint64 msg_id = td::as<uint64>(plain.data() + 16);
@@ -1703,7 +1773,13 @@ class FakeDc {
     WireMessage message = base;
     message.msg_id = msg_id;
     if (id != 0x3072cfa1 && mtproto_ids.count(id) != 0) {  // service message: ack, ping, msgs_state_req, ...
-      if (!check_client_message(base, msg_id, seq_no, id == 0x62d6b459 ? Relevance::NotContent : Relevance::Any)) {
+      bool is_ping = (id == 0xf3427b8c || id == 0x7abe77ec) && body.size() >= 12;  // ping(_delay_disconnect)
+      uint64 ping_id = 0;
+      if (is_ping) {
+        ping_id = td::as<uint64>(body.begin() + 4);
+      }
+      if (!check_client_message(base, msg_id, seq_no, id == 0x62d6b459 ? Relevance::NotContent : Relevance::Any,
+                                ping_id)) {
         return;
       }
       if (id == 0x62d6b459) {
@@ -1716,7 +1792,7 @@ class FakeDc {
         on_get_future_salts(base, msg_id, body);
       }
       message.name = tl_name(id);
-      if (auto_service_ && (id == 0xf3427b8c || id == 0x7abe77ec) && body.size() >= 12) {  // ping(_delay_disconnect)
+      if (auto_service_ && is_ping) {
         send_message(base.connection, Tl().i32(0x347773c5).i64(msg_id).i64(td::as<uint64>(body.begin() + 4)).s, true,
                      false);
       }

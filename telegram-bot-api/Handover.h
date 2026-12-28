@@ -175,8 +175,8 @@ class HandoverDedup {
   static constexpr double CLOSED_CONTENT_KEY_TTL = 60.0;
   // queries, updates of polls and versions are remembered so long after they were queued, or after the end of the
   // handover, during which they were queued, a limit of memory: TDLib acknowledges a received message within 30
-  // seconds, usually with its next ping within about 2 seconds, and gives a session up after 3 connection errors within
-  // 60 seconds (td-patch 0008); the next instance handles the relay copies of the old one, as they come
+  // seconds, usually with its next ping within about 2 seconds, and the next instance drops a later repeat in a session,
+  // which it continued, by its msg_id (td-patch 0008); it handles the relay copies of the old one, as they come
   static constexpr double QUERY_KEEP_TIME = 120.0;
   // at most so many last queued queries and updates of polls are remembered
   static constexpr std::size_t QUERY_RING_SIZE = 4096;

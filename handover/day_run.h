@@ -277,6 +277,8 @@ class DayRun {
   std::map<string, size_t> send_by_text_;
   int64 size_request_ = 0;
   int size_failures_ = 0;  // consecutive
+  int former_records_ = handed_over_record_count();  // in the table of the process, of the bots of the previous seeds
+  std::set<uint64> all_handed_over_sessions_;
   int64 last_query_id_ = 1000000;
   bool has_seq_ = false;     // a part of the callback queries comes in containers with a seq
   double old_share_ = 0;     // the part of the lost connections and handovers with old updates
@@ -971,7 +973,16 @@ class DayRun {
       handed_over_sessions_.erase(session_id);
       closed_sessions_.push_back(session_id);
     } else if (line.find("Hand over session_id ") != string::npos) {
-      handed_over_sessions_.insert(parse_after(line, "Hand over session_id "));
+      auto session_id = parse_after(line, "Hand over session_id ");
+      handed_over_sessions_.insert(session_id);
+      all_handed_over_sessions_.insert(session_id);
+    } else if (line.find("Drop handed over session_id ") != string::npos &&
+               line.find(", which expired ") != string::npos) {
+      // the last instance of a former bot closed without a next one
+      if (all_handed_over_sessions_.count(parse_after(line, "Drop handed over session_id ")) == 0) {
+        former_records_--;
+        counts_["expired sessions of former bots"]++;
+      }
     } else if (line.find("Update auth key in session_id ") != string::npos) {
       auto new_key_id = parse_after(line.substr(line.find("Update auth key in session_id ") + 30), " to ");
       if (new_key_id != 0) {
@@ -1108,7 +1119,8 @@ class DayRun {
     auto size = [&](const string &name) {
       return number_before(text, " " + name);
     };
-    std::map<string, int64> limits = {{"handed over sessions", 0},
+    // the sessions of the bots of the previous seeds stay handed over, until their keys expire (process_line)
+    std::map<string, int64> limits = {{"handed over sessions", former_records_},
                                       {"live sessions", 3},
                                       {"copies in the journal", 0},
                                       {"pending and", 0},

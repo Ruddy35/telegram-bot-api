@@ -638,7 +638,7 @@ message"):
 | `Skip too old pushed <kind> of <n>: <update> created at <date>, <t> seconds ago, from main session with auth key <id>` (td-patch 0008) | Telegram sent an update again, which is older than all updates, which the session remembers; it was acknowledged and skipped. Whether the bot received it, when it came first, isn't known (at least 2 of the 6 of production were repeats). If it never came before, it is lost: a query for good, a message, unless `getDifference` returned it. The line has the type and the PTS of the update, but not its content; at most 20 lines a second (`; <n> earlier skipped pushes weren't logged`), and `<n> too old` in the line `Close ... main session_id` counts all of them |
 | `Session failed: <reason>` (TDLib) | TDLib opens another session. What Telegram sends to the failed one meanwhile is lost, as by vanilla TDLib; if it happens in the old instance after the cut, all updates of its key until the close of the instance. Since the release after v10.3.8 an old update isn't a reason anymore |
 | `Continued session_id <id> was created anew by the server ...` (td-patch 0008) | The server forgot the session with what it kept for it: its updates without a sequence are lost; messages come with `getDifference` |
-| `Don't continue session_id <id> ...` and `Give up continued session_id <id> ...` (td-patch 0008) | The session isn't continued or is given up, so what the server kept for it is lost, as without continuation |
+| `Don't continue session_id <id> ...` and `Give up continued session_id <id> ...` (td-patch 0008) | The session isn't continued or is given up, so what the server kept for it is lost, as without continuation. A session is given up only after Telegram refused its messages 3 times (`bad_msg_notification`, for example `SeqNo is too low`) without an answer to a query between them, never because of closed connections (up to v10.3.8 after 3 of them within 60 seconds) |
 | `Close retired TDLib instance of bot <id> ..., because of the lifetime limit` | The old instance was closed with unhandled work, a failure; what it dropped is logged by `Dropped ... while closing`; the pushes it received were copied, but an update from the result of its own request, which TDLib held, can be lost (report RC2, K5) |
 | `Failure of the duplicate guard of the hot handover: 65536 <what> are remembered, ...` and `The duplicate guard of the hot handover forgot <n> remembered updates at the limit ...` | A long overlap reached the safety net of memory of the duplicate guard: the oldest queries, poll updates or message versions (`<what>`) were forgotten, and a late copy of a forgotten one can be delivered again, a duplicate |
 | `The journal of the relay of updates of the bot is full: ...` and `Stop the relay of updates of the bot: ..., <n> not kept in the full journal, ...` (td-patch 0008) | The journal of the relay was full (100000 copies or 64 MiB of their bytes; it keeps exact copies, so its memory is bounded), a failure (report RC2, 4.8 row 8). Before the commit the release of `#0` fails, and the handover is cancelled (`failed to release the first main session: The journal of the relay of updates is full`). After the commit the journal is broken, until the new instance is authorized or the old one takes it over: the check of the old instance before its close fails with the error 409, and the server keeps it (`Keep retired TDLib instance of bot <id>: The journal of the relay of updates is full, and the next instance isn't authorized`, then `The next instance of bot <id> was authorized or failed twice: retired TDLib instance can be closed`), at the latest until its lifetime; so a push, which it receives during its close, reaches the authorized new instance at once, and every copy, which the journal didn't keep, is of a push, which the old instance handled itself. A residue: if the new instance fails before its authorization, while the journal is full, its second attempt can miss a copy of a push, which the failed attempt received on its own sessions; the journal keeps copies only until the new instance is authorized |
@@ -670,10 +670,13 @@ message"):
   fewer main sessions since then or the continuation fails
   (`Continued session_id <id> was created anew by the server`, `Don't continue session_id`, `Give up continued
   session_id`; see the table above).
-* A continued session is given up after 3 connection errors within 60 seconds, also if it works between them
+* A continued session, whose messages Telegram refuses 3 times without an answer to a query between them, is given up
   (`Give up continued session_id`). What Telegram kept for it is lost, and in the old instance of the next handover also
-  what Telegram sends to it until the close. The line isn't in the complete logs of v10.3.5 to v10.3.7; a run with many
-  closed connections shows it ([VERIFICATION.md](VERIFICATION.md#the-whole-server-as-in-production)).
+  what Telegram sends to it until the close. It was never seen in the logs of v10.3.5 to v10.3.7. Closed connections
+  don't give a session up, as up to v10.3.8
+  ([VERIFICATION.md](VERIFICATION.md#closed-connections-of-a-continued-session)).
+* As in vanilla TDLib, what Telegram queued for a session, whose connection is closed, is lost, if the session replaces
+  its temporary key before its next connection: messages come by `getDifference`, callback queries don't.
 * An update without an identifier (a chosen inline result, a poll state, a custom event), which the Telegram server
   routes to two sessions, can be delivered twice or, if both copies also go through the relay, three times: the
   deduplication skips the copy of the other instance once, and a repeat of the same content can't be told from a new
@@ -734,7 +737,8 @@ message"):
   records of other bots).
 * As in vanilla TDLib, `auth.dropTempAuthKeys` can meet the replacement of a key: if a session replaces its temporary key,
   while the request, which was made before, is on its way, the Telegram server drops the new key, and the session creates
-  one more. If the request itself waited for this session, and the server also drops the key, with which the request came
+  one more, when it notices that: once in a test after 30 seconds, and the requests, which waited for it, were answered
+  only then. If the request itself waited for this session, and the server also drops the key, with which the request came
   (it isn't documented), the session gets new keys again and again, because TDLib sends the same request again in it (est.:
   1 of 100 000 renewals and handovers; the day run shows it with `--day-drop-own-key`,
   [VERIFICATION.md](VERIFICATION.md#a-day-of-a-bot)). The log then has `Update auth key in session_id <id>` for one

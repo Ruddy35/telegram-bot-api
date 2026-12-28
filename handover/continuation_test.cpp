@@ -40,11 +40,12 @@
 // C7, the same without the option: today's behaviour, unchanged by the patch: Q2, M2 and Q4b are lost, B opens new
 //   session_ids, and its auth.dropTempAuthKeys doesn't keep K_1 and K_2.
 // C5, the server forgot S_1 ("created anew", getDifference) and a strict server refuses S_2 with bad_msg_notification
-//   32 (C9: "Give up" after 3 connection errors, then a new session_id that works).
+//   32 (C9: "Give up" after 3 refused messages, then a new session_id that works).
 // C9b, a strict server refuses the continued S_2 at once with bad_msg_notification 17: the session fails, and its
 //   replacement opens a new session_id (the table gives a session to one Session only).
 // C13, the server sends again a 300 KiB answer to a query of the closed Session in the continued session: B
 //   acknowledges it and keeps the session, without "Too many dropped packets" and "Give up".
+// C14-C17, closed connections don't give a continued session up, but refusals do (closed_connections.h).
 // W23, the clock of the table of handed over sessions moves 11 seconds after the release and the close of the old
 //   one (the test hook of handover/0090), and another bot runs the code, which dropped sessions of the table after 10
 //   seconds before: the sessions are kept by events, so the
@@ -86,7 +87,7 @@
 // The scenarios W1-W40 of report RC2, 6.6, each in every order of its held events (all_orders.h; "orders" runs all).
 //
 // Usage: continuation_test <work dir> <telegram_api.tl> <mtproto_api.tl>
-//     [--only=C0,C1,C7,C5,C9b,C13,W23,C10,C11,C12,R0,R8,R3,R9,R9b,R9c,R9d,R10,R11,R12,R12b,R12c,R13,R14,orders,W1,...]
+//     [--only=C0,C1,C7,C5,C9b,C13,C14,C15,C16,C17,W23,C10,C11,C12,R0,R8,R3,R9,R9b,R9c,R9d,R10,R11,R12,R12b,R12c,R13,R14,orders,W1,...]
 // Every check must pass: "baseline" checks hold with and without the option, "today" checks hold without it, and
 // "continuation" checks with it.
 
@@ -1756,7 +1757,7 @@ void run_forgotten_and_refused(Driver &driver, const TestRsaKey &rsa, int64 fing
   driver.call(b->client, set_option({"xkeep_temp_auth_keys", 'e'}));
   driver.call(b->client, set_option({"xsingle_main_session", 'e'}));
   string anew = "Continued session_id " + str(S1) + " was created anew by the server";
-  string give_up = "Give up continued session_id " + str(S2) + " after 3 connection errors";
+  string give_up = "Give up continued session_id " + str(S2) + " after 3 refused messages";
   bool created_anew = driver.wait([&] { return !log_with(anew, t_resize).empty(); }, 10);
   bool gave_up = driver.wait([&] { return !log_with(give_up, t_resize).empty(); }, 40);
   auto t_give_up = now();
@@ -3385,6 +3386,7 @@ void run_relay(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const s
 }
 
 #include "all_orders.h"
+#include "closed_connections.h"
 #include "day_run.h"
 
 // R14 (td-patch 0008), an update older than all updates, which a main session remembers: it is acknowledged at once and
@@ -3625,7 +3627,7 @@ int main(int argc, char **argv) {
   if (argc < 4) {
     std::printf(
         "Usage: %s <work dir> <telegram_api.tl> <mtproto_api.tl> "
-        "[--only=C0,C1,C7,C5,C9b,C13,W23,C10,C11,C12,R0,R8,R3,R9,R9b,R9c,R9d,R10,R11,R12,R12b,R12c,R13,R14,orders,W1,.."
+        "[--only=C0,C1,C7,C5,C9b,C13,C14,C15,C16,C17,W23,C10,C11,C12,R0,R8,R3,R9,R9b,R9c,R9d,R10,R11,R12,R12b,R12c,R13,R14,orders,W1,.."
         ".] "
         "| [--day-seeds=<seed>[,<seed>...] [--day-hours=<hours>] [--day-drop-own-key] "
         "[--day-old-share=<0-1>]]\n",
@@ -3640,6 +3642,7 @@ int main(int argc, char **argv) {
   double day_hours = 26;
   bool day_drop_own_key = false;
   double day_old_share = -1;
+  size_t closed_length = 4;
   for (int i = 4; i < argc; i++) {
     string arg = argv[i];
     if (arg.substr(0, 7) == "--only=") {
@@ -3650,6 +3653,8 @@ int main(int argc, char **argv) {
       day_hours = std::atof(arg.c_str() + 12);
     } else if (arg == "--day-drop-own-key") {
       day_drop_own_key = true;
+    } else if (arg.substr(0, 16) == "--closed-length=") {
+      closed_length = static_cast<size_t>(std::atoi(arg.c_str() + 16));
     } else if (arg.substr(0, 16) == "--day-old-share=") {
       day_old_share = std::atof(arg.c_str() + 16);
     }
@@ -3894,6 +3899,26 @@ int main(int argc, char **argv) {
   // report RC2, 6.6: the scenarios W1-W37 in every order of their held events (all_orders.h)
   if (want(only, "R14")) {
     run_old_updates(driver, Context{rsa, fingerprint, work_dir});
+  }
+  // ================================================================== closed connections and refusals
+  for (const char *scenario : {"C14", "C15", "C16", "C17"}) {
+    if (want(only, scenario)) {
+      Driver actor_driver(true);
+      Context context{rsa, fingerprint, work_dir};
+      switch (scenario[2]) {
+        case '4':
+          run_healthy_session(actor_driver, context);
+          break;
+        case '5':
+          run_silent_connections(actor_driver, context);
+          break;
+        case '6':
+          run_strict_server(actor_driver, context);
+          break;
+        default:
+          run_event_sequences(actor_driver, context, closed_length);
+      }
+    }
   }
   run_all_orders(rsa, fingerprint, work_dir, only);
 

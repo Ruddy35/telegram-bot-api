@@ -18,6 +18,8 @@ Modes:
 - day: the clock of the server and of Telegram runs up to 60 times faster and slower during a handover, so that every
   main session renews its temporary key at the time, when TDLib does it, 2 minutes before it expires. The saved keys
   have random ages, so also a run of 2 hours has renewals.
+In both the connections of random sessions are closed often, several times in a minute for each session, as in a bad
+network; a server up to v10.3.8 gives a continued session up after 3 of them, so it needs `losses=2`.
 
 A seed decides, what Telegram and the clients do and which options a run has (--local with a webhook for the second
 bot, or uploads, which the server delays, and getUpdates for both). It doesn't control the threads, so a seed repeats
@@ -32,7 +34,8 @@ The oracle. Everything is decided by facts, which the fake server knows:
   apart: a send, which got so many errors, that vanilla TDLib gives up (429 after a total pause of more than 8 seconds,
   although Telegram may have created the message); an edit, whose first answer was lost with its session, and whose
   repeated query fails with "message is not modified"; the second edit of a message in one second, which is answered with
-  the former text, if a getDifference went over it;
+  the former text, if a getDifference went over it; an album, whose messages are answered in the order, in which TDLib
+  confirmed them, if a difference or a repair returned a part of them before the answer;
 - no request stays without an answer after Telegram answered it, and TDLib never drops the answer and restores the
   message by its number after a later getDifference (`Successfully get missing server message`). How long it took, is
   printed; only the bound, with which a request counts as forgotten, is a time: a safety net, which ends the waiting;
@@ -112,8 +115,8 @@ STORM = dict(
     skipped_repair=0.05,  # the share of the repairs, which leave out such an update
     seq=0.05,            # the share of the callback queries with a seq
     lost_answer=0.004,   # the share of the answers, whose connection is lost
-    closes=0.5,          # connections closed in a second
-    losses=2,            # lost connections of a session in a minute; see Key.can_lose_connection
+    closes=3.0,          # connections closed in a second
+    losses=100,          # lost connections of a session in a minute; see Key.can_lose_connection
     forgets=0.08,        # sessions forgotten in a second
     old=0.08,            # times in a second, when some updates become old
     renewals=6,          # the main sessions of a bot, whose keys are renewed during the run
@@ -358,7 +361,7 @@ class Bot:
     async def create_events(self):
         while not self.run.is_stopping:
             await asyncio.sleep(self.random.expovariate(self.o['events']))
-            if self.telegram.is_ready:
+            if self.telegram.is_ready and not self.run.is_stopping:  # nobody waits for an update created after the end
                 self.telegram.create_event()
 
     async def create_faults(self):
@@ -624,7 +627,16 @@ class Bot:
         messages = answer['result'] if isinstance(answer['result'], list) else [answer['result']]
         updates = sends[0].updates
         if [message['message_id'] for message in messages] != [update.message['id'] for update in updates]:
-            return 'the messages are %s' % [update.message['id'] for update in updates]
+            # the messages of an album are answered in the order, in which TDLib confirms them (vanilla): those, which a
+            # difference or a repair returned, while the query had no answer yet, come first
+            order = {update.message['id']: min(update.returned or float('inf'), update.repaired or float('inf'))
+                     for update in updates}
+            updates = sorted(updates, key=lambda update: order[update.message['id']])
+            if min(order.values()) == float('inf') or \
+                    [message['message_id'] for message in messages] != [update.message['id'] for update in updates]:
+                return 'the messages are %s' % [update.message['id'] for update in sends[0].updates]
+            texts = [texts[sends[0].updates.index(update)] for update in updates]
+            self.limits['albums in another order, because a difference returned a part of them before the answer'] += 1
         if [text_of(message) for message in messages] != texts:
             return 'the texts are %s' % texts
         for message, update in zip(messages, updates):

@@ -485,8 +485,8 @@ The Telegram server sends an update again only within seconds after the close of
 received message within 30 seconds (`ACK_DELAY` of `td/td/mtproto/SessionConnection.h`), usually with its next ping
 within about 2 seconds (`ping_must_delay` of an online connection is `rtt()`, at least 2 seconds), the new instance
 continues the sessions of the old one at its close (the table of td-patch 0008 keeps them by events, not for a fixed
-time) and gives a session up after 3 connection errors within 60 seconds, and the relay sends the copies of the old
-instance to the new one, as they are published. So 120 seconds after the close keep every update, which can come again
+time) and drops a repeat in a continued session by its `msg_id`, however late a bad network lets it come, and the relay
+sends the copies of the old instance to the new one, as they are published. So 120 seconds after the close keep every update, which can come again
 (a limit of memory, not of correctness: report RC2, 4.10), and the memory of a bot is that of its queries of the last 2 minutes, about 50 bytes each
 (est.), and nothing for a quiet bot: old entries are forgotten with the next queued query and once a second. A query, which wasn't queued, for example, because `allowed_updates` excluded it, isn't
 remembered. A skipped update

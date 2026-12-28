@@ -150,8 +150,9 @@ class Key:
         self.lost = []  # the times, when Telegram closed the connection of the session
 
     def can_lose_connection(self, max_count):
-        """The next instance gives up a session, which it continued, after 3 connection errors in a minute, with the
-        updates, which the server keeps for it (RESTARTS.md, "Session continuation"), so there are at most 2."""
+        """A session can lose its connection as often as it happens. The limit is for a server up to v10.3.8, which gives
+        a continued session up after 3 closed connections in a minute, with the updates, which Telegram keeps for it or
+        sends to it later: such a server needs losses=2 (VERIFICATION.md, "Closed connections of a continued session")."""
         self.lost = [t for t in self.lost if t > time.time() - 60]
         return len(self.lost) < max_count
 
@@ -598,9 +599,9 @@ class Telegram:
             if previous is not None:
                 key.is_main |= previous.is_main
                 key.lost = previous.lost
-                if previous.is_main and previous.replaced is None:
-                    # a request, which drops the former key, can come before the first query with the new one
-                    previous.replaced, previous.replacement = time.time(), key_id
+                if previous.is_main and previous.replacement is None:
+                    # a request, which drops the former key, can come before the first query with the new one (drop_keys)
+                    previous.replaced, previous.replacement = previous.replaced or time.time(), key_id
                     self.stats['renewals of a key'] += 1
                     if self.is_handover:
                         self.stats['renewals of a key in a handover'] += 1
@@ -628,7 +629,11 @@ class Telegram:
             if not key.is_living or not key.is_main:
                 continue
             if key.id not in kept and key.id != key_id:
-                if key.replaced is None and key.has_updates:
+                if key.replaced is None and key.expires <= time.time() + 120:
+                    # TDLib replaces a key 2 minutes before it expires; the session has the new one, but it made no query
+                    # with it yet, maybe because its connection is closed, and if its instance closes now, it never does
+                    key.replaced = time.time()
+                elif key.replaced is None and key.has_updates:
                     self.stats['dropped keys of sessions, which TDLib closed'] += 1
                 self.drop_key(key, 'was dropped by a request')
             elif key.replacement in kept:
