@@ -6,8 +6,8 @@
 // v10.3.8 gave it up after 3 closed connections within 60 seconds, whatever came between them, and what the server kept
 // for it or sent to it later was lost.
 //
-// C14, a healthy session: 3, 5 and 10 closed connections with updates and answers between them, with the delays of TDLib
-//   between the connections, and 3 more in the old instance during the next handover: the sessions stay, and every update
+// C14, a healthy session: 3, 5 and 10 closed connections with updates and answers between them and the delays of TDLib
+//   before the next ones, and 3 more in the old instance during the next handover: the sessions stay, and every update
 //   reaches the bot once.
 // C15, a bad network right after the handover: connections of all sessions at once, on which nothing is received.
 // C16, a strict server, which ignores every message of the session from its continuation on, with the codes 32 and 33,
@@ -15,10 +15,11 @@
 //   other sessions stay, and the new session works; bad_msg_notification 16 and 20, after which TDLib sends the message
 //   again on the same connection, aren't refusals.
 // C17, every sequence of the events of a session up to a length (--closed-length=<n>, 4 by default): a - an answer to a
-//   query of this Session, o - to a query of the closed one, u - an update, p - a pong, c - the server closes the
-//   connection, b - it refuses a message. After every event a reference of three lines says, whether the session is given
-//   up. The sequences run one after another in the three sessions of the bot, separated by an answer; a given up session
-//   gets the next one after the next handover, which continues its replacement.
+//   query of this Session (true and an error by turns), o - an answer to a query of the closed Session, u - an update,
+//   p - a pong, c - the server closes the connection, b - it refuses a message. After every event a reference of three
+//   lines says, whether the session is given up. The sequences run one after another in the three sessions of the bot,
+//   separated by an answer; a given up session gets the next one after the next handover, which continues its
+//   replacement.
 
 namespace {
 
@@ -160,8 +161,9 @@ class ContinuedBot {
       msg_id = pending.front();
       pending.erase(pending.begin());
     }
-    answers_++;
-    return dc.send_result_to_session(bot.S[i], msg_id, tl_bool_true(), bot.K[i]);
+    // every second answer is an error: it shows as well that the server accepted the query
+    auto result = (++answers_ & 1) != 0 ? tl_bool_true() : tl_rpc_error(400, "FAKE_DC_ERROR");
+    return dc.send_result_to_session(bot.S[i], msg_id, result, bot.K[i]);
   }
   // whether the instances handled all answers
   bool all_answered() {
@@ -205,16 +207,18 @@ class ContinuedBot {
   }
   // the lines of the running instance about the closed connections of the session since the index of the log
   size_t closed_count(size_t from, int i) {
-    return lines_since(from, client(), {"Session:2:main#" + td::to_string(i) + "]", "pending requests was closed: [Err"})
-        .size();
+    // [Error : 0 : Connection closed] or [PosixError : Broken pipe : 32 : ...]; its code is equal to that of the refusal
+    // "msg_seqno too low", so a refusal can't be told by the code of the error
+    auto name = "Session:2:main#" + td::to_string(i) + "]";
+    return lines_since(from, client(), {name, "pending requests was closed: ["}).size();
   }
   // whether the session was given up in the last play()
   bool is_given_up(int i) const {
     return !lines_since(play_start_, 0, {"Give up continued session_id " + str(bot.S[i]) + " "}).empty();
   }
 
-  // plays one event in each session (' ': none) and waits for their facts; TDLib doesn't wait before the next connection,
-  // because the network type is set again
+  // plays one event in each session (space: none) and waits for its fact; TDLib opens the next connection without a
+  // delay, because the network type is set again
   bool play(const string &events) {
     auto from = log_size();
     play_start_ = from;
