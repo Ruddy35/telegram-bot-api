@@ -599,9 +599,9 @@ class Telegram:
             if previous is not None:
                 key.is_main |= previous.is_main
                 key.lost = previous.lost
-                if previous.is_main and previous.replaced is None:
-                    # a request, which drops the former key, can come before the first query with the new one
-                    previous.replaced, previous.replacement = time.time(), key_id
+                if previous.is_main and previous.replacement is None:
+                    # a request, which drops the former key, can come before the first query with the new one (drop_keys)
+                    previous.replaced, previous.replacement = previous.replaced or time.time(), key_id
                     self.stats['renewals of a key'] += 1
                     if self.is_handover:
                         self.stats['renewals of a key in a handover'] += 1
@@ -629,7 +629,11 @@ class Telegram:
             if not key.is_living or not key.is_main:
                 continue
             if key.id not in kept and key.id != key_id:
-                if key.replaced is None and key.has_updates:
+                if key.replaced is None and key.expires <= time.time() + 120:
+                    # TDLib replaces a key 2 minutes before it expires; the session has the new one, but it made no query
+                    # with it yet, maybe because its connection is closed, and if its instance closes now, it never does
+                    key.replaced = time.time()
+                elif key.replaced is None and key.has_updates:
                     self.stats['dropped keys of sessions, which TDLib closed'] += 1
                 self.drop_key(key, 'was dropped by a request')
             elif key.replacement in kept:

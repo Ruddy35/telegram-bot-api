@@ -34,7 +34,8 @@ The oracle. Everything is decided by facts, which the fake server knows:
   apart: a send, which got so many errors, that vanilla TDLib gives up (429 after a total pause of more than 8 seconds,
   although Telegram may have created the message); an edit, whose first answer was lost with its session, and whose
   repeated query fails with "message is not modified"; the second edit of a message in one second, which is answered with
-  the former text, if a getDifference went over it;
+  the former text, if a getDifference went over it; an album, whose messages are answered in the order, in which TDLib
+  confirmed them, if a difference or a repair returned a part of them before the answer;
 - no request stays without an answer after Telegram answered it, and TDLib never drops the answer and restores the
   message by its number after a later getDifference (`Successfully get missing server message`). How long it took, is
   printed; only the bound, with which a request counts as forgotten, is a time: a safety net, which ends the waiting;
@@ -626,7 +627,16 @@ class Bot:
         messages = answer['result'] if isinstance(answer['result'], list) else [answer['result']]
         updates = sends[0].updates
         if [message['message_id'] for message in messages] != [update.message['id'] for update in updates]:
-            return 'the messages are %s' % [update.message['id'] for update in updates]
+            # the messages of an album are answered in the order, in which TDLib confirms them (vanilla): those, which a
+            # difference or a repair returned, while the query had no answer yet, come first
+            order = {update.message['id']: min(update.returned or float('inf'), update.repaired or float('inf'))
+                     for update in updates}
+            updates = sorted(updates, key=lambda update: order[update.message['id']])
+            if min(order.values()) == float('inf') or \
+                    [message['message_id'] for message in messages] != [update.message['id'] for update in updates]:
+                return 'the messages are %s' % [update.message['id'] for update in sends[0].updates]
+            texts = [texts[sends[0].updates.index(update)] for update in updates]
+            self.limits['albums in another order, because a difference returned a part of them before the answer'] += 1
         if [text_of(message) for message in messages] != texts:
             return 'the texts are %s' % texts
         for message, update in zip(messages, updates):
