@@ -48,8 +48,8 @@
 //   answer to a repair has, if TDLib never repaired its PTS, because the gap had other ones too. These losses are
 //   counted and printed separately;
 // - an update, which was delivered before it became old, isn't delivered again, and no main session fails because of old
-//   ones; an old one, which the server never sent before, is skipped, unless a getDifference or a repair returns it: such
-//   losses are counted and printed (RESTARTS.md, "Limits");
+//   ones; an old one, which the server never sent before, is skipped, unless a getDifference or a repair returns it, in a
+//   handover maybe to both instances: such losses are counted and printed (RESTARTS.md, "Limits");
 // - every message of the bot is confirmed exactly once, and isn't reported as a new message;
 // - auth.dropTempAuthKeys never keeps a replaced key, never drops a key in use, and the server forgets every replaced key
 //   long before it expires;
@@ -1829,7 +1829,8 @@ class DayRun {
     std::lock_guard<std::mutex> guard(server_->mutex);
     for (auto &u : updates_) {
       if (u.is_old) {
-        if (is_delivered_again(u.key)) {
+        // both instances of a handover can deliver an update, which the server never sent before, as every other one
+        if (!u.is_never_sent && is_delivered_again(u.key)) {
           violation("old update delivered again", u.key);
         } else if (u.is_never_sent) {
           counts_[string(is_delivered(u.key) ? "received" : "lost") + " old updates never sent before " + u.kind]++;
