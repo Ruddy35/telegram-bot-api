@@ -25,7 +25,7 @@ fi
 cd "$(dirname "$0")/.."
 
 cmake --build "$build" --target telegram-bot-api heap-sampler-test container-test handover-test log-tag-test relay-test \
-  restart-test-fake-auth restart-test-fake-updates restart-test-fake-dc
+  restart-test-fake-auth restart-test-fake-updates restart-test-fake-dc order-test-server
 
 echo "=== td::Container after an overflow of the generation of a slot"
 "$build/container-test"
@@ -59,6 +59,9 @@ python3 test/test_docs.py
 
 echo "=== the switch of a hot handover in every order of its events: the exhaustive model, RC2, v10.3.5, mutations"
 python3 test/handover/model/model_check.py
+
+echo "=== every answer and update of TDLib at every step of a hot handover: the server with a fake TDLib"
+python3 test/handover/order/order_test.py "$build/order-test-server"
 
 echo "=== server"
 python3 test/restart/restart_test.py "$build"
