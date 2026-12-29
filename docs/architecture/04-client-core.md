@@ -387,7 +387,8 @@ restart (hot): as above, but can_finish_restart_pause() ignores the active reque
 continue_restart (hot): cut deadline = now + 2 s
 Draining (hot): -> GoingOffline at once; the answer to network-off -> start_hot_retirement at once, no quiet wait ->
 Retiring: setOption(xkeep_temp_auth_keys=true), setOption(xinvoke_without_updates=true); its answer is the cut:
-          is_update_buffering_ (updates go to pending_updates_); setDatabaseEncryptionKey("") (binlog barrier);
+          is_update_buffering_ (the updates with QTS, is_dropped_by_retirement, go to pending_updates_; all others
+          and the answers of TDLib are handled at once, in their order); setDatabaseEncryptionKey("") (binlog barrier);
           copy_database_and_switch on scheduler 10 of webhook certificates, which has no long tasks
           (is_copying_ defers cancel_restart; the deadline is checked when the task starts and before the pointer is
           written); a changed database is copied once more after a new barrier

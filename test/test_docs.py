@@ -45,13 +45,14 @@ class DocsTest(unittest.TestCase):
         options = set(re.findall(r'"([a-z][a-z0-9-]+)"', read(os.path.join('telegram-bot-api', 'telegram-bot-api.cpp'))))
         # only options parsed by the tools, so that a literal of a server option in a test doesn't hide a stale document
         for tool in ['verify/latency_ab.py', 'verify/verify_memory_accuracy.py', 'test_docker.py',
-                     'handover/model/model_check.py', 'handover/model/handover_model.py']:
+                     'handover/model/model_check.py', 'handover/model/handover_model.py',
+                     'handover/order/order_test.py', 'restart/world.py']:
             options |= set(re.findall(r"add_argument\('--([a-z][a-z0-9-]+)'", read(os.path.join('test', tool))))
         options |= {'server-arg'}  # option of test/restart/restart_test.py
         # options of restart-test-fake-dc (test/restart/fake_dc.cpp) and of test/restart/continuation_test.py
         options |= {'handover', 'without-continuation'}
         # options of continuation-test (handover/continuation_test.cpp)
-        options |= {'only', 'day-seeds', 'day-hours', 'day-drop-own-key'}
+        options |= {'only', 'day-seeds', 'day-hours', 'day-drop-own-key', 'day-old-share'}
         options |= {'recursive', 'build', 'target', 'git', 'dry-run'}  # 'diff --git' is a header of patches
         options |= {'name', 'stop-timeout', 'build-arg', 'env-file'}  # options of docker
         for doc in DOCS:
@@ -75,9 +76,10 @@ TIME_FREE_TESTS = ['test/restart/hot_handover_test.py', 'test/restart/continuati
                    'test/restart/repeated_message_test.py', 'test/handover/model/handover_model.py',
                    'test/handover/model/model_check.py', 'test/handover/model/key_model.py',
                    'test/handover/handover_test.cpp',
+                   'test/handover/order/order_test.py', 'test/handover/order/stand.py',
                    'test/handover/relay_test.cpp', 'test/log_tag/log_tag_test.cpp', 'handover/wire_test.cpp',
                    'handover/continuation_test.cpp', 'handover/all_orders.h', 'handover/day_run.h',
-                   'handover/successor_key_test.cpp']
+                   'handover/closed_connections.h', 'handover/successor_key_test.cpp']
 # a quantity of time in the code of a check: the clock, a latency, a duration, an age, a wait or a time of a line
 TIME_QUANTITY = re.compile(r'time\.time\(\)|\bnow\(\)|\bline_time\(|\b\w*(latenc|elapsed|duration|uptime|_age\b|age_seconds|'
                            r'_times?\b|waited|route_seconds|seconds_before)\w*')

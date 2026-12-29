@@ -84,7 +84,7 @@ index 716499e..7efbc1f 100644
          td_->updates_manager_->set_retired(get_option_boolean(name));
        }
 diff --git a/td/telegram/Td.cpp b/td/telegram/Td.cpp
-index c657e1a..b0e1be7 100644
+index b0b7263..98558d5 100644
 --- a/td/telegram/Td.cpp
 +++ b/td/telegram/Td.cpp
 @@ -125,6 +125,11 @@
@@ -276,7 +276,7 @@ index c657e1a..b0e1be7 100644
    updates_manager_->on_continued_session(auth_key_id);
  }
  
-@@ -984,6 +1151,19 @@ void Td::clear() {
+@@ -1008,6 +1175,19 @@ void Td::clear() {
  }
  
  void Td::close() {
@@ -297,7 +297,7 @@ index c657e1a..b0e1be7 100644
  }
  
 diff --git a/td/telegram/UpdatesManager.cpp b/td/telegram/UpdatesManager.cpp
-index fc486db..7d7a993 100644
+index 8007247..469debe 100644
 --- a/td/telegram/UpdatesManager.cpp
 +++ b/td/telegram/UpdatesManager.cpp
 @@ -127,6 +127,11 @@
@@ -405,7 +405,7 @@ index 98d2796..9eb3dd9 100644
    uint64 get_relay_instance_id();
    void start_processing_old_seq_updates();
 diff --git a/td/telegram/net/Session.cpp b/td/telegram/net/Session.cpp
-index 9c9790f..b4db448 100644
+index ab295e2..0ce3ddd 100644
 --- a/td/telegram/net/Session.cpp
 +++ b/td/telegram/net/Session.cpp
 @@ -51,11 +51,17 @@
@@ -523,7 +523,7 @@ index 9c9790f..b4db448 100644
    LOG(INFO) << "Close session (external)";
    bool is_failed = close_flag_;  // td-patch 0008: set by on_session_failed
    close_flag_ = true;
-@@ -1280,14 +1353,45 @@ Status Session::on_update(BufferSlice packet) {
+@@ -1285,14 +1358,45 @@ Status Session::on_update(BufferSlice packet) {
      last_success_timestamp_ = Time::now();
    }
    last_activity_timestamp_ = Time::now();
@@ -574,8 +574,8 @@ index 9c9790f..b4db448 100644
 -  return Status::OK();
  }
  
- Status Session::on_message_result_ok(mtproto::MessageId message_id, BufferSlice packet, size_t original_size) {
-@@ -1928,7 +2032,8 @@ void Session::auth_loop(double now) {
+ // td-patch 0008: the server sends an update again on every new connection, until it is acknowledged. Whether an update
+@@ -1948,7 +2052,8 @@ void Session::auth_loop(double now) {
    if (auth_data_.need_main_auth_key()) {
      create_gen_auth_key_actor(MainAuthKeyHandshake);
    }
@@ -586,10 +586,10 @@ index 9c9790f..b4db448 100644
    }
  }
 diff --git a/td/telegram/net/Session.h b/td/telegram/net/Session.h
-index 7dd1db8..f9da787 100644
+index 5f56a81..ebbf07d 100644
 --- a/td/telegram/net/Session.h
 +++ b/td/telegram/net/Session.h
-@@ -201,6 +201,9 @@ class Session final
+@@ -204,6 +204,9 @@ class Session final
    bool is_released_ = false;   // released by xrelease_first_main_session while the instance runs
    Promise<Unit> release_promise_;
    bool is_continued_ = false;  // the session continues a session of a closed Session
@@ -599,16 +599,16 @@ index 7dd1db8..f9da787 100644
    bool was_created_anew_ = false;
    bool has_pong_ = false;  // the server answered in the Session
    double continued_at_ = 0;
-@@ -264,6 +267,9 @@ class Session final
+@@ -268,6 +271,9 @@ class Session final
    void on_container_sent(mtproto::MessageId container_message_id, vector<mtproto::MessageId> message_ids) final;
  
    Status on_update(BufferSlice packet) final;
 +  // test only (handover/0090-test-only-hold-hooks.patch): the hold point H1 before (step 0) and after (step 2) the
 +  // publication of the push in the relay
 +  void continue_update(BufferSlice packet, int32 step);
+   bool on_too_old_update(mtproto::MessageId message_id, BufferSlice packet) final;
  
    void on_message_ack(mtproto::MessageId message_id) final;
-   Status on_message_result_ok(mtproto::MessageId message_id, BufferSlice packet, size_t original_size) final;
 diff --git a/td/telegram/net/SessionMultiProxy.cpp b/td/telegram/net/SessionMultiProxy.cpp
 index ec369cd..0c7371f 100644
 --- a/td/telegram/net/SessionMultiProxy.cpp
@@ -693,7 +693,7 @@ index be769a8..c9726a4 100644
  
  }  // namespace td
 diff --git a/td/telegram/net/SessionProxy.cpp b/td/telegram/net/SessionProxy.cpp
-index 24f791f..22f6ef2 100644
+index 5f11b63..cf6ba0e 100644
 --- a/td/telegram/net/SessionProxy.cpp
 +++ b/td/telegram/net/SessionProxy.cpp
 @@ -32,6 +32,11 @@
@@ -708,7 +708,7 @@ index 24f791f..22f6ef2 100644
  namespace mtproto {
  class RawConnection;
  }  // namespace mtproto
-@@ -235,6 +240,12 @@ void SessionProxy::send(NetQueryPtr query) {
+@@ -246,6 +251,12 @@ void SessionProxy::send(NetQueryPtr query) {
      return;
    }
    open_session(true);
@@ -721,7 +721,7 @@ index 24f791f..22f6ef2 100644
    query->debug(PSTRING() << get_name() << ": sent to session");
    send_closure(session_, &Session::send, std::move(query));
  }
-@@ -289,12 +300,13 @@ void SessionProxy::release_session(Promise<Unit> promise) {
+@@ -300,12 +311,13 @@ void SessionProxy::release_session(Promise<Unit> promise) {
  
  void SessionProxy::close_session(const char *source) {
    LOG(INFO) << "Close session from " << source;
@@ -736,7 +736,7 @@ index 24f791f..22f6ef2 100644
      return;
    }
    // There are several assumption that make this code OK
-@@ -337,6 +349,29 @@ void SessionProxy::open_session(bool force) {
+@@ -348,6 +360,29 @@ void SessionProxy::open_session(bool force) {
      send_closure_later(G()->td(), &Td::on_update, telegram_api::make_object<telegram_api::updates>(),
                         tmp_auth_key_.id());
    }

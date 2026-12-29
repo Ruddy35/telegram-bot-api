@@ -1,8 +1,10 @@
-// The day run (included by continuation_test.cpp, --day-seeds=<seed>[,<seed>...] [--day-hours=<hours>]): a bot works for
-// more than a day of the clock of TDLib, so that every main session renews its temporary key at least once, with a
-// steady stream of random updates and several hot handovers, with the real TDLib against the fake DC. The scenarios of
-// all_orders.h play every order of a few events; none of them lived for a day, so they missed the defect of v10.3.6,
-// which begins, when the key of a continued session is renewed. The day run looks for such defects without knowing them.
+// The day run (included by continuation_test.cpp, --day-seeds=<seed>[,<seed>...] [--day-hours=<hours>]
+// [--day-old-share=<0-1>], the part of the lost connections and handovers with old updates instead of that of the seed):
+// a bot works for more than a day of the clock of TDLib, so that every main session renews its temporary key at least
+// once, with a steady stream of random updates and several hot handovers, with the real TDLib against the fake DC. The
+// scenarios of all_orders.h play every order of a few events; none of them lived for a day, so they missed the defect of
+// v10.3.6, which begins, when the key of a continued session is renewed. The day run looks for such defects without
+// knowing them.
 //
 // The clock. The test moves both clocks, which TDLib and the fake DC read, together: td::Time::now() with
 // td::Time::jump_in_future, and the system clock, td::Clocks::system(), with the clock_gettime of this program
@@ -10,10 +12,14 @@
 // 15 seconds otherwise, always after every scheduler of the instances handled what was due (Driver::run_all_schedulers).
 // 26 hours take about 75 seconds.
 //
-// The server follows the rules, which the production logs of v10.3.5 and v10.3.6 show (VERIFICATION.md, "The renewal of
-// the temporary keys"):
-// - an update is assigned to the session of one of the living keys of the bot, whether a client reads it or not; a key
-//   lives, until it expires or an auth.dropTempAuthKeys without it is handled;
+// The server follows the rules, which the production logs of v10.3.5-v10.3.7 show (VERIFICATION.md, "The renewal of the
+// temporary keys" and "Old updates, which the server sends again"):
+// - an update is assigned to one of the living keys of the bot, and of the sessions of this key to the one, whose last
+//   query outside of invokeWithoutUpdates came last, whether a client reads it or not; a key lives, until it expires or
+//   an auth.dropTempAuthKeys without it is handled. Until v10.3.8 the day run chose the session with the last client
+//   message instead, and so gave the updates to a session, which a retired instance opened instead of a failed one,
+//   although all queries of this session are wrapped: that hid the loss of the updates of the failed one;
+// - an update without a known acknowledgement is sent again on every new connection of its session, however old it is;
 // - getDifference passes an update assigned to a living key, without returning it (in a half of the seeds it returns a
 //   part of them nevertheless, so that TDLib gets both copies), and never returns an update up to the PTS, from which an
 //   earlier getDifference or repair of any instance started;
@@ -27,8 +33,9 @@
 //
 // The seed decides everything, which the test does and when: the updates (new messages, also with inverted identifiers,
 // edits, deletions with pts_count 2, callback queries, channel posts), their delays, so that gaps appear, the messages of
-// the bot and their deletions, the late answers of the server, the lost connections, the forgotten sessions, and the
-// handovers: one starts at the renewal of a key, one is cancelled, in one the next instance fails and a second attempt
+// the bot and their deletions, the late answers of the server, the lost connections, the forgotten sessions, the old
+// updates (in three quarters of the seeds, before a part of the lost connections and of the handovers: the server sends
+// them again at the cut or in another phase), and the handovers: one starts at the renewal of a key, one is cancelled, in one the next instance fails and a second attempt
 // starts. The threads of TDLib and of the fake DC aren't controlled, so the same seed repeats the same schedule, but not
 // every interleaving.
 //
@@ -40,6 +47,9 @@
 //   seq, while the container was on its way (RESTARTS.md, "Limits"), but not in a handover; and a message, which only the
 //   answer to a repair has, if TDLib never repaired its PTS, because the gap had other ones too. These losses are
 //   counted and printed separately;
+// - an update, which was delivered before it became old, isn't delivered again, and no main session fails because of old
+//   ones; an old one, which the server never sent before, is skipped, unless a getDifference or a repair returns it, in a
+//   handover maybe to both instances: such losses are counted and printed (RESTARTS.md, "Limits");
 // - every message of the bot is confirmed exactly once, and isn't reported as a new message;
 // - auth.dropTempAuthKeys never keeps a replaced key, never drops a key in use, and the server forgets every replaced key
 //   long before it expires;
@@ -79,6 +89,8 @@ struct DayUpdate {
   int32 seq = 0;               // of the container of a callback query, or 0
   bool is_seq_passed = false;  // the state in an answer of getDifference had this or a later seq
   bool is_seq_passed_in_handover = false;
+  bool is_old = false;         // the client received 2100 newer updates in the session, before the server sent it again
+  bool is_never_sent = false;  // or before the server sent it at all
 };
 
 class DayRandom {
@@ -105,7 +117,7 @@ class DayRandom {
 class DayRun {
  public:
   DayRun(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const string &work_dir, uint64 seed, double hours,
-         bool drop_own_key, int bot)
+         bool drop_own_key, double old_share, int bot)
       : driver_(driver)
       , bot_(bot)
       , seed_(seed)
@@ -114,10 +126,12 @@ class DayRun {
       , update_random_(seed * 4 + 1)
       , handover_random_(seed * 4 + 2)
       , clock_random_(seed * 4 + 3)
+      , old_random_(seed + 0x6f6c64)
       , dir_(work_dir + "/day-" + str(seed)) {
     server_ = create_server(rsa, fingerprint, bot);
     dc_ = server_->dc.get();
     server_->keeps_requesting_key = !drop_own_key;
+    old_share_ = old_share >= 0 ? old_share : old_random_.chance(0.25) ? 0 : old_random_.uniform(0.3, 1);
     trace_.open(work_dir + "/day-" + str(seed) + ".trace");
   }
   DayRun(const DayRun &) = delete;
@@ -202,6 +216,7 @@ class DayRun {
   DayRandom update_random_;
   DayRandom handover_random_;
   DayRandom clock_random_;
+  DayRandom old_random_;  // of the old updates and of the queries of the bot, so that the rest of a seed doesn't change
   string dir_;
   td::unique_ptr<Server> server_;
   FakeDc *dc_ = nullptr;
@@ -262,8 +277,14 @@ class DayRun {
   std::map<string, size_t> send_by_text_;
   int64 size_request_ = 0;
   int size_failures_ = 0;  // consecutive
+  int former_records_ = handed_over_record_count();  // in the table of the process, of the bots of the previous seeds
+  std::set<uint64> all_handed_over_sessions_;
   int64 last_query_id_ = 1000000;
   bool has_seq_ = false;     // a part of the callback queries comes in containers with a seq
+  double old_share_ = 0;     // the part of the lost connections and handovers with old updates
+  vector<uint64> old_sessions_;  // with old updates, which the server didn't send again yet
+  int old_waiting_ = 0;          // the sessions, whose updates aren't old yet
+  int command_count_ = 0;
   double return_given_ = 0;  // the part of the updates of living keys, which getDifference returns nevertheless
 
   // ---------------------------------------------------------------- randomness
@@ -367,7 +388,7 @@ class DayRun {
         others.push_back(tl_update(*u, true));
       }
       if (u->kind == 'o') {  // updateMessageID
-        others.push_back(Tl().i32(0x4e90bfd6).i32(static_cast<uint32>(u->id)).i64(static_cast<uint64>(u->random_id)).s);
+        others.push_back(tl_update_message_id(static_cast<int32>(u->id), u->random_id));
       }
     }
     return Tl()
@@ -520,13 +541,14 @@ class DayRun {
     return true;
   }
 
-  // the main session of every living key: the server assigns the updates to them
+  // the main session of every living key, to which the server assigns the updates of the key; a key, whose sessions made
+  // no query outside of invokeWithoutUpdates, gets none
   vector<std::pair<uint64, uint64>> receivers() {
-    std::map<uint64, std::pair<uint64, uint64>> best;  // key_id -> (the last client message, session_id)
+    std::map<uint64, std::pair<uint64, uint64>> best;  // key_id -> (the number of the query, session_id)
     for (auto &info : dc_->sessions()) {
-      if (server_->bound_keys.count(info.key_id) != 0) {
+      if (server_->bound_keys.count(info.key_id) != 0 && info.last_update_query != 0) {
         auto &value = best[info.key_id];
-        value = std::max(value, std::make_pair(info.last_msg_id, info.session_id));
+        value = std::max(value, std::make_pair(info.last_update_query, info.session_id));
       }
     }
     vector<std::pair<uint64, uint64>> result;
@@ -571,6 +593,121 @@ class DayRun {
       by_msg_id_[u.msg_id] = &u;
     }
   }
+  // ---------------------------------------------------------------- old updates
+  // some updates of one or two main sessions become old: the acknowledgements of the first copy are lost, or the server
+  // doesn't send it at all, and then the session gets 2100 newer updates; returns after how many seconds the server may
+  // send them again, or 0
+  double create_old_updates() {
+    if (!old_random_.chance(old_share_) || !handover_.empty() || !old_sessions_.empty()) {
+      return 0;
+    }
+    vector<uint64> sessions;
+    for (auto &it : sessions_) {
+      if (it.second.client == current_ && it.second.key_id != 0 && replaced_.count(it.second.key_id) == 0) {
+        sessions.push_back(it.first);
+      }
+    }
+    if (sessions.empty()) {
+      return 0;
+    }
+    for (int i = old_random_.number(1, 2); i > 0; i--) {
+      auto session_id = sessions[static_cast<size_t>(old_random_.number(0, static_cast<int>(sessions.size()) - 1))];
+      for (int j = old_random_.number(1, 4); j > 0; j--) {
+        create_old_update(session_id);
+      }
+      old_sessions_.push_back(session_id);
+      old_waiting_++;
+      schedule_.emplace(now() + 5, [this, session_id] { send_newer_updates(session_id); });
+    }
+    dense_until_ = std::max(dense_until_, now() + 8);
+    return old_random_.chance(0.5) ? old_random_.uniform(8, 60) : old_random_.uniform(60, 1800);
+  }
+  void create_old_update(uint64 session_id) {
+    std::lock_guard<std::mutex> guard(server_->mutex);
+    auto random = old_random_.uniform(0, 1);
+    DayUpdate *update = nullptr;
+    if (random < 0.6) {
+      update = &add_update('m', ++last_message_id_, 1);
+    } else if (random < 0.8 || posts_.empty()) {
+      update = &add_update('q', ++last_query_id_, 0);
+    } else {
+      update = &add_update('c', 1 + static_cast<int64>(posts_.size()), 1);
+    }
+    auto &u = *update;
+    u.is_old = true;
+    u.is_never_sent = old_random_.chance(0.5);
+    u.key_id = sessions_[session_id].key_id;
+    u.session_id = session_id;
+    if (u.is_never_sent) {
+      u.msg_id = dc_->queue_to_session(u.key_id, session_id, push_body(u));
+    } else {
+      undelivered_[u.key] = now();
+      u.msg_id = dc_->push_to_session(u.key_id, session_id, push_body(u), true);
+    }
+    if (u.msg_id != 0) {
+      by_msg_id_[u.msg_id] = &u;
+    }
+    counts_[string("old updates ") + (u.is_never_sent ? "never sent before " : "sent again ") + u.kind]++;
+    trace("old update " + u.key + " PTS " + td::to_string(u.pts) + " to session " + str(session_id) +
+          (u.is_never_sent ? ", not sent" : ", its acknowledgement is lost"));
+  }
+  void send_newer_updates(uint64 session_id) {
+    std::lock_guard<std::mutex> guard(server_->mutex);
+    auto it = sessions_.find(session_id);
+    if (it != sessions_.end()) {
+      dc_->send_newer_updates(it->second.key_id, session_id, 2100, tl_updates({}, server_->date));
+      trace("newer updates to session " + str(session_id));
+    }
+    schedule_.emplace(now() + 1, [this, session_id, tries = 0] { accept_old_acks(session_id, tries); });
+  }
+  // the acknowledgements of the first copies come with those of the newer updates; those of the next copies count
+  void accept_old_acks(uint64 session_id, int tries) {
+    std::lock_guard<std::mutex> guard(server_->mutex);
+    for (auto &u : updates_) {
+      if (u.is_old && !u.is_never_sent && u.session_id == session_id && u.msg_id != 0 && !dc_->is_acked(u.msg_id) &&
+          tries < 30) {
+        schedule_.emplace(now() + 1, [this, session_id, tries] { accept_old_acks(session_id, tries + 1); });
+        return;
+      }
+    }
+    for (auto &u : updates_) {
+      if (u.is_old && u.session_id == session_id && u.msg_id != 0) {
+        dc_->find_acks(u.msg_id);
+      }
+    }
+    old_waiting_--;
+  }
+  // the connections of the sessions with old updates are lost, so the server sends them again on the next ones
+  void resend_old_updates() {
+    if (old_waiting_ > 0) {
+      schedule_.emplace(now() + 1, [this] { resend_old_updates(); });
+      return;
+    }
+    for (auto session_id : old_sessions_) {
+      auto it = sessions_.find(session_id);
+      if (it != sessions_.end() && dc_->close_connection(it->second.key_id, session_id)) {
+        trace("close the connection of session " + str(session_id) + " with old updates");
+      }
+    }
+    old_sessions_.clear();
+    dense_until_ = std::max(dense_until_, now() + 6);
+  }
+  // an ordinary query of the bot in one of the main sessions; a retired instance wraps it in invokeWithoutUpdates
+  void send_command_query() {
+    vector<td_api::object_ptr<td_api::botCommand>> commands;
+    commands.push_back(
+        td_api::make_object<td_api::botCommand>("c" + td::to_string(++command_count_), "command", false));
+    driver_.send(current_, td_api::make_object<td_api::setCommands>(nullptr, string(), std::move(commands)));
+  }
+  void schedule_command_queries() {
+    if (now() > end_ - 30) {
+      return;
+    }
+    send_command_query();
+    schedule_.emplace(now() + (is_dense() ? old_random_.uniform(0.3, 1.2) : old_random_.uniform(20, 400)),
+                      [this] { schedule_command_queries(); });
+  }
+
   // the delay of a push: most of them are sent at once
   double random_delay() {
     auto random = update_random_.uniform(0, 1);
@@ -625,6 +762,16 @@ class DayRun {
     return std::any_of(instances_.begin(), instances_.end(), [time](const auto &it) {
       return it.second.is_failed && it.second.instance->start < time && time < it.second.close_time;
     });
+  }
+  // the instances, whose updates reach the bot, delivered it more than once
+  bool is_delivered_again(const string &key) const {
+    int result = 0;
+    for (auto &it : instances_) {
+      if (!it.second.is_failed && it.second.got.count(key) != 0) {
+        result += it.second.got.at(key);
+      }
+    }
+    return result > 1;
   }
   bool is_delivered(const string &key) const {
     for (auto &it : instances_) {
@@ -807,6 +954,13 @@ class DayRun {
   }
   void process_line(const string &line) {
     auto client = static_cast<int>(parse_after(line, "[#"));
+    if (line.find("Skip too old pushed ") != string::npos) {
+      counts_[handover_.empty() ? "skipped old updates in normal work" : "skipped old updates in handovers"]++;
+      trace("skipped" + line.substr(line.find(" updates of ")));
+    }
+    if (line.find("Session failed: ") != string::npos) {
+      violation("failed session", line.substr(line.find("Session failed: ")));
+    }
     if (line.find("Generate new session_id ") != string::npos && line.find("for main DC2") != string::npos) {
       on_session_opened(client, parse_after(line, "Generate new session_id "), parse_after(line, "temp auth key "),
                         true);
@@ -819,7 +973,16 @@ class DayRun {
       handed_over_sessions_.erase(session_id);
       closed_sessions_.push_back(session_id);
     } else if (line.find("Hand over session_id ") != string::npos) {
-      handed_over_sessions_.insert(parse_after(line, "Hand over session_id "));
+      auto session_id = parse_after(line, "Hand over session_id ");
+      handed_over_sessions_.insert(session_id);
+      all_handed_over_sessions_.insert(session_id);
+    } else if (line.find("Drop handed over session_id ") != string::npos &&
+               line.find(", which expired ") != string::npos) {
+      // the last instance of a former bot closed without a next one
+      if (all_handed_over_sessions_.count(parse_after(line, "Drop handed over session_id ")) == 0) {
+        former_records_--;
+        counts_["expired sessions of former bots"]++;
+      }
     } else if (line.find("Update auth key in session_id ") != string::npos) {
       auto new_key_id = parse_after(line.substr(line.find("Update auth key in session_id ") + 30), " to ");
       if (new_key_id != 0) {
@@ -956,7 +1119,8 @@ class DayRun {
     auto size = [&](const string &name) {
       return number_before(text, " " + name);
     };
-    std::map<string, int64> limits = {{"handed over sessions", 0},
+    // the sessions of the bots of the previous seeds stay handed over, until their keys expire (process_line)
+    std::map<string, int64> limits = {{"handed over sessions", former_records_},
                                       {"live sessions", 3},
                                       {"copies in the journal", 0},
                                       {"pending and", 0},
@@ -1201,6 +1365,10 @@ class DayRun {
     });
   }
   void close_random_connection() {
+    auto delay = create_old_updates();
+    if (delay > 0) {
+      schedule_.emplace(now() + delay, [this] { resend_old_updates(); });
+    }
     if (sessions_.empty()) {
       return;
     }
@@ -1293,7 +1461,8 @@ class DayRun {
     start_ = now();
     end_ = start_ + hours_ * 3600;
     trace_ << "seed " << seed_ << ", " << hours_ << " hours, containers with a seq: " << has_seq_
-           << ", getDifference returns updates of living keys: " << return_given_ << "\n";
+           << ", getDifference returns updates of living keys: " << return_given_ << ", old updates: " << old_share_
+           << "\n";
     auto keys = tmp_keys(N, bot_);
     vector<double> renewals;
     vector<uint64> key_ids;
@@ -1315,8 +1484,13 @@ class DayRun {
              instances_[current_].has_state;
     };
     auto deadline = real_now() + 30;
+    auto next_query = real_now() + 0.3;
     while (!is_started() && real_now() < deadline) {
       settle();
+      if (is_ready(current_) && real_now() > next_query) {
+        next_query = real_now() + 0.02;
+        send_command_query();  // until every main session made a query
+      }
     }
     if (!is_started()) {
       violation("handover", "the first instance didn't start");
@@ -1324,6 +1498,7 @@ class DayRun {
     }
     dense_until_ = now() + 10;
     schedule_update();
+    schedule_command_queries();
     for (int i = schedule_random_.number(15, 25); i > 0; i--) {
       schedule_.emplace(start_ + schedule_random_.uniform(60, hours_ * 3600 - 300),
                         [this] { close_random_connection(); });
@@ -1358,7 +1533,18 @@ class DayRun {
     return true;
   }
   void schedule_handover(double at, char kind) {
-    schedule_.emplace(start_ + at, [this, kind] { start_handover(kind); });
+    schedule_.emplace(start_ + at, [this, kind] {
+      auto delay = create_old_updates();
+      if (delay <= 0) {
+        return start_handover(kind);
+      }
+      // the server sends them again at the cut, when the old instance opens its connections anew, or in another phase
+      schedule_.emplace(now() + delay, [this, kind] {
+        start_handover(kind);
+        schedule_.emplace(now() + old_random_.uniform(0, old_random_.chance(0.5) ? 5 : 30),
+                          [this] { resend_old_updates(); });
+      });
+    });
   }
 
   uint64 request(int client, const Opt &option) {
@@ -1429,7 +1615,7 @@ class DayRun {
 
   // the steps of the server at a hot handover (telegram-bot-api/Client.cpp, RestartState, and Client::on_predecessor_closed)
   void start_handover(char kind) {
-    if (!handover_.empty()) {
+    if (!handover_.empty() || old_waiting_ > 0) {
       schedule_.emplace(now() + 60, [this, kind] { start_handover(kind); });
       return;
     }
@@ -1642,6 +1828,15 @@ class DayRun {
   void check_updates() {
     std::lock_guard<std::mutex> guard(server_->mutex);
     for (auto &u : updates_) {
+      if (u.is_old) {
+        // both instances of a handover can deliver an update, which the server never sent before, as every other one
+        if (!u.is_never_sent && is_delivered_again(u.key)) {
+          violation("old update delivered again", u.key);
+        } else if (u.is_never_sent) {
+          counts_[string(is_delivered(u.key) ? "received" : "lost") + " old updates never sent before " + u.kind]++;
+          continue;
+        }
+      }
       if (u.kind == 'd' || u.kind == 'x' || u.kind == 'o' || is_delivered(u.key)) {
         continue;
       }
@@ -1701,7 +1896,7 @@ class DayRun {
 
 // returns whether every seed passed
 bool run_day(const TestRsaKey &rsa, int64 fingerprint, const string &work_dir, const string &seeds, double hours,
-             bool drop_own_key) {
+             bool drop_own_key, double old_share) {
   Driver driver(true);
   td::ClientManager::execute(td_api::make_object<td_api::setLogTagVerbosityLevel>("get_difference", 2));
   bool ok = true;
@@ -1710,7 +1905,7 @@ bool run_day(const TestRsaKey &rsa, int64 fingerprint, const string &work_dir, c
     auto end = std::min(seeds.find(',', pos), seeds.size());
     auto seed = static_cast<uint64>(std::strtoull(seeds.substr(pos, end - pos).c_str(), nullptr, 10));
     pos = end + 1;
-    DayRun run(driver, rsa, fingerprint, work_dir, seed, hours, drop_own_key, bot++);
+    DayRun run(driver, rsa, fingerprint, work_dir, seed, hours, drop_own_key, old_share, bot++);
     ok &= run.run();
   }
   return ok;

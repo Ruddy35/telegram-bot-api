@@ -63,10 +63,10 @@ endif()
 
 # without td-patches 0003 and 0004 TDLib ignores the options of hot handovers, and two instances of a bot would open more
 # main sessions than the Telegram server allows; without 0005 messages skipped after updates.getDifference are lost
-# silently, most of all during hot handovers; without 0008 the new instance of a hot handover doesn't continue the main
-# sessions of the old one, and what the Telegram server kept for them is lost silently, and without its relay the pushes,
-# which the old instance received, but didn't handle, are lost; so changed lines of these
-# patches are checked, as for the patch 0002
+# silently, most of all during hot handovers, and a send, whose query was repeated, can wait for its answer until the
+# next getDifference or forever; without 0008 the new instance of a hot handover doesn't continue the main sessions of
+# the old one, and what the Telegram server kept for them is lost silently, and without its relay the pushes, which the
+# old instance received, but didn't handle, are lost; so changed lines of these patches are checked, as for the patch 0002
 foreach (TD_HANDOVER_CHECK
          "0003-hot-handover-sessions|net/NetQueryDispatcher.cpp|\"xreserved_main_session_count\""
          "0003-hot-handover-sessions|UpdatesManager.cpp|retired_qts_"
@@ -79,6 +79,8 @@ foreach (TD_HANDOVER_CHECK
          "0005-deliver-skipped-messages|MessagesManager.cpp| of them in channels; "
          "0005-deliver-skipped-messages|UpdatesManager.cpp|Receive in the answer to the repair of PTS "
          "0005-deliver-skipped-messages|UpdatesManager.cpp|bool UpdatesManager::is_after_start("
+         "0005-deliver-skipped-messages|MessagesManager.cpp| by a repeated answer with pts_count 0, PTS "
+         "0005-deliver-skipped-messages|UpdatesManager.cpp|update.pts, update.pts, 0,"
          "0008-continue-main-sessions|net/Session.cpp|auth_data_.set_duplicate_checkers("
          "0008-continue-main-sessions|net/TempAuthKeyWatchdog.h|add_used_tmp_auth_key_ids("
          "0008-continue-main-sessions|net/TempAuthKeyWatchdog.h|bool drop_replaced_auth_keys() {"
@@ -94,7 +96,9 @@ foreach (TD_HANDOVER_CHECK
          "0008-continue-main-sessions|net/UpdateRelay.h|bool is_journal_broken() const {"
          "0008-continue-main-sessions|MessagesManager.cpp|void MessagesManager::save_kept_channel_pts() {"
          "0008-continue-main-sessions|UpdatesManager.cpp|passed_seqs_.extract("
-         "0008-continue-main-sessions|net/HandedOverSessions.h|class HandedOverSessionTable {")
+         "0008-continue-main-sessions|net/HandedOverSessions.h|class HandedOverSessionTable {"
+         "0008-continue-main-sessions|net/Session.cpp|bool Session::on_too_old_update("
+         "0008-continue-main-sessions|net/Session.cpp|void Session::on_message_refused(")
   string(REPLACE "|" ";" TD_HANDOVER_CHECK "${TD_HANDOVER_CHECK}")
   list(GET TD_HANDOVER_CHECK 0 TD_HANDOVER_PATCH)
   list(GET TD_HANDOVER_CHECK 1 TD_HANDOVER_FILE)
@@ -229,6 +233,16 @@ target_include_directories(restart-test-fake-dc PRIVATE $<BUILD_INTERFACE:${CMAK
 target_include_directories(restart-test-fake-dc SYSTEM PRIVATE ${OPENSSL_INCLUDE_DIR})
 # the key exchange with a test RSA key of test/restart/continuation_test.py
 target_link_libraries(restart-test-fake-dc PRIVATE tdcore tdmtproto tddb tdnet tdutils ${OPENSSL_CRYPTO_LIBRARY})
+# holds a thread of the server between two steps of a hot handover: test/restart/continuation_test.py
+add_library(restart-test-hold-read MODULE EXCLUDE_FROM_ALL test/restart/hold_read.cpp)
+target_link_libraries(restart-test-hold-read PRIVATE ${CMAKE_DL_LIBS})
+# the fake Telegram server and the conditions of production of the run of the whole server: test/restart/world.py
+add_executable(restart-test-world-dc EXCLUDE_FROM_ALL test/restart/world_dc.cpp)
+target_include_directories(restart-test-world-dc PRIVATE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>)
+target_include_directories(restart-test-world-dc SYSTEM PRIVATE ${OPENSSL_INCLUDE_DIR})
+target_link_libraries(restart-test-world-dc PRIVATE tdcore tdmtproto tddb tdnet tdutils ${OPENSSL_CRYPTO_LIBRARY})
+add_library(restart-test-world-preload MODULE EXCLUDE_FROM_ALL test/restart/world_preload.cpp)
+target_link_libraries(restart-test-world-preload PRIVATE ${CMAKE_DL_LIBS})
 
 # verification of memory accounting: test/heap/heap_sampler_test.cpp
 add_executable(heap-sampler-test EXCLUDE_FROM_ALL test/heap/heap_sampler_test.cpp telegram-bot-api/HeapSampler.cpp)
@@ -255,6 +269,41 @@ target_link_libraries(handover-test PRIVATE tdapi tdutils)
 add_executable(relay-test EXCLUDE_FROM_ALL test/handover/relay_test.cpp)
 target_include_directories(relay-test PRIVATE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/td>)
 target_link_libraries(relay-test PRIVATE tdutils)
+
+# every answer and update of TDLib at every step of a hot handover: test/handover/order/order_test.py; the test server is
+# linked from the object files of the server itself, but gets a fake TDLib instead of tdcore. The fake TDLib needs the
+# conversion of answers and updates from JSON, which TDLib doesn't have, but its generator can write it
+if (NOT CMAKE_CROSSCOMPILING)
+  add_executable(order-test-generate-json EXCLUDE_FROM_ALL test/handover/order/generate_json.cpp
+    td/td/generate/tl_json_converter.cpp)
+  target_include_directories(order-test-generate-json PRIVATE td/td/generate)
+  target_link_libraries(order-test-generate-json PRIVATE tdtl tdutils)
+  set(ORDER_TEST_JSON_DIR "${CMAKE_CURRENT_BINARY_DIR}/order-test")
+  set(ORDER_TEST_JSON_FILE_COUNT 10)
+  set(ORDER_TEST_JSON_SOURCE)
+  math(EXPR ORDER_TEST_JSON_LAST_FILE "${ORDER_TEST_JSON_FILE_COUNT} - 1")
+  foreach (FILE_NUMBER RANGE ${ORDER_TEST_JSON_LAST_FILE})
+    list(APPEND ORDER_TEST_JSON_SOURCE "${ORDER_TEST_JSON_DIR}/order_td_api_json_${FILE_NUMBER}.cpp")
+  endforeach()
+  file(MAKE_DIRECTORY "${ORDER_TEST_JSON_DIR}")
+  add_custom_command(OUTPUT "${ORDER_TEST_JSON_DIR}/order_td_api_json.h" ${ORDER_TEST_JSON_SOURCE}
+    COMMAND order-test-generate-json "${CMAKE_CURRENT_SOURCE_DIR}/td/td/generate/auto/tlo/td_api.tlo" order_td_api_json
+      ${ORDER_TEST_JSON_FILE_COUNT}
+    WORKING_DIRECTORY "${ORDER_TEST_JSON_DIR}"
+    DEPENDS order-test-generate-json tl_generate_tlo "${CMAKE_CURRENT_SOURCE_DIR}/td/td/generate/scheme/td_api.tl")
+
+  add_executable(order-test-server EXCLUDE_FROM_ALL test/handover/order/fake_client_actor.cpp ${ORDER_TEST_JSON_SOURCE}
+    $<TARGET_OBJECTS:telegram-bot-api>)
+  target_include_directories(order-test-server PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/td"
+    "${ORDER_TEST_JSON_DIR}")
+  # the test looks at the state of the Client
+  set_source_files_properties(test/handover/order/fake_client_actor.cpp PROPERTIES COMPILE_OPTIONS -fno-access-control)
+  set_source_files_properties(${ORDER_TEST_JSON_SOURCE} PROPERTIES COMPILE_OPTIONS -O0)
+  target_link_libraries(order-test-server PRIVATE memprof tdactor tdapi tddb tdnet tdutils ${CMAKE_DL_LIBS})
+  if (TELEGRAM_BOT_API_HAVE_LIBRT)
+    target_link_libraries(order-test-server PRIVATE rt)
+  endif()
+endif()
 
 install(TARGETS telegram-bot-api RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 if (MSVC AND VCPKG_TOOLCHAIN)

@@ -25,7 +25,8 @@ The design was made offline: no token was used, and nothing connected to Telegra
 ### Status: Stage 3 implemented
 
 The Bot API part is implemented behind `--tdlib-restart-hot-handover` (user documentation: `BA/RESTARTS.md`, "Hot
-handover"; tests: `BA/VERIFICATION.md`, "Hot handovers"). The TDLib patches are in `td-patches/`: td-patch 0003
+handover"; tests: `BA/VERIFICATION.md`, "Hot handovers", "The order test" and "The whole server as in production"; what
+a release must pass: "Before a release" there). The TDLib patches are in `td-patches/`: td-patch 0003
 contains the drafts 0003 and 0004 of this document, and td-patch 0004 is the successor key; `BA/td-patches/README.md`
 explains the numbering. Sections 1-11 below are the design v2, from which the implementation deviates as follows.
 
@@ -67,6 +68,8 @@ Deviations of the release after v10.3.4, which continues the main sessions:
 | V29 | — | The answer to the repair of one PTS (v10.3.7): it can be the only copy of its update, because the server considers it as handed over, so td-patch 0005 processes it with the PTS, which the server returns with it, also a late one, instead of rejecting it by the order of the identifiers, and the clean point of the relay waits for a running repair (4.12 p. 2 for `getDifference`) | VERIFICATION.md, "The answers to repairs"; `wire-test` S14, S18; `continuation-test` W38, W38b, W38c, W39 |
 | V30 | — | The review of v10.3.7: with session continuation V1 reserves no main session of a bot with `session_count` 2. B takes A's `#0` over instead of opening one more, so A and B together stay within 2; with the reserve A opened `#1` only for the pause, B didn't continue it, and what Telegram assigned to it, until its key was dropped, was lost. The reset of `xkeep_temp_auth_keys` causes the postponed `auth.dropTempAuthKeys` instead of a poll | `test/restart/continuation_test.py two_sessions`; `continuation-test` W37c; VERIFICATION.md, "The review of v10.3.7" |
 | V31 | — | The delivery during the wait for `#0` (after v10.3.7): the exclusion of `#0`, the start of the relay and the wait for both facts are a part of Preparing, in which nothing is delayed, and not of Pausing, whose start delays `getUpdates` and pauses the webhook. The facts and the cut are the same: v10.3.6 added the wait to the pause, which lasted for milliseconds before, so updates waited for the slowest query of `#0`, up to 10 seconds in production | VERIFICATION.md, "The delivery during the wait for the main session `#0`"; `test/restart/continuation_test.py slow_query` and the scenarios after it |
+| V32 | — | An update older than all updates, which a main session remembers, doesn't fail the session (after v10.3.8): it is acknowledged at once, skipped and logged. At the cut the old instance opens its connections anew, Telegram sends its unacknowledged updates again, and the session, which TDLib opened instead of the failed one, got no updates, while Telegram went on sending them to the failed one | One confirmed loss of a message in 27 handovers of v10.3.7; [VERIFICATION.md](../../VERIFICATION.md#old-updates-which-telegram-sends-again). Not adopted: to process the old update by its identity (it saves nothing at the ages of production), a new temporary key after a failure (it loses more, if a session fails right before the cut), `destroy_session` and one session for all updates (they need live tests) |
+| V33 | Every TDLib update after S is buffered until the commit (sections 5.1, 6.1) | Only the updates with QTS, which the gate of A drops after the commit, are buffered (after v10.3.8). A handles the others at once, because it handles them after the commit and after a cancel anyway | TDLib sends the updates about a chat or a user before the answer, which needs them, and the answers weren't buffered: an answer about an unknown chat between S and the commit failed a `CHECK`, and the process crashed (once in 27 handovers of v10.3.8 in production); [VERIFICATION.md](../../VERIFICATION.md#answers-of-tdlib-in-the-cut). Not adopted: a queue of the updates and the answers (it delays every answer, also until the deadline of 2 s before a cancel) |
 
 Not adopted: a client opt-in for bots with `session_count < 2`; V16 applies the flag to them instead (the production
 bot has `session_count = 20`, measured `evidence/live-2026-12-07/console/prod-stage0-20261207-214201.out`).
@@ -80,7 +83,7 @@ change of any decision; no content, only identifiers, PTS/QTS, counts, kinds, si
 
 | Level | Where (thread) | What is logged |
 |---|---|---|
-| 1, MTProto | `SessionConnection` and `Session` (the main-session thread) | td-patch 0008: per main session plain counters of received, repeated, very old and too old updates, the maximum delay and `new_session_created`, and the unacknowledged count at the last close of a connection, in one line `Close <new\|continued> main session_id ...` at its close with the instance, a failure or an unparsed update; `Hand over` / `Continue session_id ...` |
+| 1, MTProto | `SessionConnection` and `Session` (the main-session thread) | td-patch 0008: per main session plain counters of received, repeated, very old and too old updates, the maximum delay and `new_session_created`, and the unacknowledged count at the last close of a connection, in one line `Close <new\|continued> main session_id ...` at its close with the instance, a failure or an unparsed update; `Hand over` / `Continue session_id ...`; `Skip too old pushed ...` for every update older than all remembered ones, at most 20 lines a second |
 | 2, parsing | `SessionCallback::on_update` in `TD/td/telegram/net/SessionProxy.cpp` (the same thread and stack as level 1; `SessionProxy` itself never sees pushes) | td-patch 0008: the count of updates, which can't be parsed; td-patch 0005: `Failed to fetch update: <error>, size <n>, constructor <0x...>` instead of a dump |
 | 2, the relay | `Session::on_update` publishes, `UpdatesManager` takes the copies and the markers (td-patch 0008) | `Relay updates of the bot; wait for <n> relay markers`, `Reach the clean point ... after <n> relay markers; it waited for <what>`, `Subscribe to the relay ...: take <n> copies`, `Stop the relay ...` and at the close of each producer `Close the relay of updates of the instance: <n> copies of its pushes published, <n> of them after its close started; ...` (report RC2, 7.4) |
 | 2.5, the close of Td | `Td::on_update` and `Td::on_result` after `Td::clear` (the Td thread) | td-patch 0005: `Drop pushed <kind> of <n>: ... after close` and the dropped result of `getDifference`, at most 20 lines a second; the pushes, which weren't logged, are counted in the next line or at the end of the close (`<n> more pushes dropped after close ...`); with the relay each of them was copied to B, which the counters of `Close the relay` show |
@@ -114,7 +117,9 @@ instance, are read in this order:
    disabled with `?v=3&tag=get_difference`, its default verbosity INFO.
 4. Level 1 of both instances: `Close <new|continued> main session_id ...` with its counts of received, repeated and
    too old updates and of unacknowledged messages at the last close of a connection, `Hand over session_id ...` and
-   `Continue session_id ...` (whether the sessions of the old instance were continued), and the loss lines `Continued
+   `Continue session_id ...` (whether the sessions of the old instance were continued), `Skip too old pushed ...
+   updateNewMessage with server message X ...` (Telegram sent X again, long after its first copy), `Session failed: ...`
+   (what Telegram sent to the failed session afterwards is lost), and the loss lines `Continued
    session_id ... was created anew`, `Don't continue session_id ...` and `Give up continued session_id ...`
    ([RESTARTS.md](../../RESTARTS.md), "Log messages").
 
@@ -218,7 +223,7 @@ t1  A Paused -> ClientManager Draining (ALL requests held) -> A.continue_restart
     A: wait until now >= max(network-off answer, last TDLib update) + 0.1 s          [quiet: no update mid-processing]
     A: setOption(xkeep_temp_auth_keys=true); setOption(xinvoke_without_updates=true)
        TDLib hook (0003): save the delayed PTS/QTS now, stop saving, cap the acknowledged QTS at the saved value
-       == the xinvoke answer is the cut S; from now on A buffers every TDLib update ==
+       == the xinvoke answer is the cut S; from now on A buffers every TDLib update ==          [V33: only with QTS]
     A: setDatabaseEncryptionKey("")  (binlog barrier)
     A, file-GC scheduler: copy td.binlog -> the other slot (tmp + fsync + rename), size/mtime check (redo once)
     A, file-GC scheduler: write dir_/db (tmp + fsync + rename + dir fsync)  == COMMIT ==
@@ -391,7 +396,8 @@ Reused unchanged:
 **I2.** Updates and results reach the Client through one ordered callback stream (code `Client.cpp` TdCallback → send_closure_later).
 
 - Every update received before the answer is pre-cut and is handled normally by A. Its PTS/QTS are in the copy, so B does not refetch it. Items still in Client queues finish after the network is back.
-- Every update after the answer is post-cut. It is buffered until the commit and then gated.
+- Every update after the answer is post-cut. It is buffered until the commit and then gated. (V33: only the updates with
+  QTS are buffered, because only their delivery depends on the commit; A handles the others at once.)
 
 The quiet period rules out an update whose processing in TDLib straddles S (mailbox race, est.).
 
@@ -748,7 +754,7 @@ See appendix A.
 - `td-patches/0003-hot-handover-sessions.patch` (the drafts `handover/0003-hot-handover-sessions.patch`, +39/-9 in 6 files, and `handover/0004-elastic-main-sessions.patch` merged) and `td-patches/0004-successor-temp-key.patch`: the production TDLib patches since Stage 3.
 - `telegram-bot-api/Handover.h/.cpp` and the hot handover code in `Client` and `ClientManager`: Stage 3; tests `test/restart/hot_handover_test.py` and `test/handover/handover_test.cpp`.
 - `handover/0006-test-only-fake-session-count.patch`: a test-only td-patch, applied in the harness image after the td-patches of the repository (before Stage 3: after `handover/0004-elastic-main-sessions.patch`, a copy of the draft in `evidence/elastic/patches/`) and never in the server; its current form is described in `handover/README.md`. Its option `xtest_session_count` makes an instance act as if the server allowed that many main sessions (the main session count, PFS and the file session counts), so that test bots whose server allows 1 can test the reserve-1 policy (`--sessions=reserve1 --fake-session-count=N`, with `--ignore-session-limit=1`).
-- `handover/wire_test.cpp` (S1-S18; S11-S18 check td-patch 0005) and `handover/fake_dc.h`: the offline wire test (real TDLib against a fake DC that answers and pushes), target `wire-test`.
+- `handover/wire_test.cpp` (S1-S19; S11-S19 check td-patch 0005) and `handover/fake_dc.h`: the offline wire test (real TDLib against a fake DC that answers and pushes), target `wire-test`.
 - `handover/continuation_test.cpp` (C0-C13): the offline test of td-patch 0008, which continues the main sessions of a closed instance in the next instance of the bot in the process, against the MTProto session layer of the fake DC (`FakeDc::set_session_layer`: per-session `seq_no`, outbox until `msgs_ack`, queue, re-send on a new connection, `new_session_created`, `bad_msg_notification`, a strict server, two live connections of one session); C7 documents that without the option a callback query, and a message omitted by `getDifference`, queued for a main session of the retired instance are lost, C1 that with it the next instance receives them; target `continuation-test`.
 - `test/restart/continuation_test.py`: the same hot handover with the real server against `restart-test-fake-dc --handover`, which serves both instances with the session layer; built with the harness (`0007`): every message and callback query reaches the bot once, the repeats of the continued sessions are skipped by the query ring, and without continuation the updates queued for the old instance after its network-off are lost.
 - `handover/handover_harness.cpp`, `README.md`, `Dockerfile`, `CMakeLists.txt`, `slow_http.py`: the live harness.

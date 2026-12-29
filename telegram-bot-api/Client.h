@@ -1863,7 +1863,8 @@ class Client final : public WebhookActor::Callback {
   bool is_relay_clean_ = false;  // xrelay_updates was answered: the instance handled every push, which wasn't copied
   bool is_predecessor_closed_ = false;  // the old instance was closed before this one was authorized
   bool is_last_successor_attempt_ = false;  // no other next instance is created, if this one fails
-  bool is_update_buffering_ = false;         // updates received after the cut are kept until the commit
+  // the updates received after the cut, which the commit gives to the next instance, are kept until it
+  bool is_update_buffering_ = false;
   bool is_copying_ = false;                  // the database is being copied
   bool is_copy_retried_ = false;
   bool is_retired_ = false;            // the bot was handed over to the next Client

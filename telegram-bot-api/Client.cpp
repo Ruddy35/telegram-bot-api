@@ -9186,8 +9186,8 @@ void Client::on_restart_retired(td::uint64 restart_generation, object_ptr<td_api
   if (restart_generation != restart_generation_ || restart_state_ != RestartState::Retiring) {
     return;
   }
-  // the cut: the saved update state is the state, from which the new instance continues; updates received after it
-  // are kept until the commit
+  // the cut: the saved update state is the state, from which the new instance continues; the updates received after it,
+  // which the commit gives to the new instance, are kept until the commit or a cancel
   is_update_buffering_ = true;
   if (is_first_session_handover_) {
     // the answer comes after the main session #0 is closed and published for the next instance, which is created
@@ -10702,8 +10702,10 @@ void Client::on_update(object_ptr<td_api::Object> result) {
     pending_updates_.push_back(std::move(result));
     return;
   }
-  if (is_update_buffering_ && result->get_id() != td_api::updateAuthorizationState::ID) {
-    // the update was received after the cut of a hot handover; it is handled after the commit or the cancel
+  if (is_update_buffering_ && is_dropped_by_retirement(*result)) {
+    // the update was received after the cut of a hot handover, and the commit gives it to the new instance, while a
+    // cancel leaves it to this one; all other updates are handled by this instance in both cases, so they are handled
+    // at once: an answer of TDLib mentions only objects, whose updates TDLib sent before it
     pending_updates_.push_back(std::move(result));
     return;
   }

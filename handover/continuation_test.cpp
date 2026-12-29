@@ -40,11 +40,12 @@
 // C7, the same without the option: today's behaviour, unchanged by the patch: Q2, M2 and Q4b are lost, B opens new
 //   session_ids, and its auth.dropTempAuthKeys doesn't keep K_1 and K_2.
 // C5, the server forgot S_1 ("created anew", getDifference) and a strict server refuses S_2 with bad_msg_notification
-//   32 (C9: "Give up" after 3 connection errors, then a new session_id that works).
+//   32 (C9: "Give up" after 3 refused messages, then a new session_id that works).
 // C9b, a strict server refuses the continued S_2 at once with bad_msg_notification 17: the session fails, and its
 //   replacement opens a new session_id (the table gives a session to one Session only).
 // C13, the server sends again a 300 KiB answer to a query of the closed Session in the continued session: B
 //   acknowledges it and keeps the session, without "Too many dropped packets" and "Give up".
+// C14-C17, closed connections don't give a continued session up, but refusals do (closed_connections.h).
 // W23, the clock of the table of handed over sessions moves 11 seconds after the release and the close of the old
 //   one (the test hook of handover/0090), and another bot runs the code, which dropped sessions of the table after 10
 //   seconds before: the sessions are kept by events, so the
@@ -79,11 +80,14 @@
 // R13 (N1), a cancel after the release of #0, while the fake DC holds a getDifference of A: A takes back S_0 and runs
 //   no extra getDifference after the answer, so a callback query in a container with the next seq on A's own S_1
 //   reaches the bot once, and so does one, whose container A's next getDifference passes.
+// R14, an update older than all updates, which a main session remembers, is acknowledged at once and skipped, alone and in
+//   a container with new ones, and isn't sent again; a flood of them; an old packet, a session without
+//   xcontinue_main_sessions and one for files still fail.
 //
-// The scenarios W1-W37 of report RC2, 6.6, each in every order of its held events (all_orders.h; "orders" runs all).
+// The scenarios W1-W40 of report RC2, 6.6, each in every order of its held events (all_orders.h; "orders" runs all).
 //
 // Usage: continuation_test <work dir> <telegram_api.tl> <mtproto_api.tl>
-//     [--only=C0,C1,C7,C5,C9b,C13,W23,C10,C11,C12,R0,R8,R3,R9,R9b,R9c,R9d,R10,R11,R12,R12b,R12c,R13,orders,W1,...]
+//     [--only=C0,C1,C7,C5,C9b,C13,C14,C15,C16,C17,W23,C10,C11,C12,R0,R8,R3,R9,R9b,R9c,R9d,R10,R11,R12,R12b,R12c,R13,R14,orders,W1,...]
 // Every check must pass: "baseline" checks hold with and without the option, "today" checks hold without it, and
 // "continuation" checks with it.
 
@@ -1753,7 +1757,7 @@ void run_forgotten_and_refused(Driver &driver, const TestRsaKey &rsa, int64 fing
   driver.call(b->client, set_option({"xkeep_temp_auth_keys", 'e'}));
   driver.call(b->client, set_option({"xsingle_main_session", 'e'}));
   string anew = "Continued session_id " + str(S1) + " was created anew by the server";
-  string give_up = "Give up continued session_id " + str(S2) + " after 3 connection errors";
+  string give_up = "Give up continued session_id " + str(S2) + " after 3 refused messages";
   bool created_anew = driver.wait([&] { return !log_with(anew, t_resize).empty(); }, 10);
   bool gave_up = driver.wait([&] { return !log_with(give_up, t_resize).empty(); }, 40);
   auto t_give_up = now();
@@ -3382,14 +3386,251 @@ void run_relay(Driver &driver, const TestRsaKey &rsa, int64 fingerprint, const s
 }
 
 #include "all_orders.h"
+#include "closed_connections.h"
 #include "day_run.h"
+
+// R14 (td-patch 0008), an update older than all updates, which a main session remembers: it is acknowledged at once and
+// skipped, the rest of its container is processed, and the session goes on (all_orders.h, W40: in every phase of a
+// handover)
+void run_old_updates(Driver &driver, Context context) {
+  std::printf("R14 updates, which are too old for the session\n");
+  auto run_is_ok = [](Run &run) {
+    return run.ok() ? string() : " " + run.failure;
+  };
+  const string SKIP = "Skip too old pushed updates of 1: ";
+  {
+    Bot bot(driver, context, "r14");
+    auto &dc = *bot.dc;
+    bool is_started = bot.start_a();
+    auto &a = *bot.a;
+    auto K = bot.K[1];
+    auto S = bot.S[1];
+    vector<uint64> never_delivered;  // created by the server before the next updates, but never sent
+    for (int i = 0; i < 3; i++) {
+      never_delivered.push_back(dc.create_msg_id(K));
+    }
+    OldUpdates old;
+    auto pts = bot.server->state_pts + 1;
+    baseline(is_started && create_old_updates(bot, 1, 500, old),
+             "A received a message, a callback query and an inline result in S_1, and then 2100 newer updates");
+
+    // the server sends them again on a new connection, but not on the next one
+    auto since = now();
+    auto from = log_size();
+    auto skipped = [&] {
+      return lines_since(from, a.client, {SKIP});
+    };
+    auto attached = [&](size_t count) {
+      return driver.wait([&] { return bot.server->events("attach", S, since).size() == count; }, 15);
+    };
+    bool is_sent = dc.close_connection(K, S) && attached(1) && bot.server->events("attach", S, since)[0].value >= 3;
+    bool is_acked = driver.wait([&] { return old.are_acked(bot); }, 15);
+    fix(is_sent && is_acked && skipped().size() == 3, "sent again, they are acknowledged at once and skipped");
+    bool is_again = dc.close_connection(K, S) && attached(2) &&
+                    dc.push_to_session(K, S, bot.server->callback_query(501)) != 0 &&
+                    driver.wait([&] { return driver.callback_query_count(a.client, 501) == 1; }, 15);
+    fix(is_again && skipped().size() == 3, "the server doesn't send them again on the next connection");
+    auto lines = skipped();
+    auto has_line = [&](const string &text, uint64 msg_id) {
+      return std::any_of(lines.begin(), lines.end(), [&](const string &line) {
+        return line.find(SKIP + text + " created at " + td::to_string(msg_id >> 32) + ", ") != string::npos;
+      });
+    };
+    fix(has_line("updateNewMessage with server message 500 and PTS " + td::to_string(pts), old.msg_ids[0]) &&
+            has_line("updateBotCallbackQuery", old.msg_ids[1]) && has_line("updateBotInlineSend", old.msg_ids[2]),
+        "every one is logged with its type, the time of its creation and its PTS");
+    fix(!lines.empty() && std::none_of(lines.begin(), lines.end(),
+                                       [](const string &line) {
+                                         return line.find(td::to_string(USER_ID)) != string::npos ||
+                                                line.find("query") != string::npos || line.find("text") != string::npos;
+                                       }),
+        "but without its content and the user");
+
+    // old and new updates in one container
+    const char *const FORMS[] = {"a container", "a container of gzipped updates", "a gzipped container"};
+    for (int form = 0; form < 3; form++) {
+      int32 id = 510 + form;
+      from = log_size();
+      auto sent_ids = old.msg_ids;
+      sent_ids.push_back(never_delivered[form]);
+      for (auto msg_id : sent_ids) {
+        dc.find_acks(msg_id);
+      }
+      bool gzip = form == 1;
+      auto never = bot.server->callback_query(590 + form);
+      is_sent = dc.send_container(K, S,
+                                  {{old.msg_ids[0], old.bodies[0], gzip},
+                                   {0, bot.server->callback_query(id), gzip},
+                                   {old.msg_ids[1], old.bodies[1], gzip},
+                                   {0, bot.server->new_message(id, false), gzip},
+                                   {never_delivered[form], never, gzip},
+                                   {0, inline_result(*bot.server, id), gzip},
+                                   {old.msg_ids[2], old.bodies[2], gzip}},
+                                  form == 2);
+      bot.wait_delivered({{'m', id}, {'q', id}});
+      wait_other(bot, {"ir" + td::to_string(id)});
+      is_acked = driver.wait(
+          [&] { return std::all_of(sent_ids.begin(), sent_ids.end(), [&](uint64 x) { return dc.is_acked(x); }); }, 15);
+      Run run(driver, {});
+      bot.once(run, 'm', id);
+      bot.once(run, 'q', id);
+      once_other(run, bot, "ir" + td::to_string(id));
+      fix(is_sent && run.ok(),
+          string("old and new updates in ") + FORMS[form] + ": the new ones are delivered once" + run_is_ok(run));
+      fix(is_acked && skipped().size() == 4 && driver.callback_query_count(a.client, 590 + form) == 0,
+          "  the old ones are acknowledged, logged and skipped, also one, which was never delivered");
+    }
+    Run run(driver, {});
+    bot.once(run, 'm', 500);
+    bot.once(run, 'q', 500);
+    once_other(run, bot, "ir500");
+    fix(run.ok(), "the message, the callback query and the inline result weren't delivered again" + run_is_ok(run));
+
+    // many old updates at once
+    const int COUNT = 600;
+    vector<uint64> flood;
+    for (int i = 0; i < COUNT; i++) {
+      flood.push_back(dc.push_to_session(K, S, bot.server->callback_query(2000 + i), true));
+    }
+    auto flood_is_acked = [&] {
+      return std::all_of(flood.begin(), flood.end(), [&](uint64 msg_id) { return dc.is_acked(msg_id); });
+    };
+    auto flood_count = [&](size_t count) {
+      return driver.wait(
+          [&] {
+            size_t result = 0;
+            for (int i = 0; i < COUNT; i++) {
+              result += driver.callback_query_count(a.client, 2000 + i) == 1;
+            }
+            return result == count;
+          },
+          20);
+    };
+    bool is_flood_received = flood_count(COUNT) && send_newer_updates(bot, a, K, S, 2999) &&
+                             driver.wait([&] { return flood_is_acked(); }, 15);
+    for (auto msg_id : flood) {
+      dc.find_acks(msg_id);
+    }
+    since = now();
+    from = log_size();
+    is_sent = dc.close_connection(K, S) && attached(1) && bot.server->events("attach", S, since)[0].value >= COUNT;
+    is_acked = driver.wait([&] { return flood_is_acked(); }, 15);
+    size_t ack_count = 0;
+    for (auto &event : bot.server->events("ack", S, since)) {
+      ack_count += event.value > 0;
+    }
+    bool is_delivered = dc.push_to_session(K, S, bot.server->callback_query(2998)) != 0 &&
+                        driver.wait([&] { return driver.callback_query_count(a.client, 2998) == 1; }, 15);
+    fix(is_flood_received && is_sent && is_acked && ack_count == 1 && flood_count(COUNT) && is_delivered,
+        td::to_string(COUNT) + " old updates at once are skipped with one msgs_ack (" + td::to_string(ack_count) +
+            "), and the next update is delivered");
+    size_t logged = skipped().size();
+    fix(logged >= 20 && logged < static_cast<size_t>(COUNT) &&
+            lines_since(from, a.client, {"Receive very old update"}).empty(),
+        "at most 20 lines a second are logged about them: " + td::to_string(logged));
+    fix(bot.server->events("new_session", 0, a.start).size() == 3 &&
+            lines_since(bot.log_start, a.client, {"Session failed"}).empty(),
+        "A opened no session instead of S_1");
+    is_acked = close_instance(driver, a);
+    auto closes = lines_since(from, a.client, {"Close new main session_id " + str(S) + " ", " with the instance: "});
+    fix(is_acked && closes.size() == 1 &&
+            closes[0].find(" " + td::to_string(3 + 3 * 4 + COUNT) + " too old") != string::npos,
+        "the line about the close of S_1 has the number of all of them");
+  }
+  {
+    // the packet itself is old: nothing changed, the replay protection fails the session
+    Bot bot(driver, context, "r14-packet");
+    auto &dc = *bot.dc;
+    bool is_started = bot.start_a();
+    auto &a = *bot.a;
+    auto K = bot.K[1];
+    auto S = bot.S[1];
+    auto old_packet = dc.create_msg_id(K);
+    auto packet = dc.create_msg_id(K);
+    auto from = log_size();
+    bool is_replayed = dc.send_packet(K, S, packet, bot.server->callback_query(600)) &&
+                       dc.send_packet(K, S, packet, bot.server->callback_query(601)) &&
+                       dc.push_to_session(K, S, bot.server->callback_query(602)) != 0 &&
+                       driver.wait([&] { return driver.callback_query_count(a.client, 602) == 1; }, 15);
+    baseline(is_started && is_replayed && driver.callback_query_count(a.client, 600) == 1 &&
+                 driver.callback_query_count(a.client, 601) == 0 &&
+                 lines_since(from, a.client, {"Session failed"}).empty(),
+             "a packet with the msg_id of a received one is ignored, and the session goes on");
+    bool is_old = send_newer_updates(bot, a, K, S, 603, true) &&
+                  dc.send_packet(K, S, old_packet, bot.server->callback_query(604)) &&
+                  driver.wait([&] { return opened_sessions(K, a.start).size() == 2; }, 15);
+    baseline(is_old && lines_since(from, a.client, {"Receive too old packet: "}).size() == 1 &&
+                 lines_since(from, a.client, {SKIP}).empty() && driver.callback_query_count(a.client, 604) == 0,
+             "an old packet still fails the session, and its update isn't delivered");
+    close_instance(driver, a);
+  }
+  // sessions, which can't be continued, behave as in vanilla TDLib
+  auto fails = [&](Bot &bot, uint64 K, uint64 S, int64 query_id) {
+    auto &dc = *bot.dc;
+    auto old_msg_id = dc.create_msg_id(K);
+    auto from = log_size();
+    return send_newer_updates(bot, *bot.a, K, S, query_id) &&
+           dc.send_container(K, S, {{old_msg_id, bot.server->callback_query(query_id + 1)}}) &&
+           driver.wait([&] { return !lines_since(from, bot.a->client, {"Receive too old update from "}).empty(); },
+                       15) &&
+           driver.wait(
+               [&] {
+                 return bot.server->events("new_session", 0, bot.a->start).size() >= 1 &&
+                        !bot.server->session(K, S).is_live;
+               },
+               15) &&
+           lines_since(from, bot.a->client, {SKIP}).empty() &&
+           driver.callback_query_count(bot.a->client, query_id + 1) == 0;
+  };
+  {
+    Bot bot(driver, context, "r14-vanilla");
+    bot.continue_sessions = false;
+    baseline(bot.start_a() && fails(bot, bot.K[1], bot.S[1], 700) &&
+                 driver.wait([&] { return opened_sessions(bot.K[1], bot.a->start).size() == 2; }, 15),
+             "without xcontinue_main_sessions, also in an instance of a user, an old update fails the session, and "
+             "TDLib opens another one");
+    close_instance(driver, *bot.a);
+  }
+  {
+    Bot bot(driver, context, "r14-media");
+    bool is_started = bot.start_a();
+    auto path = bot.dir + "-file";
+    td::write_file(path, string(1000, 'x')).ensure();
+    WireMessage part;
+    std::atomic<bool> has_part{false};
+    {
+      std::lock_guard<std::mutex> guard(bot.server->mutex);
+      bot.server->extra = [&](FakeDc &, const WireMessage &m) {
+        if (m.name != "upload.saveFilePart") {
+          return false;
+        }
+        if (!has_part) {
+          part = m;  // never answered
+          has_part = true;
+        }
+        return true;
+      };
+    }
+    driver.send(bot.a->client,
+                td_api::make_object<td_api::preliminaryUploadFile>(td_api::make_object<td_api::inputFileLocal>(path),
+                                                                   td_api::make_object<td_api::fileTypeDocument>(), 1));
+    bool is_media = is_started && driver.wait([&] { return has_part.load(); }, 30) &&
+                    std::none_of(bot.S, bot.S + 3, [&](uint64 S) { return S == part.session_id; });
+    baseline(is_media && fails(bot, part.key_id, part.session_id, 800),
+             "in a session for files an old update fails the session, also with xcontinue_main_sessions");
+    close_instance(driver, *bot.a);
+    bot.dc->stop();
+  }
+}
 
 int main(int argc, char **argv) {
   if (argc < 4) {
     std::printf(
         "Usage: %s <work dir> <telegram_api.tl> <mtproto_api.tl> "
-        "[--only=C0,C1,C7,C5,C9b,C13,W23,C10,C11,C12,R0,R8,R3,R9,R9b,R9c,R9d,R10,R11,R12,R12b,R12c,R13,orders,W1,...] "
-        "| [--day-seeds=<seed>[,<seed>...] [--day-hours=<hours>] [--day-drop-own-key]]\n",
+        "[--only=C0,C1,C7,C5,C9b,C13,C14,C15,C16,C17,W23,C10,C11,C12,R0,R8,R3,R9,R9b,R9c,R9d,R10,R11,R12,R12b,R12c,R13,R14,orders,W1,.."
+        ".] "
+        "| [--day-seeds=<seed>[,<seed>...] [--day-hours=<hours>] [--day-drop-own-key] "
+        "[--day-old-share=<0-1>]]\n",
         argv[0]);
     return 2;
   }
@@ -3400,6 +3641,8 @@ int main(int argc, char **argv) {
   string day_seeds;
   double day_hours = 26;
   bool day_drop_own_key = false;
+  double day_old_share = -1;
+  size_t closed_length = 4;
   for (int i = 4; i < argc; i++) {
     string arg = argv[i];
     if (arg.substr(0, 7) == "--only=") {
@@ -3410,6 +3653,10 @@ int main(int argc, char **argv) {
       day_hours = std::atof(arg.c_str() + 12);
     } else if (arg == "--day-drop-own-key") {
       day_drop_own_key = true;
+    } else if (arg.substr(0, 16) == "--closed-length=") {
+      closed_length = static_cast<size_t>(std::atoi(arg.c_str() + 16));
+    } else if (arg.substr(0, 16) == "--day-old-share=") {
+      day_old_share = std::atof(arg.c_str() + 16);
     }
   }
   td::mkpath(work_dir + "/").ensure();
@@ -3428,7 +3675,7 @@ int main(int argc, char **argv) {
 
   if (!day_seeds.empty()) {
     // the day run moves the clock of the process, so it runs alone (day_run.h)
-    bool ok = run_day(rsa, fingerprint, work_dir, day_seeds, day_hours, day_drop_own_key);
+    bool ok = run_day(rsa, fingerprint, work_dir, day_seeds, day_hours, day_drop_own_key, day_old_share);
     std::printf("%s\n", ok ? "ALL OK" : "FAILED");
     std::fflush(stdout);
     std::_Exit(ok ? 0 : 1);
@@ -3546,6 +3793,32 @@ int main(int argc, char **argv) {
              "the server forgot the session with its outbox; the next message got new_session_created again");
     c2->close();
     c3->close();
+
+    // msgs_state_req about two queries, which the server read, one, which was lost between them with its connection,
+    // and one, which wasn't sent yet
+    const uint64 S2 = S + 1;
+    auto c4 = td::make_unique<RawClient>(server->port, RAW_KEY, raw_key);
+    vector<uint64> asked{next_id(), next_id(), next_id(), next_id()};
+    c4->send(S2, asked[0], 1, query);
+    wait_for([&] { return server->session(RAW_KEY, S2).last_msg_id == asked[0]; }, 5);
+    c4->close();
+    auto c5 = td::make_unique<RawClient>(server->port, RAW_KEY, raw_key);
+    c5->send(S2, asked[2], 3, query);
+    vector<string> items;
+    for (auto msg_id : asked) {
+      items.push_back(Tl().i64(msg_id).s);
+    }
+    c5->send(S2, next_id(), 5, Tl().i32(0xda69fb52).vec(items).s);
+    wait_for([&] { return server->events("state", S2).size() == asked.size(); }, 5);
+    vector<int32> states;
+    for (auto &event : server->events("state", S2)) {
+      states.push_back(event.value);
+    }
+    baseline(
+        states == vector<int32>{4, 2, 4, 3},
+        "msgs_state_info says \"received\" only for the queries, which the server read, also if a later one than the "
+        "lost query arrived first on the new connection");
+    c5->close();
     dc.stop();
   }
 
@@ -3624,6 +3897,29 @@ int main(int argc, char **argv) {
   }
 
   // report RC2, 6.6: the scenarios W1-W37 in every order of their held events (all_orders.h)
+  if (want(only, "R14")) {
+    run_old_updates(driver, Context{rsa, fingerprint, work_dir});
+  }
+  // ================================================================== closed connections and refusals
+  for (const char *scenario : {"C14", "C15", "C16", "C17"}) {
+    if (want(only, scenario)) {
+      Driver actor_driver(true);
+      Context context{rsa, fingerprint, work_dir};
+      switch (scenario[2]) {
+        case '4':
+          run_healthy_session(actor_driver, context);
+          break;
+        case '5':
+          run_silent_connections(actor_driver, context);
+          break;
+        case '6':
+          run_strict_server(actor_driver, context);
+          break;
+        default:
+          run_event_sequences(actor_driver, context, closed_length);
+      }
+    }
+  }
   run_all_orders(rsa, fingerprint, work_dir, only);
 
   std::printf("baseline: %d passed, %d failed; today: %d passed, %d failed; continuation: %d passed, %d failed\n",

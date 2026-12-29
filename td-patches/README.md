@@ -9,8 +9,8 @@ and the patches are applied to it when the build is configured.
 | `0002-container-retired-slots.patch` | Fixes `td::Container`: a slot, which isn't reused anymore because its 32-bit generation overflowed after 16777215 releases, was counted by `size()` and `empty()` and listed by `ids()` and `for_each` forever. Needed for graceful restarts, which wait for `Client::handlers_.empty()`, and for webhook connections, which are opened while `WebhookActor::connections_.size()` is below the needed number |
 | `0003-hot-handover-sessions.patch` | Options for hot handovers ([RESTARTS.md](../RESTARTS.md#hot-handover)): `xsingle_main_session` (one main session per DC), `xreserved_main_session_count` (main sessions left to the other instance of the bot; with `xcontinue_main_sessions` of `0008` an instance of a bot with 2 main sessions uses both, because the next instance takes `#0` over instead of opening one more), `xkeep_temp_auth_keys` (no `auth.dropTempAuthKeys` while the other instance uses its keys; its reset causes the postponed request), `xinvoke_without_updates` (the retired instance: its connections aren't subscribed to updates, its update state isn't saved anymore and the QTS acknowledged to the server is capped at the saved one) and `xfirst_main_session` (the main session `#0` of the main DC gets no new queries and isn't opened again; TDLib sets `xfirst_main_session_idle`, when `#0` has no query in flight). Main sessions are numbered and save their temporary keys as for `session_count`, also while an instance uses fewer of them. Also changes the number of main sessions of a running instance gracefully, see below |
 | `0004-successor-temp-key.patch` | Options `xprepare_successor_key` and `xsuccessor_key_ready`: before a hot handover the old instance creates, binds and saves the temporary key of the only main session of the new instance in a separate short-lived session, so that the new instance connects without creating one; the key is saved with its server salts, so that the first message of the new instance has a valid salt and needs no `bad_server_salt` round trip; the new instance saves the key under the name of its main session `#0` for its later starts, and while it has `xsingle_main_session` its main sessions don't load the keys saved under their names, which the old instance uses |
-| `0005-deliver-skipped-messages.patch` | A bot receives a new message or an edit, whose update TDLib skipped as old, because its PTS or the PTS of its channel was passed, for example by the answer of `updates.getDifference` without the message, unless the instance sent the message or this version of it as an update already: the decision is by the identity of the message, not by its PTS, and the rule "PTS up to the start" (in a channel: made before the start) is only for a cold start; without the patch the message is lost. The next instance of a hot handover postpones the updates received during its first `getDifference` instead of dropping them. Logs the outcome of every such skipped update. A chain of PTS updates, which repeats some PTS and misses others, isn't applied, so that a bot doesn't receive a message twice and doesn't lose the update of the missing PTS; `getDifference` fills the gap instead. The update in the answer to the repair of a single missing PTS is processed under the PTS, which the server returned with it, also if it is a later one or the answer comes late: v10.3.5 and v10.3.6 rejected such answers and lost messages. Logs, without the content of messages, the updates, which an instance loses at its close, and names messages by their identifiers instead of their content in the lines `Filling gap`, `Failed to fetch update` and of the log tag `get_difference`. Also logs `updates.differenceTooLong` as a warning, if `session_count` > 1. Needed most of all by hot handovers, during whose overlap both instances of a bot fill gaps with `getDifference`, see below |
-| `0008-continue-main-sessions.patch` | With the option `xcontinue_main_sessions` the next instance of a bot in the process continues the main sessions of a closed instance with their `session_id`, so that it receives the updates, which the Telegram server kept for them, instead of opening new sessions, whose loss of callback, inline, shipping and pre-checkout queries and of messages, which `getDifference` doesn't return, it fixes; and a sensor of the updates of every main session, a line at its close; the request `xrelease_first_main_session` hands over the main session `#0` of a running instance at the cut of a hot handover. Needed by hot handovers, see below; the numbers `0006` and `0007` belong to the test-only patches of [handover/](../handover/README.md), which its tests copy to `td-patches/` |
+| `0005-deliver-skipped-messages.patch` | A bot receives a new message or an edit, whose update TDLib skipped as old, because its PTS or the PTS of its channel was passed, for example by the answer of `updates.getDifference` without the message, unless the instance sent the message or this version of it as an update already: the decision is by the identity of the message, not by its PTS, and the rule "PTS up to the start" (in a channel: made before the start) is only for a cold start; without the patch the message is lost. The next instance of a hot handover postpones the updates received during its first `getDifference` instead of dropping them. Logs the outcome of every such skipped update. A chain of PTS updates, which repeats some PTS and misses others, isn't applied, so that a bot doesn't receive a message twice and doesn't lose the update of the missing PTS; `getDifference` fills the gap instead. The update in the answer to the repair of a single missing PTS is processed under the PTS, which the server returned with it, also if it is a later one or the answer comes late: v10.3.5 and v10.3.6 rejected such answers and lost messages. A send of a bot ends with the answer to its repeated query, which has `pts_count` 0, if the server created the message, but answered the first query with an error, also when the answer comes in a gap of PTS, is the first update of a channel or comes during `updates.getChannelDifference`; without the patch the send waits until the next full `getDifference` or forever. Logs, without the content of messages, the updates, which an instance loses at its close, and names messages by their identifiers instead of their content in the lines `Filling gap`, `Failed to fetch update` and of the log tag `get_difference`. Also logs `updates.differenceTooLong` as a warning, if `session_count` > 1. Needed most of all by hot handovers, during whose overlap both instances of a bot fill gaps with `getDifference`, see below |
+| `0008-continue-main-sessions.patch` | With the option `xcontinue_main_sessions` the next instance of a bot in the process continues the main sessions of a closed instance with their `session_id`, so that it receives the updates, which the Telegram server kept for them, instead of opening new sessions, whose loss of callback, inline, shipping and pre-checkout queries and of messages, which `getDifference` doesn't return, it fixes; a main session, which receives an update older than all updates it remembers, acknowledges and skips it and goes on, instead of failing; and a sensor of the updates of every main session, a line at its close; the request `xrelease_first_main_session` hands over the main session `#0` of a running instance at the cut of a hot handover. Needed by hot handovers, see below; the numbers `0006` and `0007` belong to the test-only patches of [handover/](../handover/README.md), which its tests copy to `td-patches/` |
 | `0009-shared-log-tag.patch` | TDLib no longer changes the log tag of an actor context, which actors on other threads share and read, while they write log lines: before the creation of every auth key and at the close of an instance. Without it a line of a bot could have no tag, a torn one, for example `[#\0087968824.2]`, or, with a tag of 16 or more characters, one read from freed memory, see below |
 
 The patch `0001` only reads sizes of containers and maintains a counter of loaded messages. Except for allowing
@@ -39,10 +39,10 @@ value of the option: every change of it is numbered). The proxy is created with 
 server sets the option in the preparation of a hot handover with session continuation and resets it at a cancel,
 at every start and when the next instance failed to start twice.
 
-The patch `0005` changes behavior of TDLib in four cases: an update of a bot with a new message or an edit, which TDLib
+The patch `0005` changes behavior of TDLib in five cases: an update of a bot with a new message or an edit, which TDLib
 skips (this and the next paragraphs), the updates of the first `getDifference` of the next instance of a hot handover, a
-chain of PTS updates, which repeats some PTS and misses others, and the answer to the repair of a single missing PTS
-(below). The first case is an `updateNewMessage` or `updateEditMessage` of a private chat or a basic group with a server
+chain of PTS updates, which repeats some PTS and misses others, the answer to the repair of a single missing PTS, and the
+answer to a repeated send (below). The first case is an `updateNewMessage` or `updateEditMessage` of a private chat or a basic group with a server
 message identifier, which TDLib skips as old, because the PTS has passed it
 (`MessagesManager::skip_old_pending_pts_update`, called by `UpdatesManager::add_pending_pts_update` and
 `process_postponed_pts_updates`), and an `updateNewChannelMessage` or `updateEditChannelMessage`, which TDLib skips,
@@ -189,6 +189,36 @@ depends on the order of message identifiers. The cases of the review:
 | The answer comes after the instance began to close | it is logged (`Receive the result of the repair`) and not handled; the old instance of a hot handover isn't closed before, because the clean point of the relay waits for a running repair (`0008`) |
 | Both instances of a hot handover repair the same PTS | each processes its answer, wherever the server put the update; the server of the bot removes a second copy by its identity |
 
+The patch ends a send with the answer to its repeated query. When the server answers a send with an error, for example
+500 `POSTPONED_TIMEOUT` after 20 seconds of processing, it can create the message nevertheless. TDLib repeats the query
+with the same `random_id` a second later, and the server answers with the message, which it has already: `updateMessageID`
+and `updateNewMessage` or `updateNewChannelMessage` with `pts_count` 0 and the current PTS of the server, which can be
+ahead of the PTS of the instance (`MessagesManager::is_allowed_useless_update`: "new outgoing messages are received again
+if random_id coincide"). Vanilla TDLib ends the send, if the PTS of the instance has passed the PTS of the answer
+(`skip_old_pending_pts_update`), and drops the answer in other places as an update, which changes nothing; the send then
+waited until TDLib asked for the message with `messages.getMessages` after the next full `getDifference`: three
+`sendVideo` of a production server waited for 15 minutes and twice for 70 minutes. That these answers had `pts_count` 0 is
+a conclusion by elimination, no log shows it; the line below will. The places:
+
+| Place | Vanilla TDLib | With the patch |
+|---|---|---|
+| `UpdatesManager::process_pending_pts_updates`: the PTS of the instance reaches the PTS of the answer, and a second gap is open behind it | dropped | given to `skip_old_pending_pts_update`, as if the answer came later: ends the send, delivers an unknown message, drops a known one |
+| `process_postponed_pts_updates`: the same after a `getDifference`, inside of the PTS of another update, for example of a deletion of several messages | dropped | the same |
+| `process_all_pending_pts_updates`: the last gap is closed | applied: ends the send; an own message, whose send had ended, was sent again as a new outgoing one | the same; an update with `pts_count` 0 without a message, for example a deletion or a read mark, is useless here as in the other places |
+| `postpone_pts_update`: during the first `getDifference` of a cold start, whose updates a bot drops | dropped; a text answered with `updateShortSentMessage` waited forever, if `getDifference` didn't return the message with `updateMessageID`, because only this answer knows the send | the answer to a text ends the send at once, with any `pts_count`; other sends end 1 second after the `getDifference` by `messages.getMessages`, as before |
+| `MessagesManager::add_pending_channel_update`: the first update of a channel or a supergroup, whose PTS the instance doesn't know | dropped | ends the send |
+| `process_get_channel_difference_updates`: the answer was held, and `updates.getChannelDifference` doesn't contain the message, because the channel PTS had passed it before | dropped as a message, which the difference returns | ends the send |
+| `after_get_channel_difference`: the difference ended below the PTS of the held answer, and TDLib requests the next one | dropped with all held updates of the chat, unless the first of them has `pts_count` 1 | held until the next difference |
+| `on_get_message` with the result of `messages.getMessages`, when the bot has the message, which it received as a new one, before it knew that it is its own | an error; the unsent message was deleted, so the send failed, although the message existed | the message replaces the unsent one: the send ends; users as before |
+
+Every answer with `pts_count` 0, which ends a send, is logged as the warning `Confirm the send of server message <id> in a
+<private chat|basic group|supergroup|channel> by a repeated answer with pts_count 0, PTS <PTS of the answer>, current PTS
+<PTS>, from <source>` within the limit of 20 lines a second above; the source is the place, `process_pending_pts_updates`,
+`process_postponed_pts_updates`, `process_all_pending_pts_updates`, `postpone_pts_update` and `channel difference` being
+those of the table, and another one, if the PTS had passed the answer, as in vanilla TDLib. After a send answered during
+the first `getDifference` the server can receive its message once more as an outgoing one, which it ignores. Scenario S19
+of the wire test checks the orders of the answer and the surrounding updates.
+
 If the server returned a state, whose PTS isn't the one of the update, the result would be the one of vanilla TDLib, except
 that the update of the requested PTS is still delivered as a skipped one, when any copy of it comes. Scenarios S14 and S18
 of the wire test (S18: every kind of update in every order of the answer and its other copies) and W38, W38b and W38c of
@@ -299,9 +329,14 @@ return them. With the patch:
   the connection after 256 KiB of answers to unknown queries, before their acknowledgement goes out, so the server would
   send them again on every connection, until the session is given up. A `new_session_created` of the closed session,
   which it didn't acknowledge, is ignored; a new one is logged as `Continued session_id <id> was created anew by the
-  server ...` (the server forgot the session and its messages; `getDifference` follows). After 3 connection errors
-  within 60 seconds the session fails with `Give up continued session_id <id> after 3 connection errors: <error>`, and a
-  new `session_id` is used.
+  server ...` (the server forgot the session and its messages; `getDifference` follows). The session
+  fails with `Give up continued session_id <id> after 3 refused messages: <error>`, and a new `session_id` is used, only
+  if the server refuses the state of the session, for example its `seq_no`: it ignores a message and answers it with
+  `bad_msg_notification`, after which TDLib closes the connection (`Session::on_message_refused`), 3 times without an
+  answer to a query of the new Session between them. Closed connections don't count, however often they come, because the
+  server keeps the session with its updates; and only the answer to an own query shows that the server accepts the
+  messages of the Session, not an update, a pong or an answer to a query of the closed session (VERIFICATION.md, "Closed
+  connections of a continued session").
 - `auth.dropTempAuthKeys` of `TempAuthKeyWatchdog` keeps exactly the temporary keys in use: those of the running main
   Sessions of all instances of the bot in the process (the table `live_sessions`, which a Session changes in the same
   step as its key, `Session::update_live_session`, and in the same step, in which a session is handed over or
@@ -438,9 +473,31 @@ and updates, which can't be parsed), logged in one line, when the session closes
 after an update, which can't be parsed: `Close <new|continued|continued and created anew> main session_id <id> of auth
 key <id> for DC<n> <with the instance|after failure|after an unparsed update>: received <n> updates, at most <t>
 seconds after their creation, <n> repeated, <n> very old, <n> too old, <n> unparsed, <n> new_session_created, <n>
-unacknowledged at the last close of a connection`, at most 50 lines a second on a thread. The scenarios C0-C13 of the
+unacknowledged at the last close of a connection`, at most 50 lines a second on a thread. "Very old" is an update older
+than the last 100 to 200 ones, "too old" one older than all remembered ones, 1000 to 2000; the second number is a part
+of the first one. In a session with `xcontinue_main_sessions` a too old update doesn't fail the session (below), so the
+line of a session, which closes with its instance, can have such updates. The scenarios C0-C13 of the
 offline test `continuation-test` of [handover/](../handover/README.md) check the patch with real TDLib against a fake
 DC with the session layer of a server, with and without the option.
+
+A main session, which can be continued (`Session::can_continue`: a main session with a temporary key and the option
+`xcontinue_main_sessions`), doesn't fail anymore, when the server sends an update again, which is older than all updates
+it remembers. `SessionConnection::on_slice_packet` asks its callback (`on_too_old_update`), which logs the update; then
+the update is skipped, the acknowledgement, which every content-related message gets, leaves at once instead of within
+30 seconds (`force_ack`: one packet for everything read from the socket together, so many old updates cause no flood of
+packets), and the next messages of the container are handled. So TDLib does with an update, what the documentation of
+MTProto asks for ("that message is to be ignored", https://core.telegram.org/mtproto/security_guidelines) and what it did
+until the commit 591bfc542 of 2018. The new session, which vanilla TDLib opens instead, is harmless for a client with one
+session, but not for a bot with 20, and least of all in a retired instance: the server goes on sending the updates of the
+key to the failed session, because the queries of the new one are wrapped in `invokeWithoutUpdates`. The update isn't
+passed to the relay, to `UpdatesManager` or to the client: whether it was received before, isn't known, and an update
+without a sequence would be delivered twice. What isn't changed: a packet, whose own `msg_id` is too old, fails the
+session (`Receive too old packet`; it protects from replayed packets and heals a session, whose remembered identifiers
+are wrong), and a repeated one is ignored; sessions for files, sessions without the option and all other failures. The
+line `Skip too old pushed updates of <n>: <update>, ... created at <unix time>, <t> seconds ago, from main session with
+auth key <id>` describes the update as `Drop pushed` of 0005 does, with its type and its PTS or QTS, without its
+content, users and chats, at most 20 lines a second on a thread, and the next line has the number of the others. The
+scenarios W40 and W40b and R14 of `continuation-test`, `continuation_test.py old_updates` and the day run check it.
 
 The patch `0009` fixes a data race of TDLib, which the log tag `<bot id>.<n>` of the server (since v10.3.4) made
 visible. All actors of a TDLib instance share one `ActorContext` (`Global`), and the actors of the client, which
@@ -576,6 +633,6 @@ that checkout before `docker build`, also before `handover/run_tests.sh build` o
    what matters: after 16777215 releases of a slot `size()`, `empty()`, `ids()` and `for_each` must not count or list
    it, and its identifiers must find nothing.
 4. Run `test/run_all.sh <build dir>`; for the patches `0003`, `0004`, `0005` and `0008` also run the offline tests of
-   `handover/` (`handover/README.md`): the scenarios S11-S17 of the wire test check `0005`, `continuation-test` checks
+   `handover/` (`handover/README.md`): the scenarios S11-S19 of the wire test check `0005`, `continuation-test` checks
    `0008` and, with the scenarios R0 and R8 and the test-only hold point `handover/0090-test-only-hold-hooks.patch`, the
    main session `#0` of `0003` and `0008`; `test/handover/guard_check.sh` runs CMake twice on a fresh copy of `td/`.

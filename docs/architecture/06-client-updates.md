@@ -209,7 +209,12 @@ are tracked by `yet_unsent_messages_`, see section 4), converts with `create_mes
 Hot handovers (fork, `--tdlib-restart-hot-handover`, `telegram-bot-api/Handover.cpp`):
 
 * Buffer: from the cut (the answer to `setOption(xinvoke_without_updates)`) until the commit or the cancel the old
-  instance keeps every update except `updateAuthorizationState` in `pending_updates_`, then replays it.
+  instance keeps the updates with QTS (`is_dropped_by_retirement`, the ones of the gate below) in `pending_updates_`,
+  then replays them: after the commit the gate drops them, after a cancel they are delivered. All other updates belong to
+  the old instance in both cases, so it handles them at once: TDLib sends the updates about a chat or a user
+  (`updateNewChat`, `updateUser`, ...) before the answer, which needs them, and the answers aren't kept. Until v10.3.8
+  every update except `updateAuthorizationState` was kept, so an answer about a chat, which the instance didn't know,
+  failed a `CHECK` between the cut and the commit (VERIFICATION.md, "Answers of TDLib in the cut").
 * Gate: after the commit `on_update` of the retired instance drops, before counting, all updates with QTS
   (`get_retired_update_action`, unit-tested by `handover-test` against the cases of `on_update`), because the new
   instance receives them from the cut; it counts them by type for the log line of its close

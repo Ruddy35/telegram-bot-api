@@ -38,7 +38,18 @@
 // answers every message of a session with a bad_msg_notification; forget_key() answers every message encrypted with a
 // key with the transport error -404, so that TDLib creates a new key; set_time_offset() moves the clock of the server for
 // the msg_ids of the sessions of a key; send_result_and_bad_msg_to_session() answers a query and fails it in one
-// container.
+// container. refuse_last_message(), send_pong() and lose_connections() are single events of a server or of a bad network
+// (closed_connections.h).
+//
+// The measured rules of the server about pushed updates (VERIFICATION.md, "Old updates, which the server sends again"):
+// - the updates assigned to a key go to one of its sessions: the one, whose last query outside of invokeWithoutUpdates
+//   came last (update_session(), push_update()), whether a client still reads this session or not. So a session, which a
+//   retired instance opened instead of a failed one, gets none: all its queries are wrapped, and the server goes on
+//   sending the updates to the failed session. Whether auth.bindTempAuthKey counts, isn't known; here it does;
+// - an update without an acknowledgement, which the server knows (lose_acks), or never sent before (queue_to_session),
+//   is sent on every new connection of its session, however old it is. send_newer_updates() sends so many newer updates,
+//   which change nothing, that TDLib, which remembers the msg_ids of the last 1000-2000 updates of a session, takes it
+//   for a too old one.
 #pragma once
 
 #include "td/telegram/net/Proxy.h"
@@ -146,12 +157,17 @@ struct WireMessage {
   vector<string> chain;
   int wrap_count = 0;
   bool parse_error = false;
-  vector<int64> long_args;  // except_auth_keys of auth.dropTempAuthKeys; the channel of updates.getChannelDifference
-  vector<int32> int_args;   // pts, date and qts of updates.getDifference; pts of updates.getChannelDifference
+  vector<int64> long_args;  // except_auth_keys of auth.dropTempAuthKeys; the channel of updates.getChannelDifference;
+                            // the peer and the random_id of every message of messages.sendMessage, sendMedia,
+                            // sendMultiMedia and forwardMessages
+  vector<int32> int_args;   // pts, date and qts of updates.getDifference; pts of updates.getChannelDifference; the
+                            // identifiers of messages.getMessages, channels.getMessages, messages.forwardMessages and
+                            // messages.editMessage
   uint64 msg_id = 0;
   uint64 session_id = 0;
   string tag;  // lang_code of bots.setBotCommands, which the tests use to identify their queries; "pts_limit" for
                // updates.getDifference with pts_limit, which fetches a single missing update (repair_pts_gap)
+  string raw;  // the query without its wrappers, only for the query handler
 };
 
 struct ConnectionLife {
@@ -172,6 +188,7 @@ struct SessionEvent {
   // "queue": a content-related message (msg_id) was queued, because the session had no live connection;
   // "ack": msgs_ack removed value messages from the outbox;
   // "bad_msg": a client message (msg_id) was ignored and answered with bad_msg_notification (value: the error code);
+  // "state": the answer to msgs_state_req about the client message msg_id (value: 2 or 3 not received, 4 received);
   // "forget": the server forgot the session and value messages of its outbox;
   // "ack_held", "resend_held": the hold point H9 of report RC2, 6.6 (FakeDc::hold_acks, FakeDc::hold_resends) keeps a
   //   msgs_ack (msg_id: its first acknowledged message) or the re-send of the outbox of a session (value: the number of
@@ -196,6 +213,7 @@ struct SessionInfo {
   size_t unsent = 0;         // the queued messages of the outbox, which were never sent
   uint64 last_msg_id = 0;    // the last accepted client message
   int32 last_seq_no = 0;
+  uint64 last_update_query = 0;  // the number of the last query outside of invokeWithoutUpdates, see update_session
 };
 
 // TL serialization of server messages
@@ -264,9 +282,22 @@ inline string tl_string(const string &x) {  // short TL strings only
 inline string tl_user(int64 user_id) {  // user#b1b8cc83 with access_hash and first_name only
   return Tl().i32(0xb1b8cc83).i32(3).i32(0).i64(static_cast<uint64>(user_id)).i64(0x1234).raw(tl_string("User")).s;
 }
-inline string tl_short_sent_message(int32 message_id, int32 pts, int32 date) {  // updateShortSentMessage, out
-  return Tl().i32(0x9015e101).i32(2).i32(static_cast<uint32>(message_id)).i32(static_cast<uint32>(pts)).i32(1)
-      .i32(static_cast<uint32>(date)).s;
+// updateMessageID: the Telegram server returns every message of the bot in updates.getDifference, in the answer to the
+// repair of one PTS and in updates.getChannelDifference together with it (a production log: 17415 of 18836 answers to
+// repairs have a message and this update), so a fake server does it too, unless a test is about its absence
+inline string tl_update_message_id(int32 message_id, int64 random_id) {
+  return Tl().i32(0x4e90bfd6).i32(static_cast<uint32>(message_id)).i64(static_cast<uint64>(random_id)).s;
+}
+// updateShortSentMessage, out
+inline string tl_short_sent_message(int32 message_id, int32 pts, int32 date, int32 pts_count = 1) {
+  return Tl()
+      .i32(0x9015e101)
+      .i32(2)
+      .i32(static_cast<uint32>(message_id))
+      .i32(static_cast<uint32>(pts))
+      .i32(static_cast<uint32>(pts_count))
+      .i32(static_cast<uint32>(date))
+      .s;
 }
 // message#7600b9d3 from the user in the private chat with the bot, without optional fields: flags, flags2, id,
 // peer_id, date, message
@@ -473,6 +504,13 @@ class FakeDc {
     std::lock_guard<std::mutex> guard(keys_mutex_);
     return created_keys_;
   }
+  // the number of the key exchanges, which began in the last seconds and aren't finished
+  int running_exchange_count(double seconds) {
+    std::lock_guard<std::mutex> guard(keys_mutex_);
+    return static_cast<int>(std::count_if(exchanges_.begin(), exchanges_.end(), [since = now() - seconds](auto &it) {
+      return !it.second->is_finished && it.second->start_time > since;
+    }));
+  }
   void add_key(uint64 id, const string &kind, const string &key) {
     std::lock_guard<std::mutex> guard(keys_mutex_);
     keys_[id] = {kind, key};
@@ -524,6 +562,23 @@ class FakeDc {
     return result;
   }
 
+  // the port of the client of the latest connection of the session, 0 if there is none
+  int client_port(uint64 key_id, uint64 session_id) {
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    auto it = sessions_.find({key_id, session_id});
+    auto connection = it == sessions_.end() ? nullptr : get_connection(it->second.connection);
+    if (connection == nullptr) {
+      return 0;
+    }
+    std::lock_guard<std::mutex> write_guard(connection->write_mutex);
+    sockaddr_in addr;
+    socklen_t len = sizeof(addr);
+    if (!connection->has_session || getpeername(connection->fd, reinterpret_cast<sockaddr *>(&addr), &len) != 0) {
+      return 0;
+    }
+    return ntohs(addr.sin_port);
+  }
+
   // the MTProto session layer of a server (see the comment at the top of the file); set it before start()
   void set_session_layer(bool session_layer) {
     session_layer_ = session_layer;
@@ -531,19 +586,112 @@ class FakeDc {
   // a content-related server message in a session known to the fake DC, e.g. a pushed update: it is sent at once on
   // the live connection of the session, or queued until the next connection of the session; returns its msg_id, 0 if
   // the session is unknown
-  uint64 push_to_session(uint64 key_id, uint64 session_id, const string &body) {
+  uint64 push_to_session(uint64 key_id, uint64 session_id, const string &body, bool is_ack_lost = false) {
     std::lock_guard<std::mutex> guard(session_mutex_);
     auto it = sessions_.find({key_id, session_id});
     if (it == sessions_.end() || !session_send(it->first, it->second, body, false, true)) {
       return 0;
     }
-    return it->second.outbox.back().msg_id;
+    auto msg_id = it->second.outbox.back().msg_id;
+    if (is_ack_lost) {
+      lost_ack_msg_ids_.insert(msg_id);
+    }
+    return msg_id;
+  }
+  // the session of the key, which receives the updates of the key: the one, whose last query outside of
+  // invokeWithoutUpdates came last; 0 if there is none
+  uint64 update_session(uint64 key_id) {
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    uint64 result = 0;
+    uint64 last_update_query = 0;
+    for (auto &it : sessions_) {
+      if (it.first.first == key_id && it.second.last_update_query > last_update_query) {
+        last_update_query = it.second.last_update_query;
+        result = it.first.second;
+      }
+    }
+    return result;
+  }
+  // a pushed update of the key, sent in the session, which the server chooses; returns its msg_id, 0 if there is none
+  uint64 push_update(uint64 key_id, const string &body) {
+    auto session_id = update_session(key_id);
+    return session_id == 0 ? 0 : push_to_session(key_id, session_id, body);
+  }
+  // a pushed update, which the server creates now, but doesn't send, until the session arrives on another connection
+  uint64 queue_to_session(uint64 key_id, uint64 session_id, const string &body) {
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    auto it = sessions_.find({key_id, session_id});
+    if (it == sessions_.end()) {
+      return 0;
+    }
+    auto &session = it->second;
+    auto msg_id = next_msg_id(false, key_id);
+    session.outbox.push_back({msg_id, 2 * session.content_count++ + 1, body, false});
+    return msg_id;
+  }
+  // `count` newer updates with the body, which the server doesn't keep, so that it never sends them again: in containers
+  // of 500, or each one in its own packet, so that the client forgets the msg_ids of the older packets too
+  bool send_newer_updates(uint64 key_id, uint64 session_id, int count, const string &body, bool is_single = false) {
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    auto it = sessions_.find({key_id, session_id});
+    if (it == sessions_.end()) {
+      return false;
+    }
+    auto &session = it->second;
+    bool is_sent = true;
+    while (count > 0 && is_sent) {
+      auto size = is_single ? 1 : std::min(count, 500);
+      count -= size;
+      vector<ContainedMessage> messages(static_cast<size_t>(size), ContainedMessage{0, body, false});
+      is_sent = is_single ? write_to_session(it->first, session.connection, next_msg_id(false, key_id),
+                                             2 * session.content_count++ + 1, body)
+                          : write_container(it->first, session, std::move(messages));
+    }
+    return is_sent;
+  }
+  // one container with messages, which the server doesn't keep; a message with a msg_id is an old one
+  struct ContainedMessage {
+    uint64 msg_id = 0;  // 0: a new message
+    string body;
+    bool is_gzipped = false;
+  };
+  bool send_container(uint64 key_id, uint64 session_id, vector<ContainedMessage> messages, bool is_gzipped = false) {
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    auto it = sessions_.find({key_id, session_id});
+    return it != sessions_.end() && write_container(it->first, it->second, std::move(messages), is_gzipped);
+  }
+  // a packet with the msg_id (0: a new one) and one message, which the server doesn't keep
+  bool send_packet(uint64 key_id, uint64 session_id, uint64 msg_id, const string &body) {
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    auto it = sessions_.find({key_id, session_id});
+    if (it == sessions_.end()) {
+      return false;
+    }
+    auto &session = it->second;
+    return write_to_session(it->first, session.connection, msg_id == 0 ? next_msg_id(false, key_id) : msg_id,
+                            2 * session.content_count++ + 1, body);
+  }
+  // the msg_id of the next server message of the key: a test sends a packet with it later
+  uint64 create_msg_id(uint64 key_id) {
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    return next_msg_id(false, key_id);
   }
   // the acknowledgements of the message are lost, so that it stays in the outbox and is sent again on every new
   // connection of its session, as if the client never acknowledged it before its connection closed
   void lose_acks(uint64 msg_id) {
     std::lock_guard<std::mutex> guard(session_mutex_);
     lost_ack_msg_ids_.insert(msg_id);
+  }
+  // whether a msgs_ack of the client had the message, also one, whose acknowledgements are lost
+  bool is_acked(uint64 msg_id) {
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    return acked_msg_ids_.count(msg_id) != 0;
+  }
+  // the following acknowledgements of the message count again
+  void find_acks(uint64 msg_id) {
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    lost_ack_msg_ids_.erase(msg_id);
+    acked_msg_ids_.erase(msg_id);
   }
   // H9 of report RC2, 6.6: while acks are held, a msgs_ack of a client is kept, as if it were still on its way, and
   // applied, when the test releases it (release_acks in the order of arrival)
@@ -619,11 +767,58 @@ class FakeDc {
     connection->has_session = false;
     return shutdown(connection->fd, SHUT_RDWR) == 0;
   }
+  // the next packet of the client on the connection, which carries the session, is lost: the server closes the connection
+  // instead of reading it, and says "not received" about its queries, if the client asks; returns whether there is one
+  bool lose_next_packet(uint64 key_id, uint64 session_id) {
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    auto it = sessions_.find({key_id, session_id});
+    auto connection = it == sessions_.end() ? nullptr : get_connection(it->second.connection);
+    if (connection == nullptr) {
+      return false;
+    }
+    connection->loses_next_packet = true;
+    return true;
+  }
+  // the next connections, whose first packet is encrypted with the key, are closed instead of reading it, the number is
+  // count, so the client gets nothing on them
+  void lose_connections(uint64 key_id, int count) {
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    lost_connections_[key_id] = count;
+  }
+  // the number of the connections, which lose_connections() still has to close
+  int lost_connections_left(uint64 key_id) {
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    return lost_connections_[key_id];
+  }
   // a strict server: from now on every client message of the session is ignored and answered with
-  // bad_msg_notification with the code (0: the session is accepted again)
-  void reject_session(uint64 key_id, uint64 session_id, int32 code) {
+  // bad_msg_notification with the code (0: the session is accepted again); answers_pings: a pong comes before it, so the
+  // client receives something between the refusals
+  void reject_session(uint64 key_id, uint64 session_id, int32 code, bool answers_pings = false) {
     std::lock_guard<std::mutex> guard(session_mutex_);
     rejected_sessions_[{key_id, session_id}] = code;
+    answers_rejected_pings_ = answers_pings;
+  }
+  // the server says once with bad_msg_notification that it ignored the last client message of the session; returns
+  // whether it was sent
+  bool refuse_last_message(uint64 key_id, uint64 session_id, int32 code) {
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    auto it = sessions_.find({key_id, session_id});
+    if (it == sessions_.end()) {
+      return false;
+    }
+    auto &session = it->second;
+    add_session_event("bad_msg", session.connection, 0, it->first, session.last_msg_id, code);
+    auto body = Tl().i32(0xa7eff811).i64(session.last_msg_id).i32(static_cast<uint32>(session.last_seq_no)).i32(code).s;
+    return session_send(it->first, session, body, true, false);
+  }
+  // one more pong for the last ping of the session; returns whether it was sent
+  bool send_pong(uint64 key_id, uint64 session_id) {
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    auto it = sessions_.find({key_id, session_id});
+    return it != sessions_.end() && it->second.last_ping.first != 0 &&
+           session_send(it->first, it->second,
+                        Tl().i32(0x347773c5).i64(it->second.last_ping.first).i64(it->second.last_ping.second).s, true,
+                        false);
   }
   // from now on the msg_ids of the server messages in the sessions of the key are created `offset` seconds later
   void set_time_offset(uint64 key_id, int32 offset) {
@@ -676,6 +871,7 @@ class FakeDc {
       }
       info.last_msg_id = it.second.last_msg_id;
       info.last_seq_no = it.second.last_seq_no;
+      info.last_update_query = it.second.last_update_query;
       result.push_back(std::move(info));
     }
     return result;
@@ -722,7 +918,9 @@ class FakeDc {
     vector<OutboxMessage> outbox;  // content-related messages, which the client didn't acknowledge, by msg_id
     uint64 last_msg_id = 0;        // the last accepted client message
     int32 last_seq_no = 0;
-    uint64 last_query_msg_id = 0;  // the last accepted content-related client message, see on_msgs_state_req
+    std::set<uint64> query_msg_ids;  // the accepted content-related client messages, see on_msgs_state_req
+    uint64 last_update_query = 0;  // see SessionInfo
+    std::pair<uint64, uint64> last_ping;  // the msg_id and the ping_id
   };
   enum class Relevance { Any, Content, NotContent };
   std::atomic<bool> session_layer_{false};
@@ -730,15 +928,23 @@ class FakeDc {
   std::map<SessionKey, ServerSession> sessions_;
   vector<SessionEvent> session_events_;
   std::map<SessionKey, int32> rejected_sessions_;  // the code of bad_msg_notification for every client message
+  bool answers_rejected_pings_ = false;            // see reject_session
+  std::map<uint64, int> lost_connections_;         // see lose_connections
   std::set<uint64> lost_ack_msg_ids_;              // see lose_acks
+  std::set<uint64> acked_msg_ids_;                 // see is_acked
+  uint64 update_query_count_ = 0;                  // the queries outside of invokeWithoutUpdates
   std::map<uint64, int32> time_offsets_;           // key id -> seconds added to the time of the server msg_ids
   bool hold_acks_ = false;                         // see hold_acks
   vector<std::pair<SessionKey, std::set<uint64>>> held_acks_;
   bool hold_resends_ = false;  // see hold_resends
   vector<SessionKey> held_resends_;
 
-  // the state of a key exchange on a connection
+  // the state of a key exchange, by its server_nonce: a client can go on with it on another connection, for example after
+  // the network was switched off during the exchange
   struct Exchange {
+    double start_time = now();
+    std::atomic<bool> is_finished{false};  // it stays, because the client repeats its last request, if the answer is lost
+    std::mutex mutex;
     td::UInt128 nonce;
     td::UInt128 server_nonce;
     td::UInt256 new_nonce;
@@ -746,6 +952,8 @@ class FakeDc {
     int32 expires_in = 0;
     td::mtproto::DhHandshake dh;
   };
+
+  std::map<string, std::shared_ptr<Exchange>> exchanges_;  // under keys_mutex_
 
   struct Connection {
     int fd = -1;
@@ -757,7 +965,7 @@ class FakeDc {
     uint64 session_id = 0;
     bool has_session = false;
     uint32 seq_no = 0;
-    Exchange exchange;  // used only by the reading thread
+    std::atomic<bool> loses_next_packet{false};
   };
   std::mutex connections_mutex_;
   std::map<int, std::shared_ptr<Connection>> connections_;
@@ -834,6 +1042,24 @@ class FakeDc {
     return write_all(connection.fd, frame.data(), frame.size());
   }
 
+  // closes the connection at its first packet, if lose_connections() told it
+  bool is_connection_lost(Connection &connection, uint64 key_id) {
+    {
+      std::lock_guard<std::mutex> guard(connection.write_mutex);
+      if (connection.has_session) {
+        return false;
+      }
+    }
+    std::lock_guard<std::mutex> guard(session_mutex_);
+    auto it = lost_connections_.find(key_id);
+    if (it == lost_connections_.end() || it->second == 0) {
+      return false;
+    }
+    it->second--;
+    shutdown(connection.fd, SHUT_RDWR);
+    return true;
+  }
+
   // ---------------------------------------------------------------- session layer, under session_mutex_
   void add_session_event(const char *kind, int connection, int other_connection, const SessionKey &key, uint64 msg_id,
                          int32 value) {
@@ -885,6 +1111,25 @@ class FakeDc {
     return true;
   }
 
+  // a container of messages, which don't get into the outbox
+  bool write_container(const SessionKey &key, ServerSession &session, vector<ContainedMessage> messages,
+                       bool is_gzipped = false) {
+    auto gzip = [](const string &body) {
+      return Tl().i32(0x3072cfa1).raw(tl_bytes(td::gzencode(body, 10).as_slice().str())).s;
+    };
+    Tl container;
+    container.i32(0x73f1f8dc).i32(static_cast<uint32>(messages.size()));
+    for (auto &message : messages) {
+      auto body = message.is_gzipped ? gzip(message.body) : message.body;
+      container.i64(message.msg_id == 0 ? next_msg_id(false, key.first) : message.msg_id);
+      container.i32(static_cast<uint32>(2 * session.content_count++ + 1))
+          .i32(static_cast<uint32>(body.size()))
+          .raw(body);
+    }
+    return write_to_session(key, session.connection, next_msg_id(false, key.first), 2 * session.content_count,
+                            is_gzipped ? gzip(container.s) : container.s);
+  }
+
   // a client message of the session arrived on the connection
   void attach_session(int id, const SessionKey &key, uint64 first_msg_id, uint64 salt) {
     std::lock_guard<std::mutex> guard(session_mutex_);
@@ -901,6 +1146,9 @@ class FakeDc {
     auto &session = it->second;
     if (session.connection == id) {
       return;
+    }
+    if (id < session.connection && !is_live(id, key)) {
+      return;  // the last packet of a closed connection, which its thread reads after the first one of the next connection
     }
     auto previous = session.connection;
     if (is_live(previous, key)) {
@@ -933,7 +1181,8 @@ class FakeDc {
   }
 
   // the checks of a client message by a server; a bad message is ignored and answered with bad_msg_notification
-  bool check_client_message(const WireMessage &base, uint64 msg_id, int32 seq_no, Relevance relevance) {
+  bool check_client_message(const WireMessage &base, uint64 msg_id, int32 seq_no, Relevance relevance,
+                            uint64 ping_id = 0) {
     if (!session_layer_) {
       return true;
     }
@@ -948,6 +1197,9 @@ class FakeDc {
     auto rejected = rejected_sessions_.find(key);
     if (rejected != rejected_sessions_.end() && rejected->second != 0) {
       code = rejected->second;
+      if (answers_rejected_pings_ && ping_id != 0) {
+        session_send(key, session, Tl().i32(0x347773c5).i64(msg_id).i64(ping_id).s, true, false);
+      }
     } else if (session.last_msg_id != 0 && msg_id <= session.last_msg_id) {
       code = 16;  // msg_id too low
     } else if (session.last_msg_id != 0 && (seq_no < session.last_seq_no ||
@@ -968,15 +1220,19 @@ class FakeDc {
     session.last_msg_id = msg_id;
     session.last_seq_no = seq_no;
     if (relevance == Relevance::Content) {
-      session.last_query_msg_id = msg_id;
+      session.query_msg_ids.insert(msg_id);
+    }
+    if (ping_id != 0) {
+      session.last_ping = {msg_id, ping_id};
     }
     return true;
   }
 
   // msgs_state_req msg_ids:Vector<long>, which TDLib sends for its queries of unknown state on a new connection, after
   // the connection, which carried them, was closed: answered with msgs_state_info req_msg_id:long info:string, as a
-  // server does: 4 (received) for a message up to the last query received in the session, whose answer is in the outbox
-  // or comes later, 3 (not received, the msg_id is too high) for another one, which the client then sends again
+  // server does: 4 (received) for a query received in the session, whose answer is in the outbox or comes later, 2 (not
+  // received) for one, which was lost with the closed connection, while a later one was received on the new connection,
+  // and 3 (not received, the msg_id is too high) for another one; the client then sends it again
   void on_msgs_state_req(const WireMessage &base, uint64 msg_id, td::Slice body) {
     if (!session_layer_ || body.size() < 12 || td::as<uint32>(body.begin() + 4) != 0x1cb5c415) {
       return;
@@ -991,7 +1247,13 @@ class FakeDc {
     string info;
     for (uint32 i = 0; i < count && 12 + 8 * (i + 1) <= body.size(); i++) {
       auto asked = td::as<uint64>(body.begin() + 12 + 8 * i);
-      info += static_cast<char>(asked <= it->second.last_query_msg_id ? 4 : 3);
+      auto &received = it->second.query_msg_ids;
+      info += static_cast<char>(received.count(asked) != 0                        ? 4
+                                : !received.empty() && asked < *received.rbegin() ? 2
+                                                                                  : 3);
+    }
+    for (size_t i = 0; i < info.size(); i++) {
+      add_session_event("state", base.connection, 0, key, td::as<uint64>(body.begin() + 12 + 8 * i), info[i]);
     }
     session_send(key, it->second, Tl().i32(0x04deb57d).i64(msg_id).raw(tl_bytes(info)).s, true, false);
   }
@@ -1008,6 +1270,7 @@ class FakeDc {
     }
     std::lock_guard<std::mutex> guard(session_mutex_);
     SessionKey key{base.key_id, base.session_id};
+    acked_msg_ids_.insert(acked.begin(), acked.end());
     if (hold_acks_) {
       add_session_event("ack_held", base.connection, 0, key, acked.empty() ? 0 : *acked.begin(),
                         static_cast<int32>(acked.size()));
@@ -1125,14 +1388,14 @@ class FakeDc {
       return add(std::move(message));
     }
     int dc = td::as<td::int16>(decrypted + 60);
+    auto connection = std::make_shared<Connection>();
     {
-      auto connection = std::make_shared<Connection>();
       connection->fd = fd;
       string reversed(header, 64);
       std::reverse(reversed.begin(), reversed.end());
       connection->output.init(td::Slice(reversed).substr(8, 32), td::Slice(reversed).substr(40, 16));
       std::lock_guard<std::mutex> guard(connections_mutex_);
-      connections_[id] = std::move(connection);
+      connections_[id] = connection;
     }
     while (!stop_) {
       char size_buf[4];
@@ -1145,7 +1408,7 @@ class FakeDc {
         return;
       }
       string packet(size, '\0');
-      if (!read_exact(fd, &packet[0], size)) {
+      if (!read_exact(fd, &packet[0], size) || connection->loses_next_packet) {
         return;
       }
       state.decrypt(packet, packet);
@@ -1213,6 +1476,9 @@ class FakeDc {
       return;
     }
     auto connection_state = get_connection(connection);
+    if (connection_state != nullptr && is_connection_lost(*connection_state, base.key_id)) {
+      return;
+    }
     base.session_id = td::as<uint64>(plain.data() + 8);
     uint64 salt = td::as<uint64>(plain.data());
     uint64 msg_id = td::as<uint64>(plain.data() + 16);
@@ -1325,14 +1591,29 @@ class FakeDc {
     if (connection == nullptr) {
       return;
     }
-    auto &ex = connection->exchange;
     td::TlParser parser(body);
     auto constructor = static_cast<uint32>(parser.fetch_int());
+    std::shared_ptr<Exchange> exchange;
+    if (constructor == 0xbe7e8ef1) {
+      exchange = std::make_shared<Exchange>();
+    } else if (body.size() >= 36) {  // nonce:int128 server_nonce:int128 are the first fields of the other requests
+      std::lock_guard<std::mutex> guard(keys_mutex_);
+      auto it = exchanges_.find(body.substr(20, 16).str());
+      if (it != exchanges_.end()) {
+        exchange = it->second;
+      }
+    }
+    if (exchange == nullptr) {
+      return;
+    }
+    auto &ex = *exchange;
+    std::lock_guard<std::mutex> exchange_guard(ex.mutex);
     if (constructor == 0xbe7e8ef1) {  // req_pq_multi nonce:int128
       ex.nonce = parser.fetch_binary<td::UInt128>();
       td::Random::secure_bytes(ex.server_nonce.raw, sizeof(ex.server_nonce.raw));
       string pq = td::hex_decode("17ED48941A08F981").move_as_ok();  // 0x494C553B * 0x53911073, the documented example
       std::lock_guard<std::mutex> guard(keys_mutex_);
+      exchanges_[raw_bytes(ex.server_nonce.raw, 16)] = exchange;
       send_plain(id, Tl().i32(0x05162463)
                          .raw(raw_bytes(ex.nonce.raw, 16))
                          .raw(raw_bytes(ex.server_nonce.raw, 16))
@@ -1460,6 +1741,7 @@ class FakeDc {
         created_keys_.push_back(created);
         salts_[created.id] = created.salt;
         salt_times_[created.id] = created.time;
+        ex.is_finished = true;
       }
       send_plain(id, Tl().i32(0x3bcbf734)
                          .raw(raw_bytes(ex.nonce.raw, 16))
@@ -1491,7 +1773,13 @@ class FakeDc {
     WireMessage message = base;
     message.msg_id = msg_id;
     if (id != 0x3072cfa1 && mtproto_ids.count(id) != 0) {  // service message: ack, ping, msgs_state_req, ...
-      if (!check_client_message(base, msg_id, seq_no, id == 0x62d6b459 ? Relevance::NotContent : Relevance::Any)) {
+      bool is_ping = (id == 0xf3427b8c || id == 0x7abe77ec) && body.size() >= 12;  // ping(_delay_disconnect)
+      uint64 ping_id = 0;
+      if (is_ping) {
+        ping_id = td::as<uint64>(body.begin() + 4);
+      }
+      if (!check_client_message(base, msg_id, seq_no, id == 0x62d6b459 ? Relevance::NotContent : Relevance::Any,
+                                ping_id)) {
         return;
       }
       if (id == 0x62d6b459) {
@@ -1504,7 +1792,7 @@ class FakeDc {
         on_get_future_salts(base, msg_id, body);
       }
       message.name = tl_name(id);
-      if (auto_service_ && (id == 0xf3427b8c || id == 0x7abe77ec) && body.size() >= 12) {  // ping(_delay_disconnect)
+      if (auto_service_ && is_ping) {
         send_message(base.connection, Tl().i32(0x347773c5).i64(msg_id).i64(td::as<uint64>(body.begin() + 4)).s, true,
                      false);
       }
@@ -1515,10 +1803,20 @@ class FakeDc {
     }
     message.is_query = true;
     parse_query(td::BufferSlice(body), message);
+    if (session_layer_ && message.wrap_count == 0) {
+      std::lock_guard<std::mutex> guard(session_mutex_);
+      auto it = sessions_.find({base.key_id, base.session_id});
+      if (it != sessions_.end()) {
+        it->second.last_update_query = ++update_query_count_;
+      }
+    }
     if (auto_service_) {
       send_message(base.connection, Tl().i32(0x62d6b459).vec({Tl().i64(msg_id).s}).s, false, false);  // msgs_ack
     }
+    auto raw = std::move(message.raw);
+    message.raw.clear();
     add(WireMessage(message));
+    message.raw = std::move(raw);
     if (query_handler_) {
       query_handler_(*this, message);
     }
@@ -1582,16 +1880,111 @@ class FakeDc {
         }
         default:
           message.name = tl_name(id);
+          message.raw = data.as_slice().substr(data.size() - parser.get_left_len() - 4).str();
           if (message.name == "bots.setBotCommands" && parser.fetch_int() == 0x2f6cb2ab) {  // botCommandScopeDefault
             message.tag = static_cast<td::TlParser &>(parser).fetch_string<string>();
           }
           if (message.name == "messages.sendMessage") {  // flags:# peer:InputPeer reply_to:flags.0? message:string
             auto flags = parser.fetch_int();
-            if (static_cast<uint32>(parser.fetch_int()) == 0xdde8a54c && (flags & 1) == 0) {  // inputPeerUser
+            auto peer = static_cast<uint32>(parser.fetch_int());
+            if ((peer == 0xdde8a54c || peer == 0x27bcbbfc) && (flags & 1) == 0) {  // inputPeerUser, inputPeerChannel
               message.long_args.push_back(parser.fetch_long());
               parser.fetch_long();
               message.tag = static_cast<td::TlParser &>(parser).fetch_string<string>();
               message.long_args.push_back(parser.fetch_long());  // random_id
+            }
+          }
+          // flags:# peer:InputPeer reply_to:flags.0? media:InputMedia message:string random_id:long
+          if (message.name == "messages.sendMedia") {
+            auto flags = parser.fetch_int();
+            auto peer = static_cast<uint32>(parser.fetch_int());
+            if ((peer == 0xdde8a54c || peer == 0x27bcbbfc) && (flags & 1) == 0) {  // inputPeerUser, inputPeerChannel
+              auto peer_id = parser.fetch_long();
+              parser.fetch_long();
+              // inputMediaDocument without optional fields, inputDocument id:long access_hash:long file_reference:bytes
+              if (static_cast<uint32>(parser.fetch_int()) == 0xa8763ab5 && (parser.fetch_int() & 27) == 0 &&
+                  static_cast<uint32>(parser.fetch_int()) == 0x1abfb575) {
+                parser.fetch_long();
+                parser.fetch_long();
+                static_cast<td::TlParser &>(parser).fetch_string<td::Slice>();
+                message.tag = static_cast<td::TlParser &>(parser).fetch_string<string>();
+                message.long_args = {peer_id, parser.fetch_long()};  // random_id
+              }
+            }
+          }
+          // flags:# peer:InputPeer reply_to:flags.0? multi_media:Vector<InputSingleMedia>
+          if (message.name == "messages.sendMultiMedia") {
+            auto flags = parser.fetch_int();
+            auto peer = static_cast<uint32>(parser.fetch_int());
+            if ((peer == 0xdde8a54c || peer == 0x27bcbbfc) && (flags & 1) == 0) {  // inputPeerUser, inputPeerChannel
+              message.long_args.push_back(parser.fetch_long());
+              parser.fetch_long();
+              parser.fetch_int();
+              auto n = parser.fetch_int();
+              for (int i = 0; i < n && !parser.get_error(); i++) {
+                // inputSingleMedia without entities, its media is inputMediaDocument, as in messages.sendMedia
+                if (static_cast<uint32>(parser.fetch_int()) != 0x1cc6e91f || parser.fetch_int() != 0 ||
+                    static_cast<uint32>(parser.fetch_int()) != 0xa8763ab5 || (parser.fetch_int() & 27) != 0 ||
+                    static_cast<uint32>(parser.fetch_int()) != 0x1abfb575) {
+                  break;
+                }
+                parser.fetch_long();
+                parser.fetch_long();
+                static_cast<td::TlParser &>(parser).fetch_string<td::Slice>();
+                message.long_args.push_back(parser.fetch_long());  // random_id
+                static_cast<td::TlParser &>(parser).fetch_string<td::Slice>();
+              }
+            }
+          }
+          // flags:# from_peer:InputPeer id:Vector<int> random_id:Vector<long> to_peer:InputPeer
+          if (message.name == "messages.forwardMessages") {
+            parser.fetch_int();
+            auto from_peer = static_cast<uint32>(parser.fetch_int());
+            if (from_peer == 0xdde8a54c || from_peer == 0x27bcbbfc) {  // inputPeerUser, inputPeerChannel
+              parser.fetch_long();
+              parser.fetch_long();
+              parser.fetch_int();
+              auto n = parser.fetch_int();
+              for (int i = 0; i < n && !parser.get_error(); i++) {
+                message.int_args.push_back(parser.fetch_int());
+              }
+              parser.fetch_int();
+              n = parser.fetch_int();
+              message.long_args.push_back(0);
+              for (int i = 0; i < n && !parser.get_error(); i++) {
+                message.long_args.push_back(parser.fetch_long());
+              }
+              auto to_peer = static_cast<uint32>(parser.fetch_int());
+              if (to_peer == 0xdde8a54c || to_peer == 0x27bcbbfc) {
+                message.long_args[0] = parser.fetch_long();
+              }
+            }
+          }
+          if (message.name == "messages.editMessage") {  // flags:# peer:InputPeer id:int message:flags.11?string
+            auto flags = parser.fetch_int();
+            auto peer = static_cast<uint32>(parser.fetch_int());
+            if (peer == 0xdde8a54c || peer == 0x27bcbbfc) {  // inputPeerUser, inputPeerChannel
+              message.long_args.push_back(parser.fetch_long());
+              parser.fetch_long();
+              message.int_args.push_back(parser.fetch_int());
+              if (flags & (1 << 11)) {
+                message.tag = static_cast<td::TlParser &>(parser).fetch_string<string>();
+              }
+            }
+          }
+          // id:Vector<InputMessage>, in channels.getMessages after channel:InputChannel
+          if (message.name == "messages.getMessages" ||
+              (message.name == "channels.getMessages" && static_cast<uint32>(parser.fetch_int()) == 0xf35aec28)) {
+            if (message.name == "channels.getMessages") {
+              message.long_args.push_back(parser.fetch_long());
+              parser.fetch_long();
+            }
+            parser.fetch_int();
+            auto n = parser.fetch_int();
+            for (int i = 0; i < n && !parser.get_error(); i++) {
+              if (static_cast<uint32>(parser.fetch_int()) == 0xa676a322) {  // inputMessageID id:int
+                message.int_args.push_back(parser.fetch_int());
+              }
             }
           }
           if (message.name == "users.getUsers") {  // id:Vector<InputUser>
@@ -1602,6 +1995,40 @@ class FakeDc {
                 message.long_args.push_back(parser.fetch_long());
                 parser.fetch_long();
               }
+            }
+          }
+          if (message.name == "contacts.resolveUsername") {  // flags:# username:string
+            parser.fetch_int();
+            message.tag = static_cast<td::TlParser &>(parser).fetch_string<string>();
+          }
+          if (message.name == "messages.getChats") {  // id:Vector<long>
+            parser.fetch_int();
+            auto n = parser.fetch_int();
+            for (int i = 0; i < n && !parser.get_error(); i++) {
+              message.long_args.push_back(parser.fetch_long());
+            }
+          }
+          if (message.name == "channels.getChannels") {  // id:Vector<InputChannel>
+            parser.fetch_int();
+            auto n = parser.fetch_int();
+            for (int i = 0; i < n && !parser.get_error(); i++) {
+              if (static_cast<uint32>(parser.fetch_int()) == 0xf35aec28) {  // inputChannel channel_id access_hash
+                message.long_args.push_back(parser.fetch_long());
+                parser.fetch_long();
+              }
+            }
+          }
+          if (message.name == "channels.getParticipants" &&  // channel:InputChannel ...
+              static_cast<uint32>(parser.fetch_int()) == 0xf35aec28) {
+            message.long_args.push_back(parser.fetch_long());
+            parser.fetch_long();
+          }
+          if (message.name == "channels.getParticipant" &&  // channel:InputChannel participant:InputPeer
+              static_cast<uint32>(parser.fetch_int()) == 0xf35aec28) {
+            message.long_args.push_back(parser.fetch_long());
+            parser.fetch_long();
+            if (static_cast<uint32>(parser.fetch_int()) == 0xdde8a54c) {  // inputPeerUser user_id access_hash
+              message.long_args.push_back(parser.fetch_long());
             }
           }
           if (message.name == "auth.dropTempAuthKeys") {

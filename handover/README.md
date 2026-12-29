@@ -116,18 +116,22 @@ docker run --rm --entrypoint continuation-test handover-harness:latest /data/con
 ```
 
 `handover/run_tests.sh offline` runs all five. Expected: the wire test of td-patches 0003 and 0005 (real TDLib against a
-fake DC; S11-S18 check td-patch 0005, which decides a skipped message or edit by its identity, doesn't apply a chain of
+fake DC; S11-S19 check td-patch 0005, which decides a skipped message or edit by its identity, doesn't apply a chain of
 PTS updates, which repeats some PTS and misses others, processes the answer to the repair of a single PTS under the PTS
-of its update (S18: every kind of update in every order of the answer and its other copies), and logs the outcome of
-every skipped update and the updates lost at the close of an instance without their content, and without which only
-their 66 checks of the patch fail) ends with `baseline: 73 passed, 0 failed; patch: 82 passed, 0 failed` and `ALL OK
-(patched TDLib)`; the successor-key test of td-patch 0004 (real TDLib against a fake DC
+of its update (S18: every kind of update in every order of the answer and its other copies), ends a send with the answer
+to its repeated query (S19: 8408 orders of the answer and of the surrounding updates in private chats, supergroups and
+channels, for single messages, albums, forwards and edits, at a cold start and in both instances of a hot handover;
+`WIRE_TEST_SEND_THREADS` is the number of the instances, which run them, 50 by default, and `WIRE_TEST_SEND_FAMILY` a part
+of the names of the orders to run; a known defect of TDLib is reported there and isn't a failure), and logs the
+outcome of every skipped update and the updates lost at the close of an instance without their content, and without
+which only their 70 checks of the patch fail) ends with `baseline: 73 passed, 0 failed; patch: 86 passed, 0 failed` and
+`ALL OK (patched TDLib)`; the successor-key test of td-patch 0004 (real TDLib against a fake DC
 that runs the server side of the MTProto key exchange with a test RSA key, generated at every run, which TDLib trusts
 only with the test-only patch 0007 and the environment variable `XTEST_RSA_PUBLIC_KEY`; for the keys it creates the fake
 DC accepts only the server salt of the key exchange and answers another salt with `bad_server_salt`, as a server does)
 ends with `baseline: 25 passed, 0 failed; patch: 38 passed, 0 failed` and `ALL OK (patched TDLib)`; the continuation
-test of td-patch 0008 (and of the main session `#0` of td-patches 0003 and 0008) ends with `baseline: 116 passed, 0
-failed; today: 14 passed, 0 failed; continuation: 164 passed, 0 failed` and `ALL OK` (below); `selftest: ALL OK (0 failed)`;
+test of td-patch 0008 (and of the main session `#0` of td-patches 0003 and 0008) ends with `baseline: 122 passed, 0
+failed; today: 14 passed, 0 failed; continuation: 181 passed, 0 failed` and `ALL OK` (below); `selftest: ALL OK (0 failed)`;
 the dry run prints `dryrun: PASS ...` lines, `dryrun: 0 failed checks` and `RESULT: PASS`, with lines like
 
 ```
@@ -163,8 +167,10 @@ of a server (`FakeDc::set_session_layer` of `fake_dc.h`; without it the fake DC 
 pair (key, session_id) a server `seq_no` and an outbox of content-related messages until `msgs_ack`, a queue for
 messages to a session without a connection, the re-send of the outbox with the original `msg_id`s on the next
 connection of the session, `new_session_created` for an unknown or forgotten session, `bad_msg_notification` 16, 32,
-34 and 35 for a client's bad `msg_id` or `seq_no`, `msgs_state_info` for `msgs_state_req` (a query, whose connection
-closed before the fake DC read it, is "not received", so that TDLib sends it again, as with a server), and a record of
+34 and 35 for a client's bad `msg_id` or `seq_no`, `msgs_state_info` for `msgs_state_req` (only a query, which the fake DC
+read, is "received"; one, whose connection closed before, is "not received", also when a later query came first on the
+next connection, so that TDLib sends it again, as with a server; until 2026-12-27 it was "received" then, and TDLib
+waited for its answer forever), and a record of
 two live connections of one session (the `AUTH_KEY_DUPLICATED` case, a failure of any test). `getDifference` is answered from a log of new messages, whose omit
 mode passes the PTS of a message without returning it, as Telegram's answers sometimes do.
 
@@ -191,13 +197,19 @@ without it, `[continue]` checks with it.
 * C7, the same without the option: today's behaviour: B opens new `session_id`s, which get `new_session_created`;
   Q2, M2 and Q4b are lost, and B's `auth.dropTempAuthKeys` doesn't keep K_1 and K_2.
 * C5, the server forgot S_1 before B grows: "created anew", and `getDifference` returns the message queued for it;
-  C9, a strict server answers every message of S_2 with `bad_msg_notification` 32: "Give up" after 3 connection
-  errors, then a new `session_id`, which works.
+  C9, a strict server answers every message of S_2 with `bad_msg_notification` 32: "Give up" after 3 refused
+  messages, then a new `session_id`, which works.
 * C9b, a strict server answers the continued S_2 at once with `bad_msg_notification` 17: the session fails, and its
   replacement opens a new `session_id`, because the table gives a session to one Session only: the records of S_1 and
   S_2 are erased, when B continues them.
 * C13, the fake DC answers queries of A, which it held, after A's close with 300 KiB each, queued for S_1 and S_2: B
   continues them, acknowledges the answers and keeps the sessions, without `Too many dropped packets` and "Give up".
+* C14-C17 (`closed_connections.h`), what makes a continued session be given up: 10 closed connections of healthy
+  sessions with updates and answers between them and 3 more in the old instance during the next handover (C14), 5
+  connections of every session at once, on which nothing is received (C15), a strict server, which refuses every message
+  of a session at once or after its first answer, alone or with pongs and updates between the refusals (C16), and every
+  sequence of the events of a session up to the length 4, `--closed-length=<n>` for another one (C17). Only C16 and the
+  refusals of C17 give a session up.
 * W23 (report RC2, P6 and 4.12 p. 3): A releases S_0 at the cut and closes; the test moves the clock of the table by
   11 s (`test_shift_handed_over_clock` of `0090`; an event, not a wait, since the review of round 3, F1), past the
   former limit of 10 s of the table, while another bot hands over sessions and syncs its keys, the code which
@@ -255,6 +267,14 @@ without it, `[continue]` checks with it.
   `getDifference`, and Q1300, sent in a container with the next seq to A's own S_1, reaches the bot once; Q1301 with the
   seq after it is the fact, that A handled S_1 so far. Then A's next `getDifference` is held, Q1302 is sent to S_1
   meanwhile, and the answer has its seq: the query reaches the bot once too, although S_1 continues nothing (TM57).
+* R14 (td-patch 0008, 2026-12-27): updates, which are too old for the session: A received a message, a callback query and
+  a chosen inline result in S_1, their acknowledgements were lost, and 2100 newer updates came. The server sends the
+  three again on the next connection: they are acknowledged at once, skipped and logged with the type, the time and the
+  PTS, but without the content and the user; on the connection after it they don't come again. The same three, one, which
+  was never delivered, and new updates in one container, in one of gzipped messages and in a gzipped one: every new one is
+  delivered once. 600 old updates at once: one `msgs_ack`, at most 20 lines, all of them in the line about the close. A
+  packet, whose own `msg_id` is old, still fails the session, and a repeated one is ignored; an old update still fails a
+  session of an instance without `xcontinue_main_sessions` (also of a user) and a session for files.
 * C10, B grows while A is alive and offline: A hands over nothing, and A reconnects its sessions; C10b, A closes with
   its network on, and B grows as soon as A handed over S_1. In every scenario no session has two live connections at
   once.
@@ -264,7 +284,7 @@ without it, `[continue]` checks with it.
   sessions only.
 
 The wire level of report RC2, 6.6 (`handover/all_orders.h`, run by `continuation-test` with the other scenarios, or
-alone with `--only=orders` or `--only=W1,W12,...`): the scenarios W1-W39 (and W1b, W1c, W3b, W11b, W18b, W23b, W26b, W31b, W32b, W32c, W35b, W35c, W36b, W36c, W36d, W37b, W37c, W38b, W38c), each
+alone with `--only=orders` or `--only=W1,W12,...`): the scenarios W1-W40 (and W1b, W1c, W3b, W11b, W18b, W23b, W26b, W31b, W32b, W32c, W35b, W35c, W36b, W36c, W36d, W37b, W37c, W38b, W38c, W40b), each
 played in every order of its held events. The hold points of `0090-test-only-hold-hooks.patch` keep an event of TDLib, as if it were
 still in flight, until the test releases it: H1a and H1b, a push in a Session before and after its publication in the
 relay; H2, the path from Td to UpdatesManager (an option); H3s and H3r, the send of a relay marker by the proxy of the
@@ -289,11 +309,11 @@ after any of them). The orders explored (2026-12-22): W1 8, W1b 8, W1c 3, W2 12,
 W8 3, W9 7, W10 12, W11 3, W11b 2, W12 12, W13 10, W14 10, W15 40, W16 5, W17 8, W18 12, W18b 18, W19 6, W20 3, W21 12,
 W22 12, W23 8, W23b 6, W24 15, W25 6, W26 3, W26b 5, W27 2, W28 2, W29 1, W30 2, W31 3, W31b 3, W32 2, W32b 6, W32c 3, W33 6, W34 6; on
 2026-12-23 W35 6, W35b 6, W35c 6, W36 12, W36b 5, W36c 6, W36d 6, W37 1, W37b 1, W37c 1, W38 24, W38b 24,
-W38c 6, W39 3: 430 runs (the whole `continuation-test` with them in about 11 minutes; an order, in which a closing Session acknowledges a push only after `ACK_DELAY`, waits for it). The pushes, which only the relay brings to
+W38c 6, W39 3; on 2026-12-27 W40 42, W40b 42: 514 runs (the whole `continuation-test` with them in about 12 minutes; an order, in which a closing Session acknowledges a push only after `ACK_DELAY`, waits for it). The pushes, which only the relay brings to
 the next instance, are omitted by the `getDifference` of the fake DC, so the relay is needed for them. Every scenario has a
 mutation of TDLib, which it kills (VERIFICATION.md, "The wire level of hot handovers: a killing mutation per scenario",
 lists which scenario kills which and in how many orders): TM1, TM4-TM8, TM10-TM24, TM34, TM40-TM49, TM50,
-TM51, TM52c, TM53, TM54, TM54b, TM55, TM56-TM60, TM66-TM77, TM79, TM80-TM83 and TM85. Under ThreadSanitizer every scenario passes; its reports (4 to 8 in a run of all scenarios) are two data races
+TM51, TM52c, TM53, TM54, TM54b, TM55, TM56-TM60, TM66-TM77, TM79, TM80-TM83, TM85 and TM93-TM95. Under ThreadSanitizer every scenario passes; its reports (4 to 8 in a run of all scenarios) are two data races
 of vanilla TDLib at the close of an instance, which neither td-patches nor hooks touch, and which are harmless by
 the code (round 3 of the final verification; `handover-test` checks these facts of the sources, so that an update of
 TDLib, which changes one of them, fails it, and the source mutations SM1-SM6 are killed):
@@ -356,6 +376,19 @@ of the missing PTS, whose identifier is greater than 382; W38b: the only copy of
 every order, and the test closes A as soon as it reaches the clean point, which therefore waits for its repair. W38c: the
 answers to the repairs come first, and the message is pushed too. W39: the answer to a query of A itself
 (`messages.sendMessage`) fills a gap of two PTS, which TDLib doesn't repair, while the gate waits for the clean point.
+
+W40 and W40b (2026-12-27) are about old updates, which the server sends again: a message, a callback query and a chosen
+inline result, which A received in S_1 (W40) or in its `#0` (W40b) before 2100 newer updates. The re-send of the outbox
+comes in every phase of a whole handover (before the relay, in its overlap, on the connection opened at the cut, on the
+one of B, after the close of A), and new updates of the same key come before or after it, in all 42 orders. The new ones
+go to the session, which the server chooses (`FakeDc::push_update`): of the sessions of a key the one, whose last query
+outside of `invokeWithoutUpdates` came last, whether a client reads it or not. This rule of the production logs is new
+in the fake DC. A push of the older scenarios names its session; a run with a probe in `push_to_session` shows, that it
+is the one, which the rule chooses, or the only one of its key, in all of them but C7, which pushes one update to the
+session of the closed A, and W31b, which pushes to a new session of B before its first query; both are the subject of
+their scenario. So the rule changes none of the older scenarios and none of their mutations. It changed the day run and the fake DC of `test/restart/`, which chose the session with the last client message or the
+newest connection, that is, the one, which a retired instance opens instead of a failed one: that hid the defect of
+v10.3.8.
 
 Round 3 of the final verification added three checks. W26b: the next instance B isn't authorized at once, so it
 requests every `getDifference` from the QTS of the cut state; the bot-stopped update QTS 52 comes to its `S_0` in a QTS
@@ -434,7 +467,8 @@ the lifetime) is the normal close of `kinds`.
 **The day run** (`handover/day_run.h`, 2026-12-23): `continuation-test <work dir> <telegram_api.tl> <mtproto_api.tl>
 --day-seeds=<seed>[,<seed>...] [--day-hours=26]` runs a bot for more than a day of the clock of TDLib, so that every main
 session renews its temporary key, with random updates, messages of the bot, lost connections, forgotten sessions and six
-hot handovers. The other scenarios of `continuation-test` aren't run then, because the day run moves the clock of the
+hot handovers, before and during which the server sends old updates again (`--day-old-share=<0-1>` sets their part
+instead of the seed). The other scenarios of `continuation-test` aren't run then, because the day run moves the clock of the
 process (`td::Time::jump_in_future`, and the system clock by the `clock_gettime` of the program). A seed takes about 75
 seconds, mostly waiting, and 120 MB, so a dozen of them can run at the same time on 4 cores. The seed decides everything,
 which the test does, but not the interleaving of the threads of TDLib and of the fake DC. Every violation is printed with
@@ -461,19 +495,24 @@ which the old instance queued, but didn't acknowledge, are dropped by the contin
 message pushed twice to the old instance and once to the new one is delivered once. More scenarios: the lifetime close
 of an old instance with a held message, the cancel of the wait and of the cut, a refused relay, two failures of the
 new instance, the rule S of a cold start, `getUpdates`, a webhook, its changes, `close` and a shutdown during the wait
-for `#0`, and random requests of a poller (`CONTINUATION_TEST_SEED`) (`python3 test/restart/continuation_test.py <dir> <scenario>`). With
+for `#0`, random requests of a poller (`CONTINUATION_TEST_SEED`), the answers of TDLib to 13 kinds of requests between
+the cut and the commit or a cancel (`cut_answers`, `cut_answers_cancel`: the preloaded library `restart-test-hold-read`
+holds the thread, which read them), and sent messages in every phase, whose queries Telegram answers with an error,
+although it created the messages (`sends`) (`python3 test/restart/continuation_test.py <dir> <scenario>`). With
 `--without-continuation` (the test hook `disable_session_continuation`) only the first scenario runs: the old instance
 is closed with its network on, as before the release, and nothing is pushed to its sessions after its close:
 
 ```
-cmake --build <harness build dir> --target telegram-bot-api restart-test-fake-dc
+cmake --build <harness build dir> --target telegram-bot-api restart-test-fake-dc restart-test-hold-read
 python3 test/restart/continuation_test.py <harness build dir>/bot-api
 python3 test/restart/continuation_test.py <harness build dir>/bot-api --without-continuation
 ```
 
-`test/run_all.sh <build dir> <harness build dir>` builds both targets and `wire-test`, `continuation-test` and
+`test/run_all.sh <build dir> <harness build dir>` builds these targets and `wire-test`, `continuation-test` and
 `successor-key-test` in the harness build, runs these three and both commands with `--fail-if-skipped`, so a build
-without `0007` fails instead of being skipped. The image of `handover/Dockerfile`
+without `0007` fails instead of being skipped. `test/mutations/mutations.py <build dir> <harness build dir>` uses both
+builds to take the fixes back one by one ([VERIFICATION.md](../VERIFICATION.md#mutations)); the whole server under
+random load, `test/restart/world.py`, needs only the usual build. The image of `handover/Dockerfile`
 doesn't contain the server, so `handover/run_tests.sh offline` doesn't run it; with the build directory of the server
 (without `0007`) the test reports that it was skipped.
 
